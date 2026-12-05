@@ -11,9 +11,10 @@ These rules apply before any code change.
 - **Think before coding** — state assumptions when the request is ambiguous. If there are multiple reasonable interpretations, name them before choosing. Ask when the wrong assumption would cause rework.
 - **Simplicity first** — implement the smallest change that solves the request. Do not add speculative abstractions, configurability, or extra features.
 - **Surgical changes** — touch only files and lines needed for the task. Match the existing style. Do not refactor adjacent code, reformat unrelated sections, or delete pre-existing dead code unless explicitly asked.
-- **Clean up your own trail** — remove imports, variables, functions, or tests made obsolete by your own change. Leave unrelated existing cleanup as a note, not an edit.
+- **Fix bugs you find; don't file issues for them** — real bugs, review findings, and failing or flaky tests encountered during work are exceptions to scope-locking: fix them immediately (on the current branch when small, in-area, or CI-blocking, or on an immediate separate branch and PR with no GitHub issue first). File a new issue only when Henrik asks, or after asking him in chat when blocked on an unresolved decision. Leave non-bug cleanup as a brief handoff note rather than an issue.
+- **Clean up your own trail** — remove imports, variables, functions, or tests made obsolete by your own change. Leave unrelated existing cleanup as a note, not an edit or a filed issue.
 - **Verify the goal** — for each non-trivial task, define what proves success before or while implementing. Prefer tests for logic changes, builds for integration changes, and rendered checks for UI changes.
-- **Every changed line must justify itself** — if a line cannot be traced back to the user request, the repo's conventions, or required verification, do not change it.
+- **Every changed line must justify itself** — if a line cannot be traced back to the user request, a real bug found during the task, the repo's conventions, or required verification, do not change it.
 
 ---
 
