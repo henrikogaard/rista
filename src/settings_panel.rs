@@ -54,7 +54,10 @@ pub struct SettingsView {
     _subscriptions: Vec<Subscription>,
 }
 
-const FONT_SIZES: &[&str] = &["12", "13", "14", "15", "16", "17", "18", "20", "22"];
+const FONT_SIZES: &[&str] = &[
+    "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25",
+    "26", "27", "28",
+];
 const UI_SIZES: &[&str] = &["11", "12", "13", "14"];
 const TAB_SIZES: &[&str] = &["2", "4", "8"];
 
@@ -123,7 +126,7 @@ impl SettingsView {
         let size_ix = FONT_SIZES
             .iter()
             .position(|s| s.parse::<f32>().ok() == Some(settings.editor_font_size))
-            .unwrap_or(2);
+            .unwrap_or(4);
         let font_size_select = cx.new(|cx| {
             SelectState::new(
                 SearchableVec::new(FONT_SIZES.iter().map(|s| s.to_string()).collect::<Vec<_>>()),
@@ -1040,6 +1043,15 @@ impl Render for SettingsView {
             .spellcheck_languages
             .iter()
             .any(|language| !self.installed_spell_languages.contains(language));
+        let source_font = settings
+            .language
+            .text("Source font", "Skrifttype i kildevisning");
+        let note_size = settings
+            .language
+            .text("Note text size", "Tekststørrelse i notater");
+        let interface_size = settings
+            .language
+            .text("Interface size", "Størrelse på grensesnitt");
         let hotkeys = self.hotkeys_section(settings.language, window, cx);
 
         v_flex()
@@ -1332,8 +1344,8 @@ impl Render for SettingsView {
                     )
                     .child(Self::row(
                         cx,
-                        "Editor font",
-                        Select::new(&self.font_select).w(px(180.)),
+                        source_font,
+                        Select::new(&self.font_select).accessibility_label(source_font).w(px(180.)),
                     ))
                     .child(Self::row(
                         cx,
@@ -1360,13 +1372,13 @@ impl Render for SettingsView {
                     ))
                     .child(Self::row(
                         cx,
-                        "Editor size",
-                        Select::new(&self.font_size_select).w(px(90.)),
+                        note_size,
+                        Select::new(&self.font_size_select).accessibility_label(note_size).w(px(90.)),
                     ))
                     .child(Self::row(
                         cx,
-                        "UI size",
-                        Select::new(&self.ui_size_select).w(px(90.)),
+                        interface_size,
+                        Select::new(&self.ui_size_select).accessibility_label(interface_size).w(px(90.)),
                     ))
             )
             .child(
@@ -1787,4 +1799,16 @@ fn is_vault_relative(dir: &str) -> bool {
                 std::path::Component::ParentDir | std::path::Component::Prefix(_)
             )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FONT_SIZES;
+
+    #[test]
+    fn note_zoom_sizes_can_all_be_selected() {
+        for size in 10..=28 {
+            assert!(FONT_SIZES.contains(&size.to_string().as_str()), "{size} px");
+        }
+    }
 }

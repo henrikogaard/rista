@@ -96,6 +96,8 @@ impl BlockKind {
     }
 }
 
+mod layout;
+
 /// One WYSIWYG block mapped back to its exact byte span in the note.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LiveBlock {
@@ -947,6 +949,7 @@ pub struct LiveView {
     editing_title: bool,
     folded_headings: BTreeSet<usize>,
     scroll: ScrollHandle,
+    position: layout::SavedPosition,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -981,6 +984,8 @@ impl LiveView {
         // so active blocks look like clean proportional WYSIWYG prose with soft inline decorations.
         let block_editor = cx.new(|cx| {
             let mut state = EditorState::new(window, cx)
+                .scroll_beyond_last_line(Some(0))
+                .cursor_surrounding_lines(Some(0))
                 .line_number(false)
                 .soft_wrap(true)
                 .folding(false)
@@ -1078,6 +1083,7 @@ impl LiveView {
             editing_title: false,
             folded_headings: BTreeSet::new(),
             scroll: ScrollHandle::new(),
+            position: Default::default(),
             focus_handle: cx.focus_handle(),
             _subscriptions: vec![block_sub, title_sub, doc_sub],
         }
@@ -2214,83 +2220,22 @@ impl LiveView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().colors;
-        let (font_size, weight, is_code, is_callout, is_quote, my_px) = match kind {
-            BlockKind::Heading(1) => (
-                body_font_size + 11.5,
-                Some(FontWeight::BOLD),
-                false,
-                false,
-                false,
-                4.0,
-            ),
-            BlockKind::Heading(2) => (
-                body_font_size + 6.5,
-                Some(FontWeight::BOLD),
-                false,
-                false,
-                false,
-                4.0,
-            ),
-            BlockKind::Heading(3) => (
-                body_font_size + 3.0,
-                Some(FontWeight::SEMIBOLD),
-                false,
-                false,
-                false,
-                3.0,
-            ),
-            BlockKind::Heading(_) => (
-                body_font_size + 1.0,
-                Some(FontWeight::SEMIBOLD),
-                false,
-                false,
-                false,
-                2.0,
-            ),
-            BlockKind::Code => (
-                (body_font_size - 1.5).max(12.),
-                None,
-                true,
-                false,
-                false,
-                4.0,
-            ),
-            BlockKind::Blockquote { callout: Some(_) } => {
-                (body_font_size, None, false, true, false, 4.0)
-            }
-            BlockKind::Blockquote { callout: None } => {
-                (body_font_size, None, false, false, true, 3.0)
-            }
-            _ => (body_font_size, None, false, false, false, 1.0),
-        };
+        let font = layout::BlockFont::new(
+            kind,
+            body_font_size,
+            body_font.unwrap_or_else(|| cx.theme().font_family.clone()),
+            cx.theme().mono_font_family.clone(),
+            &self.doc.read(cx).resolved_style.typography,
+        );
         let toolbar = self.render_selection_toolbar(slot_ix == 0, language, cx);
-        let editor_height = {
-            let val = self.block_editor.read(cx).value();
-            let line_h = (font_size * 1.5).ceil();
-            let col_chars = ((640.0 / (font_size * 0.54)).floor() as usize).max(24);
-            let visual_lines: usize = val
-                .as_ref()
-                .split('\n')
-                .map(|line| line.chars().count().max(1).div_ceil(col_chars))
-                .sum::<usize>()
-                .max(1);
-            // `Editor` (Size::Medium) adds 8px top + 8px bottom internal padding;
-            // we include those 16px in the inner height and cancel them with -8px
-            // negative margins below so active text aligns pixel-for-pixel with
-            // rendered inactive blocks (zero horizontal or vertical jump).
-            (visual_lines as f32 * line_h + 16.0).clamp(line_h + 16.0, 580.0)
-        };
-
         let editor = Editor::new(&self.block_editor)
             .appearance(false)
             .bordered(false)
-            .h(px(editor_height))
-            .text_size(px(font_size))
-            .line_height(relative(1.5))
-            .when_some(weight, |el, w| el.font_weight(w))
-            .when(!is_code, |el| {
-                el.font_family(body_font.unwrap_or_else(|| cx.theme().font_family.clone()))
-            });
+            .h_full()
+            .text_size(px(font.size))
+            .line_height(relative(font.leading))
+            .font_weight(font.weight)
+            .font_family(font.family.clone());
 
         let indent_px = (kind.indent() as f32) * 10.0;
         let list_gutter = self.render_list_gutter(kind, None, true, cx);
@@ -2299,10 +2244,11 @@ impl LiveView {
             .id("live-active-editor-wrap")
             .flex_1()
             .min_w_0()
-            .ml(px(-12.))
-            .mr(px(-10.))
-            .mt(px(-8.))
-            .mb(px(-8.))
+            .relative()
+            .text_size(px(font.size))
+            .line_height(relative(font.leading))
+            .font_weight(font.weight)
+            .font_family(font.family)
             .key_context("RistaLiveBlock")
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation())
@@ -2373,14 +2319,29 @@ impl LiveView {
                     });
                 }
             }))
-            .child(editor);
+            .child(layout::WrappedRows(
+                self.block_editor.read(cx).text().clone(),
+            ))
+            // The Medium editor adds 6 + 10 px padding and reserves another
+            // 6 + 10 px for its gutter and cursor, even with numbers off.
+            .child(
+                div()
+                    .absolute()
+                    .left(px(-12.))
+                    .right(px(-20.))
+                    .top(px(-8.))
+                    .bottom(px(-8.))
+                    .child(editor),
+            );
 
+        let is_callout = matches!(kind, BlockKind::Blockquote { callout: Some(_) });
+        let is_quote = matches!(kind, BlockKind::Blockquote { callout: None });
         let block_surface = h_flex()
             .w_full()
             .items_start()
             .gap_1p5()
             .when(indent_px > 0.0, |row| row.pl(px(indent_px)))
-            .when(is_code, |box_el| {
+            .when(matches!(kind, BlockKind::Code), |box_el| {
                 box_el
                     .rounded(px(8.))
                     .px_3()
@@ -2414,7 +2375,7 @@ impl LiveView {
             .id(("live-active-block", slot_ix))
             .relative()
             .w_full()
-            .my(px(my_px))
+            .py_0p5()
             .child(block_surface)
             .when_some(toolbar, |container, bar| container.child(bar))
             .into_any_element()
@@ -2468,7 +2429,7 @@ impl Render for LiveView {
             settings_language,
             properties_visibility,
             readable_setting,
-            ui_font_size,
+            metrics,
             enabled_style_snippets,
         ) = {
             let ws = workspace.read(cx);
@@ -2479,7 +2440,7 @@ impl Render for LiveView {
                 s.language,
                 s.properties_visibility,
                 s.readable_width,
-                s.ui_font_size,
+                s.note_metrics(&style.typography),
                 s.enabled_style_snippets.clone(),
             )
         };
@@ -2496,7 +2457,7 @@ impl Render for LiveView {
             readable_setting
         };
         let readable_width = style.readable_width.unwrap_or(720.0);
-        let body_font_size = style.typography.body_size.unwrap_or(ui_font_size + 1.5);
+        let body_font_size = metrics.size;
         let theme = cx.theme().colors;
         let mark_colors = preview::MarkColors::from_theme(cx.theme());
 
@@ -2554,6 +2515,8 @@ impl Render for LiveView {
         let view_entity = cx.entity();
 
         let mut column = v_flex()
+            .on_children_prepainted(self.keep_position(metrics))
+            .line_height(relative(metrics.line_height))
             .w_full()
             .min_h_full()
             .when(readable, |el| el.max_w(px(readable_width)).mx_auto())
@@ -2672,7 +2635,7 @@ impl Render for LiveView {
         }
 
         // ── Live Blocks (matched strictly by byte span; never duplicated) ──
-        let empty_line_h = (body_font_size * 1.5).ceil();
+        let empty_line_h = (body_font_size * metrics.line_height).round();
         for (slot_ix, slot) in slots.iter().enumerate() {
             let (block_ix, collapsed_count) = match slot {
                 RenderSlot::Active { kind, .. } => {

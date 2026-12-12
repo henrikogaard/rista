@@ -111,10 +111,6 @@ const PALETTE_SHORTCUT: &str = if cfg!(target_os = "macos") {
 /// Text column width when readable line length is on (editor and preview).
 const READABLE_WIDTH: f32 = 720.;
 
-/// Preview body text sits this many points above the UI size: chrome stays
-/// compact while notes read at a comfortable size (16 pt by default).
-const PREVIEW_BODY_STEP: f32 = 1.5;
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct FileMetadataSnapshot {
     modified: Option<SystemTime>,
@@ -7717,26 +7713,35 @@ impl Workspace {
         }
     }
 
-    /// ⌘+/⌘−/⌘0 — editor font zoom, clamped to a readable range.
-    fn adjust_editor_font(&mut self, delta: f32, window: &mut Window, cx: &mut Context<Self>) {
-        let mut s = self.settings.clone();
-        s.editor_font_size = (s.editor_font_size + delta).clamp(10.0, 28.0);
-        self.note_status(format!("Editor font {:.0}px", s.editor_font_size), cx);
-        self.apply_settings(s, window, cx);
+    fn set_note_size(&mut self, size: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let size = size.clamp(10., 28.);
+        self.settings.editor_font_size = size;
+        self.settings_view.update(cx, |view, cx| {
+            view.sync_external_settings(&self.settings, window, cx)
+        });
+        self.persist_settings(cx);
+        let pinned = self
+            .active_doc()
+            .and_then(|doc| doc.read(cx).resolved_style.typography.body_size);
+        let label = self.tr("Note text", "Notattekst");
+        let mut status = format!("{label} {size} px");
+        if let Some(size) = pinned {
+            let label = self.tr("This note uses", "Dette notatet bruker");
+            status.push_str(&format!(" · {label} {size} px"));
+        }
+        self.note_status(status, cx);
     }
 
     fn on_zoom_in(&mut self, _: &ZoomIn, w: &mut Window, cx: &mut Context<Self>) {
-        self.adjust_editor_font(1.0, w, cx);
+        self.set_note_size(self.settings.editor_font_size + 1., w, cx);
     }
 
     fn on_zoom_out(&mut self, _: &ZoomOut, w: &mut Window, cx: &mut Context<Self>) {
-        self.adjust_editor_font(-1.0, w, cx);
+        self.set_note_size(self.settings.editor_font_size - 1., w, cx);
     }
 
     fn on_zoom_reset(&mut self, _: &ZoomReset, w: &mut Window, cx: &mut Context<Self>) {
-        let mut s = self.settings.clone();
-        s.editor_font_size = 14.0;
-        self.apply_settings(s, w, cx);
+        self.set_note_size(crate::settings::DEFAULT_NOTE_SIZE, w, cx);
     }
 
     fn on_close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
@@ -14839,6 +14844,7 @@ impl Workspace {
             preview::headings(&raw)
         };
         let show_toc_rail = headings.len() >= 2 && self.settings.view_mode == ViewMode::Preview;
+        let metrics = self.settings.note_metrics(&base_ctx.style.typography);
         let toc_doc = doc.clone();
         let preview_group = self.layout.focused();
         v_flex()
@@ -14910,14 +14916,8 @@ impl Workspace {
                             .when_some(base_ctx.style.typography.body_font.clone(), |this, font| {
                                 this.font_family(font)
                             })
-                            .text_size(px(base_ctx
-                                .style
-                                .typography
-                                .body_size
-                                .unwrap_or(self.settings.ui_font_size + PREVIEW_BODY_STEP)))
-                            .when_some(base_ctx.style.typography.line_height, |this, height| {
-                                this.line_height(relative(height))
-                            })
+                            .text_size(px(metrics.size))
+                            .line_height(relative(metrics.line_height))
                             .markdown_extensions(preview::extensions(&folds, Some(&base_ctx), true))
                             .selectable(true)
                             .scrollable(true)
@@ -16580,6 +16580,7 @@ impl Workspace {
                 // draw a second frame inside the pane card.
                 let language = self.settings.language;
                 let spell_doc = doc.clone();
+                let metrics = self.settings.note_metrics(&note_style.typography);
                 let editor = Editor::new(&doc.read(cx).editor)
                     .h_full()
                     .appearance(false)
@@ -16590,12 +16591,8 @@ impl Workspace {
                     .when_some(note_style.typography.editor_font.clone(), |this, font| {
                         this.font_family(font)
                     })
-                    .when_some(note_style.typography.body_size, |this, size| {
-                        this.text_size(px(size))
-                    })
-                    .when_some(note_style.typography.line_height, |this, height| {
-                        this.line_height(relative(height))
-                    })
+                    .text_size(px(metrics.size))
+                    .line_height(relative(metrics.line_height))
                     .context_menu(move |menu, _window, cx| {
                         let spell_context = spell_doc.read(cx).spell_menu_context();
                         let spell_id = spell_doc.entity_id().as_non_zero_u64().get();

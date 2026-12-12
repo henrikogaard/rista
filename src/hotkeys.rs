@@ -390,7 +390,7 @@ const ACTION_COMMANDS: &[CommandSpec] = &[
         "zoom_out",
         "Zoom out",
         "Zoom ut",
-        Some("secondary-minus"),
+        Some("secondary--"),
         None,
         ZoomOut
     ),
@@ -799,6 +799,18 @@ fn resolve_bindings(
             resolved.push(binding_for(spec, shortcut, mapper)?);
         }
     }
+    // Some layouts have a dedicated + key. Keep the existing = shortcut
+    // and give custom bindings (including unbinding Zoom In) precedence.
+    if !config.bindings.contains_key("zoom_in") {
+        let plus = binding_for(command("zoom_in").unwrap(), "secondary-+", mapper)?;
+        let sequence = binding_sequence(&plus);
+        if !resolved
+            .iter()
+            .any(|b| sequences_conflict(&sequence, &binding_sequence(b)))
+        {
+            resolved.push(plus);
+        }
+    }
     Ok(resolved)
 }
 
@@ -1114,6 +1126,36 @@ mod tests {
 
     fn test_bindings() -> Vec<KeyBinding> {
         default_bindings(&mapper()).unwrap()
+    }
+
+    #[test]
+    fn note_zoom_shortcuts_match_the_printed_keys() {
+        for (id, key) in [("zoom_in", "="), ("zoom_out", "-"), ("zoom_reset", "0")] {
+            let binding = command(id).unwrap().default.unwrap();
+            assert_eq!(parse_keystrokes(binding).unwrap()[0].key, key);
+        }
+    }
+
+    #[test]
+    fn note_zoom_plus_respects_rebindings_and_explicit_unbinding() {
+        let defaults = test_bindings();
+        let has_plus = |config: &KeymapConfig| {
+            resolve_bindings(&[], &defaults, &[], config, &mapper())
+                .unwrap()
+                .iter()
+                .any(|b| {
+                    b.action().partial_eq(&crate::actions::ZoomIn)
+                        && binding_sequence(b) == parse_keystrokes("secondary-+").unwrap()
+                })
+        };
+        assert!(has_plus(&KeymapConfig::default()));
+        for config in [
+            r#"{"version":1,"bindings":{"zoom_in":null}}"#,
+            r#"{"version":1,"bindings":{"zoom_in":"secondary-9"}}"#,
+            r#"{"version":1,"bindings":{"save":"secondary-+"}}"#,
+        ] {
+            assert!(!has_plus(&parse_config(config).unwrap()));
+        }
     }
 
     #[test]
