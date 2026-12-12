@@ -293,8 +293,7 @@ pub struct Workspace {
     cal_open: bool,
     /// Month the sidebar calendar is showing (year, month 1-12).
     cal_month: (i32, u32),
-    /// Wikilink hover preview — target + anchor point, rendered as a
-    /// floating card over the workspace (the page preview).
+    /// Shared by tree rows, wikilinks, footnotes and base rows.
     peek: Option<(PeekKind, gpui::Point<gpui::Pixels>)>,
     file_menu: Option<(Entity<PopupMenu>, gpui::Point<gpui::Pixels>)>,
     file_menu_sub: Option<Subscription>,
@@ -1689,6 +1688,7 @@ impl Workspace {
                 this.explorer_filter_task = Some(cx.spawn(async move |this, cx| {
                     smol::Timer::after(std::time::Duration::from_millis(120)).await;
                     let _ = this.update(cx, |this, cx| {
+                        this.peek = None;
                         this.vault.update(cx, |vault, cx| {
                             vault.explorer_query = query;
                             vault.filter_tree(cx);
@@ -2755,6 +2755,13 @@ impl Workspace {
     }
 
     fn on_vault_event(&mut self, event: &VaultEvent, cx: &mut Context<Self>) {
+        // Removed or recycled tree rows can't send a final hover-out.
+        if matches!(
+            event,
+            VaultEvent::TreeExpansion | VaultEvent::Files { changed: None }
+        ) {
+            self.dismiss_peek(cx);
+        }
         if matches!(event, VaultEvent::TreeExpansion) {
             let vault = self.vault.read(cx);
             if let Some(root) = &vault.root {
@@ -3140,28 +3147,21 @@ impl Workspace {
         }
     }
 
-    /// Preview wikilink hover → anchor the peek card at `pos`. Repeat
-    /// moves over the same link update silently — the card stays
-    /// anchored where the hover started, like the page preview.
-    pub fn peek_at(
-        &mut self,
-        kind: PeekKind,
-        pos: gpui::Point<gpui::Pixels>,
-        cx: &mut Context<Self>,
-    ) {
-        match &mut self.peek {
-            Some((k, at)) if *k == kind => *at = pos,
-            _ => {
-                self.peek = Some((kind, pos));
-                cx.notify();
-            }
+    pub fn peek_at(&mut self, kind: PeekKind, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if update_hover_preview(&mut self.peek, kind, event, cx.has_active_drag()) {
+            cx.notify();
+        }
+    }
+
+    fn dismiss_peek(&mut self, cx: &mut Context<Self>) {
+        if self.peek.take().is_some() {
+            cx.notify();
         }
     }
 
     pub fn hide_peek(&mut self, kind: &PeekKind, cx: &mut Context<Self>) {
         if self.peek.as_ref().is_some_and(|(k, _)| k == kind) {
-            self.peek = None;
-            cx.notify();
+            self.dismiss_peek(cx);
         }
     }
 
@@ -3173,19 +3173,13 @@ impl Workspace {
             Some((PeekKind::Footnote(l, _), _)) if l == label
         );
         if hit {
-            self.peek = None;
-            cx.notify();
+            self.dismiss_peek(cx);
         }
     }
 
     /// Footnote-ref hover → peek card showing the `[^label]:` body
     /// read from the active document.
-    pub fn peek_footnote(
-        &mut self,
-        label: String,
-        pos: gpui::Point<gpui::Pixels>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn peek_footnote(&mut self, label: String, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         let body = self
             .active_doc()
             .map(|doc| doc.read(cx).editor.read(cx).value().to_string())
@@ -3199,7 +3193,7 @@ impl Workspace {
                     .unwrap_or_default()
             })
             .unwrap_or_default();
-        self.peek_at(PeekKind::Footnote(label, body), pos, cx);
+        self.peek_at(PeekKind::Footnote(label, body), event, cx);
     }
 
     pub(crate) fn queue_preview_history_pub(
@@ -3928,6 +3922,7 @@ impl Workspace {
     /// restore-on-launch list. Also keeps an open graph's active-note
     /// halo in step — this runs after every tab mutation.
     pub(crate) fn persist_tabs(&mut self, cx: &mut Context<Self>) {
+        self.peek = None;
         self.sync_active_facade();
         self.settings.active_folder = self.folder.as_ref().map(|p| p.path.clone());
         self.sync_graph_active(cx);
@@ -7862,12 +7857,14 @@ impl Workspace {
     }
 
     fn on_toggle_sidebar(&mut self, _: &ToggleSidebar, _w: &mut Window, cx: &mut Context<Self>) {
+        self.peek = None;
         self.settings.sidebar_collapsed = !self.settings.sidebar_collapsed;
         self.persist_settings(cx);
         cx.notify();
     }
 
     fn on_toggle_zen(&mut self, _: &ToggleZen, _w: &mut Window, cx: &mut Context<Self>) {
+        self.peek = None;
         self.zen = !self.zen;
         cx.notify();
     }
@@ -12998,11 +12995,7 @@ impl Workspace {
                                 let path = path.clone();
                                 move |ev: &gpui::MouseMoveEvent, _window, cx| {
                                     let _ = ws.update(cx, |ws, cx| {
-                                        ws.peek_at(
-                                            crate::app::PeekKind::Note(path.clone()),
-                                            ev.position,
-                                            cx,
-                                        )
+                                        ws.peek_at(crate::app::PeekKind::Note(path.clone()), ev, cx)
                                     });
                                 }
                             })
@@ -13081,7 +13074,7 @@ impl Workspace {
                                         let _ = ws.update(cx, |ws, cx| {
                                             ws.peek_at(
                                                 crate::app::PeekKind::Note(path.clone()),
-                                                ev.position,
+                                                ev,
                                                 cx,
                                             )
                                         });
@@ -13228,11 +13221,7 @@ impl Workspace {
                                 let path = path.clone();
                                 move |ev: &gpui::MouseMoveEvent, _window, cx| {
                                     let _ = ws.update(cx, |ws, cx| {
-                                        ws.peek_at(
-                                            crate::app::PeekKind::Note(path.clone()),
-                                            ev.position,
-                                            cx,
-                                        )
+                                        ws.peek_at(crate::app::PeekKind::Note(path.clone()), ev, cx)
                                     });
                                 }
                             })
@@ -14661,7 +14650,7 @@ impl Workspace {
                                                                 crate::app::PeekKind::Note(
                                                                     path.clone(),
                                                                 ),
-                                                                ev.position,
+                                                                ev,
                                                                 cx,
                                                             )
                                                         });
@@ -17490,6 +17479,11 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Follow GPUI's hover suppression even if the target disappeared.
+        // Escape and typing stay with the focused editor.
+        if window.last_input_was_keyboard() || cx.has_active_drag() {
+            self.peek = None;
+        }
         if self.settings.graph_dock_open && self.graph_dock.is_none() {
             self.ensure_graph_dock(window, cx);
         }
@@ -18104,8 +18098,10 @@ impl Render for Workspace {
             .when(!self.zen && has_workspace, |this| {
                 this.child(self.render_status_bar(window, cx))
             })
-            .when_some(self.peek.clone(), |this, (kind, pos)| {
-                this.child(self.render_peek_card(&kind, pos, window, cx))
+            .when_some(self.peek.as_ref(), |this, (kind, pos)| {
+                this.capture_any_mouse_down(cx.listener(|this, _, _, cx| this.dismiss_peek(cx)))
+                    .on_scroll_wheel(cx.listener(|this, _, _, cx| this.dismiss_peek(cx)))
+                    .child(self.render_peek_card(kind, *pos, window, cx))
             })
             .when_some(self.file_menu.clone(), |this, (menu, pos)| {
                 this.child(
@@ -18141,7 +18137,7 @@ impl Workspace {
                     .filter(|l| !l.is_empty())
                     .collect(),
             ),
-            PeekKind::Note(path) => {
+            PeekKind::Note(path) | PeekKind::Wikilink(path) => {
                 let title = path
                     .file_stem()
                     .map(|s| s.to_string_lossy().to_string())
@@ -18655,12 +18651,38 @@ struct DraggedTab(TabToken);
 #[derive(Clone)]
 struct DraggedBookmark(u64);
 
-/// What a hover-peek card shows: a note excerpt, or arbitrary text
-/// (footnote definitions carry their resolved body inline).
+/// A row can report hover-out after a wikilink to the same note has
+/// opened its own card. Keep their identities distinct when dismissing.
 #[derive(Clone, PartialEq)]
 pub enum PeekKind {
     Note(PathBuf),
+    Wikilink(PathBuf),
     Footnote(String, String),
+}
+
+/// Returns whether the visible card changed. Moving within the same target
+/// updates its position without requesting another render or note read.
+fn update_hover_preview(
+    peek: &mut Option<(PeekKind, gpui::Point<gpui::Pixels>)>,
+    kind: PeekKind,
+    event: &MouseMoveEvent,
+    dragging: bool,
+) -> bool {
+    // GPUI delivers mouse moves during drags but suppresses hover callbacks.
+    // Also cover the press before a drag passes the movement threshold.
+    if event.pressed_button.is_some() || dragging {
+        return peek.take().is_some();
+    }
+    match peek {
+        Some((k, at)) if *k == kind => {
+            *at = event.position;
+            false
+        }
+        _ => {
+            *peek = Some((kind, event.position));
+            true
+        }
+    }
 }
 
 impl Render for TreeDragPreview {
@@ -18822,6 +18844,58 @@ mod standalone_fs_check_tests {
             super::extract_note_preview_snippet(task, None).as_deref(),
             Some("Ship Live Preview")
         );
+    }
+}
+
+#[cfg(test)]
+mod hover_preview_tests {
+    use super::{update_hover_preview, MouseButton, MouseMoveEvent, PeekKind};
+
+    #[test]
+    fn pressing_or_dragging_clears_the_card_until_a_fresh_hover() {
+        let note = PeekKind::Note("Projects.md".into());
+        let hover = MouseMoveEvent::default();
+        let pressed = MouseMoveEvent {
+            pressed_button: Some(MouseButton::Left),
+            ..Default::default()
+        };
+        for (event, dragging) in [(&pressed, false), (&hover, true)] {
+            let mut peek = None;
+            assert!(update_hover_preview(&mut peek, note.clone(), &hover, false));
+            assert!(update_hover_preview(
+                &mut peek,
+                note.clone(),
+                event,
+                dragging
+            ));
+            assert!(peek.is_none());
+            assert!(!update_hover_preview(
+                &mut peek,
+                note.clone(),
+                event,
+                dragging
+            ));
+            assert!(peek.is_none());
+            assert!(update_hover_preview(&mut peek, note.clone(), &hover, false));
+            assert!(peek.is_some());
+        }
+    }
+
+    #[test]
+    fn rapid_hovers_replace_the_target_without_repainting_each_move() {
+        let mut peek = None;
+        let hover = MouseMoveEvent::default();
+        for target in [
+            PeekKind::Note("Alpha.md".into()),
+            PeekKind::Note("Projects.md".into()),
+            PeekKind::Wikilink("Projects.md".into()),
+            PeekKind::Note("Projects.md".into()),
+        ] {
+            let mut over = || update_hover_preview(&mut peek, target.clone(), &hover, false);
+            assert!(over());
+            assert!(!over());
+            assert!(matches!(&peek, Some((kind, _)) if kind == &target));
+        }
     }
 }
 

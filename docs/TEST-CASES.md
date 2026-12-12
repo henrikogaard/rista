@@ -30,6 +30,8 @@ This is a manual regression checklist for native Rísta. Items are deliberately 
 ## Preview and vault regression
 
 - [ ] Check headings, local images, cover/banner content, callouts, wiki links, note transclusion, and base embeds in preview.
+- [ ] Move rapidly between file rows and resolved wiki links, including a row and link for the same note. Only the current target should show a card. Move away, press Escape, switch tabs, navigate, or hide the sidebar with ⌘B and confirm the card closes without taking typing focus.
+- [ ] Drag a note across another note into a folder, then use Undo last move. Repeat with a cancelled drag. No hover card should remain over the editor, and hovering a file or wiki link again should still show its preview.
 - [ ] Check representative supported math notation; do not treat this as full TeX coverage.
 - [ ] Check vault indexing and wikilink aliases after file create, rename, delete, and recreate operations.
 - [ ] Check `.base` query/formula results in table, cards, gallery, kanban, board, and calendar views.
