@@ -93,7 +93,6 @@ impl LiveView {
             self.find_reveal = Some(FindReveal::Source(hint));
             return false;
         };
-        self.history.break_burst();
         self.find_reveal = Some(FindReveal::Selected);
         self.active_kind = Some(block.kind.clone());
         self.active_range = Some(block.range.clone());
