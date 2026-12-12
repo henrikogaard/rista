@@ -12000,6 +12000,22 @@ impl Workspace {
         self.vault.update(cx, |vault, cx| vault.refresh(cx));
     }
 
+    pub(crate) fn hover_live_link(
+        &mut self,
+        path: PathBuf,
+        event: &MouseMoveEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if update_hover_preview(
+            &mut self.peek,
+            PeekKind::Wikilink(path),
+            event,
+            cx.has_active_drag(),
+        ) {
+            cx.notify();
+        }
+    }
+
     /// Public hook used by preview plugins (wikilinks, transclusion
     /// fallback links) and ⌥⏎. the create-on-click: an
     /// unresolved `[[link]]` becomes a new note; `[[note#heading]]`
@@ -18147,7 +18163,7 @@ impl Workspace {
                     .filter(|l| !l.is_empty())
                     .collect(),
             ),
-            PeekKind::Note(path) => {
+            PeekKind::Note(path) | PeekKind::Wikilink(path) => {
                 let title = path
                     .file_stem()
                     .map(|s| s.to_string_lossy().to_string())
@@ -18661,12 +18677,38 @@ struct DraggedTab(TabToken);
 #[derive(Clone)]
 struct DraggedBookmark(u64);
 
-/// What a hover-peek card shows: a note excerpt, or arbitrary text
-/// (footnote definitions carry their resolved body inline).
+/// A row can report hover-out after a wikilink to the same note has
+/// opened its own card. Keep their identities distinct when dismissing.
 #[derive(Clone, PartialEq)]
 pub enum PeekKind {
     Note(PathBuf),
+    Wikilink(PathBuf),
     Footnote(String, String),
+}
+
+/// Returns whether the visible card changed. Moving within the same target
+/// updates its position without requesting another render or note read.
+fn update_hover_preview(
+    peek: &mut Option<(PeekKind, gpui::Point<gpui::Pixels>)>,
+    kind: PeekKind,
+    event: &MouseMoveEvent,
+    dragging: bool,
+) -> bool {
+    // GPUI delivers mouse moves during drags but suppresses hover callbacks.
+    // Also cover the press before a drag passes the movement threshold.
+    if event.pressed_button.is_some() || dragging {
+        return peek.take().is_some();
+    }
+    match peek {
+        Some((k, at)) if *k == kind => {
+            *at = event.position;
+            false
+        }
+        _ => {
+            *peek = Some((kind, event.position));
+            true
+        }
+    }
 }
 
 impl Render for TreeDragPreview {

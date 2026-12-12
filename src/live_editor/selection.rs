@@ -130,6 +130,14 @@ pub(super) fn adjacent(
     )
 }
 
+/// Delimiters next to inner whitespace are literal Markdown.
+pub(super) fn trim_selection(text: &str, range: Range<usize>) -> Option<Range<usize>> {
+    let selected = text.get(range.clone())?;
+    let trimmed = selected.trim();
+    let start = range.start + selected.len() - selected.trim_start().len();
+    (!trimmed.is_empty()).then_some(start..start + trimmed.len())
+}
+
 /// Wrap each selected block independently. A delimiter must never span the
 /// blank line between paragraphs or swallow a list marker.
 pub(super) fn wrap_blocks(
@@ -151,11 +159,8 @@ pub(super) fn wrap_blocks(
         let body = block_editable_body(&block.kind, &block.source);
         let start = body_start(&block, &body);
         let range = start.max(sel.start)..(start + body.len()).min(sel.end);
-        if let Some(selected) = text.get(range.clone()).filter(|s| !s.trim().is_empty()) {
-            // Emphasis next to inner whitespace is literal Markdown.
-            let left = range.start + selected.len() - selected.trim_start().len();
-            let right = range.start + selected.trim_end().len();
-            edits.push((start..start + body.len(), left..right));
+        if let Some(trimmed) = trim_selection(text, range) {
+            edits.push((start..start + body.len(), trimmed));
         }
     }
     if edits.is_empty() {

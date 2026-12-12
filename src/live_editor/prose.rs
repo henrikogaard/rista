@@ -1,6 +1,7 @@
 //! Editable prose keeps the GPUI layout that painted the glyphs. The byte
 //! positions in that layout exclude Markdown delimiters and link targets.
 use super::{selection, BlockKind, LiveBlock, LiveView};
+use crate::{app::PeekKind, preview};
 use gpui_kit::base::{StyledExt, TextViewStyle};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -198,12 +199,26 @@ impl Drag {
 }
 
 impl LiveView {
+    fn clear_wiki_hover(&mut self, origin: usize, cx: &mut Context<Self>) {
+        if self
+            .hovered_wiki
+            .as_ref()
+            .is_some_and(|(id, _)| *id == origin)
+        {
+            if let Some((_, path)) = self.hovered_wiki.take() {
+                let _ = self
+                    .workspace
+                    .update(cx, |ws, cx| ws.hide_peek(&PeekKind::Wikilink(path), cx));
+            }
+        }
+    }
+
     pub(super) fn prose(
         &self,
         block: &LiveBlock,
         body: &str,
         prepared: &str,
-        style: &TextViewStyle,
+        context: &preview::PreviewCtx,
         size: f32,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -212,8 +227,33 @@ impl LiveView {
         {
             return None;
         }
-        let mut prose = Prose::parse(body, prepared, style)?;
+        let style = preview::text_style(context, cx);
+        let mut prose = Prose::parse(body, prepared, &style)?;
         let origin = selection::body_start(block, body);
+        let mut wiki = Vec::new();
+        for (span, url) in &prose.links {
+            let color = if let Some(target) = url.strip_prefix("wiki:") {
+                let color = preview::semantic_color("info.background", Some(context), cx);
+                if let Some(path) = context.wiki_path(target, cx) {
+                    wiki.push((span.clone(), path));
+                    color
+                } else {
+                    color.opacity(0.45)
+                }
+            } else if url.starts_with("tag:") {
+                let role = context.style.tag_token.as_deref().unwrap_or("link");
+                preview::semantic_color(role, Some(context), cx)
+            } else {
+                continue;
+            };
+            if let Some((_, style)) = prose
+                .highlights
+                .iter_mut()
+                .find(|(r, h)| r == span && h.underline.is_some())
+            {
+                style.color = Some(color);
+            }
+        }
         if matches!(block.kind, BlockKind::TaskItem { checked: true, .. }) {
             prose.highlights.push((
                 0..prose.text.len(),
@@ -246,6 +286,7 @@ impl LiveView {
             selection,
         ));
         let layout = text.layout().clone();
+        let hover_layout = layout.clone();
         let text = InteractiveText::new(("live-runs", block.range.start), text).on_click(
             prose.links.iter().map(|(span, _)| span.clone()).collect(),
             |_, _, _| {},
@@ -279,6 +320,7 @@ impl LiveView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    this.clear_wiki_hover(origin, cx);
                     let (anchor, _) = down(ev.position);
                     this.drag = Some(Drag {
                         anchor,
@@ -288,6 +330,31 @@ impl LiveView {
                     cx.stop_propagation();
                 }),
             )
+            .when(!wiki.is_empty(), |el| {
+                el.on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
+                    let path = hover_layout
+                        .index_for_position(ev.position)
+                        .ok()
+                        .and_then(|ix| {
+                            wiki.iter()
+                                .find(|(span, _)| span.contains(&ix))
+                                .map(|(_, p)| p)
+                        });
+                    if let Some(path) = path.filter(|_| ev.pressed_button.is_none()) {
+                        this.hovered_wiki = Some((origin, path.clone()));
+                        let _ = this
+                            .workspace
+                            .update(cx, |ws, cx| ws.hover_live_link(path.clone(), ev, cx));
+                    } else {
+                        this.clear_wiki_hover(origin, cx);
+                    }
+                }))
+                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    if !hovered {
+                        this.clear_wiki_hover(origin, cx);
+                    }
+                }))
+            })
             .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
                 if ev.dragging() {
                     if let Some(drag) = &mut this.drag {
@@ -306,7 +373,20 @@ impl LiveView {
                     let (head, link) = hit(ev.position);
                     cx.stop_propagation();
                     if let Some(link) = link.filter(|_| drag.anchor == head && !ev.modifiers.alt) {
-                        Self::handle_link_click(this.workspace.clone(), link, window, cx);
+                        if let Some(target) = link.strip_prefix("wiki:") {
+                            let source = this.doc.read(cx).path.clone();
+                            let _ = this.workspace.update(cx, |ws, cx| {
+                                ws.open_wikilink_from(
+                                    target,
+                                    Some(&source),
+                                    ev.modifiers.platform,
+                                    window,
+                                    cx,
+                                );
+                            });
+                        } else {
+                            Self::handle_link_click(this.workspace.clone(), link, window, cx);
+                        }
                     } else {
                         this.select_document(drag.anchor, head, window, cx);
                     }

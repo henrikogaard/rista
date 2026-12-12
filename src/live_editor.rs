@@ -824,6 +824,13 @@ pub fn toggle_wrap_selection(
         return selection::wrap_blocks(text, start..end, marker)
             .unwrap_or_else(|| (text.to_owned(), start..end));
     }
+    if start != end {
+        let Some(trimmed) = selection::trim_selection(text, start..end) else {
+            return (text.to_owned(), start..end);
+        };
+        start = trimmed.start;
+        end = trimmed.end;
+    }
     let m = marker.len();
     if start >= m
         && end + m <= text.len()
@@ -869,6 +876,7 @@ pub struct LiveView {
     /// Exact editable body text last programmatically loaded into `block_editor`.
     last_block_text: String,
     drag: Option<prose::Drag>,
+    hovered_wiki: Option<(usize, PathBuf)>,
     // GPUI's public set_selected_range normalizes its endpoints. Retain the
     // moving edge when extending a backwards range across editors.
     reverse_selection: Option<Range<usize>>,
@@ -1002,6 +1010,7 @@ impl LiveView {
             last_doc_text: initial_doc_text,
             last_block_text: String::new(),
             drag: None,
+            hovered_wiki: None,
             reverse_selection: None,
             title_input,
             editing_title: false,
@@ -2573,7 +2582,6 @@ impl Render for LiveView {
             // Only prose has an editable glyph layout. Tables, embeds, HTML,
             // and other rich blocks keep their existing preview plugins.
             let is_item = block.kind.is_list_item();
-            let text_style = preview::text_style(&block_ctx, cx);
             let prepare = |source: &str| {
                 preview::preprocess(
                     &with_reference_definitions(source, &parsed.reference_definitions),
@@ -2586,7 +2594,7 @@ impl Render for LiveView {
             let body = block_editable_body(&block.kind, &block.source);
             let prepared = prepare(&body);
             let text_el = self
-                .prose(block, &body, &prepared, &text_style, body_font_size, cx)
+                .prose(block, &body, &prepared, &block_ctx, body_font_size, cx)
                 .unwrap_or_else(|| {
                     let source = match block.kind {
                         BlockKind::TaskItem { checked: true, .. } if !body.is_empty() => {
@@ -2606,7 +2614,7 @@ impl Render for LiveView {
                         SharedString::from(format!("live-block-{}-{}", block_ix, block.start_line)),
                         source,
                     )
-                    .style(text_style)
+                    .style(preview::text_style(&block_ctx, cx))
                     .when_some(style.typography.body_font.clone(), |el, font| {
                         el.font_family(font)
                     })
@@ -3207,6 +3215,17 @@ mod tests {
         assert_eq!(
             toggle_wrap_selection(&formatted, selected, "**"),
             (raw.to_string(), range)
+        );
+    }
+
+    #[test]
+    fn a_single_line_selection_leaves_whitespace_outside_emphasis() {
+        let (marked, sel) = toggle_wrap_selection("First light falls", 5..12, "*");
+        assert_eq!(marked, "First *light* falls");
+        assert_eq!(&marked[sel], "light");
+        assert_eq!(
+            toggle_wrap_selection("a b", 1..2, "**"),
+            ("a b".to_string(), 1..2)
         );
     }
 

@@ -44,9 +44,11 @@ the look and feel of the Mac.
 
 ### Write in Markdown, beautifully
 
-- Live (`⌘1`), Source (`⌘2`), Split (`⌘3`) and Preview (`⌘4`). In Live,
-  click where you want to write. Drag or use Shift and the arrow keys to
-  select across paragraphs, headings and lists. Option-click to edit a link.
+- Live, Source, Split, and Preview (`⌘1` through `⌘4`), with the
+  preview following your place as you write.
+- In Live, click where you want to write. Drag or use Shift and the arrow
+  keys to select across paragraphs, headings and lists. Option-click to
+  edit a link.
 - Cover images, image embeds, callouts, tables, task lists, and note icons such
   as `:LiInbox:` — all from standard Markdown.
 - An outline for every note, link and image completion with `[[` and `![[`,
@@ -220,7 +222,7 @@ replaced by browsing.
   See [custom palette documentation](DESIGN.md#custom-palettes).
 Finder’s **Open With → Rísta** also opens `.md` and `.markdown` files.
 
-Use **Split** (`⌘2`) to see how a note renders. With `cover.jpg` next to
+Use **Split** (`⌘3`) to see how a note renders. With `cover.jpg` next to
 your note, try:
 
 ```markdown
@@ -265,7 +267,7 @@ not a promise of complete compatibility with other tools.
 |---|---|
 | New note / Open file / Open folder | `⌘N` / `⌘O` / `⌘⇧O` |
 | Save / Save as | `⌘S` / `⌘⇧S` |
-| Source / Split / Preview | `⌘1` / `⌘2` / `⌘3` |
+| Live / Source / Split / Preview | `⌘1` / `⌘2` / `⌘3` / `⌘4` |
 | Find / Search vault | `⌘F` / `⌘⇧F` |
 | Command palette | `⌘K` |
 | Quick open file/folder | `⌘P` |
