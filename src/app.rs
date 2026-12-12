@@ -13536,7 +13536,26 @@ impl Workspace {
             .filter(|p| p.parent() == Some(daily_root.as_path()))
             .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
             .collect();
-        let month_name = first.format("%B %Y").to_string();
+        let month_name = match self.language() {
+            Language::English => first.format("%B %Y").to_string(),
+            Language::Norwegian => {
+                let months = [
+                    "januar",
+                    "februar",
+                    "mars",
+                    "april",
+                    "mai",
+                    "juni",
+                    "juli",
+                    "august",
+                    "september",
+                    "oktober",
+                    "november",
+                    "desember",
+                ];
+                format!("{} {year}", months[first.month0() as usize])
+            }
+        };
         let is_current_month = year == today.year() && month == today.month();
 
         let day_cell = |idx: usize, date: NaiveDate| {
@@ -13697,6 +13716,7 @@ impl Workspace {
                         div()
                             .id("cal-toggle")
                             .named_action(self.tr("Calendar", "Kalender"), theme.ring)
+                            .aria_value(month_name.clone())
                             .aria_expanded(self.cal_open)
                             .px_1()
                             .py_0p5()
@@ -13795,11 +13815,13 @@ impl Workspace {
                     ),
             )
             .when(self.cal_open, |this| {
-                let days = if sunday_first {
-                    ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]
-                } else {
-                    ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
+                let mut days = match self.language() {
+                    Language::English => ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"],
+                    Language::Norwegian => ["Ma", "Ti", "On", "To", "Fr", "Lø", "Sø"],
                 };
+                if sunday_first {
+                    days.rotate_right(1);
+                }
                 let head = h_flex()
                     .w_full()
                     .pb_1()
@@ -13812,7 +13834,7 @@ impl Workspace {
                             .justify_center()
                             .text_size(px(10.))
                             .text_color(theme.muted_foreground)
-                            .child("WN"),
+                            .child(self.tr("WN", "Uke")),
                     )
                     .children(days.iter().map(|d| {
                         div()
@@ -17635,7 +17657,11 @@ impl Workspace {
                             div()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
-                                .child(format!("Ln {line}, Col {col}")),
+                                .child(format!(
+                                    "{} {line}, {} {col}",
+                                    self.tr("Ln", "Linje"),
+                                    self.tr("Col", "Kol.")
+                                )),
                         )
                     })
                     .when_some(selected, |this, n| {
@@ -17643,7 +17669,7 @@ impl Workspace {
                             div()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
-                                .child(format!("({n} selected)")),
+                                .child(format!("({n} {})", self.tr("selected", "valgt"))),
                         )
                     })
                     .when(text_doc, |this| {
@@ -17651,7 +17677,10 @@ impl Workspace {
                             div()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
-                                .child(format!("{} words", words)),
+                                .child(format!(
+                                    "{words} {}",
+                                    self.tr(if words == 1 { "word" } else { "words" }, "ord")
+                                )),
                         )
                         .child(
                             div()

@@ -717,6 +717,8 @@ impl Render for ProjectSearch {
                             }
                         } else if norwegian {
                             format!("{} treff", self.total)
+                        } else if self.total == 1 {
+                            "1 result".to_string()
                         } else {
                             format!("{} results", self.total)
                         }),
