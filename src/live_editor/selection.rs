@@ -88,9 +88,24 @@ pub(super) fn adjacent(
     raw: &str,
     span: &Range<usize>,
     backward: bool,
-    column: Option<usize>,
+    vertical_head: Option<usize>,
 ) -> Option<usize> {
     let parsed = parse_live_document(raw);
+    let column = vertical_head.map(|head| {
+        let start = parsed
+            .blocks
+            .iter()
+            .find(|b| b.range.start <= head && head <= b.range.end)
+            .map(|b| body_start(b, &block_editable_body(&b.kind, &b.source)))
+            .unwrap_or(head);
+        raw.get(start..head)
+            .unwrap_or_default()
+            .rsplit('\n')
+            .next()
+            .unwrap_or_default()
+            .graphemes(true)
+            .count()
+    });
     let block = if backward {
         parsed.blocks.iter().rfind(|b| b.range.end <= span.start)
     } else {
@@ -136,8 +151,11 @@ pub(super) fn wrap_blocks(
         let body = block_editable_body(&block.kind, &block.source);
         let start = body_start(&block, &body);
         let range = start.max(sel.start)..(start + body.len()).min(sel.end);
-        if !range.is_empty() && text.get(range.clone()).is_some() {
-            edits.push((start..start + body.len(), range));
+        if let Some(selected) = text.get(range.clone()).filter(|s| !s.trim().is_empty()) {
+            // Emphasis next to inner whitespace is literal Markdown.
+            let left = range.start + selected.len() - selected.trim_start().len();
+            let right = range.start + selected.trim_end().len();
+            edits.push((start..start + body.len(), left..right));
         }
     }
     if edits.is_empty() {
@@ -320,7 +338,7 @@ impl LiveView {
                 &self.last_doc_text,
                 &span,
                 backward,
-                vertical.then_some(col),
+                vertical.then_some(head),
             )
         } else if !reverse {
             // Preserve native movement on soft-wrapped lines and within a block.
@@ -376,6 +394,22 @@ mod tests {
     }
 
     #[test]
+    fn shift_down_keeps_the_body_column_after_a_heading() {
+        let raw = "North wind\n\n## Tide table\n\n- First light";
+        let head = raw.find("table").unwrap() + 1;
+        let span = 0..raw.find("\n\n-").unwrap();
+        assert_eq!(adjacent(raw, &span, false, Some(head)), raw.find("light"));
+    }
+
+    #[test]
+    fn format_keeps_trailing_spaces_outside_the_delimiters() {
+        let raw = "North wind\n\n## Tide table\n\n- First light";
+        let range = raw.find("wind").unwrap()..raw.find("light").unwrap();
+        let (marked, _) = super::wrap_blocks(raw, range, "*").unwrap();
+        assert_eq!(marked, "North *wind*\n\n## *Tide table*\n\n- *First* light");
+    }
+
+    #[test]
     fn projection_round_trips_carets_gaps_and_multiblock_selection() {
         let raw = "## First\n\nÆgir 🐚\n\n- [x] Last\n\n[ref]: /url";
         let first = raw.find("irst").unwrap();
@@ -389,7 +423,7 @@ mod tests {
         saved.replace_range(multi.span, &multi.body.replace(&raw[first..last], "!"));
         assert_eq!(saved, "## F!ast\n\n[ref]: /url");
         assert_eq!(
-            adjacent(raw, &one.span, false, Some(1)),
+            adjacent(raw, &one.span, false, Some(first)),
             Some(raw.find("gir").unwrap())
         );
         assert!(project(raw, first..raw.find('🐚').unwrap() + 1).is_none());
