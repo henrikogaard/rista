@@ -1248,11 +1248,11 @@
 
 :root, [data-rista-theme="dark"], [data-rista-theme="graphite-night"] {
   --rista-background: #161618;
-  --rista-foreground: #e5e5ea;
+  --rista-foreground: #ededf0;
   --rista-border: #38383a;
   --rista-ring: #f5f5f7;
   --rista-caret: #f5f5f7;
-  --rista-selection: #3a3a3c;
+  --rista-selection: #69696b;
   --rista-accent-background: #2c2c2e;
   --rista-accent-foreground: #d1d1d6;
   --rista-title_bar-background: #161618;
@@ -1275,11 +1275,11 @@
   --rista-input-background: #1a1a1c;
   --rista-list-head-background: #1e1e20;
   --rista-list-even-background: #1b1b1d;
-  --rista-list-active-background: #3a3a3c;
+  --rista-list-active-background: #69696b;
   --rista-list-active-border: #f5f5f7;
   --rista-list-hover-background: #2c2c2e;
   --rista-muted-background: #2c2c2e;
-  --rista-muted-foreground: #8e8e93;
+  --rista-muted-foreground: #a1a1a6;
   --rista-primary-background: #f5f5f7;
   --rista-primary-foreground: #1d1d1f;
   --rista-primary-hover-background: #ffffff;
@@ -1287,7 +1287,7 @@
   --rista-secondary-background: #2c2c2e;
   --rista-secondary-foreground: #d1d1d6;
   --rista-secondary-hover-background: #38383a;
-  --rista-secondary-active-background: #3a3a3c;
+  --rista-secondary-active-background: #69696b;
   --rista-danger-background: #ff453a;
   --rista-danger-foreground: #ffffff;
   --rista-danger-hover-background: #ff6961;
@@ -1306,7 +1306,7 @@
   --rista-base-magenta: #bf5af2;
   --rista-base-cyan: #64d2ff;
   --rista-base-orange: #ff9f0a;
-  --rista-highlight-editor-foreground: #e5e5ea;
+  --rista-highlight-editor-foreground: #ededf0;
   --rista-highlight-editor-background: #1e1e20;
   --rista-highlight-editor-active_line-background: #2c2c2e80;
   --rista-highlight-editor-line_number: #48484a;
@@ -1331,7 +1331,7 @@
   --rista-syntax-emphasis: #e5e5ea;
   --rista-syntax-emphasis-strong: #ffffff;
   --rista-syntax-title: #ffffff;
-  --rista-syntax-hint: #8e8e93;
+  --rista-syntax-hint: #a1a1a6;
   --rista-syntax-predictive: #48484a;
 }
 
@@ -1341,7 +1341,7 @@
   --rista-border: #d2d2d7;
   --rista-ring: #1d1d1f;
   --rista-caret: #1d1d1f;
-  --rista-selection: #dcdce0;
+  --rista-selection: #89898e;
   --rista-accent-background: #ededf0;
   --rista-accent-foreground: #3a3a3c;
   --rista-title_bar-background: #f5f5f7;
@@ -1364,11 +1364,11 @@
   --rista-input-background: #ffffff;
   --rista-list-head-background: #ffffff;
   --rista-list-even-background: #fafafa;
-  --rista-list-active-background: #dcdce0;
+  --rista-list-active-background: #89898e;
   --rista-list-active-border: #1d1d1f;
   --rista-list-hover-background: #ededf0;
   --rista-muted-background: #ededf0;
-  --rista-muted-foreground: #6e6e73;
+  --rista-muted-foreground: #626267;
   --rista-primary-background: #1d1d1f;
   --rista-primary-foreground: #ffffff;
   --rista-primary-hover-background: #3a3a3c;
@@ -1376,7 +1376,7 @@
   --rista-secondary-background: #ededf0;
   --rista-secondary-foreground: #3a3a3c;
   --rista-secondary-hover-background: #d2d2d7;
-  --rista-secondary-active-background: #dcdce0;
+  --rista-secondary-active-background: #89898e;
   --rista-danger-background: #d70015;
   --rista-danger-foreground: #ffffff;
   --rista-danger-hover-background: #e5332a;
@@ -1420,7 +1420,7 @@
   --rista-syntax-emphasis: #3a3a3c;
   --rista-syntax-emphasis-strong: #000000;
   --rista-syntax-title: #000000;
-  --rista-syntax-hint: #8e8e93;
+  --rista-syntax-hint: #626267;
   --rista-syntax-predictive: #c7c7cc;
 }
 

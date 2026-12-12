@@ -5,6 +5,7 @@
 #[cfg(target_os = "macos")]
 mod about;
 
+mod accessibility;
 mod actions;
 mod agent;
 mod app;
@@ -490,6 +491,9 @@ pub(crate) fn internal_keymap() -> Vec<KeyBinding> {
         "ctrl-y"
     };
     let mut bindings = vec![
+        KeyBinding::new("f6", FocusFiles, Some("Rista")),
+        KeyBinding::new("enter", OpenTreeEntry, Some("Tree")),
+        KeyBinding::new("escape", FocusEditor, Some("Tree")),
         KeyBinding::new(undo_key, input::Undo, Some("RistaPreview")),
         KeyBinding::new(redo_key, input::Redo, Some("RistaPreview")),
         KeyBinding::new(undo_key, input::Undo, Some("RistaLivePreview")),

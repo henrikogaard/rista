@@ -6,6 +6,7 @@
 //! raw Markdown boxes or `# ` / `- [ ] ` prefix clutter, syncing continuously
 //! back to the canonical [`Document`] buffer.
 
+use crate::accessibility::{ActionExt, IconButtonExt};
 use crate::app::Workspace;
 use crate::document::Document;
 use crate::preview;
@@ -2009,7 +2010,7 @@ impl LiveView {
                         .ghost()
                         .xsmall()
                         .label("B")
-                        .tooltip(language.text("Bold", "Fet"))
+                        .named_icon(language.text("Bold", "Fet"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.apply_inline_wrap("**", window, cx);
                         })),
@@ -2019,7 +2020,7 @@ impl LiveView {
                         .ghost()
                         .xsmall()
                         .label("I")
-                        .tooltip(language.text("Italic (⌘I)", "Kursiv (⌘I)"))
+                        .named_icon(language.text("Italic (⌘I)", "Kursiv (⌘I)"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.apply_inline_wrap("*", window, cx);
                         })),
@@ -2029,7 +2030,7 @@ impl LiveView {
                         .ghost()
                         .xsmall()
                         .label("S")
-                        .tooltip(language.text("Strikethrough", "Gjennomstreking"))
+                        .named_icon(language.text("Strikethrough", "Gjennomstreking"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.apply_inline_wrap("~~", window, cx);
                         })),
@@ -2039,7 +2040,7 @@ impl LiveView {
                         .ghost()
                         .xsmall()
                         .icon(assets::IconName::Code)
-                        .tooltip(language.text("Inline code", "Kode"))
+                        .named_icon(language.text("Inline code", "Kode"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.apply_inline_wrap("`", window, cx);
                         })),
@@ -2049,7 +2050,7 @@ impl LiveView {
                         .ghost()
                         .xsmall()
                         .icon(assets::IconName::Highlighter)
-                        .tooltip(language.text("Highlight", "Utheving"))
+                        .named_icon(language.text("Highlight", "Utheving"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.apply_inline_wrap("==", window, cx);
                         })),
@@ -2059,7 +2060,7 @@ impl LiveView {
                         .ghost()
                         .xsmall()
                         .icon(assets::IconName::Link2)
-                        .tooltip(language.text("Wikilink", "Wikilenke"))
+                        .named_icon(language.text("Wikilink", "Wikilenke"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.apply_link_wrap(window, cx);
                         })),
@@ -2069,7 +2070,7 @@ impl LiveView {
                         .ghost()
                         .xsmall()
                         .icon(assets::IconName::Heading2)
-                        .tooltip(language.text("Heading 2", "Overskrift 2"))
+                        .named_icon(language.text("Heading 2", "Overskrift 2"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.toggle_heading_block(2, window, cx);
                         })),
@@ -2130,6 +2131,7 @@ impl LiveView {
         &self,
         kind: &BlockKind,
         actual_line: Option<usize>,
+        language: crate::settings::Language,
         active: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -2142,9 +2144,10 @@ impl LiveView {
                         "live-task-cb",
                         actual_line.unwrap_or(0) * 2 + usize::from(active),
                     ))
-                    .w(px(15.))
-                    .h(px(15.))
-                    .mt(px(5.))
+                    .named_action(language.text("Task", "Oppgave"), theme.ring)
+                    .role(Role::CheckBox)
+                    .aria_toggled(checked.into())
+                    .size(px(24.))
                     .flex_none()
                     .flex()
                     .items_center()
@@ -2282,6 +2285,7 @@ impl LiveView {
         };
 
         let editor = Editor::new(&self.block_editor)
+            .aria_label(language.text("Live editor", "Direkteredigering"))
             .appearance(false)
             .bordered(false)
             .h(px(editor_height))
@@ -2293,7 +2297,7 @@ impl LiveView {
             });
 
         let indent_px = (kind.indent() as f32) * 10.0;
-        let list_gutter = self.render_list_gutter(kind, None, true, cx);
+        let list_gutter = self.render_list_gutter(kind, None, language, true, cx);
 
         let editor_wrap = div()
             .id("live-active-editor-wrap")
@@ -2422,7 +2426,7 @@ impl LiveView {
 }
 
 impl Render for LiveView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(workspace) = self.workspace.upgrade() else {
             return div().size_full().into_any_element();
         };
@@ -2573,6 +2577,7 @@ impl Render for LiveView {
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(
                             Input::new(&self.title_input)
+                                .aria_label(settings_language.text("Note title", "Notattittel"))
                                 .appearance(false)
                                 .bordered(false)
                                 .text_size(px(body_font_size + 12.))
@@ -2583,6 +2588,11 @@ impl Render for LiveView {
                 column = column.child(
                     div()
                         .id("live-inline-title")
+                        .named_action(
+                            settings_language.text("Edit title", "Rediger tittel"),
+                            theme.ring,
+                        )
+                        .aria_value(doc_title.clone())
                         .w_full()
                         .mb_2()
                         .cursor_text()
@@ -2623,6 +2633,10 @@ impl Render for LiveView {
                 column = column.child(
                     div()
                         .id("live-properties-empty")
+                        .named_action(
+                            settings_language.text("Add property", "Legg til egenskap"),
+                            theme.ring,
+                        )
                         .w_full()
                         .mb_2()
                         .py_1()
@@ -2630,12 +2644,9 @@ impl Render for LiveView {
                         .rounded(px(6.))
                         .hover(|row| row.bg(theme.muted.opacity(0.3)))
                         .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground.opacity(0.75))
-                                .child(
-                                    settings_language.text("+ Add property", "+ Legg til egenskap"),
-                                ),
+                            div().text_xs().text_color(theme.muted_foreground).child(
+                                settings_language.text("+ Add property", "+ Legg til egenskap"),
+                            ),
                         )
                         .on_click({
                             let ws = self.workspace.clone();
@@ -2655,11 +2666,15 @@ impl Render for LiveView {
             column = column.child(
                 div()
                     .id("live-empty-starter")
+                    .named_action(
+                        settings_language.text("Start writing", "Begynn å skrive"),
+                        theme.ring,
+                    )
                     .w_full()
                     .py_3()
                     .cursor_text()
                     .text_size(px(body_font_size))
-                    .text_color(theme.muted_foreground.opacity(0.55))
+                    .text_color(theme.muted_foreground)
                     .child(settings_language.text(
                         "Start writing, or type / for commands…",
                         "Begynn å skrive, eller skriv / for kommandoer…",
@@ -2753,8 +2768,13 @@ impl Render for LiveView {
                     Self::handle_link_click(ws_for_links.clone(), link.clone(), window, cx);
                 })
                 .w_full();
-                let gutter =
-                    self.render_list_gutter(&block.kind, Some(block.start_line), false, cx);
+                let gutter = self.render_list_gutter(
+                    &block.kind,
+                    Some(block.start_line),
+                    settings_language,
+                    false,
+                    cx,
+                );
                 let indent_px = (block.kind.indent() as f32) * 10.0;
                 h_flex()
                     .w_full()
@@ -2815,6 +2835,14 @@ impl Render for LiveView {
 
             let mut row = h_flex()
                 .id(("live-block-row", block_ix))
+                .when(window.is_a11y_active(), |row| {
+                    row.role(Role::Button)
+                        .aria_label(format!(
+                            "{} {heading_line}",
+                            settings_language.text("Edit line", "Rediger linje")
+                        ))
+                        .aria_value(block.source.clone())
+                })
                 .group(SharedString::from(format!("live-blk-{block_ix}")))
                 .relative()
                 .w_full()
@@ -2832,21 +2860,24 @@ impl Render for LiveView {
                 row = row.child(
                     div()
                         .id(("live-heading-fold", heading_line))
+                        .named_action(
+                            format!(
+                                "{} {heading_line}",
+                                settings_language.text("Heading on line", "Overskrift på linje")
+                            ),
+                            theme.ring,
+                        )
+                        .aria_expanded(!is_folded)
                         .absolute()
-                        .left(px(-22.))
+                        .left(px(-24.))
                         .top(fold_top)
-                        .w(px(18.))
-                        .h(px(18.))
+                        .size(px(24.))
                         .flex()
                         .items_center()
                         .justify_center()
                         .rounded(px(4.))
                         .cursor_pointer()
-                        .text_color(theme.muted_foreground.opacity(if is_folded {
-                            0.85
-                        } else {
-                            0.4
-                        }))
+                        .text_color(theme.muted_foreground)
                         .hover(|s| s.bg(theme.muted.opacity(0.5)).text_color(theme.foreground))
                         .child(
                             Icon::new(if is_folded {
@@ -2873,6 +2904,12 @@ impl Render for LiveView {
                 row = row.child(
                     div()
                         .id(("live-fold-badge", heading_line))
+                        .named_action(
+                            settings_language
+                                .text("Show folded blocks", "Vis sammenfoldede blokker"),
+                            theme.ring,
+                        )
+                        .aria_value(collapsed_count.to_string())
                         .ml_2()
                         .mt_2()
                         .px_1p5()
@@ -2898,7 +2935,7 @@ impl Render for LiveView {
                             .ghost()
                             .xsmall()
                             .icon(assets::IconName::Code)
-                            .tooltip(
+                            .named_icon(
                                 settings_language
                                     .text("Edit table Markdown", "Rediger tabell-Markdown"),
                             )
@@ -2935,6 +2972,9 @@ impl Render for LiveView {
             .size_full()
             .relative()
             .overflow_hidden()
+            .id("live-editor")
+            .role(Role::Document)
+            .aria_label(doc_title)
             .track_focus(&self.focus_handle)
             .key_context("RistaLivePreview")
             .on_action(cx.listener(|this, _: &input::Undo, window, cx| {
@@ -3025,6 +3065,12 @@ impl Render for LiveView {
                         .child(
                             div()
                                 .id("live-mentions-toggle")
+                                .named_action(
+                                    settings_language.text("Linked mentions", "Tilkoblede omtaler"),
+                                    theme.ring,
+                                )
+                                .aria_expanded(mentions_open)
+                                .aria_value(mentions_count.to_string())
                                 .cursor_pointer()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)

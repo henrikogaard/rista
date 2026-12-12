@@ -15,6 +15,7 @@
 //! - `banner:`/`cover:`/`banner_y`/`banner_icon` frontmatter → [`BannerSpec`],
 //!   rendered by the workspace above the preview.
 
+use crate::accessibility::ActionExt;
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::text::{
     InlineElement, InlineRenderContext, MarkdownExtensions, MarkdownNode, MarkdownParseContext,
@@ -1640,8 +1641,17 @@ impl MarkdownPlugin for PropertiesPlugin {
                         if let Some(workspace) = edit_ctx.clone() {
                             let k = k.clone();
                             let edit = edit.clone();
-                            icon_cell =
-                                icon_cell.cursor_pointer().on_click(move |_, window, cx| {
+                            icon_cell = icon_cell
+                                .named_action(
+                                    format!(
+                                        "{} {k}",
+                                        language.text("Change type for", "Endre type for")
+                                    ),
+                                    theme.ring,
+                                )
+                                .min_w(px(24.))
+                                .cursor_pointer()
+                                .on_click(move |_, window, cx| {
                                     cx.stop_propagation();
                                     let Some(ws) = workspace.upgrade() else {
                                         return;
@@ -1675,6 +1685,8 @@ impl MarkdownPlugin for PropertiesPlugin {
                             if let Some(workspace) = workspace.clone() {
                                 let target = target.clone();
                                 chip = chip
+                                    .named_action(target.clone(), theme.ring)
+                                    .role(Role::Link)
                                     .cursor_pointer()
                                     .hover(|c| c.underline())
                                     .on_click({
@@ -1751,8 +1763,15 @@ impl MarkdownPlugin for PropertiesPlugin {
                         if let Some(workspace) = edit_ctx.clone() {
                             let k = k.clone();
                             let edit = edit.clone();
-                            key_cell = key_cell.cursor_pointer().hover(|c| c.underline()).on_click(
-                                move |_, window, cx| {
+                            key_cell = key_cell
+                                .named_action(
+                                    format!("{} {k}", language.text("Edit", "Rediger")),
+                                    theme.ring,
+                                )
+                                .aria_value(v.clone())
+                                .cursor_pointer()
+                                .hover(|c| c.underline())
+                                .on_click(move |_, window, cx| {
                                     let Some(workspace) = workspace.upgrade() else {
                                         return;
                                     };
@@ -1764,8 +1783,7 @@ impl MarkdownPlugin for PropertiesPlugin {
                                             cx,
                                         );
                                     });
-                                },
-                            );
+                                });
                         }
                     }
                     None => {
@@ -1789,8 +1807,12 @@ impl MarkdownPlugin for PropertiesPlugin {
                                     .child(format!("#{tag}"));
                                 if let Some(workspace) = edit_ctx.clone() {
                                     let tag = tag.to_string();
-                                    chip = chip.cursor_pointer().hover(|c| c.underline()).on_click(
-                                        move |_, window, cx| {
+                                    chip = chip
+                                        .named_action(format!("#{tag}"), theme.ring)
+                                        .role(Role::Link)
+                                        .cursor_pointer()
+                                        .hover(|c| c.underline())
+                                        .on_click(move |_, window, cx| {
                                             // Don't bubble into the row's
                                             // property-edit click.
                                             cx.stop_propagation();
@@ -1803,8 +1825,7 @@ impl MarkdownPlugin for PropertiesPlugin {
                                                 window,
                                                 cx,
                                             );
-                                        },
-                                    );
+                                        });
                                 }
                                 chips = chips.child(chip);
                             }
@@ -1835,6 +1856,14 @@ impl MarkdownPlugin for PropertiesPlugin {
                         let k = k.clone();
                         let edit = edit.clone();
                         row = row
+                            .named_action(k.clone(), theme.ring)
+                            .map(|row| {
+                                if *kind == assets::IconName::SquareCheck {
+                                    row.role(Role::CheckBox).aria_toggled((v == "true").into())
+                                } else {
+                                    row.aria_value(v.clone())
+                                }
+                            })
                             .cursor_pointer()
                             .hover(|row| row.bg(theme.accent.opacity(0.4)))
                             .on_click(move |_, window, cx| {
@@ -1858,6 +1887,10 @@ impl MarkdownPlugin for PropertiesPlugin {
                 rows = rows.child(
                     div()
                         .id("property-add")
+                        .named_action(
+                            language.text("Add property", "Legg til egenskap"),
+                            theme.ring,
+                        )
                         .w_full()
                         .px_3()
                         .py_1()
@@ -1893,6 +1926,9 @@ impl MarkdownPlugin for PropertiesPlugin {
             .child(
                 h_flex()
                     .id(("properties-header", key))
+                    .named_action(language.text("Properties", "Egenskaper"), theme.ring)
+                    .aria_expanded(!folded)
+                    .aria_value(entries.len().to_string())
                     .w_full()
                     .px_3()
                     .py_1p5()
@@ -4462,9 +4498,17 @@ impl MarkdownPlugin for TaskListPlugin {
                     let line = item.line;
                     let mut cb = div()
                         .id(("task-checkbox", line))
-                        .w(px(15.))
-                        .h(px(15.))
-                        .mt(px(4.))
+                        .role(Role::CheckBox)
+                        .aria_label(item.body.clone())
+                        .aria_toggled(checked.into())
+                        .when(ctx.is_some(), |cb| {
+                            cb.tab_index(0)
+                                .focus_visible(|s| s.border_2().border_color(theme.ring))
+                        })
+                        .size(px(24.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .flex_none()
                         .border_1()
                         .rounded(px(3.));

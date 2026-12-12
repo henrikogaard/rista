@@ -35,6 +35,9 @@ actions!(
         CopyBlockEmbed,
         CanvasDelete,
         // Navigation
+        FocusFiles,
+        OpenTreeEntry,
+        FocusEditor,
         NextTab,
         PrevTab,
         SplitPaneRight,

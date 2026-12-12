@@ -724,6 +724,7 @@ impl Workspace {
                         .small()
                         .label(self.tr(en, nb))
                         .selected(self.settings.folder_file_list == files)
+                        .toggled(self.settings.folder_file_list == files)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.settings.folder_file_list = files;
                             this.persist_settings(cx);
@@ -853,6 +854,7 @@ impl Workspace {
             rows = rows.child(
                 h_flex()
                     .id(("file-list-row", ix))
+                    .named_action(entry.name.clone(), cx.theme().ring)
                     .w_full()
                     .px_2()
                     .h_8()
@@ -968,10 +970,11 @@ impl Workspace {
                     .child(self.folder_breadcrumb(&page.path, cx)),
             )
             .child(
-                div()
-                    .px_4()
-                    .py_2()
-                    .child(Input::new(&self.folder_search).small()),
+                div().px_4().py_2().child(
+                    Input::new(&self.folder_search)
+                        .aria_label(self.tr("Search this folder", "Søk i denne mappen"))
+                        .small(),
+                ),
             )
             .child(header)
             .when(count > folder::page_range(count, 0).len(), |view| {
@@ -1045,7 +1048,7 @@ impl Workspace {
                         .ghost()
                         .xsmall()
                         .label(label)
-                        .tooltip(self.tr(en, nb))
+                        .named_icon(self.tr(en, nb))
                         .disabled(target == current)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(page) =
@@ -1063,9 +1066,11 @@ impl Workspace {
 
     fn folder_controls(&self, page: &FolderPage, cx: &mut Context<Self>) -> AnyElement {
         let mut controls = h_flex().w_full().gap_2().flex_wrap().child(
-            div()
-                .w(px(220.))
-                .child(Input::new(&self.folder_search).small()),
+            div().w(px(220.)).child(
+                Input::new(&self.folder_search)
+                    .aria_label(self.tr("Search this folder", "Søk i denne mappen"))
+                    .small(),
+            ),
         );
         for (layout, icon, en, nb) in [
             (
@@ -1094,6 +1099,7 @@ impl Workspace {
                     .icon(icon)
                     .label(self.tr(en, nb))
                     .selected(page.config.layout == layout)
+                    .toggled(page.config.layout == layout)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(page) = &this.folder {
                             let mut config = page.config.clone();
@@ -1158,6 +1164,7 @@ impl Workspace {
                         value.clone()
                     })
                     .selected(selected)
+                    .toggled(selected)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(page) = &this.folder {
                             let mut config = page.config.clone();
@@ -1311,11 +1318,16 @@ impl Workspace {
                     .xsmall()
                     .icon(assets::IconName::Pin)
                     .selected(pinned)
-                    .tooltip(if pinned {
-                        self.tr("Unpin page", "Løsne side")
-                    } else {
-                        self.tr("Pin page", "Fest side")
-                    })
+                    .toggled(pinned)
+                    .named_icon(format!(
+                        "{} {}",
+                        if pinned {
+                            self.tr("Unpin page", "Løsne side")
+                        } else {
+                            self.tr("Pin page", "Fest side")
+                        },
+                        card.metadata.title
+                    ))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         if let Some(page) = &this.folder {
@@ -1377,6 +1389,7 @@ impl Workspace {
                 "folder-object-{}",
                 target.display()
             )))
+            .named_action(card.metadata.title.clone(), cx.theme().ring)
             .when(list, |d| d.w_full())
             .when(!list, |d| d.w(px(228.)).flex_grow(1.).max_w(px(320.)))
             .border_1()
@@ -1472,7 +1485,7 @@ impl Workspace {
                             .ghost()
                             .xsmall()
                             .icon(assets::IconName::X)
-                            .tooltip(self.tr("Hide inspector", "Skjul inspektør"))
+                            .named_icon(self.tr("Hide inspector", "Skjul inspektør"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.settings.inspector_open = false;
                                 this.persist_settings(cx);
@@ -1514,7 +1527,7 @@ impl Workspace {
                                                         .ghost()
                                                         .xsmall()
                                                         .icon(assets::IconName::SquarePen)
-                                                        .tooltip(self.tr(
+                                                        .named_icon(self.tr(
                                                             "Edit properties",
                                                             "Rediger egenskaper",
                                                         ))
