@@ -2131,20 +2131,33 @@ impl LiveView {
         &self,
         kind: &BlockKind,
         actual_line: Option<usize>,
-        language: crate::settings::Language,
         active: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let theme = cx.theme();
         match kind {
             BlockKind::TaskItem { checked, .. } => {
+                let language = self
+                    .workspace
+                    .upgrade()
+                    .map(|ws| ws.read(cx).language())
+                    .unwrap_or_default();
+                let task = match actual_line {
+                    Some(line) => format!(
+                        "{} {line}",
+                        language.text("Task on line", "Oppgave på linje")
+                    ),
+                    None => language
+                        .text("Current task", "Gjeldende oppgave")
+                        .to_owned(),
+                };
                 let checked = *checked;
                 let mut cb = div()
                     .id((
                         "live-task-cb",
                         actual_line.unwrap_or(0) * 2 + usize::from(active),
                     ))
-                    .named_action(language.text("Task", "Oppgave"), theme.ring)
+                    .named_action(task, theme.ring)
                     .role(Role::CheckBox)
                     .aria_toggled(checked.into())
                     .size(px(24.))
@@ -2297,7 +2310,7 @@ impl LiveView {
             });
 
         let indent_px = (kind.indent() as f32) * 10.0;
-        let list_gutter = self.render_list_gutter(kind, None, language, true, cx);
+        let list_gutter = self.render_list_gutter(kind, None, true, cx);
 
         let editor_wrap = div()
             .id("live-active-editor-wrap")
@@ -2768,13 +2781,8 @@ impl Render for LiveView {
                     Self::handle_link_click(ws_for_links.clone(), link.clone(), window, cx);
                 })
                 .w_full();
-                let gutter = self.render_list_gutter(
-                    &block.kind,
-                    Some(block.start_line),
-                    settings_language,
-                    false,
-                    cx,
-                );
+                let gutter =
+                    self.render_list_gutter(&block.kind, Some(block.start_line), false, cx);
                 let indent_px = (block.kind.indent() as f32) * 10.0;
                 h_flex()
                     .w_full()

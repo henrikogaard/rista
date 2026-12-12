@@ -14723,8 +14723,18 @@ impl Workspace {
                                                 } else {
                                                     this.tr("Expand", "Utvid")
                                                 };
+                                                let tree = this.vault.read(cx).tree.clone();
                                                 row.role(Role::Button).aria_expanded(entry.is_expanded())
                                                     .accessibility_label(format!("{action} {display_label}"))
+                                                    // GPUI normally clicks the center of a control,
+                                                    // which here would open the folder page instead.
+                                                    .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+                                                        tree.update(cx, |tree, cx| {
+                                                            tree.set_selected_index(Some(ix), cx);
+                                                            tree.focus(window, cx);
+                                                        });
+                                                        window.dispatch_action(Box::new(gpui_kit::base::actions::Confirm { secondary: false }), cx);
+                                                    })
                                             })
                                             .when(entry_state.is_selected(), |row| row
                                                 .aria_active_descendant()
@@ -14896,15 +14906,6 @@ impl Workspace {
                                                                 cx,
                                                             );
                                                         }
-                                                    } else if matches!(ev, gpui::ClickEvent::Keyboard(_)) {
-                                                        // Pointer down already expands through Tree.
-                                                        // AXPress needs to use its keyboard action.
-                                                        let tree = this.vault.read(cx).tree.clone();
-                                                        tree.update(cx, |tree, cx| {
-                                                            tree.set_selected_index(Some(ix), cx);
-                                                            tree.focus(window, cx);
-                                                        });
-                                                        window.dispatch_action(Box::new(gpui_kit::base::actions::Confirm { secondary: false }), cx);
                                                     }
                                                 }
                                             }))
