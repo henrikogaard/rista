@@ -958,6 +958,11 @@ impl Focusable for LiveView {
 }
 
 impl LiveView {
+    #[cfg(feature = "perf-probe")]
+    pub(crate) fn scroll_y(&self) -> Pixels {
+        self.scroll.offset().y
+    }
+
     pub fn new(
         workspace: WeakEntity<Workspace>,
         vault: Option<Entity<crate::vault::Vault>>,

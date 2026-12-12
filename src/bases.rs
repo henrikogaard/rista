@@ -4546,6 +4546,13 @@ impl BaseView {
         }
     }
 
+    #[cfg(feature = "perf-probe")]
+    pub(crate) fn rendered_paths(&self) -> Vec<&Path> {
+        let result = self.cached.as_ref().expect("Base was not rendered");
+        assert_eq!(result.error, None);
+        result.rows.iter().map(|row| row.path.as_path()).collect()
+    }
+
     fn computed(&mut self, cx: &App) -> std::rc::Rc<Computed> {
         let key = (self.doc_epoch, self.notes_epoch, self.view_ix);
         if self.cache_key == Some(key) {
