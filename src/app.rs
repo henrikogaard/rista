@@ -60,6 +60,8 @@ mod folder_dashboard;
 mod history_view;
 #[path = "inbox_panel.rs"]
 mod inbox_panel;
+#[path = "note_find.rs"]
+mod note_find;
 #[path = "pdf_export_ui.rs"]
 mod pdf_export_ui;
 #[path = "replace.rs"]
@@ -218,6 +220,7 @@ pub struct Workspace {
     window_id: u64,
     vault: Entity<Vault>,
     search_service: SearchService,
+    note_find: Option<note_find::NoteFind>,
     docs: Vec<OpenDoc>,
     doc_tokens: Vec<TabToken>,
     layout: EditorLayout,
@@ -1715,6 +1718,7 @@ impl Workspace {
             window_id,
             vault,
             search_service: SearchService::new(),
+            note_find: None,
             docs: Vec::new(),
             doc_tokens: Vec::new(),
             layout: EditorLayout::empty(),
@@ -2827,10 +2831,8 @@ impl Workspace {
     // Documents
     // ------------------------------------------------------------------
 
-    /// ⌘F when a `.base` view is rendered (Preview/Split) filters its
-    /// rows — otherwise the action is re-dispatched to the note editor
-    /// so its find bar opens even when the workspace held focus. In
-    /// Source the YAML editor's own binding handles it first.
+    /// Structured views keep their own filters. Markdown always searches
+    /// the document, including when focus is outside an editor.
     fn on_find(&mut self, _: &input::Search, window: &mut Window, cx: &mut Context<Self>) {
         // Graph open → ⌘F is the node filter, not the note find bar.
         if let Some(graph) = self.graph.clone() {
@@ -2852,7 +2854,11 @@ impl Workspace {
             return;
         }
         if self.settings.graph_dock_open {
-            if let Some(graph) = self.graph_dock.clone() {
+            if let Some(graph) = self
+                .graph_dock
+                .clone()
+                .filter(|graph| graph.read(cx).focus_handle(cx).contains_focused(window, cx))
+            {
                 graph.update(cx, |g, cx| g.focus_filter(window, cx));
                 return;
             }
@@ -2867,24 +2873,7 @@ impl Workspace {
                 return;
             }
         }
-        // In Preview the editor is unmounted — forwarding would bounce
-        // the action straight back here, so stop instead.
-        if self.settings.view_mode == ViewMode::Preview {
-            return;
-        }
-        if self.settings.view_mode == ViewMode::Live {
-            self.set_view_mode(ViewMode::Source, window, cx);
-            window.defer(cx, |window, cx| {
-                window.dispatch_action(input::Search.boxed_clone(), cx);
-            });
-            return;
-        }
-        if let Some(doc) = self.active_doc().cloned() {
-            doc.update(cx, |doc, cx| {
-                doc.editor.update(cx, |editor, cx| editor.focus(window, cx))
-            });
-            window.dispatch_action(input::Search.boxed_clone(), cx);
-        }
+        self.open_note_find(window, cx);
     }
 
     fn active_doc(&self) -> Option<&Entity<Document>> {
@@ -15890,6 +15879,14 @@ impl Workspace {
                 )
                 .into_any_element(),
         };
+        let content = match self.render_note_find(doc, cx) {
+            Some(bar) => v_flex()
+                .size_full()
+                .child(bar)
+                .child(div().flex_1().min_h_0().child(content))
+                .into_any_element(),
+            None => content,
+        };
         let content = match self.render_document_header(Some((group, mode)), doc, cx) {
             Some(header) => v_flex()
                 .size_full()
@@ -17539,6 +17536,8 @@ impl Render for Workspace {
                 });
             }
         }
+
+        self.sync_note_find(window, cx);
 
         // Key events can draw before on_next_frame runs. Mount with focus and
         // the destination selection already set so the first input is not lost.
