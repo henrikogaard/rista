@@ -52,6 +52,25 @@ The comparison is a guarded check followed by a write, not an atomic compare-and
 
 ## Preview and structured notes
 
+### Live editing
+
+Live and Source share the document editor's UTF-8 selection and native undo
+transactions. `src/live_editor/prose.rs` maps painted text runs to Markdown
+offsets. `src/live_editor/selection.rs` projects one block or the complete span
+of a selection into the focused editor. A selection across blocks includes the
+original Markdown between its endpoints. Rich embeds and tables retain their
+preview plugins and block editing controls.
+
+`src/document/edit.rs` applies the changed bytes to the document and remembers
+selection adjustments for structural edits. Undo and redo travel through the
+same editor and file-conflict checks in both modes. The workspace routes
+commands and manages focus.
+
+Run `python3 scripts/dev/live-selection.py SPACE /path/to/rista` with Cua Spaces
+and a dedicated macOS test desktop. The binary path is on the test machine.
+The script creates a temporary profile and synthetic note, checks saved
+Markdown, and prints the capture directory for checking the visible selection.
+
 ### Moving tabs between windows
 
 **Move to New Window** / **Flytt til nytt vindu** is available from the tab context menu, command palette and File menu. It saves pending edits with the normal conflict guard, opens the saved document in a new window, and removes the original tab only after the destination loads matching content. Save failures, conflicts or a destination mismatch keep the original tab. The last source tab may move without closing its window; an empty split pane collapses normally.
