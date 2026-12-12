@@ -1,0 +1,801 @@
+//! Plan a vault move against the old and projected paths before changing disk.
+//! The explorer and Inbox keep the committed plan for byte-exact undo.
+use crate::note_composer::{self, links, ComposeError as Error};
+use crate::vault::{is_relative_link_path, percent_decode, IgnoreFilters};
+use markdown::mdast::Node;
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+
+pub(crate) struct Unsaved {
+    pub path: PathBuf,
+    pub text: String,
+}
+
+#[derive(Debug)]
+struct Edit {
+    path: PathBuf,
+    next: PathBuf,
+    before: String,
+    after: String,
+}
+
+#[derive(Debug)]
+pub(crate) struct MovePlan {
+    pub source: PathBuf,
+    pub destination: PathBuf,
+    edits: Vec<Edit>,
+}
+
+impl MovePlan {
+    pub fn prepare(
+        root: &Path,
+        source: &Path,
+        destination: &Path,
+        filters: &IgnoreFilters,
+        unsaved: &[Unsaved],
+        undo: Option<&Self>,
+    ) -> Result<Self, Error> {
+        for path in [source, destination] {
+            let relative = path.strip_prefix(root).map_err(|_| Error::InvalidPath)?;
+            if relative.as_os_str().is_empty()
+                || relative
+                    .components()
+                    .any(|c| !matches!(c, Component::Normal(_)))
+            {
+                return Err(Error::InvalidPath);
+            }
+        }
+        if destination.starts_with(source) || source.is_symlink() || !source.exists() {
+            return Err(Error::InvalidPath);
+        }
+        if destination.exists() || destination.is_symlink() {
+            return Err(Error::DestinationExists);
+        }
+        if unsaved
+            .iter()
+            .any(|doc| doc.path.starts_with(source) || doc.path.starts_with(destination))
+        {
+            return Err(Error::ExternalChange);
+        }
+        let mut paths = MovePaths::new(root, source, destination);
+        let mut documents = Vec::new();
+        for path in crate::vault::move_files(root, filters) {
+            let mut aliases = Vec::new();
+            if crate::canvas::is_canvas(&path)
+                || path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+            {
+                let text = fs::read_to_string(&path).map_err(|_| Error::UnreadableNote)?;
+                if !crate::canvas::is_canvas(&path) {
+                    aliases = crate::properties::frontmatter_aliases(&text);
+                }
+                if text.contains('[') || crate::canvas::is_canvas(&path) {
+                    documents.push((path.clone(), text));
+                }
+            }
+            paths.index(&path, &aliases);
+        }
+
+        // A dirty editor can add a new reference or remove one still on disk.
+        // Neither version may be silently overwritten or saved by a move.
+        for doc in unsaved {
+            if doc.path.starts_with(root) && paths.rewrite(&doc.path, &doc.text)?.is_some() {
+                return Err(Error::ExternalChange);
+            }
+        }
+
+        let mut originals = HashMap::new();
+        if let Some(undo) = undo {
+            if undo.source != destination || undo.destination != source {
+                return Err(Error::InvalidPath);
+            }
+            for edit in &undo.edits {
+                originals.insert(&edit.next, edit);
+            }
+        }
+        let mut edits = Vec::new();
+        for (path, before) in documents {
+            let after = if let Some(edit) = originals.remove(&path) {
+                if before != edit.after {
+                    return Err(Error::ExternalChange);
+                }
+                edit.before.clone()
+            } else if let Some(text) = paths.rewrite(&path, &before)? {
+                text
+            } else {
+                continue;
+            };
+            if unsaved.iter().any(|doc| doc.path == path) {
+                return Err(Error::ExternalChange);
+            }
+            edits.push(Edit {
+                next: paths.mapped(&path),
+                path,
+                before,
+                after,
+            });
+        }
+        if !originals.is_empty() {
+            return Err(Error::ExternalChange);
+        }
+        Ok(Self {
+            source: source.to_owned(),
+            destination: destination.to_owned(),
+            edits,
+        })
+    }
+
+    pub fn changed_files(&self) -> impl Iterator<Item = &Path> {
+        self.edits.iter().map(|edit| edit.next.as_path())
+    }
+
+    pub fn apply(&self, root: &Path) -> Result<(), Error> {
+        // Check the complete write set before creating directories or moving.
+        for edit in &self.edits {
+            if fs::read(&edit.path).ok().as_deref() != Some(edit.before.as_bytes()) {
+                return Err(Error::ExternalChange);
+            }
+        }
+        note_composer::checked_vault_dir(
+            root,
+            self.destination.parent().ok_or(Error::InvalidPath)?,
+        )?;
+        crate::explorer::move_entry(root, &self.source, &self.destination)
+            .map_err(|_| Error::TransactionFailed)?;
+        if self.edits.is_empty() {
+            return Ok(());
+        }
+        let changes = self
+            .edits
+            .iter()
+            .map(|edit| {
+                (
+                    edit.next.clone(),
+                    Some(edit.before.as_bytes().to_vec()),
+                    Some(edit.after.as_bytes().to_vec()),
+                )
+            })
+            .collect::<Vec<_>>();
+        // Composer stages the bytes, rechecks each baseline and rolls back
+        // partial writes, including history snapshots, on failure.
+        if let Err(error) = note_composer::edit_transaction(root, &changes) {
+            crate::explorer::move_entry(root, &self.destination, &self.source)
+                .map_err(|_| Error::RecoveryConflict)?;
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Index {
+    files: HashMap<String, Vec<PathBuf>>,
+    names: HashMap<String, Vec<PathBuf>>,
+    aliases: HashMap<String, Vec<PathBuf>>,
+}
+
+impl Index {
+    fn add(&mut self, root: &Path, path: &Path, aliases: &[String]) {
+        let relative = path
+            .strip_prefix(root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        let key = relative.to_lowercase();
+        self.files
+            .entry(key.clone())
+            .or_default()
+            .push(path.to_owned());
+        let name = key.rsplit('/').next().unwrap();
+        self.names
+            .entry(name.strip_suffix(".md").unwrap_or(name).to_owned())
+            .or_default()
+            .push(path.to_owned());
+        for alias in aliases {
+            let matches = self.aliases.entry(alias.to_lowercase()).or_default();
+            if !matches.contains(&path.to_owned()) {
+                matches.push(path.to_owned());
+            }
+        }
+    }
+
+    fn resolve(&self, root: &Path, note: &Path, raw: &str, wiki: bool) -> &[PathBuf] {
+        let relative = is_relative_link_path(raw);
+        let key = raw.to_lowercase();
+        if relative || !wiki {
+            let Some(dir) = note.parent().and_then(|p| p.strip_prefix(root).ok()) else {
+                return &[];
+            };
+            let mut local = PathBuf::new();
+            for part in dir.join(&key).components() {
+                match part {
+                    Component::Normal(part) => local.push(part),
+                    Component::CurDir => {}
+                    Component::ParentDir if local.pop() => {}
+                    _ => return &[],
+                }
+            }
+            let local = local.to_string_lossy().replace('\\', "/").to_lowercase();
+            if let Some(paths) = self.file(&local, wiki) {
+                return paths;
+            }
+            if relative {
+                return &[];
+            }
+        }
+        if let Some(paths) = self.file(&key, wiki) {
+            return paths;
+        }
+        if !wiki || key.contains('/') {
+            return &[];
+        }
+        let name = key.strip_suffix(".md").unwrap_or(&key);
+        self.names
+            .get(name)
+            .or_else(|| self.aliases.get(name))
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    fn file(&self, key: &str, wiki: bool) -> Option<&[PathBuf]> {
+        self.files
+            .get(key)
+            .or_else(|| {
+                if wiki && !key.ends_with(".md") {
+                    self.files.get(&format!("{key}.md"))
+                } else {
+                    None
+                }
+            })
+            .map(Vec::as_slice)
+    }
+}
+
+struct MovePaths<'a> {
+    root: &'a Path,
+    source: &'a Path,
+    destination: &'a Path,
+    before: Index,
+    after: Index,
+}
+
+impl<'a> MovePaths<'a> {
+    fn new(root: &'a Path, source: &'a Path, destination: &'a Path) -> Self {
+        Self {
+            root,
+            source,
+            destination,
+            before: Index::default(),
+            after: Index::default(),
+        }
+    }
+
+    fn mapped(&self, path: &Path) -> PathBuf {
+        let mut next = path.to_owned();
+        crate::explorer::repoint_path(&mut next, self.source, self.destination);
+        next
+    }
+
+    fn index(&mut self, path: &Path, aliases: &[String]) {
+        self.before.add(self.root, path, aliases);
+        self.after.add(self.root, &self.mapped(path), aliases);
+    }
+
+    fn rewrite(&self, note: &Path, text: &str) -> Result<Option<String>, Error> {
+        let next = self.mapped(note);
+        let rewrite = |text: &str| self.markdown(note, &next, text);
+        if crate::canvas::is_canvas(note) {
+            let mut board =
+                crate::canvas::CanvasDocument::parse(text).map_err(|_| Error::InvalidCanvas)?;
+            if board.retarget_paths(
+                self.source.strip_prefix(self.root).unwrap(),
+                self.destination.strip_prefix(self.root).unwrap(),
+                rewrite,
+            )? {
+                return board
+                    .serialize()
+                    .map(Some)
+                    .map_err(|_| Error::InvalidCanvas);
+            }
+            Ok(None)
+        } else {
+            rewrite(text)
+        }
+    }
+
+    fn markdown(&self, note: &Path, next: &Path, text: &str) -> Result<Option<String>, Error> {
+        if !text.contains('[') {
+            return Ok(None);
+        }
+        let mut spans = Vec::new();
+        link_spans(&note_composer::parse(text)?, text, &mut spans);
+        let mut edits = Vec::new();
+        for (span, wiki) in spans {
+            let raw = &text[span.clone()];
+            let body = raw
+                .split(if wiki {
+                    &['#', '|'][..]
+                } else {
+                    &['#', '?'][..]
+                })
+                .next()
+                .unwrap()
+                .trim();
+            if body.is_empty() || body.starts_with(['/', '\\']) || body.contains(':') {
+                continue;
+            }
+            let path = if wiki {
+                body.to_string()
+            } else {
+                percent_decode(&links::markdown_unescape(body))
+            };
+            let old = self.before.resolve(self.root, note, &path, wiki);
+            // Explicit relative paths can also refer to a file in an
+            // unindexed folder. Only the moving note itself needs checking.
+            let unindexed;
+            let target = match old {
+                [target] => target,
+                [] if note != next && is_relative_link_path(&path) => {
+                    let dir = note.parent().ok_or(Error::InvalidPath)?;
+                    let file = if wiki {
+                        crate::vault::resolve_relative_file(Some(self.root), dir, &path)
+                    } else {
+                        crate::vault::markdown_target(Some(self.root), dir, body)
+                    };
+                    let Some(file) = file.filter(|f| f.starts_with(self.root)) else {
+                        continue;
+                    };
+                    unindexed = file;
+                    &unindexed
+                }
+                _ if old.iter().any(|p| p.starts_with(self.source)) => {
+                    return Err(Error::AmbiguousLink)
+                }
+                _ => continue,
+            };
+            let mapped = self.mapped(target);
+            let resolves = |value: &str| {
+                self.after.resolve(self.root, next, value, wiki) == std::slice::from_ref(&mapped)
+            };
+            if resolves(&path) {
+                continue;
+            }
+            // A bare wiki name may need qualification if this move introduces
+            // a duplicate. Preserve aliases that still resolve, even on rename.
+            let mut value = if wiki && !is_relative_link_path(&path) {
+                let full = mapped
+                    .strip_prefix(self.root)
+                    .map_err(|_| Error::InvalidPath)?
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let full = if path.ends_with(".md") {
+                    &full
+                } else {
+                    full.strip_suffix(".md").unwrap_or(&full)
+                };
+                let name = full.rsplit('/').next().unwrap();
+                if !path.contains('/') && resolves(name) {
+                    name.to_string()
+                } else {
+                    full.to_string()
+                }
+            } else {
+                let relative = crate::vault::relative_link_path_from_dirs(
+                    self.root,
+                    next.parent().ok_or(Error::InvalidPath)?,
+                    &mapped,
+                    wiki && !path.ends_with(".md"),
+                )
+                .ok_or(Error::InvalidPath)?;
+                if wiki || path.starts_with("./") {
+                    relative
+                } else {
+                    relative.trim_start_matches("./").to_owned()
+                }
+            };
+            if (!old.is_empty() && !resolves(&value))
+                || (wiki && value.contains(['#', '|', '[', ']']))
+            {
+                return Err(Error::AmbiguousLink);
+            }
+            if !wiki {
+                value = encode_path(&value, body, text[..span.start].ends_with('<'));
+            }
+            if value == body {
+                continue;
+            }
+            let start = span.start + raw.len() - raw.trim_start().len();
+            edits.push((start..start + body.len(), value));
+        }
+        if edits.is_empty() {
+            Ok(None)
+        } else {
+            links::apply_edits(text, edits).map(Some)
+        }
+    }
+}
+
+// Keep the original escaping of path segments that survive a move. Encode
+// reserved characters in new names without touching the query or fragment.
+fn encode_path(path: &str, original: &str, wrapped: bool) -> String {
+    let mut old = original.rsplit('/');
+    let mut parts = Vec::new();
+    for part in path.rsplit('/') {
+        let original_part = old.next();
+        if let Some(raw) = original_part {
+            if percent_decode(&links::markdown_unescape(raw)) == part {
+                parts.push(raw.to_string());
+                continue;
+            }
+        }
+        let escaped_unicode =
+            original_part.is_some_and(|raw| raw.is_ascii() && !percent_decode(raw).is_ascii());
+        let mut encoded = String::new();
+        for ch in part.chars() {
+            if matches!(ch, '%' | '#' | '?' | '<' | '>' | '\\')
+                || (!wrapped && matches!(ch, ' ' | '(' | ')'))
+                || (ch == ' ' && original.contains("%20"))
+                || ch.is_control()
+                || (escaped_unicode && !ch.is_ascii())
+            {
+                for byte in ch.to_string().as_bytes() {
+                    encoded.push_str(&format!("%{byte:02X}"));
+                }
+            } else {
+                encoded.push(ch);
+            }
+        }
+        parts.push(encoded);
+    }
+    parts.reverse();
+    parts.join("/")
+}
+
+fn link_spans(node: &Node, text: &str, spans: &mut Vec<(std::ops::Range<usize>, bool)>) {
+    if let Some(position) = node.position() {
+        let start = position.start.offset;
+        let end = position.end.offset;
+        match node {
+            Node::Link(_) | Node::Image(_) | Node::Definition(_) => {
+                if let Some(range) =
+                    links::destination_range(text, start..end, matches!(node, Node::Definition(_)))
+                {
+                    spans.push((range, false));
+                }
+            }
+            Node::Text(_) => {
+                let raw = &text[start..end];
+                let mut cursor = 0;
+                while let Some(at) = raw[cursor..].find("[[").map(|at| at + cursor) {
+                    let Some(end) = raw[at + 2..].find("]]").map(|end| end + at + 2) else {
+                        break;
+                    };
+                    if !raw[..at].ends_with('\\') {
+                        spans.push((start + at + 2..start + end, true));
+                    }
+                    cursor = end + 2;
+                }
+            }
+            _ => {}
+        }
+    }
+    for child in node.children().into_iter().flatten() {
+        link_spans(child, text, spans);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn rewrite_fixture(
+    text: &str,
+    source: &Path,
+    destination: &Path,
+    from: &Path,
+    to: &Path,
+) -> Result<Option<String>, Error> {
+    let mut paths = MovePaths::new(Path::new(""), source, destination);
+    for path in [
+        "folder/a b.md",
+        "folder/note.md",
+        "folder/sub/note.md",
+        "moved/sub/note.md",
+        "other.md",
+    ] {
+        if !Path::new(path).starts_with(destination) {
+            paths.index(Path::new(path), &[]);
+        }
+    }
+    paths.markdown(from, to, text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "rista-move-links-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path.canonicalize().unwrap())
+        }
+
+        fn write(&self, name: &str, text: &str) -> PathBuf {
+            let path = self.0.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, text).unwrap();
+            path
+        }
+
+        fn read(&self, name: &str) -> String {
+            fs::read_to_string(self.0.join(name)).unwrap()
+        }
+
+        fn plan(&self, from: &str, to: &str, unsaved: &[Unsaved]) -> Result<MovePlan, Error> {
+            MovePlan::prepare(
+                &self.0,
+                &self.0.join(from),
+                &self.0.join(to),
+                &Default::default(),
+                unsaved,
+                None,
+            )
+        }
+
+        fn undo(&self, plan: &MovePlan) -> Result<(), Error> {
+            MovePlan::prepare(
+                &self.0,
+                &plan.destination,
+                &plan.source,
+                &Default::default(),
+                &[],
+                Some(plan),
+            )?
+            .apply(&self.0)
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    #[test]
+    fn vault_move_escaping_keeps_encoded_segments_and_reserved_characters() {
+        assert_eq!(
+            encode_path("New/Øya #1.md", "Old/%C3%85%20one.md", false),
+            "New/%C3%98ya%20%231.md"
+        );
+        assert_eq!(
+            encode_path("New/Å 100%.md", "Old/Å 100%25.md", true),
+            "New/Å 100%25.md"
+        );
+    }
+
+    #[test]
+    fn nested_folder_preserves_markdown_canvas_and_attachment_identity() {
+        let f = Fixture::new();
+        let before = concat!(
+            "[[Old/sub/Light#^id|keeper]] ![[Old/sub/map.png|240]]\n",
+            "[map](Old/sub/map.png?size=2#overview \"Map\")\n",
+            "\n[note]: <Old/sub/Light.md#Part> \"title\"\n",
+            "[external](https://example.org/Old/sub/Light.md)\n",
+            "`[[Old/sub/Light]]` `[link](Old/sub/Light.md)`\n",
+            "~~~\n![[Old/sub/map.png]]\n~~~\n",
+            "[[Older/sub/Light]] [[Lighthouse]]\n"
+        );
+        f.write("index.md", before);
+        let local = "---\naliases: [Lighthouse]\n---\n![map](map.png) [[./Light#H]] [[../../Outside]] [out](../../Outside.md) ![[Old/sub/map.png]]";
+        f.write("Old/sub/Light.md", local);
+        f.write("Old/sub/map.png", "binary");
+        f.write("Outside.md", "");
+        f.write("Older/sub/Light.md", "");
+        let board = r##"{
+          "nodes":[{"id":"card","type":"file","x":0,"y":0,"width":100,"height":100,"file":"Old/sub/Light.md#^id","extra":"Old/sub/Light.md"},
+          {"id":"image","type":"group","x":0,"y":0,"width":200,"height":200,"background":"Old/sub/map.png"},
+          {"id":"note","type":"text","x":0,"y":0,"width":100,"height":100,"text":"[[../Outside]] [map](sub/map.png) [[Old/sub/Light]]"}],
+          "edges":[], "future":123456789012345678901234567890
+        }"##;
+        f.write("Old/board.canvas", board);
+        let plan = f.plan("Old", "Archive/New", &[]).unwrap();
+        plan.apply(&f.0).unwrap();
+        assert_eq!(
+            f.read("index.md"),
+            before.replacen("Old/sub/", "Archive/New/sub/", 4)
+        );
+        assert_eq!(
+            f.read("Archive/New/sub/Light.md"),
+            local
+                .replace("../../Outside", "../../../Outside")
+                .replace("Old/sub/", "Archive/New/sub/")
+        );
+        let updated: serde_json::Value =
+            serde_json::from_str(&f.read("Archive/New/board.canvas")).unwrap();
+        assert_eq!(updated["nodes"][0]["file"], "Archive/New/sub/Light.md#^id");
+        assert_eq!(updated["nodes"][0]["extra"], "Old/sub/Light.md");
+        assert_eq!(updated["nodes"][1]["background"], "Archive/New/sub/map.png");
+        assert_eq!(
+            updated["nodes"][2]["text"],
+            "[[../../Outside]] [map](sub/map.png) [[Archive/New/sub/Light]]"
+        );
+        assert_eq!(
+            updated["future"].to_string(),
+            "123456789012345678901234567890"
+        );
+        f.undo(&plan).unwrap();
+        assert_eq!(f.read("index.md"), before);
+        assert_eq!(f.read("Old/board.canvas"), board);
+        assert_eq!(f.read("Old/sub/Light.md"), local);
+    }
+
+    #[test]
+    fn ambiguous_bare_name_stops_before_writing_but_qualified_moves_work() {
+        let f = Fixture::new();
+        f.write("A/Twin.md", "one");
+        f.write("B/Twin.md", "two");
+        f.write("links.md", "[[Twin]] [[A/Twin]]");
+        assert_eq!(
+            f.plan("A/Twin.md", "C/Twin.md", &[]).unwrap_err(),
+            Error::AmbiguousLink
+        );
+        assert_eq!(f.read("A/Twin.md"), "one");
+        assert!(!f.0.join("C").exists());
+        f.write("links.md", "[[A/Twin]] [[B/Twin]] [x](A/Twin.md)");
+        f.plan("A/Twin.md", "C/Twin.md", &[])
+            .unwrap()
+            .apply(&f.0)
+            .unwrap();
+        assert_eq!(f.read("links.md"), "[[C/Twin]] [[B/Twin]] [x](C/Twin.md)");
+    }
+
+    #[test]
+    fn rename_qualifies_new_collisions_and_preserves_aliases_escapes_and_titles() {
+        let f = Fixture::new();
+        f.write("Inbox/Å old.md", "---\naliases: [Beacon]\n---\n");
+        f.write("Other/New note.md", "");
+        let before = "[[Beacon]] [[Å old|alias]] [[New note]] [map](Inbox/%C3%85%20old.md#^block \"Label\")\n\n[ref]: <Inbox/Å old.md#H> 'title'\n";
+        f.write("ref.md", before);
+        let plan = f.plan("Inbox/Å old.md", "Inbox/New note.md", &[]).unwrap();
+        plan.apply(&f.0).unwrap();
+        assert_eq!(f.read("ref.md"), "[[Beacon]] [[Inbox/New note|alias]] [[Other/New note]] [map](Inbox/New%20note.md#^block \"Label\")\n\n[ref]: <Inbox/New note.md#H> 'title'\n");
+        f.undo(&plan).unwrap();
+        assert_eq!(f.read("ref.md"), before);
+    }
+
+    #[test]
+    fn dirty_source_incoming_and_unsaved_only_links_are_guarded() {
+        let f = Fixture::new();
+        let note = f.write("Inbox/Note.md", "original");
+        let links = f.write("links.md", "[[Inbox/Note]]");
+        let unrelated = f.write("other.md", "text");
+        for (path, text) in [
+            (note, "unsaved"),
+            (links, "removed in editor"),
+            (unrelated.clone(), "[[Inbox/Note]]"),
+        ] {
+            assert_eq!(
+                f.plan(
+                    "Inbox/Note.md",
+                    "New/Note.md",
+                    &[Unsaved {
+                        path,
+                        text: text.into()
+                    }]
+                )
+                .unwrap_err(),
+                Error::ExternalChange
+            );
+        }
+        assert!(f
+            .plan(
+                "Inbox/Note.md",
+                "New/Note.md",
+                &[Unsaved {
+                    path: unrelated,
+                    text: "unrelated".into()
+                }]
+            )
+            .is_ok());
+        assert_eq!(f.read("Inbox/Note.md"), "original");
+        assert_eq!(f.read("links.md"), "[[Inbox/Note]]");
+    }
+
+    #[test]
+    fn external_edit_before_apply_or_undo_is_never_overwritten() {
+        let f = Fixture::new();
+        f.write("A.md", "original");
+        f.write("links.md", "[[A]]");
+        let plan = f.plan("A.md", "B.md", &[]).unwrap();
+        f.write("links.md", "[[X]]");
+        assert_eq!(plan.apply(&f.0), Err(Error::ExternalChange));
+        assert_eq!(f.read("A.md"), "original");
+        f.write("links.md", "[[A]]");
+        plan.apply(&f.0).unwrap();
+        f.write("links.md", "[[Y]]");
+        assert_eq!(f.undo(&plan), Err(Error::ExternalChange));
+        assert_eq!(f.read("B.md"), "original");
+        assert_eq!(f.read("links.md"), "[[Y]]");
+        f.write("A.md", "occupied");
+        assert_eq!(f.undo(&plan), Err(Error::DestinationExists));
+        assert_eq!(f.read("A.md"), "occupied");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn second_write_failure_rolls_back_the_first_and_preserves_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = Fixture::new();
+        f.write("A.md", "original");
+        let first = f.write("a-link.md", "[[A]]");
+        let second = f.write("b-link.md", "[target](A.md)");
+        fs::set_permissions(&first, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::set_permissions(&second, fs::Permissions::from_mode(0o400)).unwrap();
+        let plan = f.plan("A.md", "B.md", &[]).unwrap();
+        assert_eq!(plan.apply(&f.0), Err(Error::TransactionFailed));
+        assert_eq!(f.read("A.md"), "original");
+        assert!(!f.0.join("B.md").exists());
+        assert_eq!(f.read("a-link.md"), "[[A]]");
+        assert_eq!(f.read("b-link.md"), "[target](A.md)");
+        assert_eq!(
+            fs::metadata(first).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(note_composer::recover_pending_transactions(&f.0), Ok(0));
+    }
+
+    #[test]
+    fn moving_an_attachment_rebases_local_links_and_leaves_unrelated_paths_alone() {
+        let f = Fixture::new();
+        f.write("assets/Coast map.png", "image");
+        f.write("docs/assets/Coast map.png", "other image");
+        let before = concat!(
+            "![same](assets/Coast%20map.png) ![other](../assets/Coast%20map.png#part)\n",
+            "![[../assets/Coast map.png|160]] ![[assets/Coast map.png]]\n",
+            "![remote](https://example.org/assets/Coast%20map.png)\n"
+        );
+        f.write("docs/plan.md", before);
+        let plan = f
+            .plan("assets/Coast map.png", "Images/Map #1.png", &[])
+            .unwrap_err();
+        assert_eq!(plan, Error::AmbiguousLink);
+        let plan = f
+            .plan("assets/Coast map.png", "Images/Map 1.png", &[])
+            .unwrap();
+        plan.apply(&f.0).unwrap();
+        assert_eq!(
+            f.read("docs/plan.md"),
+            concat!(
+                "![same](assets/Coast%20map.png) ![other](../Images/Map%201.png#part)\n",
+                "![[../Images/Map 1.png|160]] ![[Images/Map 1.png]]\n",
+                "![remote](https://example.org/assets/Coast%20map.png)\n"
+            )
+        );
+        f.undo(&plan).unwrap();
+        assert_eq!(f.read("docs/plan.md"), before);
+    }
+
+    #[test]
+    fn failed_write_restores_the_original_location_and_all_references() {
+        let f = Fixture::new();
+        f.write("A.md", "original");
+        f.write("a-link.md", "[[A]]");
+        f.write("b-link.md", "[target](A.md)");
+        let plan = f.plan("A.md", "B.md", &[]).unwrap();
+        f.write(".rista/composer", "cannot create staging directory");
+        assert!(plan.apply(&f.0).is_err());
+        assert_eq!(f.read("A.md"), "original");
+        assert!(!f.0.join("B.md").exists());
+        assert_eq!(f.read("a-link.md"), "[[A]]");
+        assert_eq!(f.read("b-link.md"), "[target](A.md)");
+    }
+}

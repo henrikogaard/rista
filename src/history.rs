@@ -421,12 +421,8 @@ pub(crate) fn prepare_composer_snapshots(
                         io::Error::new(io::ErrorKind::InvalidInput, "invalid path")
                     })?)
             };
-        let relative = canonical
-            .strip_prefix(&root)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-        let mut dir = relative.to_path_buf();
-        dir.set_extension("");
-        let dir = checked_meta_dir(&root, &history_dir(&root).join(dir))?;
+        let dir = snapshot_dir(&root, &canonical).ok_or(io::ErrorKind::InvalidInput)?;
+        let dir = checked_meta_dir(&root, &dir)?;
         let timestamp = epoch();
         let mut suffix = 0u64;
         let snapshot = loop {

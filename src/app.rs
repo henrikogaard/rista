@@ -228,7 +228,7 @@ pub struct Workspace {
     folder_search: Entity<InputState>,
     explorer_search: Entity<InputState>,
     explorer_search_open: bool,
-    move_undo: Vec<(PathBuf, PathBuf)>,
+    move_undo: Vec<Rc<crate::vault_move::MovePlan>>,
     inbox_undo: Vec<crate::inbox::InboxUndo>,
     terminals: Vec<tools_panel::TerminalTab>,
     active_terminal: Option<usize>,
@@ -9962,256 +9962,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Rename or move `path` to `new_path`, retargeting inbound links and
-    /// the moved note's own relative links. Returns whether it moved.
-    pub(super) fn move_with_links(
-        &mut self,
-        path: PathBuf,
-        new_path: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if new_path == path || new_path.exists() {
-            return false;
-        }
-        if crate::canvas::rejects_canvas_kind_change(&path, &new_path, path.is_dir()) {
-            self.note_status(
-                self.tr(
-                    "Renaming cannot convert between Canvas and text documents.",
-                    "Et nytt filnavn kan ikke konvertere mellom Canvas- og tekstdokumenter.",
-                ),
-                cx,
-            );
-            return false;
-        }
-        let canvas_rewrites = match self.vault.read(cx).root.clone() {
-            Some(root) if path.starts_with(&root) && new_path.starts_with(&root) => {
-                match self.prepare_canvas_move_rewrites(&path, &new_path, cx) {
-                    Ok(rewrites) => rewrites,
-                    Err(_) => {
-                        self.note_status(
-                            self.tr(
-                                "Cannot rename or move because Canvas references have a conflict.",
-                                "Kan ikke gi nytt navn eller flytte fordi Canvas-referanser har en konflikt.",
-                            ),
-                            cx,
-                        );
-                        return false;
-                    }
-                }
-            }
-            _ => Vec::new(),
-        };
-        if let Some(parent) = new_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        // Collect inbound `[[link]]`/`![[embed]]` targets resolving to the
-        // file *before* it moves — resolution uses the pre-rename index.
-        // Notes retarget by stem, other files (images) by full filename.
-        let link_name = if path.extension().and_then(|e| e.to_str()) == Some("md") {
-            new_path
-                .file_stem()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default()
-        } else {
-            new_path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default()
-        };
-        let mut rewrites: Vec<(PathBuf, crate::vault::TextEdits)> = Vec::new();
-        // When the file changed directories, dir-prefixed and
-        // relative links need the new root-relative path, not a
-        // basename swap.
-        let moved = new_path.parent() != path.parent();
-        if path.is_file() {
-            let vault = self.vault.read(cx);
-            let file_name = new_path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
-            let link_rel = new_path
-                .strip_prefix(vault.root.as_deref().unwrap_or(std::path::Path::new("")))
-                .map(|p| p.to_string_lossy().replace('\\', "/"))
-                .unwrap_or_default();
-            let wiki_rel = link_rel.trim_end_matches(".md").to_string();
-            for note in vault
-                .notes
-                .iter()
-                .filter(|note| !crate::canvas::is_canvas(note))
-            {
-                let link_source = if moved && note == &path {
-                    new_path.as_path()
-                } else {
-                    note.as_path()
-                };
-                let text = match self.docs.iter().find(|d| d.entity.read(cx).path == *note) {
-                    Some(doc) => doc.entity.read(cx).editor.read(cx).value().to_string(),
-                    None => match std::fs::read_to_string(note) {
-                        Ok(text) => text,
-                        Err(_) => continue,
-                    },
-                };
-                let mut edits: Vec<_> = vault
-                    .link_spans_to(&text, note, &path)
-                    .into_iter()
-                    .map(|range| {
-                        (
-                            range.clone(),
-                            if moved {
-                                if crate::vault::is_relative_link_path(&text[range.clone()]) {
-                                    vault
-                                        .root
-                                        .as_deref()
-                                        .and_then(|root| {
-                                            crate::vault::relative_link_path_for(
-                                                root,
-                                                link_source,
-                                                &new_path,
-                                            )
-                                        })
-                                        .map(|relative| {
-                                            crate::vault::retarget_link_path(
-                                                &text[range.clone()],
-                                                &relative,
-                                            )
-                                        })
-                                        .unwrap_or_else(|| {
-                                            crate::vault::retarget_link_full(
-                                                &text[range.clone()],
-                                                &wiki_rel,
-                                            )
-                                        })
-                                } else {
-                                    crate::vault::retarget_link_full(
-                                        &text[range.clone()],
-                                        &wiki_rel,
-                                    )
-                                }
-                            } else {
-                                crate::vault::retarget_link(&text[range], &link_name)
-                            },
-                        )
-                    })
-                    .collect();
-                // Markdown `[label](path)` links too — resolved against
-                // the note's own dir, then the vault root.
-                if let Some(from_dir) = note.parent() {
-                    edits.extend(
-                        vault
-                            .md_link_spans_to(&text, from_dir, &path)
-                            .into_iter()
-                            .map(|range| {
-                                (
-                                    range.clone(),
-                                    if moved {
-                                        if crate::vault::is_relative_link_path(&text[range.clone()])
-                                        {
-                                            vault
-                                                .root
-                                                .as_deref()
-                                                .and_then(|root| {
-                                                    crate::vault::relative_markdown_link_path_for(
-                                                        root,
-                                                        link_source,
-                                                        &new_path,
-                                                    )
-                                                })
-                                                .map(|relative| {
-                                                    crate::vault::retarget_md_link_path(
-                                                        &text[range.clone()],
-                                                        &relative,
-                                                    )
-                                                })
-                                                .unwrap_or_else(|| {
-                                                    crate::vault::retarget_md_link_full(
-                                                        &text[range.clone()],
-                                                        &link_rel,
-                                                    )
-                                                })
-                                        } else {
-                                            crate::vault::retarget_md_link_full(
-                                                &text[range.clone()],
-                                                &link_rel,
-                                            )
-                                        }
-                                    } else {
-                                        crate::vault::retarget_md_link(
-                                            &text[range.clone()],
-                                            &file_name,
-                                        )
-                                    },
-                                )
-                            }),
-                    );
-                }
-                if note == &path {
-                    if let Some(root) = vault.root.as_deref() {
-                        edits.extend(crate::vault::relative_link_edits_for_move(
-                            root, &path, &new_path, &text,
-                        ));
-                    }
-                }
-                let edits = crate::vault::non_overlapping_text_edits(edits);
-                if !edits.is_empty() {
-                    rewrites.push((note.clone(), edits));
-                }
-            }
-        }
-        if std::fs::rename(&path, &new_path).is_ok() {
-            self.repoint_moved_entry(&path, &new_path, cx);
-            let canvas_complete = self.apply_canvas_move_rewrites(canvas_rewrites, window, cx);
-            let mut updated = 0;
-            for (note, edits) in rewrites {
-                updated += edits.len();
-                // The renamed file itself lives at `new_path` now.
-                let target = if note == path { &new_path } else { &note };
-                if let Some(doc) = self.docs.iter().find(|d| d.entity.read(cx).path == *target) {
-                    doc.entity
-                        .update(cx, |doc, cx| doc.apply_text_edits(edits, window, cx));
-                } else if let Ok(mut text) = std::fs::read_to_string(target) {
-                    for (range, rep) in edits.into_iter().rev() {
-                        text.replace_range(range, &rep);
-                    }
-                    let _ = std::fs::write(target, text);
-                }
-            }
-            // A move can leave the source folder(s) empty — remove them,
-            // climbing toward the vault root (never past it).
-            if moved {
-                let root = self.vault.read(cx).root.clone();
-                let mut dir = path.parent();
-                while let Some(d) = dir {
-                    if Some(d) == root.as_deref() || std::fs::remove_dir(d).is_err() {
-                        break;
-                    }
-                    dir = d.parent();
-                }
-            }
-            self.note_status(
-                if !canvas_complete {
-                    self.tr(
-                        "Renamed, but some Canvas references were not updated.",
-                        "Fikk nytt navn, men noen Canvas-referanser ble ikke oppdatert.",
-                    )
-                    .to_string()
-                } else if updated > 0 {
-                    format!(
-                        "Renamed — {updated} link{} updated",
-                        if updated == 1 { "" } else { "s" }
-                    )
-                } else {
-                    "Renamed".to_string()
-                },
-                cx,
-            );
-            self.vault.update(cx, |vault, cx| vault.refresh(cx));
-            self.persist_tabs(cx);
-            return true;
-        }
-        false
-    }
-
     /// Edit `prop` on the active document — the preview's Properties
     /// strip calls through here so the write lands in the open doc.
     pub fn edit_active_property(
@@ -10715,53 +10465,7 @@ impl Workspace {
             );
             return;
         }
-        let Some(root) = self.vault.read(cx).root.clone() else {
-            return;
-        };
-        let rewrites = match self.prepare_canvas_move_rewrites(&src, &dest, cx) {
-            Ok(rewrites) => rewrites,
-            Err(_) => {
-                self.note_status(
-                    self.tr(
-                        "Cannot move this path because Canvas references have a conflict.",
-                        "Kan ikke flytte stien fordi Canvas-referanser har en konflikt.",
-                    ),
-                    cx,
-                );
-                return;
-            }
-        };
-        match crate::explorer::move_entry(&root, &src, &dest) {
-            Ok(()) => {
-                self.repoint_moved_entry(&src, &dest, cx);
-                let complete = self.apply_canvas_move_rewrites(rewrites, window, cx);
-                self.move_undo.push((src, dest));
-                self.note_status(
-                    self.tr(
-                        if complete {
-                            "Moved · Undo available in explorer"
-                        } else {
-                            "Moved, but some Canvas references were not updated."
-                        },
-                        if complete {
-                            "Flyttet · Angre er tilgjengelig i filutforskeren"
-                        } else {
-                            "Flyttet, men noen Canvas-referanser ble ikke oppdatert."
-                        },
-                    ),
-                    cx,
-                );
-            }
-            Err(_) => {
-                self.note_status(
-                    self.tr(
-                        "Could not move. Check the destination and permissions.",
-                        "Kunne ikke flytte. Kontroller målmappen og tilganger.",
-                    ),
-                    cx,
-                );
-            }
-        }
+        self.move_with_links(src, dest, window, cx);
         cx.notify();
     }
 
@@ -12065,6 +11769,9 @@ impl Workspace {
             }
             return;
         }
+        // `|` aliases arrive via ⌥⏎ on the raw `[[inner]]` — the alias
+        // is display text, never part of the target.
+        let target = target.split('|').next().unwrap_or(target);
         let (note, anchor) = match target.split_once('#') {
             Some((n, a)) => {
                 let a = a.trim();
@@ -12072,9 +11779,6 @@ impl Workspace {
             }
             None => (target.trim(), None),
         };
-        // `|` aliases arrive via ⌥⏎ on the raw `[[inner]]` — the alias
-        // is display text, never part of the target.
-        let note = note.split('|').next().unwrap_or(note).trim();
         let source_path = source_path
             .map(Path::to_path_buf)
             .or_else(|| self.active_doc().map(|doc| doc.read(cx).path.clone()));
