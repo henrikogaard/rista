@@ -6249,6 +6249,12 @@ impl Workspace {
     /// Inline-formatting wrap — `**`, `*`, `~~`, `==` around the
     /// selection or the word under the caret (palette + ⌘I).
     fn wrap(&mut self, marker: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.view_mode == ViewMode::Live {
+            if let Some(live) = self.active.and_then(|ix| self.docs[ix].live.clone()) {
+                live.update(cx, |live, cx| live.apply_inline_wrap(marker, window, cx));
+                return;
+            }
+        }
         if let Some(doc) = self.active_doc().cloned() {
             doc.update(cx, |doc, cx| doc.toggle_wrap(marker, window, cx));
         }
