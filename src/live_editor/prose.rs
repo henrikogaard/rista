@@ -15,6 +15,7 @@ struct Prose {
     runs: Vec<(Range<usize>, usize)>,
     highlights: Vec<(Range<usize>, HighlightStyle)>,
     links: Vec<(Range<usize>, SharedString)>,
+    mark: Option<(usize, Hsla)>,
 }
 
 impl Prose {
@@ -37,7 +38,7 @@ impl Prose {
         for node in &p.children {
             result.push(node, body, prepared, &root.children, style, &mut cursor)?;
         }
-        (!result.text.is_empty()).then_some(result)
+        (!result.text.is_empty() && result.mark.is_none()).then_some(result)
     }
 
     fn push(
@@ -77,12 +78,31 @@ impl Prose {
                 self.text.push_str(literal);
                 self.runs.push((start..self.text.len(), offset));
             }
+            Node::Html(tag) if tag.value == "</mark>" => {
+                let (from, color) = self.mark.take()?;
+                let style = HighlightStyle {
+                    background_color: Some(color),
+                    ..Default::default()
+                };
+                self.highlights.push((from..start, style));
+            }
+            Node::Html(tag) if self.mark.is_none() => {
+                // Only consume the inline color emitted by preview::preprocess.
+                let hex = tag
+                    .value
+                    .strip_prefix("<mark color=\"")?
+                    .strip_suffix("\">")?;
+                self.mark = Some((start, Rgba::try_from(hex).ok()?.into()));
+            }
             Node::Emphasis(_) => highlight.font_style = Some(FontStyle::Italic),
             Node::Strong(_) => highlight.font_weight = Some(FontWeight::BOLD),
             Node::Delete(_) => highlight.strikethrough = Some(StrikethroughStyle::default()),
             Node::Link(l) => {
                 if l.url.starts_with("wiki:") && !prepared.starts_with(body) {
-                    if let Some(open) = body[*cursor..].find("[[") {
+                    if let Some(open) = body[*cursor..]
+                        .find('[')
+                        .filter(|i| body[*cursor + i..].starts_with("[["))
+                    {
                         let target = *cursor + open + 2;
                         let end = target + body[target..].find("]]")?;
                         *cursor = body[target..end]
@@ -309,6 +329,18 @@ impl LiveView {
 #[cfg(test)]
 mod tests {
     use super::{Prose, TextViewStyle};
+
+    #[test]
+    fn local_links_and_highlights_before_a_wiki_alias_keep_their_own_offsets() {
+        let body = "[same](same.md) ==same== [[same|same]]";
+        let prepared =
+            r##"[same](wiki:same) <mark color="#ff000059">same</mark> [same](wiki:same)"##;
+        let prose = Prose::parse(body, prepared, &TextViewStyle::default()).unwrap();
+        assert_eq!(prose.text, "same same same");
+        assert_eq!(prose.offset(0, false), 1);
+        assert_eq!(prose.offset(5, false), body.find("==").unwrap() + 2);
+        assert_eq!(prose.offset(10, false), body.rfind("same").unwrap());
+    }
 
     #[test]
     fn wiki_aliases_and_repeated_words_map_past_hidden_targets() {
