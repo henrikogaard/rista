@@ -3159,6 +3159,15 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn peek_wikilink(
+        &mut self,
+        path: PathBuf,
+        event: &MouseMoveEvent,
+        cx: &mut Context<Self>,
+    ) {
+        self.peek_at(PeekKind::Wikilink(path), event, cx);
+    }
+
     pub fn hide_peek(&mut self, kind: &PeekKind, cx: &mut Context<Self>) {
         if self.peek.as_ref().is_some_and(|(k, _)| k == kind) {
             self.dismiss_peek(cx);

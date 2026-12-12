@@ -3724,9 +3724,8 @@ impl MarkdownPlugin for WikiLinkPlugin {
                     let workspace = self.ctx.workspace.clone();
                     let path = path.clone();
                     move |ev: &gpui::MouseMoveEvent, _window, cx| {
-                        let _ = workspace.update(cx, |ws, cx| {
-                            ws.peek_at(crate::app::PeekKind::Wikilink(path.clone()), ev, cx)
-                        });
+                        let _ =
+                            workspace.update(cx, |ws, cx| ws.peek_wikilink(path.clone(), ev, cx));
                     }
                 })
                 .on_hover({
