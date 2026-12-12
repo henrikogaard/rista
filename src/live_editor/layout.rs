@@ -1,9 +1,9 @@
 //! Live editing shares the document's scroll view. Measure the editor at
 //! the width left by the pane, paragraph padding and any list marker.
-use super::{BlockKind, LiveView};
+use super::{BlockKind, LiveDocument, LiveView, RenderSlot};
 use crate::settings::NoteMetrics;
 use crate::style_snippets::Typography;
-use gpui_kit::base::input::{DisplayMap, Rope};
+use gpui_kit::base::input::{DisplayMap, DisplayPoint, Rope};
 use gpui_kit::*;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -163,8 +163,8 @@ impl Element for WrappedRows {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct Position {
+#[derive(Clone, Copy, PartialEq)]
+struct Frame {
     pane: Size<Pixels>,
     metrics: NoteMetrics,
     first: usize,
@@ -172,15 +172,53 @@ pub(super) struct Position {
     caret: Option<(usize, usize)>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Position {
+    frame: Frame,
+    // A live resize can deliver another width before the previous correction
+    // has appeared on screen. Keep the original target until the reader moves.
+    anchor: Option<(Frame, Option<Pixels>)>,
+    offset: Pixels,
+}
+
 pub(super) type SavedPosition = Rc<Cell<Option<Position>>>;
 
-fn scroll_by(scroll: &ScrollHandle, dy: Pixels, window: &mut Window) {
-    let mut offset = scroll.offset();
-    let target = (offset.y + dy).clamp(-scroll.max_offset().y, px(0.));
-    if (offset.y - target).abs() >= px(1.) {
-        offset.y = target;
-        scroll.set_offset(offset);
-        window.refresh();
+fn anchor_top(
+    top: Pixels,
+    before: Pixels,
+    after: Pixels,
+    rewrap: impl FnOnce(usize) -> usize,
+) -> Pixels {
+    if top >= px(0.) {
+        return top;
+    }
+    let clipped = -top / before.max(px(1.));
+    let line = clipped.round() as usize;
+    let row = if line == 0 { 0 } else { rewrap(line) };
+    -after * (row as f32 + (clipped - line as f32))
+}
+
+impl Frame {
+    fn rewrapped_line(
+        self,
+        line: usize,
+        text: Rope,
+        font: Font,
+        next: Frame,
+        cx: &mut App,
+    ) -> usize {
+        let mut map = DisplayMap::new(font.clone(), px(self.metrics.size), Some(self.pane.width));
+        map.set_text(&text, cx);
+        // If only the bottom padding or a sliver of the last line remains,
+        // the next paragraph is the first readable text.
+        let anchor = (line < map.wrap_row_count())
+            .then(|| map.display_pos_to_buffer_pos(DisplayPoint::new(line, 0)));
+        map.set_font(font, px(next.metrics.size), cx);
+        map.on_layout_changed(Some(next.pane.width), cx);
+        anchor.map_or_else(
+            || map.wrap_row_count(),
+            |pos| map.buffer_pos_to_display_pos(pos).row,
+        )
     }
 }
 
@@ -188,69 +226,147 @@ impl LiveView {
     pub(super) fn keep_position(
         &self,
         metrics: NoteMetrics,
+        parsed: LiveDocument,
+        slots: Vec<RenderSlot>,
     ) -> impl Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) + 'static {
         let scroll = self.scroll.clone();
         let previous = self.position.clone();
         let active = self.active_range.as_ref().map(|r| r.start);
         let editor = self.block_editor.clone();
+        let doc = self.doc.clone();
         move |rows, window, cx| {
             let viewport = scroll.bounds();
             let Some(first) = rows.iter().position(|row| row.bottom() > viewport.top()) else {
                 return;
             };
+            let offset = scroll.offset();
             let caret = active.map(|start| (start, editor.read(cx).cursor()));
-            let position = Position {
+            let frame = Frame {
                 pane: size(rows[first].size.width, viewport.size.height),
                 metrics,
                 first,
                 top: rows[first].top() - viewport.top(),
                 caret,
             };
-            let Some(old) = previous.replace(Some(position)) else {
+            let mut position = Position {
+                frame,
+                anchor: None,
+                offset: offset.y,
+            };
+            let Some(last) = previous.replace(Some(position)) else {
                 return;
             };
-            let reflow = old.pane != position.pane || old.metrics != metrics;
-            let moved =
-                matches!((old.caret, caret), (Some((a, i)), Some((b, j))) if a == b && i != j);
+            let reflow = last.frame.pane != frame.pane || last.frame.metrics != metrics;
+            let moved = matches!((last.frame.caret, caret), (Some((a, i)), Some((b, j))) if a == b && i != j);
+            if last.frame.caret == caret && last.offset.max(-scroll.max_offset().y) == offset.y {
+                position.anchor = last.anchor;
+                previous.set(Some(position));
+            }
             if !reflow && !moved {
                 return;
             }
-            // At prepaint the Editor still holds the previous frame's caret.
-            // Its new bounds are committed in paint. Only follow a visible
-            // caret through reflow, so reading elsewhere never snaps back.
-            let before = editor
-                .read(cx)
-                .cursor_layout()
-                .map(|(b, _)| b.top() - viewport.top());
-            let pinned = before.filter(|y| {
-                caret.is_some() && old.caret == caret && *y >= px(0.) && *y < old.pane.height
-            });
-            if pinned.is_some() || moved {
-                let editor = editor.clone();
-                let scroll = scroll.clone();
-                let offset = scroll.offset();
-                window.on_next_frame(move |window, cx| {
-                    if scroll.offset() != offset {
-                        return;
-                    }
-                    if let Some((bounds, line)) = editor.read(cx).cursor_layout() {
-                        let y = bounds.top() - viewport.top();
-                        let bottom = (viewport.size.height - line).max(px(0.));
-                        let target = pinned.unwrap_or(y).clamp(px(0.), bottom);
-                        scroll_by(&scroll, target - y, window);
-                    }
+            // The editor commits new geometry in paint. At prepaint we can
+            // still tell whether the old caret was on screen.
+            let (old, pinned) = position.anchor.unwrap_or_else(|| {
+                let before = editor
+                    .read(cx)
+                    .cursor_layout()
+                    .map(|(b, _)| b.top() - viewport.top());
+                let visible = before.filter(|y| {
+                    caret.is_some()
+                        && last.frame.caret == caret
+                        && *y >= px(0.)
+                        && *y < last.frame.pane.height
                 });
-            } else if let Some(row) = rows.get(old.first) {
-                scroll_by(&scroll, old.top - (row.top() - viewport.top()), window);
+                (last.frame, visible)
+            });
+            if reflow && !moved {
+                position.anchor = Some((old, pinned));
+                previous.set(Some(position));
             }
+            let mut delta = None;
+            if pinned.is_none() && !moved {
+                let Some(row) = rows.get(old.first) else {
+                    return;
+                };
+                // Each slot has one child, followed by the click-below-to-write canvas.
+                let start = rows.len().saturating_sub(slots.len() + 1);
+                let slot = old.first.checked_sub(start).and_then(|i| slots.get(i));
+                let top = anchor_top(
+                    old.top,
+                    px(old.metrics.size * old.metrics.line_height).round(),
+                    px(metrics.size * metrics.line_height).round(),
+                    |line| {
+                        let text = match slot {
+                            Some(RenderSlot::Block { index, .. })
+                                if parsed.blocks[*index].kind == BlockKind::Paragraph =>
+                            {
+                                Rope::from_str(&parsed.blocks[*index].source)
+                            }
+                            Some(RenderSlot::Active {
+                                kind: BlockKind::Paragraph,
+                                ..
+                            }) => editor.read(cx).text().clone(),
+                            _ => return line,
+                        };
+                        let mut font = window.text_style().font();
+                        if let Some(body) = &doc.read(cx).resolved_style.typography.body_font {
+                            font.family = body.clone().into();
+                        }
+                        old.rewrapped_line(line, text, font, frame, cx)
+                    },
+                );
+                delta = Some(top.max(px(1.) - row.size.height) - (row.top() - viewport.top()));
+            }
+            // refresh() is ignored during prepaint. Commit after paint, unless
+            // the reader has scrolled or a newer layout has taken its place.
+            let scroll = scroll.clone();
+            let previous = previous.clone();
+            let editor = editor.clone();
+            window.on_next_frame(move |window, cx| {
+                if scroll.offset() != offset || previous.get().map(|p| p.frame) != Some(frame) {
+                    return;
+                }
+                let dy = if let Some(delta) = delta {
+                    delta
+                } else if let Some((bounds, line)) = editor.read(cx).cursor_layout() {
+                    let y = bounds.top() - viewport.top();
+                    let bottom = (viewport.size.height - line).max(px(0.));
+                    pinned.unwrap_or(y).clamp(px(0.), bottom) - y
+                } else {
+                    return;
+                };
+                let target = (offset.y + dy).clamp(-scroll.max_offset().y, px(0.));
+                if (offset.y - target).abs() >= px(1.) {
+                    position.offset = target;
+                    previous.set(Some(position));
+                    scroll.set_offset(point(offset.x, target));
+                    window.refresh();
+                }
+            });
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{BlockFont, BlockKind, Typography};
-    use gpui_kit::FontWeight;
+    use super::{anchor_top, BlockFont, BlockKind, Typography};
+    use gpui_kit::{px, FontWeight};
+
+    #[test]
+    fn note_zoom_keeps_the_visible_text_within_a_rewrapped_paragraph() {
+        // The first visible word moves from row 12 to row 4; a quarter of
+        // that line is above the viewport in both layouts.
+        let top = anchor_top(px(-490.), px(40.), px(24.), |line| {
+            assert_eq!(line, 12);
+            4
+        });
+        assert_eq!(top, px(-102.));
+        assert_eq!(
+            anchor_top(px(16.), px(40.), px(24.), |_| unreachable!()),
+            px(16.)
+        );
+    }
 
     #[test]
     fn note_zoom_uses_the_resting_heading_scale_and_sparse_overrides() {

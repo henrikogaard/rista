@@ -2515,7 +2515,6 @@ impl Render for LiveView {
         let view_entity = cx.entity();
 
         let mut column = v_flex()
-            .on_children_prepainted(self.keep_position(metrics))
             .line_height(relative(metrics.line_height))
             .w_full()
             .min_h_full()
@@ -2890,6 +2889,7 @@ impl Render for LiveView {
                 })),
         );
 
+        let column = column.on_children_prepainted(self.keep_position(metrics, parsed, slots));
         let doc_for_mentions = self.doc.clone();
         let ws_for_mentions = self.workspace.clone();
         let root_for_mentions = vault_root.unwrap_or_default();
