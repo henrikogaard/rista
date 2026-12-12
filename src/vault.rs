@@ -1739,11 +1739,11 @@ fn parse_note_content(text: &str, is_canvas: bool) -> NoteContent {
             Err(_) => (Vec::new(), Vec::new()),
         });
     } else {
-        content.aliases = crate::properties::frontmatter_aliases(text);
-        content.tags = crate::properties::note_tags(text);
         content.tasks = crate::properties::open_task_lines(text);
         content.wiki_targets = wiki_targets(text);
         content.properties = crate::properties::properties(text);
+        content.aliases = crate::properties::aliases_from_properties(&content.properties);
+        content.tags = crate::properties::note_tags(text, &content.properties);
     }
     content
 }
@@ -2095,6 +2095,15 @@ mod content_index_tests {
             wiki_targets(text),
             vec!["Alpha", "Beta#Head", "Gamma#h", "Delta"]
         );
+    }
+
+    #[test]
+    fn index_preserves_first_alias_key_and_deduplicates_scalar_tags() {
+        let text = "---\nalias: West, East\naliases: [South]\ntags: rain, fog\n---\n#rain #wind";
+        let content = parse_note_content(text, false);
+        assert_eq!(content.aliases, ["West", "East"]);
+        assert_eq!(content.tags, ["fog", "rain", "wind"]);
+        assert_eq!(content.properties, crate::properties::properties(text));
     }
 
     #[test]

@@ -126,11 +126,6 @@ pub struct VisibleBlock {
     pub collapsed_count: usize,
 }
 
-fn line_number_at(raw: &str, byte_offset: usize) -> usize {
-    let clamped = byte_offset.min(raw.len());
-    raw[..clamped].bytes().filter(|&b| b == b'\n').count() + 1
-}
-
 fn detect_callout_kind(source: &str) -> Option<String> {
     let first = source.lines().next()?.trim_start();
     let after_gt = first.strip_prefix('>')?.trim_start();
@@ -220,7 +215,12 @@ fn parse_list_line_prefix(line: &str) -> Option<(BlockKind, usize)> {
 }
 
 /// Split an `mdast::Node::List` span into individual WYSIWYG item blocks with exact byte offsets.
-fn split_list_blocks(raw: &str, list_start: usize, list_end: usize) -> Vec<LiveBlock> {
+fn split_list_blocks(
+    raw: &str,
+    list_start: usize,
+    list_end: usize,
+    line_at: &mut impl FnMut(usize) -> usize,
+) -> Vec<LiveBlock> {
     let slice = &raw[list_start..list_end];
     let mut items: Vec<(BlockKind, usize, usize)> = Vec::new();
     let mut rel = 0usize;
@@ -244,7 +244,7 @@ fn split_list_blocks(raw: &str, list_start: usize, list_end: usize) -> Vec<LiveB
         return vec![LiveBlock {
             kind: BlockKind::Paragraph,
             range: list_start..list_end,
-            start_line: line_number_at(raw, list_start),
+            start_line: line_at(list_start),
             source: raw[list_start..list_end].to_string(),
         }];
     }
@@ -255,7 +255,7 @@ fn split_list_blocks(raw: &str, list_start: usize, list_end: usize) -> Vec<LiveB
         .map(|(kind, s, e)| LiveBlock {
             kind,
             range: s..e,
-            start_line: line_number_at(raw, s),
+            start_line: line_at(s),
             source: raw[s..e].to_string(),
         })
         .collect()
@@ -280,6 +280,16 @@ pub fn parse_live_document(raw: &str) -> LiveDocument {
 
     let mut blocks = Vec::new();
     let mut reference_defs: Vec<&str> = Vec::new();
+    // Blocks and list items arrive in source order. Count each newline once,
+    // including frontmatter, instead of scanning every preceding byte per block.
+    let mut newlines = raw.match_indices('\n').peekable();
+    let mut line = 1;
+    let mut line_at = |offset| {
+        while newlines.next_if(|(pos, _)| *pos < offset).is_some() {
+            line += 1;
+        }
+        line
+    };
     if let Ok(mdast::Node::Root(root)) = markdown::to_mdast(body, &options) {
         for child in root.children {
             let Some(pos) = child.position() else {
@@ -291,7 +301,7 @@ pub fn parse_live_document(raw: &str) -> LiveDocument {
                 continue;
             }
             if matches!(&child, mdast::Node::List(_)) {
-                blocks.extend(split_list_blocks(raw, start, end));
+                blocks.extend(split_list_blocks(raw, start, end, &mut line_at));
                 continue;
             }
             if matches!(&child, mdast::Node::Definition(_)) {
@@ -312,7 +322,7 @@ pub fn parse_live_document(raw: &str) -> LiveDocument {
             blocks.push(LiveBlock {
                 kind,
                 range: start..end,
-                start_line: line_number_at(raw, start),
+                start_line: line_at(start),
                 source,
             });
         }
@@ -3101,6 +3111,16 @@ mod tests {
     };
     use std::collections::BTreeSet;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn live_lines_match_source_after_frontmatter_and_list_continuations() {
+        let raw = "---\r\ntitle: Ålesund\r\n---\r\n\r\n# Quay\r\n\r\n- Wind\r\n  from the west\r\n  - Rain\r\n- [ ] Fog\r\n\r\nEnd 🪶\r\n";
+        let blocks = parse_live_document(raw).blocks;
+        assert_eq!(
+            blocks.iter().map(|b| b.start_line).collect::<Vec<_>>(),
+            [5, 7, 9, 10, 12]
+        );
+    }
 
     #[test]
     fn parse_live_document_splits_list_and_task_items_with_exact_byte_ranges() {
