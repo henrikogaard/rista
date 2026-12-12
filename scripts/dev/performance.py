@@ -2,6 +2,7 @@
 import argparse
 from collections import defaultdict
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -12,6 +13,33 @@ import sys
 import tempfile
 import threading
 import time
+
+
+# Median ceilings for 100 and 5,000 stations, in ms or MiB. See the recorded
+# paired measurements and the rounding rule in docs/performance.md.
+LIMITS = {
+    "startup": (1056, 886),
+    "index": (20, 445),
+    "peak_mib": (205, 266),
+    "steady_mib": (205, 266),
+    "live_parse": (7, 7),
+    "open_short": (74, 92),
+    "open_long": (174, 168),
+    "switch_short": (109, 104),
+    "switch_long": (140, 135),
+    "typing": (118, 107),
+    "save": (118, 94),
+    "scroll": (118, 115),
+    "search_cold": (6, 221),
+    "search_warm": (4, 71),
+    "search_after_burst": (6, 70),
+    "backlinks": (3, 7),
+    "switch_during_burst": (106, 114),
+    "watcher": (376, 397),
+    "external": (350, 413),
+    "base_cold": (110, 393),
+    "base_warm": (133, 152),
+}
 
 
 BASE = """views:
@@ -110,21 +138,48 @@ def run(binary, home, count, appearance):
     return {name: round(median(values), 3) for name, values in samples.items()}
 
 
+def check_limits(results):
+    failures = []
+    for size, count in enumerate((100, 5000)):
+        rows = [row for row in results if row["notes"] == count]
+        if len(rows) < 3:
+            raise ValueError(f"Need three or more runs with {count} stations")
+        for metric, limits in LIMITS.items():
+            values = [row[metric] for row in rows]
+            if not all(math.isfinite(v) and v > 0 for v in values):
+                raise ValueError(f"Invalid {metric} in {count} stations")
+            value = median(values)
+            if value > limits[size]:
+                failures.append(f"{count} stations, {metric} median {value:g} > {limits[size]:g}")
+    if failures:
+        raise SystemExit("\n".join(failures))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--appearance", choices=["light", "dark"], default="dark")
+    parser.add_argument("--check", action="store_true", help="Apply the documented Mac mini limits")
     args = parser.parse_args()
     if sys.platform != "darwin" or args.runs < 1:
         parser.error("Use macOS with at least one run")
-    directory = Path(tempfile.mkdtemp(prefix="rista-perf-")).resolve()
-    binary = shutil.copy2(args.binary, directory / "rista")
-    print(f"{platform.platform()} • {directory}", file=sys.stderr)
+    if args.check and (args.runs < 3 or args.appearance != "dark"):
+        parser.error("Use at least three dark runs for the reference comparison")
+    results = []
     for i in range(args.runs):
+        # The first launch of a copied binary can cost more on macOS. Keep the
+        # copy and small-then-large order identical across every repetition.
+        directory = Path(tempfile.mkdtemp(prefix="rista-perf-")).resolve()
+        binary = shutil.copy2(args.binary, directory / "rista")
+        print(f"{platform.platform()} • {directory}", file=sys.stderr)
         for count in (100, 5000):
-            metrics = run(binary, directory / f"run-{i+1}-{count}", count, args.appearance)
-            print(json.dumps({"run": i+1, "notes": count, **metrics}), flush=True)
+            metrics = run(binary, directory / f"run-{i + 1}-{count}", count, args.appearance)
+            row = {"run": i + 1, "notes": count, **metrics}
+            print(json.dumps(row), flush=True)
+            results.append(row)
+    if args.check:
+        check_limits(results)
 
 
 if __name__ == "__main__":
