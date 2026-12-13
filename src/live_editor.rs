@@ -1981,13 +1981,17 @@ impl LiveView {
         if sel.is_empty() || self.active_range.is_none() {
             return None;
         }
-        let selected_text = {
+        let developer_tools = self
+            .workspace
+            .upgrade()
+            .is_some_and(|ws| ws.read(cx).settings().toolbar_layout.show_developer_tools);
+        let selected_text = developer_tools.then(|| {
             let v = self.block_editor.read(cx).value();
             v.as_ref()
                 .get(sel.clone())
                 .map(str::to_string)
                 .unwrap_or_default()
-        };
+        });
         let theme = cx.theme().colors;
         Some(
             h_flex()
@@ -2075,27 +2079,33 @@ impl LiveView {
                             this.toggle_heading_block(2, window, cx);
                         })),
                 )
-                .child(
-                    div()
-                        .w(px(1.))
-                        .h(px(14.))
-                        .mx_0p5()
-                        .bg(theme.border.opacity(0.6)),
-                )
-                .child(
-                    Button::new("live-fmt-agent")
-                        .ghost()
-                        .xsmall()
-                        .icon(assets::IconName::MessageSquareQuote)
-                        .label(language.text("Ask Agent", "Spør agent"))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            if let Some(ws) = this.workspace.upgrade() {
-                                ws.update(cx, |ws, cx| {
-                                    ws.ask_agent_about_selection(selected_text.clone(), window, cx);
-                                });
-                            }
-                        })),
-                ),
+                .when_some(selected_text, |bar, selected_text| {
+                    bar.child(
+                        div()
+                            .w(px(1.))
+                            .h(px(14.))
+                            .mx_0p5()
+                            .bg(theme.border.opacity(0.6)),
+                    )
+                    .child(
+                        Button::new("live-fmt-agent")
+                            .ghost()
+                            .xsmall()
+                            .icon(assets::IconName::MessageSquareQuote)
+                            .label(language.text("Ask Agent", "Spør agent"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if let Some(ws) = this.workspace.upgrade() {
+                                    ws.update(cx, |ws, cx| {
+                                        ws.ask_agent_about_selection(
+                                            selected_text.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    });
+                                }
+                            })),
+                    )
+                }),
         )
     }
 

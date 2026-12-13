@@ -2,8 +2,9 @@
 mod catalog;
 mod navigation;
 mod preview;
+mod toolbars;
 
-pub(crate) use catalog::{entries, Target};
+pub(crate) use catalog::{entries, key_label, Target};
 use catalog::{Category, Setting};
 use navigation::{search_prompt, Navigation};
 use preview::{sync_text, Preview};
@@ -833,6 +834,7 @@ impl SettingsView {
         } else {
             hotkeys::commands()
                 .into_iter()
+                .filter(|spec| self.settings_cache.toolbar_layout.allows_command(spec.id))
                 .filter(|spec| {
                     query.is_empty()
                         || catalog::shortcut_matches(*spec, &query, hotkeys::shortcut(cx, spec.id))
@@ -1074,7 +1076,13 @@ impl SettingsView {
         let mut settings = before.clone();
         patch(&mut settings);
         self.preview.record(&before, &settings);
-        ws.update(cx, |ws, cx| ws.apply_settings(settings, window, cx));
+        ws.update(cx, |ws, cx| {
+            if preserve_edits && before.toolbar_layout != settings.toolbar_layout {
+                ws.apply_toolbar_layout(settings.toolbar_layout, cx);
+            } else {
+                ws.apply_settings(settings, window, cx);
+            }
+        });
         let applied = ws.read(cx).settings().clone();
         self.sync_settings(&applied, preserve_edits, window, cx);
     }
@@ -1193,7 +1201,10 @@ impl SettingsView {
             .track_scroll(&self.nav.scroll)
             .gap_3()
             .p_1();
-        for &id in Setting::ALL.iter().filter(|id| page.shows(**id)) {
+        for &id in Setting::ALL
+            .iter()
+            .filter(|id| page.shows(**id) && Target::Setting(**id).available(settings))
+        {
             let label = id.label(language);
             let control = match id {
                 Setting::Mode => v_flex().gap_2()
@@ -1222,6 +1233,7 @@ impl SettingsView {
                                 );
                             })),
                     )),
+                Setting::Toolbars => self.toolbars(settings, cx),
                 Setting::Density => v_flex().gap_2()
                     .child(self.density_row(settings, cx)),
                 Setting::Dark => v_flex().gap_2()

@@ -176,11 +176,11 @@ fn install_style_snippet_runtime(cx: &mut App) {
     .detach();
 }
 
-struct MenuLanguageSubscription {
+struct MenuSubscription {
     _subscription: Subscription,
 }
 
-impl Global for MenuLanguageSubscription {}
+impl Global for MenuSubscription {}
 
 fn open_paths(paths: Vec<std::path::PathBuf>, cx: &mut App) {
     windows::open_paths(paths, cx);
@@ -316,18 +316,30 @@ fn main() {
         install_style_snippet_runtime(cx);
         windows::install(settings.clone(), cx);
         windows::observe_window_closed(cx);
-        let menu_language_subscription = cx.observe_global::<windows::SharedPreferences>(|cx| {
-            let language = cx.global::<windows::SharedPreferences>().settings.language;
-            cx.set_menus(menus(language));
+        // Menus and key equivalents belong to the active window. Rebuild only
+        // when switching between layouts with different availability or language.
+        let mut previous = (
+            settings.language,
+            settings.toolbar_layout.show_developer_tools,
+        );
+        let subscription = cx.observe_global::<windows::WindowManager>(move |cx| {
+            let settings = &cx.global::<windows::WindowManager>().settings;
+            let current = (
+                settings.language,
+                settings.toolbar_layout.show_developer_tools,
+            );
+            if current != previous {
+                previous = current;
+                hotkeys::refresh(cx);
+            }
         });
-        cx.set_global(MenuLanguageSubscription {
-            _subscription: menu_language_subscription,
+        cx.set_global(MenuSubscription {
+            _subscription: subscription,
         });
         theme::apply(&settings, cx);
         apply_ui_settings(&settings, cx);
 
         hotkeys::initialize(cx, internal_keymap());
-        cx.set_menus(menus(settings.language));
         #[cfg(target_os = "macos")]
         cx.on_action(|_: &About, _cx| {
             about::show();
@@ -534,7 +546,7 @@ pub(crate) fn internal_keymap() -> Vec<KeyBinding> {
     bindings
 }
 
-fn menus(language: settings::Language) -> Vec<Menu> {
+fn menus(language: settings::Language, developer_tools: bool) -> Vec<Menu> {
     let mut app_items = vec![
         MenuItem::separator(),
         MenuItem::Action {
@@ -580,7 +592,7 @@ fn menus(language: settings::Language) -> Vec<Menu> {
             disabled: false,
         },
     ]);
-    vec![
+    let mut menus = vec![
         Menu::new("Rísta").items(app_items),
         Menu::new("File").items([
             MenuItem::Action {
@@ -912,5 +924,14 @@ fn menus(language: settings::Language) -> Vec<Menu> {
             },
         ]),
         Menu::new("Window"),
-    ]
+    ];
+    if !developer_tools {
+        for menu in &mut menus {
+            menu.items.retain(|item| {
+                !matches!(item, MenuItem::Action { action, .. }
+                if hotkeys::developer_action(action.as_ref()))
+            });
+        }
+    }
+    menus
 }

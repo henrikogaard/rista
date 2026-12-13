@@ -891,15 +891,37 @@ fn rebuild_runtime_with_mapper(
     )
 }
 
-fn replace_bindings(cx: &mut App, bindings: Vec<KeyBinding>) {
+pub(crate) fn developer_action(action: &dyn Action) -> bool {
+    ToggleAgentPanel.partial_eq(action)
+        || ToggleTerminal.partial_eq(action)
+        || OpenTools.partial_eq(action)
+        || InstallCli.partial_eq(action)
+}
+
+pub(crate) fn refresh(cx: &mut App) {
+    let runtime = cx.global::<HotkeyRuntime>();
+    if let Ok(bindings) = rebuild_runtime(runtime, &runtime.config, cx) {
+        replace_bindings(cx, bindings);
+    }
+}
+
+fn replace_bindings(cx: &mut App, mut bindings: Vec<KeyBinding>) {
+    let preferences = cx
+        .try_global::<crate::windows::WindowManager>()
+        .map(|manager| {
+            (
+                manager.settings.language,
+                manager.settings.toolbar_layout.show_developer_tools,
+            )
+        });
+    if matches!(preferences, Some((_, false))) {
+        bindings.retain(|binding| !developer_action(binding.action()));
+    }
     cx.clear_key_bindings();
     cx.bind_keys(bindings);
     // Native menu key equivalents are snapshots, not live keymap references.
-    if let Some(language) = cx
-        .try_global::<crate::windows::WindowManager>()
-        .map(|manager| manager.settings.language)
-    {
-        cx.set_menus(crate::menus(language));
+    if let Some((language, developer_tools)) = preferences {
+        cx.set_menus(crate::menus(language, developer_tools));
     }
 }
 

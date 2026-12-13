@@ -70,6 +70,9 @@ catalog! {
         Colors("Graph colors", "Graffarger", "folder tag mappe tagg farger graf") [graph_colors];
         Depth("Local depth", "Lokal dybde", "graph graf") [local_graph_depth];
     }
+    Toolbars("Toolbars and status bar", "Verktøylinjer og statuslinje") {
+        Toolbars("Toolbars and status bar", "Verktøylinjer og statuslinje", "developer tools agent terminal toolbar hide pin order buttons shortcuts status bar reading time words backlinks properties modes width utviklerverktøy verktøylinje skjul fest rekkefølge knapper lesetid ord tilbakelenker egenskaper moduser lesebredde") [];
+    }
     Files("Files and attachments", "Filer og vedlegg") {
         OtherFiles("Show non-Markdown files", "Vis andre filer enn Markdown", "all files attachments bilder vedlegg") [show_other_files];
         Attachments("Attachment folder", "Vedleggsmappe", "images files pictures bilder vedlegg") [attachments_dir];
@@ -111,6 +114,15 @@ pub(crate) enum Target {
 }
 
 impl Target {
+    pub(crate) fn available(self, settings: &Settings) -> bool {
+        let layout = &settings.toolbar_layout;
+        match self {
+            Self::Shortcut(spec) => layout.allows_command(spec.id),
+            Self::Setting(Setting::Plugins) => layout.show_developer_tools,
+            _ => self.category() != Category::Terminal || layout.show_developer_tools,
+        }
+    }
+
     pub(super) fn category(self) -> Category {
         match self {
             Self::Category(category) => category,
@@ -167,7 +179,7 @@ pub(super) fn search(index: &[Entry], query: &str) -> Vec<Target> {
     matches
 }
 
-pub(super) fn key_label(shortcut: &str) -> String {
+pub(crate) fn key_label(shortcut: &str) -> String {
     shortcut
         .split_whitespace()
         .map(|key| {
@@ -302,9 +314,12 @@ impl Setting {
             Self::TerminalFont => defaults.terminal_font.clone(),
             Self::TerminalSize => format!("{} px", defaults.terminal_font_size),
             Self::Shell => "$SHELL".into(),
-            Self::Hotkeys | Self::Plugins | Self::Themes | Self::Config | Self::Agents => {
-                return None
-            }
+            Self::Toolbars
+            | Self::Hotkeys
+            | Self::Plugins
+            | Self::Themes
+            | Self::Config
+            | Self::Agents => return None,
         })
     }
 }
@@ -314,8 +329,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn writing_hides_developer_destinations_but_keeps_the_bilingual_restore_control() {
+        let settings = Settings {
+            toolbar_layout: crate::toolbar_layout::ToolbarLayout::writing(),
+            ..Settings::default()
+        };
+        let mut index = entries(Language::English, |_| None);
+        index.retain(|e| e.target.available(&settings));
+        for term in ["agent", "terminal", "utviklerverktøy"] {
+            assert!(matches!(
+                search(&index, term).as_slice(),
+                [Target::Setting(Setting::Toolbars)]
+            ));
+        }
+        assert!(search(&index, "open_tools").is_empty());
+    }
+
+    #[test]
     fn all_categories_have_controls_and_bilingual_search() {
-        assert_eq!(Category::ALL.len(), 11);
+        assert_eq!(Category::ALL.len(), 12);
         for &category in Category::ALL {
             assert!(Setting::ALL.iter().any(|id| id.category() == category));
         }
