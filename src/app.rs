@@ -457,6 +457,7 @@ enum PaletteEntry {
     Heading(usize),
     Command(PaletteCmd),
     Tool(crate::extensions::Launcher),
+    Setting(crate::settings_panel::Target),
 }
 
 /// Extract a clean 1-line body snippet for Quick Switcher / Command Palette items
@@ -8526,14 +8527,32 @@ impl Workspace {
             .collect();
         self.palette_sections
             .push(tools.into_iter().map(PaletteEntry::Tool).collect());
+        let settings =
+            crate::settings_panel::entries(language, |id| crate::hotkeys::shortcut(cx, id));
+        let setting_items: Vec<_> = settings
+            .iter()
+            .map(|entry| {
+                CommandItem::new()
+                    .icon(assets::IconName::Settings)
+                    .label(entry.title.clone())
+                    .keywords([entry.keywords.clone()])
+            })
+            .collect();
+        self.palette_sections.push(
+            settings
+                .into_iter()
+                .map(|entry| PaletteEntry::Setting(entry.target))
+                .collect(),
+        );
+        let settings_label = self.tr("Settings", "Innstillinger");
         let tools_label = self.tr("Tools", "Verktøy");
         let commands_label = self.tr("Commands", "Kommandoer");
         let recent_label = self.tr("Recent", "Nylige");
         let headings_label = self.tr("Headings (#)", "Overskrifter (#)");
         let notes_label = self.tr("Notes", "Notater");
         let placeholder = self.tr(
-            "Notes, #headings, and commands…",
-            "Notater, #overskrifter og kommandoer…",
+            "Notes, #headings, commands and settings…",
+            "Notater, #overskrifter, kommandoer og innstillinger…",
         );
 
         let state = self.palette_state.clone();
@@ -8575,6 +8594,11 @@ impl Workspace {
                     CommandGroup::new()
                         .label(tools_label)
                         .items(tool_items.clone()),
+                )
+                .group(
+                    CommandGroup::new()
+                        .label(settings_label)
+                        .items(setting_items.clone()),
                 )
                 .empty(move |cmd_state, _window, cx| {
                     let q = cmd_state.query(cx).trim().to_string();
@@ -8750,6 +8774,14 @@ impl Workspace {
             }
             Some(PaletteEntry::Command(cmd)) => self.run_command(cmd, window, cx),
             Some(PaletteEntry::Tool(tool)) => self.confirm_tool(tool, window, cx),
+            Some(PaletteEntry::Setting(target)) => {
+                let workspace = cx.entity();
+                window.defer(cx, move |window, cx| {
+                    workspace.update(cx, |this, cx| {
+                        this.open_settings_at(Some(target), window, cx)
+                    });
+                });
+            }
             None => {}
         }
     }
@@ -9112,12 +9144,26 @@ impl Workspace {
     }
 
     fn on_open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings_at(None, window, cx);
+    }
+
+    fn open_settings_at(
+        &mut self,
+        target: Option<crate::settings_panel::Target>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings_sheet.is_some() {
+            return;
+        }
         let origin = window
             .focused(cx)
             .unwrap_or_else(|| self.focus_handle.clone());
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         self.settings_sheet = Some((focus, origin.downgrade()));
+        self.settings_view
+            .update(cx, |view, cx| view.open(target, &self.settings, window, cx));
         cx.notify();
     }
 
@@ -9187,7 +9233,7 @@ impl Workspace {
             .request_close(move |window, cx| {
                 handle.update(cx, |this, cx| this.close_settings(window, cx))
             })
-            .overlay(div().size_full().occlude().bg(cx.theme().overlay))
+            .overlay(div().size_full().occlude())
             .surface(surface)
     }
 
@@ -9823,6 +9869,18 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let mut settings = settings;
+        if settings.view_mode != self.settings.view_mode {
+            // Change the pane without moving keyboard focus out of Settings.
+            let mode = match settings.view_mode {
+                ViewMode::Live => PaneMode::Live,
+                ViewMode::Source => PaneMode::Source,
+                ViewMode::Split => PaneMode::Split,
+                ViewMode::Preview => PaneMode::Preview,
+            };
+            self.layout.set_mode(self.layout.focused(), mode);
+            settings.editor_session = Some(self.layout.snapshot());
+        }
         self.apply_settings_inner(settings, window, cx, true);
     }
 
@@ -17740,9 +17798,14 @@ impl Render for Workspace {
             });
         }
         let has_workspace = vault_open || !self.docs.is_empty();
-        let sidebar_visible = vault_open && !self.settings.sidebar_collapsed && !self.zen;
         let gutter = Metrics::get(cx).gap / 2.;
-        let dock_visible = !self.zen
+        let previewing = self.settings_sheet.is_some() && self.active_doc().is_some();
+        let sidebar_visible = vault_open
+            && !self.settings.sidebar_collapsed
+            && !self.zen
+            && (!previewing || window.viewport_size().width > px(1100.));
+        let dock_visible = !previewing
+            && !self.zen
             && (self.settings.graph_dock_open
                 || self.settings.agent_open
                 || self.settings.inspector_open);
@@ -17750,6 +17813,7 @@ impl Render for Workspace {
 
         let root = v_flex()
             .size_full()
+            .when(previewing, |root| root.pr(px(420.)))
             .relative()
             // Editor history is action-only. Mount its normal handlers for one
             // frame in Preview, without moving focus or showing a source pane.
@@ -18179,7 +18243,10 @@ impl Render for Workspace {
                                 return;
                             }
                             workspace_view.update(cx, |workspace, cx| {
-                                if workspace.layout_epoch != epoch || workspace.restoring_session {
+                                if previewing
+                                    || workspace.layout_epoch != epoch
+                                    || workspace.restoring_session
+                                {
                                     return;
                                 }
                                 let dock_visible = !workspace.zen

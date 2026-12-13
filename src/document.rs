@@ -4210,6 +4210,13 @@ impl Document {
         self.editor.update(cx, |editor, cx| {
             editor.set_soft_wrap(settings.soft_wrap, window, cx);
             editor.set_line_number(settings.show_line_numbers, window, cx);
+            editor.set_tab_size(
+                TabSize {
+                    tab_size: settings.tab_size,
+                    hard_tabs: false,
+                },
+                cx,
+            );
         });
         if spell_changed {
             self.schedule_spellcheck(cx);

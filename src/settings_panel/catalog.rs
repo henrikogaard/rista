@@ -1,0 +1,344 @@
+//! One set of destinations for the settings sheet and command palette.
+use super::{hotkeys, CommandSpec, Kbd, Keystroke, Language, Settings};
+
+// Keep each label, search terms and the precise fields Reset owns together.
+// Actions such as opening the extensions folder have no fields to reset.
+macro_rules! catalog {
+    ($( $group:ident ($en:literal, $nb:literal) {
+        $( $id:ident ($name:literal, $norwegian:literal, $keywords:literal) [$($field:ident),*]; )+
+    })+) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub(crate) enum Category { $($group,)+ }
+        impl Category {
+            pub(super) const ALL: &'static [Self] = &[$(Self::$group,)+];
+            pub(super) fn label(self, language: Language) -> &'static str {
+                match self { $(Self::$group => language.text($en, $nb),)+ }
+            }
+        }
+
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub(crate) enum Setting { $($( $id, )+)+ }
+        impl Setting {
+            pub(super) const ALL: &'static [Self] = &[$($(Self::$id,)+)+];
+            pub(super) fn category(self) -> Category {
+                match self { $($(Self::$id => Category::$group,)+)+ }
+            }
+            pub(super) fn label(self, language: Language) -> &'static str {
+                match self { $($(Self::$id => language.text($name, $norwegian),)+)+ }
+            }
+            fn keywords(self) -> &'static str {
+                match self { $($(Self::$id => concat!($keywords, $(" ", stringify!($field)),*),)+)+ }
+            }
+            pub(super) fn reset(self, settings: &mut Settings) {
+                let defaults = Settings::default();
+                match self { $($(Self::$id => { $(settings.$field = defaults.$field;)* },)+)+ }
+            }
+            pub(super) fn is_default(self, settings: &Settings, defaults: &Settings) -> bool {
+                match self { $($(Self::$id => true $(&& settings.$field == defaults.$field)*,)+)+ }
+            }
+        }
+    };
+}
+
+catalog! {
+    General("General", "Generelt") {
+        Language("Navigation language", "Navigasjonsspråk", "english norsk bokmål språk interface") [language];
+    }
+    Appearance("Appearance", "Utseende") {
+        Mode("Appearance", "Utseende", "light dark system lys mørk theme tema") [appearance];
+        Dark("Dark palette", "Mørk palett", "theme colours colors natt tema farger") [dark_theme];
+        Light("Light palette", "Lys palett", "theme colours colors dag tema farger") [light_theme];
+        Themes("Create theme", "Lag tema", "custom reload themes last inn temaer på nytt palette palett") [];
+    }
+    Typography("Typography", "Typografi") {
+        Font("Source font", "Skrifttype i kildevisning", "editor font typeface tekst skrift") [editor_font_family];
+        NoteSize("Note text size", "Tekststørrelse i notater", "editor font size zoom skriftstørrelse tekststørrelse") [editor_font_size];
+        UiSize("Interface size", "Størrelse på grensesnitt", "ui size text font size skriftstørrelse") [ui_font_size];
+    }
+    Editor("Editor", "Redigering") {
+        View("Default view", "Standardvisning", "live source split preview direkte kilde delt forhåndsvisning") [view_mode];
+        Wrap("Soft wrap", "Tekstbryting", "word wrap line wrap long lines linjebryting bryt linjer") [soft_wrap];
+        Vim("Vim mode", "Vim-modus", "modal vi") [vim_mode];
+        Properties("Properties", "Egenskaper", "frontmatter metadata expanded collapsed hidden utvidet sammenfoldet skjult") [properties_visibility];
+        Lines("Line numbers", "Linjenumre", "gutter lines linjenummer") [show_line_numbers];
+        Tabs("Tab size", "Tabulatorbredde", "indent spaces innrykk mellomrom") [tab_size];
+        Extract("After extracting text", "Etter uttrekk av tekst", "extract link embed nothing lenke bygg inn ingenting") [extract_behavior];
+        Spelling("Spell checking", "Stavekontroll", "spellcheck languages dictionary spelling språk ordbok rettskriving systemspråk") [spellcheck_enabled, spellcheck_languages];
+    }
+    Workspace("Workspace", "Arbeidsområde") {
+        Density("Workspace density", "Tetthet i arbeidsområdet", "spacing compact comfortable spacious avstand kompakt behagelig romslig") [density];
+        Colors("Graph colors", "Graffarger", "folder tag mappe tagg farger graf") [graph_colors];
+        Depth("Local depth", "Lokal dybde", "graph graf") [local_graph_depth];
+    }
+    Files("Files and attachments", "Filer og vedlegg") {
+        OtherFiles("Show non-Markdown files", "Vis andre filer enn Markdown", "all files attachments bilder vedlegg") [show_other_files];
+        Attachments("Attachment folder", "Vedleggsmappe", "images files pictures bilder vedlegg") [attachments_dir];
+    }
+    Notes("Daily notes and templates", "Dagsnotater og maler") {
+        Templates("Template folder", "Malmappe", "templates maler") [templates_dir];
+        DailyFolder("Daily note folder", "Mappe for dagsnotater", "journal dagbok") [daily_dir];
+        DailyFormat("Daily note format", "Format for dagsnotater", "date today dato i dag") [daily_format];
+        UniqueFolder("Unique note folder", "Mappe for unike notater", "zettelkasten") [unique_note_dir];
+        UniqueFormat("Unique note format", "Format for unike notater", "zettelkasten") [unique_note_format];
+        Week("Weekly note folder · format", "Ukesnotat · mappe og format", "periodic week uke") [weekly_dir, weekly_format];
+        Month("Monthly note folder · format", "Månedsnotat · mappe og format", "periodic month måned") [monthly_dir, monthly_format];
+        Quarter("Quarterly note folder · format", "Kvartalsnotat · mappe og format", "periodic quarter kvartal") [quarterly_dir, quarterly_format];
+        Year("Yearly note folder · format", "Årsnotat · mappe og format", "periodic year år") [yearly_dir, yearly_format];
+    }
+    Shortcuts("Keyboard shortcuts", "Tastatursnarveier") {
+        Hotkeys("Keyboard shortcuts", "Tastatursnarveier", "hotkeys keymap bindings snarveier hurtigtaster spill inn record") [];
+    }
+    Extensions("Extensions", "Utvidelser") {
+        Plugins("Open extensions folder", "Åpne utvidelsesmappen", "tools plugins JSON verktøy programtillegg") [];
+        Snippets("Style snippets", "Stilutdrag", "cssclasses css styles JSON stiler") [enabled_style_snippets];
+    }
+    Terminal("Agents and terminal", "Agenter og terminal") {
+        Agents("Agent setup", "Agentoppsett", "acp adapter preset configuration oppsett") [];
+        TerminalFont("Terminal font", "Skrifttype i terminalen", "monospace skrifttype") [terminal_font];
+        TerminalSize("Terminal font size", "Skriftstørrelse i terminalen", "text size font size tekststørrelse") [terminal_font_size];
+        Shell("Shell", "Kommandotolk", "zsh bash shell") [terminal_shell];
+    }
+    Advanced("Advanced", "Avansert") {
+        Config("Open settings folder", "Åpne innstillingsmappen", "settings.json config JSON preferences innstillinger") [];
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Target {
+    Category(Category),
+    Setting(Setting),
+    Shortcut(CommandSpec),
+}
+
+impl Target {
+    pub(super) fn category(self) -> Category {
+        match self {
+            Self::Category(category) => category,
+            Self::Setting(id) => id.category(),
+            Self::Shortcut(_) => Category::Shortcuts,
+        }
+    }
+
+    pub(super) fn label(self, language: Language) -> &'static str {
+        match self {
+            Self::Category(category) => category.label(language),
+            Self::Setting(id) => id.label(language),
+            Self::Shortcut(spec) => spec.label(language),
+        }
+    }
+
+    pub(super) fn shows(self, id: Setting) -> bool {
+        match self {
+            Self::Category(category) => category == id.category(),
+            Self::Setting(selected) => selected == id,
+            Self::Shortcut(_) => id == Setting::Hotkeys,
+        }
+    }
+}
+
+pub(crate) struct Entry {
+    pub target: Target,
+    pub title: String,
+    pub keywords: String,
+}
+
+impl Entry {
+    pub(super) fn matches(&self, query: &str) -> bool {
+        query
+            .split_whitespace()
+            .all(|word| self.keywords.contains(word))
+    }
+}
+
+pub(super) fn key_label(shortcut: &str) -> String {
+    shortcut
+        .split_whitespace()
+        .map(|key| {
+            Keystroke::parse(key)
+                .map(|key| Kbd::format(&key))
+                .unwrap_or_else(|_| key.to_string())
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn shortcut_terms(spec: CommandSpec, shortcut: Option<String>) -> String {
+    let shortcut = shortcut.unwrap_or_default();
+    let keys = shortcut.replace("secondary-", "cmd-");
+    let symbols = keys
+        .replace("cmd-", "⌘")
+        .replace("alt-", "⌥")
+        .replace("shift-", "⇧")
+        .replace("ctrl-", "⌃");
+    format!(
+        "{} {} {} {} {} {}",
+        spec.id,
+        key_label(&shortcut),
+        shortcut,
+        keys,
+        keys.replace('-', "+"),
+        symbols
+    )
+}
+
+pub(super) fn shortcut_matches(spec: CommandSpec, query: &str, shortcut: Option<String>) -> bool {
+    let terms = format!(
+        "{} {} {}",
+        spec.english,
+        spec.norwegian,
+        shortcut_terms(spec, shortcut)
+    )
+    .to_lowercase();
+    query.split_whitespace().all(|word| terms.contains(word))
+}
+
+pub(crate) fn entries(language: Language, shortcut: impl Fn(&str) -> Option<String>) -> Vec<Entry> {
+    Setting::ALL
+        .iter()
+        .copied()
+        .map(Target::Setting)
+        .chain(hotkeys::commands().into_iter().map(Target::Shortcut))
+        .map(|target| {
+            let category = target.category();
+            let label = target.label(language);
+            let group = category.label(language);
+            let title = if group == label {
+                label.to_string()
+            } else {
+                format!("{group} · {label}")
+            };
+            let extra = match target {
+                Target::Setting(id) => id.keywords().to_string(),
+                Target::Shortcut(spec) => shortcut_terms(spec, shortcut(spec.id)),
+                Target::Category(_) => unreachable!(),
+            };
+            let keywords = format!(
+                "{} {} {} {} {extra}",
+                target.label(Language::English),
+                target.label(Language::Norwegian),
+                category.label(Language::English),
+                category.label(Language::Norwegian)
+            )
+            .to_lowercase();
+            Entry {
+                target,
+                title,
+                keywords,
+            }
+        })
+        .collect()
+}
+
+impl Setting {
+    pub(super) fn default_label(self, defaults: &Settings, language: Language) -> Option<String> {
+        let toggle = |on| {
+            if on {
+                language.text("On", "På")
+            } else {
+                language.text("Off", "Av")
+            }
+        };
+        let root = language.text("Vault root", "Roten av hvelvet");
+        Some(match self {
+            Self::Language => "English".into(),
+            Self::Mode => language.text("Dark", "Mørk").into(),
+            Self::Dark => defaults.dark_theme.clone(),
+            Self::Light => defaults.light_theme.clone(),
+            Self::Font => defaults.editor_font_family.clone(),
+            Self::NoteSize => format!("{} px", defaults.editor_font_size),
+            Self::UiSize => format!("{} px", defaults.ui_font_size),
+            Self::View => language.text("Live", "Direkte").into(),
+            Self::Wrap => toggle(defaults.soft_wrap).into(),
+            Self::Vim => toggle(defaults.vim_mode).into(),
+            Self::Properties => language.text("Expanded", "Utvidet").into(),
+            Self::Lines => toggle(defaults.show_line_numbers).into(),
+            Self::Tabs => defaults.tab_size.to_string(),
+            Self::Extract => language.text("Link", "Lenke").into(),
+            Self::Spelling => format!(
+                "{} · {}",
+                toggle(defaults.spellcheck_enabled),
+                language.text("System languages", "Systemspråk")
+            ),
+            Self::Density => language.text("Compact", "Kompakt").into(),
+            Self::Colors | Self::Snippets => toggle(false).into(),
+            Self::Depth => defaults.local_graph_depth.to_string(),
+            Self::OtherFiles => toggle(defaults.show_other_files).into(),
+            Self::Attachments => defaults.attachments_dir.clone(),
+            Self::Templates => defaults.templates_dir.clone(),
+            Self::DailyFolder | Self::UniqueFolder => root.into(),
+            Self::DailyFormat => defaults.daily_format.clone(),
+            Self::UniqueFormat => defaults.unique_note_format.clone(),
+            Self::Week => format!("{root} · {}", defaults.weekly_format),
+            Self::Month => format!("{root} · {}", defaults.monthly_format),
+            Self::Quarter => format!("{root} · {}", defaults.quarterly_format),
+            Self::Year => format!("{root} · {}", defaults.yearly_format),
+            Self::TerminalFont => defaults.terminal_font.clone(),
+            Self::TerminalSize => format!("{} px", defaults.terminal_font_size),
+            Self::Shell => "$SHELL".into(),
+            Self::Hotkeys | Self::Plugins | Self::Themes | Self::Config | Self::Agents => {
+                return None
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_categories_have_controls_and_bilingual_search() {
+        assert_eq!(Category::ALL.len(), 11);
+        for &category in Category::ALL {
+            assert!(Setting::ALL.iter().any(|id| id.category() == category));
+        }
+        let index = entries(Language::English, |_| None);
+        for &id in Setting::ALL {
+            for language in [Language::English, Language::Norwegian] {
+                assert!(index.iter().any(|entry| {
+                    matches!(entry.target, Target::Setting(found) if found == id)
+                        && entry.matches(&id.label(language).to_lowercase())
+                }));
+            }
+        }
+        assert!(index.iter().any(|entry| {
+            matches!(entry.target, Target::Setting(Setting::Wrap))
+                && entry.matches("editor wrap")
+                && entry.matches("tekstbryting")
+        }));
+        assert!(!index.iter().any(|entry| entry.matches("zzzzzzzz")));
+    }
+
+    #[test]
+    fn find_remapped_shortcut_by_name_id_or_keys_without_running_it() {
+        let index = entries(Language::Norwegian, |id| {
+            (id == "open_settings").then(|| "cmd-alt-9".into())
+        });
+        let item = index.iter().find(|item| item.matches("cmd-alt-9")).unwrap();
+        assert!(matches!(item.target, Target::Shortcut(spec) if spec.id == "open_settings"));
+        for term in [
+            "settings",
+            "innstillinger",
+            "open_settings",
+            "⌘⌥9",
+            "cmd+alt+9",
+        ] {
+            assert!(item.matches(term), "{}", term);
+        }
+    }
+
+    #[test]
+    fn reset_preserves_unrelated_settings_in_upgraded_profiles() {
+        let mut settings: Settings = serde_json::from_str(
+            r#"{"editor_font_size":22,"daily_format":"DD.MM","language":"norwegian"}"#,
+        )
+        .unwrap();
+        Setting::NoteSize.reset(&mut settings);
+        assert_eq!(
+            settings.editor_font_size,
+            Settings::default().editor_font_size
+        );
+        assert_eq!(settings.daily_format, "DD.MM");
+        assert_eq!(settings.language, Language::Norwegian);
+    }
+}

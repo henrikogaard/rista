@@ -11,7 +11,7 @@ use the top row for system controls, hold Fn when pressing F6.
 | Write and save | ⌘2 selects Source. Type Markdown and press ⌘S. ⌘1 switches to Live. |
 | Find a note | ⌘⇧F opens project search. Type a query, use the arrows and press Return to open a result. Escape dismisses the search and restores focus. |
 | Work in two panes | Press ⌘K and choose **Split pane right** or **Del felt til høyre**. Press ⌘⌥← or ⌘⌥→ to move between panes. |
-| Change appearance | Press ⌘, and use Tab or Shift-Tab to reach Dark, Light or System. Space selects a choice. Escape closes Settings and restores focus. |
+| Change appearance | Press ⌘, type `appearance` and press Return. Tab moves between Dark, Light and System. Space selects a choice. Escape closes [Settings](settings.md) and restores focus. |
 
 The selected tab has a bottom rule, the active pane has a top rule when
 split, and the selected file has a line on the left. A tab's accessible name
