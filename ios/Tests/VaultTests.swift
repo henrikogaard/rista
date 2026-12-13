@@ -175,6 +175,23 @@ final class VaultTests: XCTestCase {
         XCTAssertFalse(reopened.dirty)
     }
 
+    func testInitialBOMPreservesTaskOffsetsAndFenceRecognition() throws {
+        let taskLine = "\u{feff}- [ ] Ferry 🎧\r\n"
+        let fenced = "\u{feff}~~~\n- [ ] literal\n~~~\n- [ ] real\n"
+        XCTAssertEqual(Markdown.tasks(fenced).map(\.title), ["real"])
+        let task = try XCTUnwrap(Markdown.tasks(taskLine).first)
+        XCTAssertEqual(Data(task.toggling(in: taskLine).utf8), Data("\u{feff}- [x] Ferry 🎧\r\n".utf8))
+    }
+
+    func testIndentedDelimitersRespectTheirContainer() {
+        let code = "    ---\n\n- [ ] real"
+        XCTAssertEqual(Markdown.tasks(code).map(\.title), ["real"])
+        let fenced = "~~~\n    ~~~\n- [ ] literal\n~~~\n- [ ] real"
+        XCTAssertEqual(Markdown.tasks(fenced).map(\.title), ["real"])
+        let nested = "- Parent\n  ~~~\n      ~~~\n  - [ ] literal\n    ~~~\n    - [ ] nested"
+        XCTAssertEqual(Markdown.tasks(nested).map(\.title), ["nested"])
+    }
+
     func testIndentedCodeIsLiteralButNestedTasksRemainEditable() throws {
         let text = "    - [ ] sample\n\t- [x] tabbed\n\n- Parent 🎧\n    - [ ] nested\n"
             + "  1. Sublist\n     - [x] deeper\n\n           - [ ] list code\n"
