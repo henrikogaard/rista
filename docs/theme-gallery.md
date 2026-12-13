@@ -9,8 +9,8 @@ network request, upload or automatic update.
    **↑** and **↓** to move between results. Use **Tab** and **Shift-Tab**
    to reach filters, variants and actions.
 2. Compare prose, links, controls, code and contrast in the sample.
-   Press **Enter** in search or choose **Preview on note** to see the open
-   note in its current view. Switch variants in the floating bar.
+   Press **Enter** in search or choose **Preview on note** to try the
+   palette across all open notes in the window. Switch variants in the floating bar.
    **Back to gallery** restores your colours and keeps the results.
    **Escape** or **Cancel** restores your colours and closes the gallery.
    Preview leaves the note and saved preferences alone. Enabled
@@ -82,3 +82,8 @@ To exercise the update path, install Tidepool first. Add
 [revision 2](fixtures/theme-gallery/tidepool-v2.json) and the deliberately
 [broken fixture](fixtures/theme-gallery/broken.json) to `theme-gallery/`.
 Reopen and check for one warning, then update, revert and reopen offline.
+
+To check split previews, open two notes side by side in Preview mode, each
+with `==🔴red==` and `==🔵blue==`. Try Tidepool Day from a dark palette.
+Both panes should show matching highlights. Press **Escape** and check
+that both notes return to their original colours.
