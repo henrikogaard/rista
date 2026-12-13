@@ -39,8 +39,8 @@ pub(super) fn path_item(path: &Path, root: Option<&Path>) -> CommandItem {
         .and_then(|root| path.strip_prefix(root).ok())
         .unwrap_or(path);
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let title = if !is_dir && name.ends_with(".md") {
-        name.trim_end_matches(".md").to_string()
+    let title = if !is_dir {
+        name.strip_suffix(".md").unwrap_or(&name).to_string()
     } else {
         name.to_string()
     };
@@ -108,12 +108,64 @@ pub(super) enum Picker {
 }
 
 impl Picker {
-    pub(super) fn footer(
+    // Dialogs own focus outside the Workspace dispatch path. Route the same
+    // actions here so each footer shortcut also works while typing a query.
+    pub(super) fn render(
         self,
         workspace: &Entity<Workspace>,
-        state: &CommandState,
-        cx: &App,
+        state: &Entity<CommandState>,
+        command: Command,
     ) -> Div {
+        let footer = workspace.clone();
+        let mut command = command.footer(move |state, _, cx| self.footer(&footer, state, cx));
+        if self == Self::Files {
+            command = command.on_query(|query, window, cx| {
+                if query.trim_start().starts_with('>') {
+                    window.dispatch_action(OpenCommandPalette.boxed_clone(), cx);
+                }
+            });
+        }
+        let switch_view = workspace.clone();
+        let switch_state = state.clone();
+        let search_view = workspace.clone();
+        let search_state = state.clone();
+        let host =
+            div()
+                .w_full()
+                .child(command)
+                .on_action(move |_: &OpenProjectSearch, window, cx| {
+                    let query = search_state.read(cx).query(cx);
+                    window.close_dialog(cx);
+                    search::open_project_search_for(
+                        search_view.clone(),
+                        Some(content_query(&query)),
+                        window,
+                        cx,
+                    );
+                });
+        match self {
+            Self::Files => host.on_action(move |_: &OpenCommandPalette, window, cx| {
+                let query = switch_state.read(cx).query(cx);
+                window.close_dialog(cx);
+                let view = switch_view.clone();
+                window.defer(cx, move |window, cx| {
+                    view.update(cx, |ws, cx| ws.open_palette_for(query, window, cx));
+                });
+            }),
+            Self::Commands => host.on_action(move |_: &QuickOpen, window, cx| {
+                let query = switch_state.read(cx).query(cx);
+                window.close_dialog(cx);
+                let view = switch_view.clone();
+                window.defer(cx, move |window, cx| {
+                    view.update(cx, |ws, cx| {
+                        ws.open_quick_for(content_query(&query).to_owned(), window, cx)
+                    });
+                });
+            }),
+        }
+    }
+
+    fn footer(self, workspace: &Entity<Workspace>, state: &CommandState, cx: &App) -> Div {
         let ws = workspace.read(cx);
         let vault = ws.vault.read(cx);
         let language = ws.settings.language;
@@ -131,15 +183,7 @@ impl Picker {
                 language.text("Files and folders", "Filer og mapper"),
             ),
         };
-        let seed = if query.starts_with(['>', '#']) {
-            ""
-        } else {
-            query
-        };
-        let file_query = seed.to_owned();
-        let switch_view = workspace.clone();
         let search_view = workspace.clone();
-        let search_query = seed.to_owned();
         h_flex()
             .w_full()
             .items_center()
@@ -155,15 +199,11 @@ impl Picker {
                     .xsmall()
                     .label(switch)
                     .on_click(move |_, window, cx| {
-                        window.close_dialog(cx);
-                        let view = switch_view.clone();
-                        let query = file_query.clone();
-                        window.defer(cx, move |window, cx| {
-                            view.update(cx, |ws, cx| match self {
-                                Self::Files => ws.open_palette(window, cx),
-                                Self::Commands => ws.open_quick_for(query, window, cx),
-                            })
-                        });
+                        let action = match self {
+                            Self::Files => OpenCommandPalette.boxed_clone(),
+                            Self::Commands => QuickOpen.boxed_clone(),
+                        };
+                        window.dispatch_action(action, cx);
                     }),
             )
             .child(
@@ -184,15 +224,10 @@ impl Picker {
                         )
                     })
                     .on_click(move |_, window, cx| {
-                        window.close_dialog(cx);
                         if search_view.read(cx).vault.read(cx).is_open() {
-                            search::open_project_search_for(
-                                search_view.clone(),
-                                Some(&search_query),
-                                window,
-                                cx,
-                            );
+                            window.dispatch_action(OpenProjectSearch.boxed_clone(), cx);
                         } else {
+                            window.close_dialog(cx);
                             let view = search_view.clone();
                             window.defer(cx, move |window, cx| {
                                 view.update(cx, |ws, cx| ws.on_open_folder(&OpenFolder, window, cx))
@@ -232,6 +267,15 @@ impl Picker {
     }
 }
 
+fn content_query(query: &str) -> &str {
+    let query = query.trim();
+    if query.starts_with('>') {
+        ""
+    } else {
+        query
+    }
+}
+
 fn can_create_note(query: &str) -> bool {
     let stem = query.trim_end_matches(".md");
     !stem.is_empty()
@@ -245,7 +289,7 @@ fn can_create_note(query: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{can_create_note, prioritize, HashSet, PaletteCmd};
+    use super::{can_create_note, content_query, prioritize, HashSet, PaletteCmd};
 
     #[test]
     fn commands_follow_context_without_reintroducing_hidden_actions() {
@@ -271,6 +315,16 @@ mod tests {
         assert_eq!(
             prioritize(&[Settings, ProjectSearch], true, true),
             [ProjectSearch, Settings]
+        );
+    }
+
+    #[test]
+    fn search_handoff_preserves_operators_and_tags_but_not_command_queries() {
+        assert_eq!(content_query(" > local graph"), "");
+        assert_eq!(content_query(" #travel "), "#travel");
+        assert_eq!(
+            content_query("path:Projects -draft"),
+            "path:Projects -draft"
         );
     }
 

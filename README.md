@@ -260,14 +260,29 @@ not a promise of complete compatibility with other tools.
 
 ## Keyboard essentials
 
-| Action | macOS |
+Use the **Quick switcher** in the sidebar to open files and folders by name
+or path. Recent items come first. For notes with the same name, compare the
+folder and the first lines of text. When a new note name has no matches,
+choose **Create note** in the switcher.
+
+The **Command palette** in the title bar puts actions for the current note
+or vault first. Type `>` in either picker to filter commands, or use `#` in
+the palette to jump to a heading. Use the arrow keys and Return to pick a
+result. Escape clears the query, then dismisses the picker.
+
+Use **Search vault contents** for [full-text search and filters](docs/advanced-search.md).
+The search button in either picker carries the query into vault search.
+Settings shows the current shortcuts, including vault overrides. An unbound
+action stays available from its button or menu.
+
+| Action | macOS defaults |
 |---|---|
 | New note / Open file / Open folder | `⌘N` / `⌘O` / `⌘⇧O` |
 | Save / Save as | `⌘S` / `⌘⇧S` |
-| Source / Split / Preview | `⌘1` / `⌘2` / `⌘3` |
-| Find / Search vault | `⌘F` / `⌘⇧F` |
+| Live / Source / Split / Preview | `⌘1` / `⌘2` / `⌘3` / `⌘4` |
+| Find in note / Search vault contents | `⌘F` / `⌘⇧F` |
 | Command palette | `⌘K` |
-| Quick open file/folder | `⌘P` |
+| Quick switcher | `⌘P` |
 | Toggle sidebar / Zen mode | `⌘B` / `⌘⇧Enter` |
 | Daily note / Graph | `⌘⇧D` / `⌘G` |
 | Quick capture | `⌘⇧I` |

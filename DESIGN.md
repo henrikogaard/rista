@@ -112,14 +112,18 @@ Syntax colours live under `highlight.syntax`; retain that nested object.
 ## Components
 
 - **TitleBar** — flat canvas chrome with traffic-light spacing, vault name
-  beside the sidebar toggle, and right-side search, theme, and settings actions.
+  beside the sidebar toggle, and right-side command palette, theme, and settings actions.
 - **File tree** — `TreeItem` folders before files, depth ≤ 12, dotfiles and
   `.git/node_modules/target/dist` hidden. Context menu: New file here / Rename / Delete.
 - **Tabs** — single-click tree browsing reuses an italic preview tab. Double-click
   the file or tab to keep it; editing and pinning also keep it. Cmd-click opens a
   separate tab. Dirty, conflicted, and pinned documents cannot be replaced.
   Preview status is session-local; restored tabs are retained.
-- **Command palette** — centered `Command` dialog, Commands then Notes sections.
+- **Command palette** — centered `Command` dialog with contextual commands
+  first, followed by recent items, headings, notes and tools.
+- **Quick switcher** — sidebar file and folder navigation uses the same
+  result rows as the palette. Both pickers link to vault-content search.
+  Shortcut hints follow the active keymap and omit unbound keystrokes.
 - **Dialogs** — `open_dialog` for palette/search; `open_alert_dialog` for
   destructive confirms; `open_sheet_at(Placement::Right)` for settings.
 - **Status bar** — relative path, word count, view mode. Text only, no chrome.

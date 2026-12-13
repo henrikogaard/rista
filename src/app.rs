@@ -455,9 +455,10 @@ pub(super) fn note_preview_snippet(path: &Path) -> Option<String> {
     }
     let stem = path.file_stem().and_then(|s| s.to_str());
     let file = std::fs::File::open(path).ok()?;
-    let mut buf = String::new();
-    let _ = file.take(1536).read_to_string(&mut buf);
-    extract_note_preview_snippet(&buf, stem)
+    let mut buf = Vec::new();
+    file.take(1536).read_to_end(&mut buf).ok()?;
+    // A byte limit can split the last UTF-8 character without invalidating the first line.
+    extract_note_preview_snippet(&String::from_utf8_lossy(&buf), stem)
 }
 
 fn extract_note_preview_snippet(raw: &str, note_stem: Option<&str>) -> Option<String> {
@@ -1639,6 +1640,7 @@ impl Workspace {
                     .for_vault(root.as_deref());
                 if window.is_window_active() {
                     crate::hotkeys::activate(root.as_deref(), cx);
+                    this.sync_hotkey_warning(cx);
                 }
                 let (settings, changed) = crate::windows::merge_shared_settings(
                     &this.settings_baseline,
@@ -1940,6 +1942,7 @@ impl Workspace {
         if window.is_window_active() {
             let root = this.vault.read(cx).root.clone();
             crate::hotkeys::activate(root.as_deref(), cx);
+            this.sync_hotkey_warning(cx);
         }
         this.sync_graph_active(cx);
         this.focus_active_pane_after_mount(window, cx);
@@ -2020,6 +2023,7 @@ impl Workspace {
         self.apply_settings_inner(settings, window, cx, false);
         if window.is_window_active() {
             crate::hotkeys::activate(root, cx);
+            self.sync_hotkey_warning(cx);
         }
     }
 
@@ -8318,6 +8322,15 @@ impl Workspace {
     }
 
     fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_palette_for(SharedString::default(), window, cx);
+    }
+
+    fn open_palette_for(
+        &mut self,
+        query: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let vault = self.vault.read(cx);
         let vault_root = vault.root.as_deref();
         let has_note = self.folder.is_none()
@@ -8480,7 +8493,6 @@ impl Workspace {
         let view = cx.entity();
 
         window.open_dialog(cx, move |dialog, _window, _cx| {
-            let footer_view = view.clone();
             let mut palette = Command::new(&state).placeholder(placeholder).group(
                 CommandGroup::new()
                     .label(commands_label)
@@ -8523,42 +8535,43 @@ impl Workspace {
                             "Ingen treff. Prøv et annet søkeord eller søk i hvelvet.",
                         ))
                 })
-                .footer(move |state, _, cx| {
-                    discovery::Picker::Commands.footer(&footer_view, state, cx)
-                })
                 .max_h(px(460.));
             dialog
                 .w(px(600.))
                 .overlay_closable(true)
                 .close_button(false)
                 .child(
-                    palette
-                        .on_confirm({
-                            let view = view.clone();
-                            move |index, window, cx| {
-                                window.close_dialog(cx);
-                                view.update(cx, |this, cx| {
-                                    this.refocus(window, cx);
-                                    this.on_palette_pick(index, window, cx);
-                                });
-                            }
-                        })
-                        .on_cancel({
-                            let view = view.clone();
-                            move |window, cx| {
-                                view.update(cx, |this, cx| {
-                                    this.palette_sections.clear();
-                                    this.refocus(window, cx);
-                                });
-                            }
-                        }),
+                    discovery::Picker::Commands.render(
+                        &view,
+                        &state,
+                        palette
+                            .on_confirm({
+                                let view = view.clone();
+                                move |index, window, cx| {
+                                    window.close_dialog(cx);
+                                    view.update(cx, |this, cx| {
+                                        this.refocus(window, cx);
+                                        this.on_palette_pick(index, window, cx);
+                                    });
+                                }
+                            })
+                            .on_cancel({
+                                let view = view.clone();
+                                move |window, cx| {
+                                    view.update(cx, |this, cx| {
+                                        this.palette_sections.clear();
+                                        this.refocus(window, cx);
+                                    });
+                                }
+                            }),
+                    ),
                 )
         });
 
         let state = self.palette_state.clone();
         window.defer(cx, move |window, cx| {
             state.update(cx, |state, cx| {
-                state.set_query("", window, cx);
+                state.set_query(query, window, cx);
                 state.focus(window, cx);
             });
         });
@@ -13920,48 +13933,40 @@ impl Workspace {
         let view = cx.entity();
         let language = self.settings.language;
         let current_sort = self.settings.tree_sort;
-        let menu = PopupMenu::build(window, cx, move |menu, _, cx| {
+        let new_file = hotkeys::hint(cx, "new_file", language.text("New note", "Nytt notat"));
+        let new_folder = hotkeys::hint(cx, "new_folder", language.text("New folder", "Ny mappe"));
+        let new_canvas =
+            hotkeys::hint(cx, "new_canvas", language.text("New canvas", "Nytt lerret"));
+        let menu = PopupMenu::build(window, cx, move |menu, _, _| {
             menu.item(
-                PopupMenuItem::new(hotkeys::hint(
-                    cx,
-                    "new_file",
-                    language.text("New note", "Nytt notat"),
-                ))
-                .icon(assets::IconName::FilePlus)
-                .on_click({
-                    let view = view.clone();
-                    move |_, window, cx| {
-                        view.update(cx, |this, cx| this.on_new_file(&NewFile, window, cx))
-                    }
-                }),
+                PopupMenuItem::new(new_file)
+                    .icon(assets::IconName::FilePlus)
+                    .on_click({
+                        let view = view.clone();
+                        move |_, window, cx| {
+                            view.update(cx, |this, cx| this.on_new_file(&NewFile, window, cx))
+                        }
+                    }),
             )
             .item(
-                PopupMenuItem::new(hotkeys::hint(
-                    cx,
-                    "new_folder",
-                    language.text("New folder", "Ny mappe"),
-                ))
-                .icon(assets::IconName::FolderPlus)
-                .on_click({
-                    let view = view.clone();
-                    move |_, window, cx| {
-                        view.update(cx, |this, cx| this.on_new_folder(&NewFolder, window, cx))
-                    }
-                }),
+                PopupMenuItem::new(new_folder)
+                    .icon(assets::IconName::FolderPlus)
+                    .on_click({
+                        let view = view.clone();
+                        move |_, window, cx| {
+                            view.update(cx, |this, cx| this.on_new_folder(&NewFolder, window, cx))
+                        }
+                    }),
             )
             .item(
-                PopupMenuItem::new(hotkeys::hint(
-                    cx,
-                    "new_canvas",
-                    language.text("New canvas", "Nytt lerret"),
-                ))
-                .icon(assets::IconName::LayoutDashboard)
-                .on_click({
-                    let view = view.clone();
-                    move |_, window, cx| {
-                        view.update(cx, |this, cx| this.on_new_canvas(&NewCanvas, window, cx))
-                    }
-                }),
+                PopupMenuItem::new(new_canvas)
+                    .icon(assets::IconName::LayoutDashboard)
+                    .on_click({
+                        let view = view.clone();
+                        move |_, window, cx| {
+                            view.update(cx, |this, cx| this.on_new_canvas(&NewCanvas, window, cx))
+                        }
+                    }),
             )
             .separator()
             .item(
@@ -18888,6 +18893,17 @@ mod standalone_fs_check_tests {
             path,
             Some(recreated)
         ));
+    }
+
+    #[test]
+    fn preview_snippet_survives_a_split_multibyte_character_at_the_read_limit() {
+        let path = std::env::temp_dir().join(format!("rista-snippet-{}.md", std::process::id()));
+        let first = "Innhold fra Ålesund.\n";
+        let text = format!("{first}{}ø", "a".repeat(1535 - first.len()));
+        std::fs::write(&path, text).unwrap();
+        let snippet = super::note_preview_snippet(&path);
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(snippet.as_deref(), Some(first.trim()));
     }
 
     #[test]

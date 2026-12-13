@@ -8,11 +8,15 @@ pub(super) enum PathPicker {
     InboxDestination(PathBuf),
 }
 
-fn recent_first(recent: impl Iterator<Item = PathBuf>, indexed: Vec<PathBuf>) -> Vec<PathBuf> {
-    let mut seen = HashSet::new();
+fn recent_first<'a>(
+    recent: impl Iterator<Item = &'a PathBuf>,
+    indexed: &'a [PathBuf],
+) -> Vec<PathBuf> {
+    let mut seen = HashSet::with_capacity(indexed.len());
     recent
         .chain(indexed)
-        .filter(|path| seen.insert(path.clone()))
+        .filter(|path| seen.insert(*path))
+        .cloned()
         .collect()
 }
 
@@ -419,8 +423,8 @@ impl Workspace {
         let vault = self.vault.read(cx);
         let root = vault.root.clone().unwrap_or_default();
         let paths = recent_first(
-            self.recent.iter().filter(|p| p.exists()).cloned(),
-            vault.explorer_paths(),
+            self.recent.iter().filter(|p| p.exists()),
+            &vault.explorer_path_snapshot(),
         );
         self.open_path_switcher(paths, root, PathPicker::Quick(query), window, cx);
     }
@@ -458,8 +462,9 @@ impl Workspace {
             let paths = paths.clone();
             let view = view.clone();
             let picker = picker.clone();
-            let footer_view = view.clone();
-            let mut command = Command::new(&state)
+            let picker_view = view.clone();
+            let quick = matches!(picker, PathPicker::Quick(_));
+            let command = Command::new(&state)
                 .placeholder(title)
                 .group(CommandGroup::new().items(items.clone()))
                 .max_h(px(420.))
@@ -475,30 +480,28 @@ impl Workspace {
                             "Ingen treff. Prøv et kortere navn eller en del av stien.",
                         ))
                 });
-            if matches!(picker, PathPicker::Quick(_)) {
-                command = command.footer(move |state, _, cx| {
-                    discovery::Picker::Files.footer(&footer_view, state, cx)
-                });
-            }
-            dialog
-                .w(px(600.))
-                .close_button(false)
-                .child(command.on_confirm(move |index, window, cx| {
-                    let Some(path) = paths.get(index.row).cloned() else {
-                        return;
-                    };
-                    window.close_dialog(cx);
-                    let view = view.clone();
-                    let picker = picker.clone();
-                    window.defer(cx, move |window, cx| {
-                        view.update(cx, |this, cx| match picker {
-                            PathPicker::InboxDestination(source) => {
-                                this.inbox_move(source, path, window, cx)
-                            }
-                            _ => this.open_explorer_path(path, false, window, cx),
-                        });
+            let command = command.on_confirm(move |index, window, cx| {
+                let Some(path) = paths.get(index.row).cloned() else {
+                    return;
+                };
+                window.close_dialog(cx);
+                let view = view.clone();
+                let picker = picker.clone();
+                window.defer(cx, move |window, cx| {
+                    view.update(cx, |this, cx| match picker {
+                        PathPicker::InboxDestination(source) => {
+                            this.inbox_move(source, path, window, cx)
+                        }
+                        _ => this.open_explorer_path(path, false, window, cx),
                     });
-                }))
+                });
+            });
+            let dialog = dialog.w(px(600.)).close_button(false);
+            if quick {
+                dialog.child(discovery::Picker::Files.render(&picker_view, &state, command))
+            } else {
+                dialog.child(command)
+            }
         });
         window.defer(cx, move |window, cx| {
             focus.update(cx, |state, cx| {
@@ -558,8 +561,8 @@ mod tests {
         let second = PathBuf::from("Archive/Plan.md");
         let folder = PathBuf::from("Archive");
         let result = recent_first(
-            [first.clone(), second.clone()].into_iter(),
-            vec![folder.clone(), second.clone(), first.clone()],
+            [&first, &second].into_iter(),
+            &[folder.clone(), second.clone(), first.clone()],
         );
         assert_eq!(result, [first, second, folder]);
     }
