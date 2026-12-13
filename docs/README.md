@@ -27,14 +27,14 @@ records what shipped in each release, including the four modes in 0.4.0.
 - [Desktop Capture on macOS](desktop-capture.md) — share text, links and attachments or capture from the menu bar.
 - [Web clipper · Nettutklipp](web-clipper.md) — browser setup, local handoff, image limits and cancellation.
 - [JSON Canvas](canvas.md) — native boards, supported controls, preservation, and current limitations.
-- [Writing goals and statistics](writing-goals.md) — local document and session targets, selections and Zen mode. Includes Norwegian.
+- [Writing goals and statistics / Skrivemål og statistikk](writing-goals.md) — local document and session targets, selections and Zen mode.
 - [Settings](settings.md) — search preferences and shortcuts, preview changes and restore defaults.
 - [Task agenda](task-agenda.md) — checkbox dates, priorities, repeats, reminders, moves and Undo.
-- [Folder pages](folder-pages.md) — portable dashboard metadata, layouts, pins, and filters.
-- [Template workflows / Maler og regler](template-workflows.md) — preview a note and manage folder or periodic rules.
-- [Import note collections / Importer notatsamlinger](collection-import.md) — local Markdown exports from Notion, Bear and Apple Notes.
+- [Folder pages](folder-pages.md) — personal views, shared introductions, pins, filters and the [attachment browser](folder-pages.md#browse-attachments).
 - [Workspace design](workspace-design.md) — density, controls and the light and dark visual reference.
 - [Workspace presets](workspace-presets.md) — preview, customize and restore per-vault arrangements without replacing tabs.
+- [Import note collections / Importer notatsamlinger](collection-import.md) — local Markdown exports from Notion, Bear and Apple Notes.
+- [Template workflows / Maler og regler](template-workflows.md) — preview a note and manage folder or periodic rules.
 - [Vault settings import](vault-settings-import.md) — read-only preview and explicit import of compatible vault preferences.
 - [Extensions and terminal](extensions.md) — JSON API v1, local tool launchers, and process permissions.
 - [Release checklist](RELEASE-CHECKLIST.md) — per-candidate release checks; items are intentionally not marked complete.

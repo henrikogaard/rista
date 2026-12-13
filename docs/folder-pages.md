@@ -100,3 +100,39 @@ plain-text preview with Copy text. Binary, unsupported, and larger files get an
 for formats such as PDF, office documents, audio, and video when a system
 preview provider is available. These are not inline document editors. Other
 files are not added to the Markdown task, tag, or link indexes.
+
+## Browse attachments
+
+Open a vault and choose **Browse attachments…** in the command palette
+(`⌘K`). This lists saved attachments largest first, even when the tree hides
+them. Combine path words with a type and size range. For example,
+`assets type:pdf >500kb <2mb` finds PDFs under paths containing “assets”.
+Use `type:image` for all supported image extensions or `type:png` for one.
+Sizes use powers of 1024. A number without a unit means bytes.
+
+Select a file with ↑ or ↓ and press Enter to preview it in a tab. Choose a
+referring note to jump to its first matching line or a board to reveal the
+matching card. Each source is listed once. The browser refreshes after vault
+changes. Use **Refresh** for a new scan of saved files.
+
+- **Used** means at least one saved reference resolved to this file.
+- **Unused** means the scan found no supported references. **Unused attachments…**
+  selects this filter and `type:image`. No files are deleted.
+- **Unknown** means a link could point to more than one file or part of the
+  scan failed. Known references stay visible. Moving is disabled for files
+  whose reference list may be incomplete.
+
+The scan includes Markdown links, images and definitions, local file URLs,
+wiki links and embeds (including PDFs), Canvas file cards, group backgrounds
+and text cards. It checks frontmatter image properties, including custom
+Cards cover keys. It excludes hidden and ignored paths, symlinks, unsaved
+changes, arbitrary HTML, plugin data and other file formats. Check those
+sources separately before relying on an unused result.
+
+Choose **Rename / move…**, enter the complete vault-relative destination
+including the original extension, then choose **Review changes**. A bare
+filename here means the vault root. Check the affected files before choosing
+**Move and update links**. Existing destinations, ambiguous references,
+conflicting edits and changed plans stop the move. Use **Undo last move**
+in the file explorer during the same session to restore the path and the
+original reference bytes.

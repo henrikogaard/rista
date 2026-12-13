@@ -10,6 +10,8 @@ helper and Share extension. The [release history](../CHANGELOG.md) records the i
 | Module | Responsibility |
 | --- | --- |
 | `src/main.rs` | Bootstraps the app, themes, menus, key bindings, application-level file URLs, and workspace recreation after the last window closes. |
+| `macos/capture/`, `src/cli/desktop.rs` | The sandboxed Share extension passes one draft to the native panel. Only Save invokes the bundled executable with `--desktop-capture` and bounded JSON on stdin. The CLI lock and socket coordinate with open editors. |
+| `src/web_clip.rs`, `src/web_clip_panel.rs` | Review a local [web clip](web-clipper.md) before saving notes or attachments. |
 | `src/windows.rs`, `src/editor_layout.rs` | Window creation and session restore, split tree, tab groups, selected tab and view mode per group. |
 | `src/app.rs` | Workspace destinations, active pane, focus, dialogs, palette and action routing. |
 | `src/actions.rs`, `src/hotkeys.rs` | Action types, command IDs, default shortcuts, keymap overrides and conflict checks. |
@@ -17,25 +19,29 @@ helper and Share extension. The [release history](../CHANGELOG.md) records the i
 | `src/toolbar_layout.rs`, `src/toolbars.rs`, `src/settings_panel/toolbars.rs` | Ordered pins per window, developer tool visibility, toolbar controls and document status. |
 | `src/document.rs` | Editor state, dirty baseline, save/conflict handling, autosave, and preview synchronization. |
 | `src/live_editor.rs` | Markdown blocks, focused block editor, folds and the floating selection toolbar. |
-| `src/search.rs`, `src/search_query.rs`, `src/search_service.rs` | Project search UI, query parsing, matching and replacement plans. |
+| `src/search.rs`, `src/search_query.rs`, `src/search_service.rs` | Vault search UI, query parsing, matching and replacement plans. |
 | `src/canvas.rs`, `src/canvas_view.rs`, `src/canvas_history.rs` | Loss-preserving JSON Canvas model, native board interaction, and per-document Canvas history. |
 | `src/vault.rs` | Vault indexing and the 250 ms filesystem watcher; note and image indexes include cached wikilink aliases. |
-| `src/folder.rs`, `src/folder_dashboard.rs` | Direct-child filesystem snapshots, folder introductions, dashboard rendering and breadcrumbs. |
+| `src/folder.rs`, `src/folder_dashboard.rs`, `src/folder_personal.rs` | Direct-child filesystem snapshots, folder introductions, dashboard rendering and breadcrumbs. |
 | `src/panel_layout.rs`, `src/panel_navigation.rs` | Stable panel identities, sidebar order, inspector groups, resizing and keyboard controls. |
+| `src/attachments.rs`, `src/attachment_browser.rs` | Background inventory of saved files, filters, preview and reference navigation. The browser coalesces watcher refreshes and renders visible file rows. |
+| `src/vault_move.rs` | Shared reference resolution and move planning. Reviewed attachment moves recheck the plan, source stamp and open editors before applying the explorer transaction and recording undo. |
 | `src/extensions.rs`, `src/tools_panel.rs` | Bounded declarative JSON manifests, command registration, and per-launch process confirmation. |
 | `src/terminal_session.rs`, `src/terminal.rs` | Portable PTY lifecycle, bounded VT screen/scrollback, and native terminal input/rendering. |
 | `src/preview.rs` | Markdown preview and its `MarkdownPlugin` processing pipeline. |
 | `src/export_ui.rs`, `src/export.rs`, `src/export/`, `src/pdf_export_macos.rs` | [Document export](document-export.md) from a single editor snapshot, local image handling, WordprocessingML packaging and macOS printing. |
 | `src/bases.rs`, `src/bases/` | YAML Bases, shared [report validation](structured-reports.md), native Dataview list, table and task previews, relations and rollups. |
+| `src/collection_import.rs`, `src/collection_import/` | Preview and import [local note collections](collection-import.md). |
+| `src/template_dialog.rs`, `src/template_workflows.rs`, `src/templater.rs` | [Template previews](template-workflows.md), per-vault folder and periodic rules, and supported substitutions. |
 | `src/properties.rs` | Frontmatter properties. |
 | `src/history.rs` | Vault-local history under `.rista/history` and trash. |
 | `src/graph.rs` | Note and link graph. |
 | `src/slash.rs` | Slash-command completions. |
 | `src/emoji.rs` | Emoji support. |
 | `src/decorations.rs` | Editor decorations. |
-| `src/settings.rs`, `src/settings_panel.rs` | Preferences, saved window state and the Settings sheet. |
+| `src/settings.rs`, `src/settings_panel.rs`, `src/scoped_preferences.rs` | App defaults, vault overrides, saved window state and the Settings sheet. |
+| `src/vault_check.rs`, `src/vault_settings_import.rs` | [Compatibility checks and import](vault-settings-import.md) for existing vaults. |
 | `src/theme.rs`, `src/style_snippets.rs` | Built-in and custom palettes, global snippets and per-note style resolution. |
-| `macos/capture/`, `src/cli/desktop.rs` | The sandboxed Share extension passes one draft to the native panel. Only Save invokes the bundled executable with `--desktop-capture` and bounded JSON on stdin. The CLI lock and socket coordinate with open editors. |
 
 ## From a shortcut to a saved note
 
@@ -73,7 +79,7 @@ restores that subset without loading a tab list from it. Only the active
 panel in each visible group renders. The graph and agent keep their existing
 views. Selecting an agent tab does not launch a process.
 
-Users can open a vault with **⌘⇧O** or a standalone Markdown file with **⌘O**. The app registers `.md` and `.markdown` documents for native opening. Application-level URL handling accepts file-open events, and Finder/Dock reopen events recreate a workspace after the final window has closed; no recovery click is required.
+Users can open a vault with **⌘⇧O** or a standalone Markdown file with **⌘O**. The app registers `.md` and `.markdown` documents for native opening. A `.ristaclip` document opens a review dialog. Application-level URL handling accepts file-open events, and Finder/Dock reopen events recreate a workspace after the final window has closed; no recovery click is required.
 
 A vault watcher observes filesystem changes with a 250 ms debounce. Watcher bursts route by path: content edits refresh only the touched notes through a per-note stamp cache (mtime + size) that also feeds the tag, task, alias, and backlink indexes, while new, removed, or renamed files trigger a full tree and index rebuild. The standalone-document poll runs every 500 ms but invalidates only when the observed file metadata changes; it does not force an unconditional full content read or render each interval.
 
@@ -114,6 +120,12 @@ Documents keep a byte baseline for the last observed on-disk content. Before wri
 The comparison is a guarded check followed by a write, not an atomic compare-and-swap. Do not promise that it eliminates every concurrent-write race or guarantees zero data loss.
 
 ## Preview and structured notes
+
+The preview pipeline supports headings, local images, covers, callouts,
+wiki-note transclusion, Base embeds and a subset of math notation. Base views
+can relate or roll up note properties. Preview and the [compatibility
+check](vault-settings-import.md#check-compatibility) share [validation for
+Base views and Dataview queries](structured-reports.md).
 
 ### Live editing
 
@@ -174,8 +186,6 @@ section occupies a saved position.
 **Move to New Window** / **Flytt til nytt vindu** is available from the tab context menu, command palette and File menu. It saves pending edits with the normal conflict guard, opens the saved document in a new window, and removes the original tab only after the destination loads matching content. Save failures, conflicts or a destination mismatch keep the original tab. The last source tab may move without closing its window; an empty split pane collapses normally.
 
 The destination inherits the source vault, pane mode, pin state and caret. Other tabs and windows are left in place. **Open in New Window** continues to keep both copies open. A move reopens the saved document rather than transferring a window-bound editor: prior Undo/Redo history, selection range and scroll position do not transfer. Subsequent edits have normal Undo/Redo. Both resulting window sessions participate in normal session restore.
-
-The preview pipeline supports headings, local images, cover/banner content, callouts, wiki-note transclusion, base embeds, and a subset of math notation. Math support is not full TeX. `.base` views provide query/formula-backed structured collections and can relate or roll up note properties.
 
 ### Image sizing
 

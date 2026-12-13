@@ -502,6 +502,19 @@ impl CanvasView {
         this
     }
 
+    pub(crate) fn reveal_card(&mut self, id: String, window: &Window, cx: &mut Context<Self>) {
+        if self
+            .model
+            .as_ref()
+            .is_some_and(|model| model.node(&id).is_some())
+        {
+            self.fit_on_open.set(false);
+            self.selected.clear();
+            self.selected.insert(id);
+            self.fit_selection(true, window, cx);
+        }
+    }
+
     pub(crate) fn begin_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search_query = Some(String::new());
         self.search_results.clear();

@@ -74,6 +74,18 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Rc<MovePlan>> {
+        self.commit_checked_move(source, destination, undo, None, window, cx)
+    }
+
+    pub(super) fn commit_checked_move(
+        &mut self,
+        source: &Path,
+        destination: &Path,
+        undo: Option<&MovePlan>,
+        reviewed: Option<&MovePlan>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Rc<MovePlan>> {
         if source == destination {
             return None;
         }
@@ -94,6 +106,9 @@ impl Workspace {
             .clone()
             .filter(|root| source.starts_with(root))
         else {
+            if reviewed.is_some() {
+                return None;
+            }
             // An editable standalone title can still be renamed in its own directory.
             if let Some(dir) = source
                 .parent()
@@ -142,6 +157,9 @@ impl Workspace {
             undo,
         )
         .and_then(|plan| {
+            if reviewed.is_some_and(|expected| expected != &plan) {
+                return Err(crate::note_composer::ComposeError::ExternalChange);
+            }
             plan.apply(&root)?;
             Ok(plan)
         });

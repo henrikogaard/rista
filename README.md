@@ -78,13 +78,13 @@ links and tasks are written. Press `⌘1` to return to Live.
   edit a link.
 - Cover images, image embeds, callouts, tables, task lists, and note icons such
   as `:LiInbox:` — all from standard Markdown.
-- [Export the current note](docs/document-export.md) as a PDF on macOS, a
-  standalone HTML page or an editable Word document with local images.
 - A [heading rail and outline](docs/ARCHITECTURE.md#section-navigation)
   that follow your place in a note. Press **⌘K** and choose **Focus heading
   rail** to browse by keyboard or **Toggle heading rail** to hide or show it.
 - Link and image completion with `[[` and `![[`, and gentle warnings for
   links that point nowhere.
+- [Export the current note](docs/document-export.md) as a PDF on macOS, a
+  standalone HTML page or an editable Word document with local images.
 - Tabs that behave like a code editor's: single-click to preview, double-click or
   start typing to keep it open.
 - Autosave, session restore, local page history, and a zen mode for focused
@@ -113,10 +113,11 @@ links and tasks are written. Press `⌘1` to return to Live.
   and marks them `- [x] … (moved to [[today]])` at the source, as one undoable
   step. **Go to date…** opens a day's note from a typed date: `2026-11-18`,
   `next friday`, `3 days ago`, `i morgen`, `forrige mandag`.
-  **Schedule task…** (`⌘⇧M`, or right-click a task) sends the task under the
-  caret, or the tasks you selected, to today, tomorrow, this week, next week,
-  or a typed date: they land under `## Scheduled` in that daily or weekly note
-  with a link back, and are marked moved at the source, as one undoable step.
+- **Schedule task…** (`⌘⇧M`) moves the current or selected tasks to a daily
+  or weekly note. You can also right-click a task and choose **Move to daily
+  or weekly note…**. Pick today, tomorrow, this week, next week or a date.
+  Rísta adds the tasks under `## Scheduled` with a link back and marks the
+  originals as moved. Undo reverses both changes.
 
 ### Folders that feel like pages
 
@@ -133,12 +134,15 @@ links and tasks are written. Press `⌘1` to return to Live.
   filter by tag or status, and sort by name or recent edits.
 - Prefer a plain view? **Files** shows a compact Name / Type / Modified / Size table.
 - Turn on **Show non-Markdown files** to browse images, PDFs, and other files
-  alongside your notes, with previews and *Open in default app*. **Unused
-  attachments…** lists images no note references, largest first.
+  alongside your notes, with previews and *Open in default app*.
 - Open **Home** to continue writing, revisit recent notes and favourites,
   or jump to today’s tasks. Choose **Sections** to hide or reorder groups.
   Each folder remembers your view locally. The [shared introduction](docs/folder-pages.md)
   carries the default layout, pins, sort order and filters with your vault.
+- Choose [**Browse attachments…**](docs/folder-pages.md#browse-attachments)
+  in the command palette to filter files, jump to referring notes and review
+  link updates before moving or renaming a file. **Unused attachments…**
+  opens the same browser filtered to unreferenced images.
 
 ### Notes that connect
 
@@ -207,7 +211,7 @@ sharing a note.
   colour.
 - **Create theme…** exports the active palette as JSON; edit it, reload, done.
   See [custom palettes](DESIGN.md#custom-palettes).
-- Open Settings (`⌘,`) to adjust appearance, fonts and language.
+- Open [Settings](docs/settings.md) (`⌘,`) to adjust appearance, fonts and language.
   Windows remember their own vault, tabs and pane layout. See
   [what travels with a note](#personalise-notes-and-colours).
 - Set [writing goals](docs/writing-goals.md) for a note or session. Choose
