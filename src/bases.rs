@@ -4389,13 +4389,35 @@ pub fn reorder_views(src: &str, from: usize, to: usize) -> Option<(usize, usize,
 // View — renders inside the workspace for `.base` documents.
 // ------------------------------------------------------------------
 
-/// Where the base spec comes from: a `.base` document, or an inline
-/// ```` ```base ```` code fence embedded in a note.
-enum SpecSrc {
+/// A Base document, a fenced report, or an embedded external Base.
+pub(crate) enum SpecSrc {
     Doc(Entity<Document>),
     Inline(String),
+    Transclusion { target: String, spec: String },
     Dataview(String),
     Unsupported(String),
+}
+
+impl SpecSrc {
+    pub(crate) fn fence(language: &str, spec: String) -> Self {
+        match language {
+            "base" => Self::Inline(spec),
+            "dataview" => Self::Dataview(spec),
+            _ => Self::Unsupported(language.into()),
+        }
+    }
+
+    fn still_embedded(&self, raw: &str, preview: &str) -> bool {
+        match self {
+            Self::Dataview(source) | Self::Inline(source) => raw.contains(source.as_str()),
+            // Both wiki and relative Markdown embeds have normalized targets here.
+            Self::Transclusion { target, .. } => preview.split("transclude:").skip(1).any(|dest| {
+                dest.strip_prefix(target.as_str())
+                    .is_some_and(|tail| tail.starts_with(['>', ')', '|']))
+            }),
+            Self::Doc(_) | Self::Unsupported(_) => false,
+        }
+    }
 }
 
 pub struct BaseView {
@@ -4534,33 +4556,26 @@ impl BaseView {
         view
     }
 
-    /// Inline embed — spec text fixed at creation; the parent Document
-    /// swaps in a fresh view when the fence's contents change.
-    pub fn for_inline(
-        language: &str,
-        spec: String,
+    /// Both fences and transclusions have fixed spec text until replaced.
+    pub(crate) fn for_inline(
+        src: SpecSrc,
         vault: Entity<Vault>,
         workspace: WeakEntity<Workspace>,
         this_path: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let src = match language {
-            "base" => SpecSrc::Inline(spec),
-            "dataview" => SpecSrc::Dataview(spec),
-            _ => SpecSrc::Unsupported(language.into()),
-        };
         let mut view = Self::init(src, vault, workspace, window, cx);
         view.this_path = this_path;
         view
     }
 
-    /// Drop old per-note row caches after a report fence has been edited away.
-    pub(crate) fn still_embedded(&self, raw: &str) -> bool {
-        match &self.spec_src {
-            SpecSrc::Dataview(source) | SpecSrc::Inline(source) => raw.contains(source.as_str()),
-            SpecSrc::Doc(_) | SpecSrc::Unsupported(_) => false,
-        }
+    pub(crate) fn matches_transclusion(&self, yaml: &str) -> bool {
+        matches!(&self.spec_src, SpecSrc::Transclusion {spec, ..} if spec == yaml)
+    }
+
+    pub(crate) fn still_embedded(&self, raw: &str, preview: &str) -> bool {
+        self.spec_src.still_embedded(raw, preview)
     }
 
     fn init(
@@ -4616,7 +4631,7 @@ impl BaseView {
     pub(crate) fn spec_view_name(&self, cx: &App) -> Option<String> {
         let yaml = match &self.spec_src {
             SpecSrc::Doc(doc) => doc.read(cx).editor.read(cx).value().to_string(),
-            SpecSrc::Inline(spec) => spec.clone(),
+            SpecSrc::Inline(spec) | SpecSrc::Transclusion { spec, .. } => spec.clone(),
             _ => return None,
         };
         parse_spec(&yaml)
@@ -4628,7 +4643,7 @@ impl BaseView {
     pub(crate) fn has_view_named(&self, name: &str, cx: &App) -> bool {
         let yaml = match &self.spec_src {
             SpecSrc::Doc(doc) => doc.read(cx).editor.read(cx).value().to_string(),
-            SpecSrc::Inline(spec) => spec.clone(),
+            SpecSrc::Inline(spec) | SpecSrc::Transclusion { spec, .. } => spec.clone(),
             _ => return false,
         };
         parse_spec(&yaml)
@@ -4670,7 +4685,7 @@ impl BaseView {
     pub fn select_view_by_name(&mut self, name: &str, cx: &mut Context<Self>) {
         let yaml = match &self.spec_src {
             SpecSrc::Doc(doc) => doc.read(cx).editor.read(cx).value().to_string(),
-            SpecSrc::Inline(spec) => spec.clone(),
+            SpecSrc::Inline(spec) | SpecSrc::Transclusion { spec, .. } => spec.clone(),
             _ => return,
         };
         let spec = parse_spec(&yaml);
@@ -4683,7 +4698,7 @@ impl BaseView {
                 return;
             }
             self.view_ix = ix;
-        } else if matches!(self.spec_src, SpecSrc::Inline(_)) {
+        } else if matches!(self.spec_src, SpecSrc::Transclusion { .. }) {
             self.spec_src = SpecSrc::Unsupported(format!("Base · #{name}"));
         } else {
             return;
@@ -4714,7 +4729,7 @@ impl BaseView {
                     Some(doc.path.clone()),
                 )
             }
-            SpecSrc::Inline(spec) => (parse_spec(spec), None),
+            SpecSrc::Inline(spec) | SpecSrc::Transclusion { spec, .. } => (parse_spec(spec), None),
             SpecSrc::Dataview(source) => (
                 dataview::parse(source).unwrap_or_else(|e| BaseSpec {
                     error: Some(format!("Dataview · {e}")),
@@ -8471,6 +8486,32 @@ mod tests {
     use serde_yaml::Value;
     use std::collections::BTreeMap;
     use std::path::PathBuf;
+
+    #[test]
+    fn transcluded_base_survives_host_edits_until_its_reference_changes() {
+        use super::SpecSrc;
+        let yaml = "views: [{type: table, name: Daily}]";
+        let source = SpecSrc::Transclusion {
+            target: "Metrics.base#Daily".into(),
+            spec: yaml.into(),
+        };
+        assert!(source.still_embedded(
+            "New text\n![[Metrics.base#Daily|400]]",
+            "New text\n![](<transclude:Metrics.base#Daily|400>)",
+        ));
+        assert!(source.still_embedded(
+            "![Stats](../Metrics.base#Daily)",
+            "![Stats](transclude:Metrics.base#Daily)",
+        ));
+        assert!(!source.still_embedded(
+            "![[Metrics.base#Daily2]]",
+            "![](<transclude:Metrics.base#Daily2>)",
+        ));
+        assert!(!source.still_embedded(yaml, yaml));
+        let fence = SpecSrc::Inline(yaml.into());
+        assert!(fence.still_embedded(yaml, yaml));
+        assert!(!fence.still_embedded("![[Metrics.base]]", "![](<transclude:Metrics.base>)"));
+    }
 
     #[test]
     fn cached_relations_follow_resolver_changes_without_source_edits() {
