@@ -125,11 +125,17 @@ locale, text size, appearance, window size, input method and result bundle.
 ### Evidence and limits
 
 On 13 December 2026, Xcode 27.2 on Apple Silicon macOS 27.0.1 built
-`2462851` and ran 18 tests on an iPad Pro 11-inch (M5) simulator.
-All 11 vault tests and seven tablet tests passed. The tablet tests cover
-pane and selection restoration, drops, links, outline navigation, inspector
-scaling and conflicting edits in separate windows. A separate test harness
-opened two sample notes side by side in light and dark appearances.
+`4aa50ff`. All 15 vault tests and nine tablet tests passed on an
+11-inch iPad Air (M4) simulator running iOS 27.2. Recovery tests checked
+both pane orders, the selected tab, the other pane’s selection, and a
+copy that finished after its source pane closed.
+
+An earlier test harness based on `98f113f` opened two sample notes and
+invoked **Save a copy** in the inactive pane. In both appearances, the
+recovered file opened on the left and **Sound map** kept its unsaved
+edit and active tab on the right. Both copies matched the expected bytes
+and neither original file changed. This exercise used a scripted save.
+The manual walkthrough above also tests conflict detection.
 
 The physical research session above still requires an iPad with a hardware
 keyboard, touch, pointer and VoiceOver. Check compact multitasking, interaction
