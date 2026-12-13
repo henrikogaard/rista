@@ -18,6 +18,28 @@ For a more detailed arrangement, use **Arrange panels** and the toolbar settings
 
 **Reset preset** puts the starting arrangement back in the preview. You can still cancel. **Undo last apply** restores both the previous arrangement and the changed preset, including after a restart. Undoing creation of a copy removes that copy. There is one undo step per vault.
 
+## Share a setup
+
+1. Select a preset or choose **Use current layout** and adjust the preview. Enter a public name in **Name for a copy or export** or leave it blank to use the selected name. Public names may contain up to 80 letters, numbers, spaces, hyphens, underscores or parentheses.
+2. Optionally select **Include current theme names**. This shares the names of the current dark and light themes. Theme files and fonts stay on your machine.
+3. Choose **Export setup…**. Inspect the exact JSON, especially names that could identify a project. **Back** lets you change the draft. **Export file…** saves a new local `.json` file without overwriting an existing file or applying the draft.
+
+The file carries the preset kind, note view, sidebar order, visibility, expansion and styling, inspector tabs and sizes, toolbar pins, status bar and Zen figures. The file path control is just a button identifier. No notes, paths, session history, machine IDs, credentials, permissions, commands, developer controls or plugin configuration travel with it. Personal settings such as shortcuts, fonts and style snippets stay local.
+
+## Import a copy
+
+Choose **Import setup…** in the destination vault. Review the miniature and warnings before choosing **Save and use copy**. The preview follows the window size. Rísta skips unavailable panels, limits heights and widths, and closes the inspector and then the sidebar if the page needs the space. You can reopen panels later. Developer controls are hidden in the copy. Nothing is installed, granted access or started.
+
+If both named themes and their required fonts are installed, select **Use themes in this vault** to apply the pair. Otherwise the current themes stay in place. The app's default themes and the light or dark appearance selection stay unchanged.
+
+The suggested name avoids built-ins, existing presets and saved layouts. Repeated imports get separate names. **Cancel** or Escape leaves the vault alone. To reverse an import after applying it, reopen **Workspace presets** and choose **Undo last apply**. This removes only the new copy and restores the previous arrangement and any themes the import changed.
+
+### Compatibility and local checks
+
+The file format is `rista-workspace-1` with a 64 KiB limit. Unknown fields, unsupported versions and nonportable toolbar controls are rejected. Unknown inspector IDs are shown as skipped and discarded. [Research](fixtures/workspace-setup/research.json) is a sample with a missing panel and theme pair.
+
+For a repeatable check, use a scratch copy of [Private Archive](fixtures/workspace-setup/Private%20Archive) including its hidden `.rista` folder. It contains a synthetic draft and a launcher for a nonexistent program. Export under a public name, compare the file to the preview and check that neither the draft nor the launcher's identifiers appear. In a second scratch profile, import the sample in a narrow window, cancel, then import twice. Restart and undo the second import. Confirm that the first copy, open notes and saved layouts remain. Repeat with light and dark appearances, English and Norwegian, and Tab, Shift-Tab, Space and Escape.
+
 ## What stays open
 
 A preset affects the current window and changes the view only in the focused pane. Other splits and tabs stay in place. Each view keeps its own scroll position. Your choice of expanded, collapsed or hidden note properties stays in effect. Switching leaves note contents, editor history and the ordinary autosave schedule alone. Open Home, Quick capture, the terminal or another tool explicitly when needed.

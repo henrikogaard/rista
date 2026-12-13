@@ -1,0 +1,13 @@
+{
+  "api_version": 1,
+  "id": "private.example",
+  "name": { "en": "Local fixture", "nb": "Lokalt eksempel" },
+  "commands": [
+    {
+      "id": "local-action",
+      "name": { "en": "Private action", "nb": "Privat handling" },
+      "program": "nonexistent-fixture-413",
+      "args": ["PRIVATE-ARGUMENT-413"]
+    }
+  ]
+}

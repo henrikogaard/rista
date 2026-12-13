@@ -7,6 +7,8 @@ use crate::workspace_design::Density;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub(crate) mod setup;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Kind {
@@ -43,15 +45,27 @@ pub(crate) struct Preset {
     pub panels: VaultPanels,
     pub toolbar: ToolbarLayout,
     pub mode: ViewMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub themes: Option<setup::Themes>,
 }
 
 impl Preset {
+    pub fn before_apply(&self, settings: &Settings) -> Self {
+        let mut previous = Self::capture(self.kind, settings);
+        previous.themes = self
+            .themes
+            .as_ref()
+            .map(|_| setup::Themes::current(settings));
+        previous
+    }
+
     pub fn capture(kind: Kind, settings: &Settings) -> Self {
         Self {
             kind,
             panels: VaultPanels::capture(&WindowSession::from_settings(0, settings)),
             toolbar: settings.toolbar_layout.clone(),
             mode: settings.view_mode,
+            themes: None,
         }
     }
 
@@ -113,6 +127,7 @@ impl Preset {
             panels,
             toolbar,
             mode,
+            themes: None,
         }
     }
 }

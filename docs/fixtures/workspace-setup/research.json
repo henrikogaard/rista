@@ -1,0 +1,37 @@
+{
+  "format": "rista-workspace-1",
+  "name": "Research",
+  "kind": "knowledge",
+  "mode": "split",
+  "sidebar_collapsed": false,
+  "inspector_open": true,
+  "sidebar_width": 400,
+  "dock_width": 480,
+  "sections": [
+    { "id": "navigation", "visible": true },
+    { "id": "calendar", "visible": false },
+    { "id": "notes", "visible": true },
+    { "id": "pinned", "visible": true }
+  ],
+  "groups": [
+    {
+      "active": "missing.references",
+      "tabs": [
+        { "id": "missing.references", "visible": true },
+        { "id": "outline", "visible": true, "height": 800 },
+        { "id": "properties", "visible": true }
+      ]
+    },
+    { "active": "links", "tabs": [{ "id": "links", "visible": true }] }
+  ],
+  "expanded": {
+    "starred": true, "outline": true, "backlinks": true, "outgoing": true,
+    "tasks": false, "calendar": false, "tags": false
+  },
+  "folder_icons": true,
+  "folder_colors": false,
+  "density": "comfortable",
+  "toolbar": ["inspector", "palette", "source", "split", "words", "reading_time"],
+  "zen_figures": ["words"],
+  "themes": { "dark": "Missing Ink Night", "light": "Missing Ink Day" }
+}
