@@ -47,8 +47,9 @@ script commands or a macOS Shortcuts **Run Shell Script** action. In the app,
 `search` prints matching filesystem paths using the vault's existing search
 behavior, which may include non-Markdown files. `links` prints resolved local
 Markdown targets, and `backlinks` prints source paths that link to the requested note.
-These are deterministic, disk-only results; unsaved editor contents are not
-included. `links` and `backlinks` use the current directory as the vault when
+An explicit wikilink path must match its folder. Only bare names can fall back
+to a basename or alias. Relative wikilinks and Markdown paths resolve from the
+referring note. Results reflect the saved files on disk. `links` and `backlinks` use the current directory as the vault when
 `--vault` is omitted. Remote URLs are never fetched. Hidden folders and
 symlinks are excluded from note scans. Link indexing is bounded to 16 MiB of
 note content.

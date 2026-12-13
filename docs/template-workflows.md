@@ -30,7 +30,7 @@ status: draft
    and rules alone. Cancelling a prompt returns to the form.
 4. **Create once** writes exactly the preview, including the captured selection.
    It cannot replace an existing file. **Save rule** changes preferences
-   across vaults without writing a note. It saves a template reference,
+   for this vault without writing a note. It saves a template reference,
    plus the folder and format for a periodic rule. Sample names, answers
    and selections are never stored in a rule.
 
@@ -86,7 +86,7 @@ Bruk gjerne [eksempelet ovenfor](#template-workflows).
    du tilbake til skjemaet.
 4. **Opprett én gang** skriver nøyaktig det du ser, med markert tekst.
    Hvis navnet er opptatt, velg et annet eller åpne det eksisterende notatet.
-   **Lagre regel** endrer innstillingene for alle hvelv uten å opprette
+   **Lagre regel** endrer innstillingene for dette hvelvet uten å opprette
    et notat. Regelen lagrer malstien og, for periodiske notater, mappe og
    format. Eksempelnavn, svar og markert tekst blir aldri lagret i regelen.
 

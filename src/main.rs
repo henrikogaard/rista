@@ -5,11 +5,13 @@
 #[cfg(target_os = "macos")]
 mod about;
 
+mod accessibility;
 mod actions;
 mod agent;
 mod app;
 mod attachments;
 mod bases;
+pub use bases::{base_diagnostics, dataview_diagnostic};
 mod bookmarks;
 mod canvas;
 mod canvas_history;
@@ -19,6 +21,7 @@ mod cli;
 #[cfg(target_os = "macos")]
 mod cli_install;
 mod cli_ipc;
+mod collection_import;
 mod daily_carryover;
 mod date_phrase;
 mod decorations;
@@ -42,6 +45,7 @@ mod math;
 mod mermaid;
 mod note_composer;
 mod note_icons;
+mod panel_layout;
 mod pdf;
 mod pdf_backend;
 mod pdf_export;
@@ -49,9 +53,11 @@ mod preview;
 mod properties;
 mod query_embed;
 mod schedule_tasks;
+mod scoped_preferences;
 mod search;
 pub mod search_query;
 pub mod search_service;
+mod sentence_focus;
 mod settings;
 mod settings_panel;
 mod slash;
@@ -61,15 +67,20 @@ mod templater;
 mod terminal;
 mod terminal_session;
 mod theme;
+mod toolbar_layout;
+mod typography;
 mod updater;
 mod vault;
+mod vault_check;
+mod vault_move;
 mod vault_settings_import;
 mod vim;
 mod windows;
+mod workspace_design;
+mod workspace_presets;
 
 use crate::actions::*;
 use gpui_kit::component::input;
-use gpui_kit::component::Theme;
 use gpui_kit::*;
 
 fn install_style_snippet_runtime(cx: &mut App) {
@@ -172,11 +183,11 @@ fn install_style_snippet_runtime(cx: &mut App) {
     .detach();
 }
 
-struct MenuLanguageSubscription {
+struct MenuSubscription {
     _subscription: Subscription,
 }
 
-impl Global for MenuLanguageSubscription {}
+impl Global for MenuSubscription {}
 
 fn open_paths(paths: Vec<std::path::PathBuf>, cx: &mut App) {
     windows::open_paths(paths, cx);
@@ -293,7 +304,7 @@ fn main() {
     let ipc_thread = std::thread::spawn(move || {
         cli_ipc::serve(ipc_listener, ipc_tx, ipc_server_running);
     });
-    let app = gpui_kit::application()
+    let app = typography::spacing::application()
         // AllAssets embeds the full lucide set — the default `Assets` bundle
         // only covers ~100 icons, which silently blanked several IconName
         // variants we use (Table, SquareKanban, ListTodo, FileClock…).
@@ -304,6 +315,7 @@ fn main() {
     });
     app.on_reopen(|cx| open_paths(Vec::new(), cx));
     app.run(move |cx| {
+        theme::register_window_theme(cx);
         gpui_kit::init(cx);
         pdf::init(cx);
         theme::install_themes(cx);
@@ -312,18 +324,30 @@ fn main() {
         install_style_snippet_runtime(cx);
         windows::install(settings.clone(), cx);
         windows::observe_window_closed(cx);
-        let menu_language_subscription = cx.observe_global::<windows::SharedPreferences>(|cx| {
-            let language = cx.global::<windows::SharedPreferences>().settings.language;
-            cx.set_menus(menus(language));
+        // Menus and key equivalents belong to the active window. Rebuild only
+        // when switching between layouts with different availability or language.
+        let mut previous = (
+            settings.language,
+            settings.toolbar_layout.show_developer_tools,
+        );
+        let subscription = cx.observe_global::<windows::WindowManager>(move |cx| {
+            let settings = &cx.global::<windows::WindowManager>().settings;
+            let current = (
+                settings.language,
+                settings.toolbar_layout.show_developer_tools,
+            );
+            if current != previous {
+                previous = current;
+                hotkeys::refresh(cx);
+            }
         });
-        cx.set_global(MenuLanguageSubscription {
-            _subscription: menu_language_subscription,
+        cx.set_global(MenuSubscription {
+            _subscription: subscription,
         });
         theme::apply(&settings, cx);
         apply_ui_settings(&settings, cx);
 
         hotkeys::initialize(cx, internal_keymap());
-        cx.set_menus(menus(settings.language));
         #[cfg(target_os = "macos")]
         cx.on_action(|_: &About, _cx| {
             about::show();
@@ -463,19 +487,9 @@ fn dispatch_cli_requests(requests: Vec<cli::CliRequest>, cx: &mut App) -> cli::C
     cli::CliResponse::success(output)
 }
 
-/// Font-size globals live on the Theme; the editor reads `mono_*` tokens.
+/// The interface and Source font family are global. Note sizes resolve per document.
 fn apply_ui_settings(settings: &settings::Settings, cx: &mut App) {
-    let installed = cx.text_system().all_font_names();
-    let mono_family = SharedString::from(
-        settings::resolve_editor_font(&settings.editor_font_family, &installed).to_string(),
-    );
-    let mono_size = px(settings.editor_font_size);
-    let ui_size = px(settings.ui_font_size);
-    Theme::update(cx, move |theme| {
-        theme.mono_font_family = mono_family;
-        theme.mono_font_size = mono_size;
-        theme.font_size = ui_size;
-    });
+    typography::apply(settings, cx);
 }
 
 pub(crate) fn internal_keymap() -> Vec<KeyBinding> {
@@ -490,6 +504,9 @@ pub(crate) fn internal_keymap() -> Vec<KeyBinding> {
         "ctrl-y"
     };
     let mut bindings = vec![
+        KeyBinding::new("f6", FocusFiles, Some("Rista")),
+        KeyBinding::new("enter", OpenTreeEntry, Some("Tree")),
+        KeyBinding::new("escape", FocusEditor, Some("Tree")),
         KeyBinding::new(undo_key, input::Undo, Some("RistaPreview")),
         KeyBinding::new(redo_key, input::Redo, Some("RistaPreview")),
         KeyBinding::new(undo_key, input::Undo, Some("RistaLivePreview")),
@@ -527,7 +544,7 @@ pub(crate) fn internal_keymap() -> Vec<KeyBinding> {
     bindings
 }
 
-fn menus(language: settings::Language) -> Vec<Menu> {
+fn menus(language: settings::Language, developer_tools: bool) -> Vec<Menu> {
     let mut app_items = vec![
         MenuItem::separator(),
         MenuItem::Action {
@@ -573,7 +590,7 @@ fn menus(language: settings::Language) -> Vec<Menu> {
             disabled: false,
         },
     ]);
-    vec![
+    let mut menus = vec![
         Menu::new("Rísta").items(app_items),
         Menu::new("File").items([
             MenuItem::Action {
@@ -729,14 +746,16 @@ fn menus(language: settings::Language) -> Vec<Menu> {
             },
             MenuItem::separator(),
             MenuItem::Action {
-                name: "Find…".into(),
+                name: language.text("Find in note…", "Finn i notat…").into(),
                 action: Box::new(input::Search),
                 os_action: None,
                 checked: false,
                 disabled: false,
             },
             MenuItem::Action {
-                name: "Find in Project…".into(),
+                name: language
+                    .text("Search vault contents…", "Søk i hvelvets innhold…")
+                    .into(),
                 action: Box::new(OpenProjectSearch),
                 os_action: None,
                 checked: false,
@@ -831,21 +850,21 @@ fn menus(language: settings::Language) -> Vec<Menu> {
             },
             MenuItem::separator(),
             MenuItem::Action {
-                name: "Zoom In".into(),
+                name: language.text("Zoom In", "Zoom inn").into(),
                 action: Box::new(ZoomIn),
                 os_action: None,
                 checked: false,
                 disabled: false,
             },
             MenuItem::Action {
-                name: "Zoom Out".into(),
+                name: language.text("Zoom Out", "Zoom ut").into(),
                 action: Box::new(ZoomOut),
                 os_action: None,
                 checked: false,
                 disabled: false,
             },
             MenuItem::Action {
-                name: "Reset Zoom".into(),
+                name: language.text("Reset Zoom", "Tilbakestill zoom").into(),
                 action: Box::new(ZoomReset),
                 os_action: None,
                 checked: false,
@@ -882,15 +901,39 @@ fn menus(language: settings::Language) -> Vec<Menu> {
                 disabled: false,
             },
             MenuItem::Action {
-                name: "Zen Mode".into(),
+                name: language.text("Zen Mode", "Zen-modus").into(),
                 action: Box::new(ToggleZen),
                 os_action: None,
                 checked: false,
                 disabled: false,
             },
+            MenuItem::action(
+                language.text("Sentence Focus", "Setningsfokus"),
+                ToggleSentenceFocus,
+            ),
+            MenuItem::action(
+                language.text("Typewriter Mode", "Skrivemaskinmodus"),
+                ToggleTypewriter,
+            ),
+            MenuItem::action(
+                language.text("Writing Focus…", "Skrivefokus…"),
+                WritingFocus,
+            ),
             MenuItem::separator(),
             MenuItem::Action {
-                name: "Command Palette…".into(),
+                name: language
+                    .text(
+                        "Quick switcher · Files and folders…",
+                        "Hurtigåpning · Filer og mapper…",
+                    )
+                    .into(),
+                action: Box::new(QuickOpen),
+                os_action: None,
+                checked: false,
+                disabled: false,
+            },
+            MenuItem::Action {
+                name: language.text("Command palette…", "Kommandopalett…").into(),
                 action: Box::new(OpenCommandPalette),
                 os_action: None,
                 checked: false,
@@ -905,5 +948,14 @@ fn menus(language: settings::Language) -> Vec<Menu> {
             },
         ]),
         Menu::new("Window"),
-    ]
+    ];
+    if !developer_tools {
+        for menu in &mut menus {
+            menu.items.retain(|item| {
+                !matches!(item, MenuItem::Action { action, .. }
+                if hotkeys::developer_action(action.as_ref()))
+            });
+        }
+    }
+    menus
 }

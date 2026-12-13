@@ -24,8 +24,9 @@ Regenerate after editing `src/theme.rs` (see "Generating token exports").
    independently, including secondary text, focus and selected controls.
 2. **Quiet chrome.** Borderless pane cards and toolbar controls; canvas gutters
    separate the panes. Resize grips appear only on hover or drag. No gradients.
-3. **Compact density.** Small type, tight spacing, no wasted vertical space.
-   Default UI text 13px, editor 14px, chrome labels 11–12px.
+3. **Compact by default.** Choose Compact, Comfortable or Spacious under
+   Appearance. See the [workspace reference](docs/workspace-design.md) for
+   spacing, control states and rendered examples.
 4. **Semantic tokens only.** Never hardcode a color in Rust UI code —
    read `cx.theme()` values. New colors go in the theme packs.
 5. **Files stay files.** No cloud, accounts, sync UI, or telemetry affordances.
@@ -53,12 +54,12 @@ Palette intent per token group (values in `design/tokens.json`):
 | Token | Night | Day | Role |
 |---|---|---|---|
 | `background` | `#161618` | `#f5f5f7` | Canvas |
-| `foreground` | `#e5e5ea` | `#1d1d1f` | Primary text |
+| `foreground` | `#ededf0` | `#1d1d1f` | Primary text |
 | `accent.background` | `#2c2c2e` | `#ededf0` | Interactive fills |
 | `ring` / `caret` | `#f5f5f7` | `#1d1d1f` | Focus + cursor |
 | `primary.background` | `#f5f5f7` | `#1d1d1f` | Primary action |
 | `sidebar.background` | `#1e1e20` | `#ffffff` | Vault rail |
-| `muted.foreground` | `#8e8e93` | `#6e6e73` | Secondary text |
+| `muted.foreground` | `#a1a1a6` | `#626267` | Secondary text |
 | `success` / `warning` / `danger` | muted green/amber/red | — | Semantic only |
 
 Graphite is the default monochrome palette; Slate retains the original
@@ -99,23 +100,30 @@ Syntax colours live under `highlight.syntax`; retain that nested object.
 - Wikilinks keep the surrounding text size and carry a faint underline that
   strengthens on hover, so they read as links in monochrome palettes too.
 - Style snippets can supply a shared theme-color overlay and note-scoped
-  typography/layout via JSON; note-local styles resolve from frontmatter
+  typography and layout via JSON. Note-local styles resolve from frontmatter
   classes and never mutate the application theme. See
   [Style snippets](docs/style-snippets.md).
+
+[Writing typography](docs/typography.md) sets independent local fonts and
+sizes for prose, headings, fenced code, Source and the interface. The UI
+defaults to the theme font at 13 px. Live and Preview default to 14 px prose
+with 1.5 leading and heading weight 600. Source and code use a monospace
+fallback such as Menlo.
 
 ## Spacing & radius
 
 - Base spacing unit 4px; standard gaps 8/12/16px (`gap_2/3/4`).
 - Radius follows `radius` (8px) / `radius.lg` (12px) — no custom radii.
 - Sidebar default 260px, resizable 200–420px. Split panes ≥ 280px each.
-- Files and document headers are 44px high; pane gutters are 8px.
+- Compact pane headers start at 40px, with an 8px gutter between panes.
 - Sidebar detail sections scroll within at most 45% of the pane height so the
   file tree retains room. Each section keeps its own collapse control.
 
 ## Components
 
 - **Window** — the tab strip shares the title bar with navigation and
-  workspace actions. The open vault's name sits at the top of the sidebar.
+  workspace actions, including the command palette. The open vault's name
+  sits at the top of the sidebar.
 - **Note** — put the breadcrumb and view controls above the page. Keep Live,
   Source, Split and Preview in that order. A selected view needs a visible
   shape and a name in the accessibility tree. Split shows the same document
@@ -130,12 +138,16 @@ Syntax colours live under `highlight.syntax`; retain that nested object.
   the file or tab to keep it; editing and pinning also keep it. Cmd-click opens a
   separate tab. Dirty, conflicted, and pinned documents cannot be replaced.
   Preview status is session-local; restored tabs are retained.
-- **Command palette** — group recent items, headings, commands and notes
-  as available. A leading `>` narrows the search to commands.
+- **Command palette** — centered `Command` dialog with contextual commands
+  first, followed by recent items, headings, notes, available tools and settings.
+- **Quick switcher** — sidebar file and folder navigation uses the same
+  result rows as the palette. Both pickers link to vault-content search.
+  Shortcut hints follow the active keymap and omit unbound keystrokes.
 - **Dialogs** — `open_dialog` for palette/search; `open_alert_dialog` for
   destructive confirms; `open_sheet_at(Placement::Right)` for settings.
 - **Status bar** — use a quiet row for the path, position, selection, word
-  count and view mode. Keep graph, agent, tools and terminal actions grouped.
+  count and reading time. Keep warnings visible. Group optional actions in
+  **More status bar actions** when the window is narrow.
 - **Terminal** — independent rounded canvas below the editor, matching its
   surface and gutters. The resize grip appears only on hover or drag.
 - **Zen mode** — hides everything but editor+preview.

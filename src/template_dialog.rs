@@ -313,21 +313,24 @@ impl Form {
                     .global::<crate::windows::WindowManager>()
                     .settings
                     .clone();
+                let effective = latest.clone().for_vault(Some(&self.root));
                 let current = |settings: &Settings| {
                     TemplateRule::current(settings, rule.period, &rule.folder)
                 };
-                if current(&latest) != current(&self.settings)
-                    || latest.templates_dir != self.settings.templates_dir
+                if current(&effective) != current(&self.settings)
+                    || effective.templates_dir != self.settings.templates_dir
                 {
                     return Err(TemplateProblem::Stale);
                 }
-                let mut proposed =
-                    crate::windows::with_local_settings(latest.clone(), &this.settings);
+                let mut proposed = effective.clone();
                 rule.apply(&mut proposed);
-                let saved = crate::windows::publish_checked(this.window_id, &latest, &proposed, cx)
-                    .map_err(|_| TemplateProblem::Save)?;
-                this.apply_settings_inner(saved.clone(), window, cx, false);
-                this.settings_baseline = saved;
+                let (saved, _) = crate::windows::merge_preferences(
+                    &effective,
+                    &proposed,
+                    &latest,
+                    Some(crate::scoped_preferences::Change::Edit(&self.root)),
+                );
+                crate::windows::save_preferences(saved, cx).map_err(|_| TemplateProblem::Save)?;
                 window.close_dialog(cx);
                 this.note_status(this.tr("Template rule saved", "Malregelen er lagret"), cx);
             } else {
@@ -372,13 +375,13 @@ impl Render for Form {
             };
             let help = if rule.period.is_some() {
                 lang.text(
-                    "Save rule sets the folder, format and template for this period across vaults. Existing notes stay unchanged.",
-                    "Lagre regel angir mappe, format og mal for perioden i alle hvelv. Eksisterende notater forblir uendret.",
+                    "Save rule sets the folder, format and template for this period in this vault. Existing notes stay unchanged.",
+                    "Lagre regel angir mappe, format og mal for perioden i dette hvelvet. Eksisterende notater forblir uendret.",
                 )
             } else {
                 lang.text(
-                    "Save rule applies this template to new notes in this exact folder across vaults. The sample title and selection are never saved in the rule.",
-                    "Lagre regel gjelder nye notater i akkurat denne mappen i alle hvelv. Eksempeltittelen og utvalget lagres ikke i regelen.",
+                    "Save rule applies this template to new notes in this exact folder in this vault. The sample title and selection are never saved in the rule.",
+                    "Lagre regel gjelder nye notater i akkurat denne mappen i dette hvelvet. Eksempeltittelen og utvalget lagres ikke i regelen.",
                 )
             };
             content = content

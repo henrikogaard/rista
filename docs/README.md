@@ -13,15 +13,26 @@ records what shipped in each release, including the four modes in 0.4.0.
 - [CHANGELOG.md](../CHANGELOG.md) — native release history.
 - [AGENTS.md](../AGENTS.md) — repository and engineering guidance.
 - [Architecture](ARCHITECTURE.md) — current runtime structure and file behavior.
+- [Theme editor](theme-editor.md) — preview, save and exchange a pair of palettes.
+- [Structured reports](structured-reports.md) — Bases and Dataview compatibility, task queries and examples.
 - [Advanced search](advanced-search.md) — query operators, scopes, and embedded query blocks.
+- [Sentence focus](sentence-focus.md) — dimming, typewriter scrolling and Zen.
 - [Vim mode](vim-mode.md) — the optional modal editing command subset and limitations.
+- [Writing typography](typography.md) — fonts, heading levels, spacing, page layout and reusable styles.
+- [Note text size and zoom](note-zoom.md) — sizing, wrapping and style overrides in Live, Source, Preview and Split.
 - [Command-line interface](cli.md) — local commands, URL actions, and installation.
+- [Keyboard and VoiceOver](accessibility.md) — writing, navigation, focus, and macOS test evidence.
 - [JSON Canvas](canvas.md) — native boards, supported controls, preservation, and current limitations.
+- [Settings](settings.md) — search preferences and shortcuts, preview changes and restore defaults.
 - [Folder pages](folder-pages.md) — portable dashboard metadata, layouts, pins, and filters.
 - [Template workflows / Maler og regler](template-workflows.md) — preview a note and manage folder or periodic rules.
+- [Import note collections / Importer notatsamlinger](collection-import.md) — local Markdown exports from Notion, Bear and Apple Notes.
+- [Workspace design](workspace-design.md) — density, controls and the light and dark visual reference.
+- [Workspace presets](workspace-presets.md) — preview, customize and restore per-vault arrangements without replacing tabs.
 - [Vault settings import](vault-settings-import.md) — read-only preview and explicit import of compatible vault preferences.
 - [Extensions and terminal](extensions.md) — JSON API v1, local tool launchers, and process permissions.
 - [Release checklist](RELEASE-CHECKLIST.md) — per-candidate release checks; items are intentionally not marked complete.
+- [Performance checks](performance.md) — synthetic vaults, native editor measurements and regression limits.
 - [Test cases](TEST-CASES.md) — manual regression checklist; items are intentionally not marked complete.
 - [Product roadmap](PRODUCT-ROADMAP.md) — the six milestones, their scope and remaining verification.
 

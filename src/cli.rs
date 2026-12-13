@@ -692,7 +692,7 @@ fn links(vault: Option<&Path>, note: &Path) -> Result<Vec<String>, CliError> {
     let mut resolved = Vec::new();
     for (url, wiki) in crate::vault::local_link_targets(&read_bounded_note(&target)?) {
         let candidate = if wiki {
-            index.resolve_wiki(&url)?
+            index.resolve_wiki_from(&url, target.parent().unwrap_or(&root))?
         } else {
             index.resolve_markdown(&url, target.parent().unwrap_or(&root))?
         };
@@ -715,7 +715,7 @@ fn backlinks(vault: Option<&Path>, note: &Path) -> Result<Vec<String>, CliError>
         }
         for (url, wiki) in targets {
             let candidate = if *wiki {
-                index.resolve_wiki(url)?
+                index.resolve_wiki_from(url, source.parent().unwrap_or(&root))?
             } else {
                 index.resolve_markdown(url, source.parent().unwrap_or(&root))?
             };
@@ -1049,6 +1049,14 @@ impl NoteIndex {
     }
 
     fn resolve_wiki(&self, target: &str) -> Result<Option<PathBuf>, CliError> {
+        self.resolve_wiki_from(target, &self.root)
+    }
+
+    fn resolve_wiki_from(
+        &self,
+        target: &str,
+        from_dir: &Path,
+    ) -> Result<Option<PathBuf>, CliError> {
         let raw = target
             .split(['#', '?', '^', '|'])
             .next()
@@ -1058,7 +1066,12 @@ impl NoteIndex {
         if raw.is_empty() || raw.starts_with("//") {
             return Ok(None);
         }
-        let decoded = self.decode_relative(&self.root, raw)?;
+        let base = if crate::vault::is_relative_link_path(raw) {
+            from_dir
+        } else {
+            &self.root
+        };
+        let decoded = self.decode_relative(base, raw)?;
         if !decoded.starts_with(&self.root) {
             return Err(CliError::new(
                 "Local wiki link escapes the vault",
@@ -1075,6 +1088,10 @@ impl NoteIndex {
         }
         if let Some(path) = one_candidate(candidates, "Wiki target", "Wikimål")? {
             return Ok(Some(path));
+        }
+        // A missing explicit path must not fall back to an unrelated basename.
+        if raw.contains('/') {
+            return Ok(None);
         }
         let basename = decoded
             .file_name()
@@ -1133,6 +1150,12 @@ impl NoteIndex {
                 "Local link escapes the vault",
                 "Den lokale lenken går utenfor hvelvet",
             ));
+        }
+        if !candidate.is_file() && !crate::vault::is_relative_link_path(path_only) {
+            let fallback = self.decode_relative(&self.root, path_only)?;
+            if fallback.starts_with(&self.root) {
+                return self.resolve_markdown_path(fallback);
+            }
         }
         self.resolve_markdown_path(candidate)
     }
@@ -1267,10 +1290,11 @@ pub(crate) fn write_destination(
     let (vault, relative, allow_file) = match command {
         Command::New { vault, name, .. } => (vault, name, true),
         Command::Daily { vault } => {
+            let root = canonical_vault(vault)?;
+            let settings = settings.clone().for_vault(Some(&root));
             let name = crate::settings::period_filename(now.date(), &settings.daily_format);
             let mut relative = PathBuf::from(&settings.daily_dir);
             relative.push(name);
-            let root = canonical_vault(vault)?;
             let destination = note_path(&root, &relative, true)?;
             validate_markdown_destination(&destination)?;
             let allow_file = fs::symlink_metadata(&destination).is_ok();
@@ -1313,6 +1337,7 @@ pub(crate) fn execute_write(
             let destination = note_path(&root, name, true)?;
             validate_markdown_destination(&destination)?;
             validate_destination(&root, &destination, false)?;
+            let settings = settings.clone().for_vault(Some(&root));
             let folder = destination
                 .parent()
                 .and_then(|dir| dir.strip_prefix(&root).ok())
@@ -1344,6 +1369,7 @@ pub(crate) fn execute_write(
         }
         Command::Daily { vault } => {
             let root = canonical_vault(vault)?;
+            let settings = settings.clone().for_vault(Some(&root));
             let name = crate::settings::period_filename(now.date(), &settings.daily_format);
             let mut relative = PathBuf::from(&settings.daily_dir);
             relative.push(name);
@@ -2178,6 +2204,84 @@ mod tests {
             backlinks(Some(&root), Path::new("nested/Río plan.md")).unwrap(),
             vec![display_path(&root.join("source.md"))]
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn vault_move_preserves_skagen_references_and_undo() {
+        let root = canonical_vault(&temp_dir()).unwrap();
+        fs::create_dir(root.join("Reference")).unwrap();
+        fs::create_dir(root.join("Journal")).unwrap();
+        let old = root.join("Reference/Skagen lighthouse.md");
+        let new = root.join("Journal/Skagen lighthouse.md");
+        let map = root.join("map.md");
+        let before =
+            "[[Reference/Skagen lighthouse]]\r\n[map](Reference/Skagen%20lighthouse.md)\r\n";
+        fs::write(&old, "Skagen").unwrap();
+        fs::write(&map, before).unwrap();
+        let plan =
+            crate::vault_move::MovePlan::prepare(&root, &old, &new, &Default::default(), &[], None)
+                .unwrap();
+        plan.apply(&root).unwrap();
+        assert_eq!(
+            fs::read_to_string(&map).unwrap(),
+            before.replace("Reference/", "Journal/")
+        );
+        assert_eq!(links(Some(&root), &map).unwrap(), vec![display_path(&new)]);
+        assert_eq!(
+            backlinks(Some(&root), &new).unwrap(),
+            vec![display_path(&map)]
+        );
+        crate::vault_move::MovePlan::prepare(
+            &root,
+            &new,
+            &old,
+            &Default::default(),
+            &[],
+            Some(&plan),
+        )
+        .unwrap()
+        .apply(&root)
+        .unwrap();
+        assert_eq!(fs::read_to_string(&map).unwrap(), before);
+        assert_eq!(links(Some(&root), &map).unwrap(), vec![display_path(&old)]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn vault_move_cli_keeps_explicit_relative_paths_distinct_from_bare_names() {
+        let root = canonical_vault(&temp_dir()).unwrap();
+        fs::create_dir_all(root.join("Journal/Trip")).unwrap();
+        fs::create_dir(root.join("Elsewhere")).unwrap();
+        let target = root.join("Journal/Light.md");
+        fs::write(&target, "").unwrap();
+        fs::write(root.join("Elsewhere/Light.md"), "").unwrap();
+        let map = root.join("Journal/Trip/map.md");
+        for link in [
+            "[[../Light#^id|map]]",
+            "[map](../Light.md)",
+            "[map](Journal/Light.md)",
+        ] {
+            fs::write(&map, link).unwrap();
+            assert_eq!(
+                links(Some(&root), &map).unwrap(),
+                vec![display_path(&target)]
+            );
+            assert_eq!(
+                backlinks(Some(&root), &target).unwrap(),
+                vec![display_path(&map)]
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn vault_move_cli_does_not_guess_a_stale_qualified_path() {
+        let root = canonical_vault(&temp_dir()).unwrap();
+        fs::create_dir(root.join("Journal")).unwrap();
+        fs::write(root.join("Journal/Skagen lighthouse.md"), "").unwrap();
+        fs::write(root.join("map.md"), "[[Reference/Skagen lighthouse]]").unwrap();
+        assert!(links(Some(&root), Path::new("map.md")).unwrap().is_empty());
         fs::remove_dir_all(root).unwrap();
     }
 

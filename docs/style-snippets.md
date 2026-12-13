@@ -5,7 +5,9 @@ folder is `~/Library/Application Support/no.ogard.rista/snippets`. Create the
 folder if it does not exist and keep one snippet per top-level `.json` file.
 Files contain data only; CSS, scripts, and network access are not supported.
 
-Save this JSON as `paper.json`:
+Choose **Save as snippet** in [Writing typography](typography.md) to create
+a reusable style without editing JSON. For a hand-written style, save the
+following example as `paper.json`.
 
 ```json
 {
@@ -57,10 +59,23 @@ semantic names such as `foreground`, `muted.foreground`, `link`,
 `caution`, `attention`, `failure`, `fail`, `missing`, `danger`, `error`, `bug`,
 `example`, `quote`, and `cite`.
 
-The Settings switch enables a snippet globally. Matching `cssclasses` in a
+Open **Settings → Vault preferences** with a Markdown note active. In a
+standalone window, choose **App defaults and note style**. Select a width
+class or a local snippet, then choose **Save classes to note**. The change
+uses normal editor undo, autosave and conflict protection. Closing the dialog
+discards the selection. **Reset note style** stages removal of the supported
+classes and keeps unknown classes. Save to apply it.
+
+Only class names go in the note. Simple strings, inline lists and block lists
+are supported under `cssclasses` or `cssclass`. The editor preserves the rest
+of the YAML, comments, line endings and note body. For ambiguous or malformed
+metadata, edit the source directly.
+
+The Settings switch enables a snippet for the [current scope](vault-settings-import.md#inheritance-and-reset).
+Matching `cssclasses` in a
 note's frontmatter also applies a valid snippet to that note, independently of
-the switch. Global snippets are applied in sorted filename order; note-local
-classes are then applied in their listed order, once each. Global colors apply
+the switch. Enabled snippets are applied in sorted filename order; note-local
+classes are then applied in their listed order, once each. Workspace colors apply
 to application chrome through the selected theme. Note-local colors are
 limited to note roles: body foreground, links, callouts and tags, preview and
 editor backgrounds, fenced-code background, inline-code background, and table
@@ -72,6 +87,19 @@ The example above sets it to 760 px.
 
 For sparse heading size or weight arrays, `null` preserves the value from an
 earlier snippet or the built-in style.
+
+The optional `typography` fields below share the controls in Writing typography.
+An omitted value inherits the previous layer.
+
+| Field | Values |
+| --- | --- |
+| `editor_size`, `code_size` | 8–72 px for Source and fenced code |
+| `ui_font`, `ui_size` | Family and 11–16 px for the interface, global snippets only |
+| `body_fallback`, `heading_fallback`, `code_fallback`, `editor_fallback`, `ui_fallback` | Local family names, up to 128 UTF-8 bytes each |
+| `letter_spacing` | 0–3 px, rounded to tenths |
+| `paragraph_spacing`, `list_spacing` | 0–64 px and 0–40 px |
+| `page_margin` | 0–96 px on each side |
+| `align_left` | `true` for a left-aligned column, `false` for centred |
 
 Files are reloaded while Rísta runs after changes settle. Invalid JSON, invalid
 values, unknown fields or color tokens, unreadable files, symbolic links,

@@ -31,6 +31,12 @@ as needed for the affected features.
 - [ ] Reopen duplicate stems with Unicode names in separate folders and confirm selection, tabs, and links resolve to the intended files.
 - [ ] Change a standalone file externally. Confirm the 500 ms poll only invalidates after metadata changes and the changed content is noticed without an unconditional idle read/render loop.
 
+## Find and replace in a note
+
+- [ ] With the first Live paragraph active, use **⌘F** for a word found only in the second paragraph. Confirm **1/1**, a visible match and unchanged pane and mode. Repeat with no block active, inside a folded section, and from Source, Split and Preview.
+- [ ] Check zero results, repeated matches and wraparound with Return and Shift-Return. Escape should return keyboard focus to the note. Check a narrow pane and large type in both themes for overlap.
+- [ ] In Live, Source and Split, replace one match, then all matches. Save and compare exact bytes after each change and Undo. Include Unicode, a link and frontmatter. In Preview, confirm replacement requires **Edit in Source**. Confirm **⌘⇧F** still opens vault search.
+
 ## Native file opening and windows
 
 - [ ] Open `.md` and `.markdown` files from Finder and with **⌘O**; confirm they open as standalone documents.
@@ -41,9 +47,15 @@ as needed for the affected features.
 
 ## Preview and vault regression
 
+- [ ] In a note with 48 headings cycling through levels 1–6 and repeated names, scroll, edit an early heading and fold its parent. Check the outline and rail agree. Reach the final duplicate by pointer and by **Focus heading rail** → End → Return, then use Back and Forward. Verify mode, folds, selection and unchanged Markdown after undoing the edit.
+- [ ] Open the same note in two panes, one Live and one Preview. Check independent section indicators at large text sizes in both appearances. Check the focused name, level, source line and current marker with accessibility tools. Toggle the rail off, reopen and focus it again.
 - [ ] Check headings, local images, cover/banner content, callouts, wiki links, note transclusion, and base embeds in preview.
+- [ ] Move rapidly between file rows and resolved wiki links, including a row and link for the same note. Only the current target should show a card. Move away, press Escape, switch tabs, navigate, or hide the sidebar with ⌘B and confirm the card closes without taking typing focus.
+- [ ] Drag a note across another note into a folder, then use Undo last move. Repeat with a cancelled drag. No hover card should remain over the editor, and hovering a file or wiki link again should still show its preview.
 - [ ] Check representative supported math notation; do not treat this as full TeX coverage.
 - [ ] Check vault indexing and wikilink aliases after file create, rename, delete, and recreate operations.
+- [ ] Link to `Reference/Skagen lighthouse.md` from another note with `[[Reference/Skagen lighthouse]]` and `[map](Reference/Skagen%20lighthouse.md)`. Drag the file to Journal. Check the saved paths, inspector and CLI, reopen the note, follow both links, then use **Undo last move** and compare the original bytes. Repeat with **Rename / move**, a nested folder containing a Canvas and an attachment, and Inbox **Move to…** and **Undo**.
+- [ ] Try an ambiguous bare link, a dirty referring tab in another window, and a disk edit before Undo. Confirm the operation stops without overwriting edits.
 - [ ] Check `.base` query/formula results in table, cards, gallery, kanban, board, and calendar views.
 - [ ] Mutate a `.base` source row that is not selected in the current view; confirm derived views, relations, and rollups refresh correctly.
 - [ ] Re-run preview and `.base` regression after changing a note's frontmatter properties.
