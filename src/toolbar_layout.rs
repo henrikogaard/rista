@@ -21,7 +21,11 @@ pub enum Tool {
     Properties,
     Path,
     Words,
+    Characters,
     ReadingTime,
+    Selection,
+    DocumentGoal,
+    SessionGoal,
     Cursor,
     Follow,
     Tools,
@@ -43,7 +47,19 @@ impl Bar {
         match self {
             Self::Workspace => &[Graph, Agent, Inspector, Palette, Layouts, Appearance],
             Self::Document => &[Live, Source, Split, Preview, Backlinks, Width, Properties],
-            Self::Status => &[Path, Words, ReadingTime, Cursor, Follow, Tools, Terminal],
+            Self::Status => &[
+                Path,
+                Words,
+                ReadingTime,
+                Characters,
+                DocumentGoal,
+                SessionGoal,
+                Selection,
+                Cursor,
+                Follow,
+                Tools,
+                Terminal,
+            ],
         }
     }
 
@@ -59,6 +75,14 @@ impl Bar {
 }
 
 impl Tool {
+    pub fn writing_figure(self) -> bool {
+        use Tool::*;
+        matches!(
+            self,
+            Words | Characters | ReadingTime | Selection | DocumentGoal | SessionGoal
+        )
+    }
+
     pub fn label(self, language: Language) -> &'static str {
         use Tool::*;
         match self {
@@ -77,8 +101,12 @@ impl Tool {
             Properties => language.text("Edit properties", "Rediger egenskaper"),
             Path => language.text("File path", "Filsti"),
             Words => language.text("Word count", "Antall ord"),
+            Characters => language.text("Character count", "Antall tegn"),
             ReadingTime => language.text("Reading time", "Lesetid"),
-            Cursor => language.text("Cursor and selection", "Markør og markering"),
+            Selection => language.text("Selection statistics", "Markert tekst"),
+            DocumentGoal => language.text("Document goal", "Dokumentmål"),
+            SessionGoal => language.text("Session goal", "Øktmål"),
+            Cursor => language.text("Cursor position", "Markørposisjon"),
             Follow => language.text(
                 "Preview follows source scrolling",
                 "Forhåndsvisning følger rulling i kilden",
@@ -94,6 +122,7 @@ impl Tool {
 pub struct ToolbarLayout {
     pub show_developer_tools: bool,
     pinned: Vec<Tool>,
+    zen_figures: Vec<Tool>,
 }
 
 // Preserve unrelated preferences and developer visibility when loading
@@ -109,6 +138,22 @@ impl From<serde_json::Value> for ToolbarLayout {
             for pin in pins {
                 if let Ok(tool) = Tool::deserialize(pin) {
                     layout.set_pinned(tool, true);
+                }
+            }
+            // Older windows bundled the selection with the cursor. Preserve
+            // hidden bars and offer progress alongside existing writing totals.
+            if value.get("zen_figures").is_none() {
+                layout.set_pinned(Tool::Selection, layout.pinned(Tool::Cursor));
+                if layout.pinned(Tool::Words) && layout.pinned(Tool::ReadingTime) {
+                    layout.set_pinned(Tool::DocumentGoal, true);
+                    layout.set_pinned(Tool::SessionGoal, true);
+                }
+            }
+        }
+        if let Some(figures) = value["zen_figures"].as_array() {
+            for figure in figures {
+                if let Ok(tool) = Tool::deserialize(figure) {
+                    layout.set_zen(tool, true);
                 }
             }
         }
@@ -129,7 +174,13 @@ impl ToolbarLayout {
     pub fn writing() -> Self {
         Self {
             show_developer_tools: false,
-            pinned: Bar::ALL.into_iter().flat_map(Bar::tools).copied().collect(),
+            pinned: Bar::ALL
+                .into_iter()
+                .flat_map(Bar::tools)
+                .copied()
+                .filter(|&t| t != Tool::Characters)
+                .collect(),
+            zen_figures: Vec::new(),
         }
     }
 
@@ -151,6 +202,18 @@ impl ToolbarLayout {
 
     pub fn pinned(&self, tool: Tool) -> bool {
         self.pinned.contains(&tool)
+    }
+
+    pub fn zen_figures(&self) -> &[Tool] {
+        &self.zen_figures
+    }
+
+    pub fn set_zen(&mut self, tool: Tool, visible: bool) {
+        if visible && tool.writing_figure() && !self.zen_figures.contains(&tool) {
+            self.zen_figures.push(tool);
+        } else if !visible {
+            self.zen_figures.retain(|&item| item != tool);
+        }
     }
 
     pub fn set_pinned(&mut self, tool: Tool, pinned: bool) {
@@ -183,6 +246,44 @@ impl ToolbarLayout {
 mod tests {
     use super::*;
     use Tool::*;
+
+    #[test]
+    fn zen_and_status_can_be_hidden_or_chosen_independently() {
+        let mut layout: ToolbarLayout = serde_json::from_str(r#"{"pinned":[]}"#).unwrap();
+        assert_eq!(layout.visible(Bar::Status).count(), 0);
+        assert!(layout.zen_figures().is_empty());
+        layout.set_pinned(Selection, true);
+        layout.set_zen(Characters, true);
+        layout.set_zen(SessionGoal, true);
+        layout.set_zen(SessionGoal, true);
+        layout.set_zen(Terminal, true);
+        let mut restored: ToolbarLayout =
+            serde_json::from_value(serde_json::to_value(&layout).unwrap()).unwrap();
+        assert_eq!(restored.zen_figures(), &[Characters, SessionGoal]);
+        assert_eq!(
+            restored.visible(Bar::Status).collect::<Vec<_>>(),
+            [Selection]
+        );
+        restored.set_zen(Characters, false);
+        restored.set_zen(SessionGoal, false);
+        assert!(restored.zen_figures().is_empty());
+    }
+
+    #[test]
+    fn legacy_selection_migrates_once_and_respects_hiding() {
+        let mut layout: ToolbarLayout =
+            serde_json::from_str(r#"{"pinned":["cursor","words","reading_time"]}"#).unwrap();
+        assert!(
+            layout.pinned(Selection) && layout.pinned(DocumentGoal) && layout.pinned(SessionGoal)
+        );
+        layout.set_pinned(Selection, false);
+        layout.set_pinned(SessionGoal, false);
+        assert_eq!(
+            serde_json::from_value::<ToolbarLayout>(serde_json::to_value(&layout).unwrap())
+                .unwrap(),
+            layout
+        );
+    }
 
     #[test]
     fn invalid_pins_keep_the_visibility_choice_and_profile() {

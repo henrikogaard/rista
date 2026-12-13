@@ -7,6 +7,7 @@ use crate::preview;
 use crate::settings::Settings;
 use crate::spellcheck::{self, Analysis, Projection, SpellChecker};
 use crate::vim::{Effect as VimEffect, Key as VimKey, Outcome as VimOutcome, VimState};
+use crate::writing::{word_stats, SessionGoal};
 use gpui_kit::component::input::{
     EditorState, InputEvent, TabSize, TextDecoration, TextDecorationCollection,
 };
@@ -147,8 +148,9 @@ pub enum DocumentEvent {
         changes: Vec<ComposerFileChange>,
         path_references: ComposerPathReferenceDelta,
     },
-    /// Caret moved — the status bar's Ln/Col display tracks it.
+    /// Caret or selection changed.
     Selection,
+    Statistics,
     SourceScrolled,
 }
 
@@ -204,6 +206,7 @@ pub struct Document {
     enabled_style_snippets: Vec<String>,
     /// Cached `(words, chars)` refreshed with the preview.
     pub stats: (usize, usize),
+    pub(crate) session_goal: Option<SessionGoal>,
     /// Live-preview emphasis layer over the source editor — bold,
     /// italic, dimmed markers. Lazily created on first refresh.
     decorations: Option<TextDecorationCollection>,
@@ -238,9 +241,8 @@ pub struct Document {
     /// The scroll offset typewriter mode last requested — a request clamped
     /// at the document's top or bottom must not be re-requested forever.
     typewriter_target: Option<f32>,
-    /// Last caret offset broadcast as `DocumentEvent::Selection` —
-    /// dedupes so unchanged cursors don't re-render the workspace.
-    status_cursor: Option<usize>,
+    /// A selection can collapse without moving the caret.
+    status_cursor: Option<(usize, std::ops::Range<usize>)>,
     source_scroll_offset: Point<Pixels>,
     /// Vault for link-graph lookups (linked mentions). Absent for
     /// documents opened outside a vault.
@@ -471,6 +473,7 @@ impl Document {
             image_resolver,
             banner,
             stats: word_stats(&content),
+            session_goal: None,
             css_classes: crate::properties::frontmatter_cssclasses(&content),
             resolved_style: std::sync::Arc::new(crate::style_snippets::ResolvedStyle::default()),
             enabled_style_snippets: settings.enabled_style_snippets.clone(),
@@ -679,8 +682,9 @@ impl Document {
                 if this.typewriter_mode && !this.is_canvas {
                     this.center_caret(cx);
                 }
-                if this.status_cursor != Some(cursor) {
-                    this.status_cursor = Some(cursor);
+                let status = (cursor, editor.read(cx).selected_range());
+                if this.status_cursor.as_ref() != Some(&status) {
+                    this.status_cursor = Some(status);
                     cx.emit(DocumentEvent::Selection);
                 }
                 if !this.is_canvas {
@@ -1125,7 +1129,11 @@ impl Document {
         self.preview_blocks = preview::navigation_blocks(&text);
         self.mapped_preview = None;
         self.banner = preview::banner_spec(&raw, &doc_dir, &*resolver);
-        self.stats = word_stats(&raw);
+        let stats = word_stats(&raw);
+        if self.stats != stats {
+            self.stats = stats;
+            cx.emit(DocumentEvent::Statistics);
+        }
         self.css_classes = crate::properties::frontmatter_cssclasses(&raw);
         self.refresh_style(cx);
         self.preview
@@ -1811,6 +1819,7 @@ impl Document {
         let text = self.editor.read(cx).value();
         std::fs::write(&path, text.as_bytes())?;
         self.set_path(path);
+        self.stats = word_stats(&text);
         self.disk_bytes = Some(text.as_bytes().to_vec());
         self.mtime = std::fs::metadata(&self.path)
             .and_then(|m| m.modified())
@@ -4355,10 +4364,6 @@ fn note_title(path: &Path) -> String {
         .and_then(|s| s.to_str())
         .unwrap_or("Untitled")
         .to_string()
-}
-
-pub fn word_stats(text: &str) -> (usize, usize) {
-    (text.split_whitespace().count(), text.chars().count())
 }
 
 /// The `id` of a line's trailing ` ^id` block marker (or of a lone

@@ -76,6 +76,8 @@ mod toolbars;
 use toolbars::shortcut_tip;
 #[path = "tools_panel.rs"]
 mod tools_panel;
+#[path = "writing_goals.rs"]
+mod writing_goals;
 
 /// What a dialog's main button and its Enter key both run; false keeps the
 /// dialog open.
@@ -668,6 +670,7 @@ pub(crate) enum PaletteCmd {
     Backlinks,
     Outline,
     ToggleFocus,
+    WritingGoals,
     ToggleTypewriter,
     GoBack,
     GoForward,
@@ -792,6 +795,7 @@ impl PaletteCmd {
         Self::Backlinks,
         Self::Outline,
         Self::ToggleFocus,
+        Self::WritingGoals,
         Self::ToggleTypewriter,
         Self::GoBack,
         Self::GoForward,
@@ -912,6 +916,7 @@ impl PaletteCmd {
             Backlinks => "open_backlinks",
             Outline => "open_outline",
             ToggleFocus => "toggle_focus_mode",
+            WritingGoals => "writing_goals",
             ToggleTypewriter => "toggle_typewriter_mode",
             GoBack => "navigate_back",
             GoForward => "navigate_forward",
@@ -1037,6 +1042,7 @@ impl PaletteCmd {
             Backlinks => "Åpne tilbakekoblinger",
             Outline => "Åpne disposisjon",
             ToggleFocus => "Veksle fokusmodus",
+            WritingGoals => "Skrivemål…",
             ToggleTypewriter => "Veksle skrivemaskinmodus",
             GoBack => "Gå tilbake",
             GoForward => "Gå frem",
@@ -1504,6 +1510,20 @@ impl PaletteCmd {
                 assets::IconName::Frame,
                 "Toggle focus mode",
                 &["focus", "dim", "paragraph", "distraction", "writing"],
+            ),
+            WritingGoals => (
+                assets::IconName::SquarePen,
+                "Writing goals…",
+                &[
+                    "words",
+                    "session",
+                    "progress",
+                    "statistics",
+                    "ord",
+                    "økt",
+                    "fremdrift",
+                    "statistikk",
+                ],
             ),
             ToggleTypewriter => (
                 assets::IconName::Frame,
@@ -3567,7 +3587,7 @@ impl Workspace {
                     this.status_note = None;
                     cx.notify();
                 }
-                DocumentEvent::Selection => cx.notify(),
+                DocumentEvent::Selection | DocumentEvent::Statistics => cx.notify(),
                 DocumentEvent::ComposerHistoryConflict => {
                     this.note_status(
                         this.tr(
@@ -9102,6 +9122,7 @@ impl Workspace {
             PaletteCmd::Backlinks => self.defer_dialog(Self::show_backlinks, window, cx),
             PaletteCmd::Outline => self.defer_dialog(Self::show_outline, window, cx),
             PaletteCmd::ToggleFocus => self.toggle_focus_mode(cx),
+            PaletteCmd::WritingGoals => self.defer_dialog(Self::show_writing_goals, window, cx),
             PaletteCmd::ToggleTypewriter => self.toggle_typewriter_mode(cx),
             PaletteCmd::GoBack => self.nav_back(window, cx),
             PaletteCmd::GoForward => self.nav_forward(window, cx),
@@ -17879,6 +17900,11 @@ impl Render for Workspace {
             }))
             .when(!self.zen && has_workspace, |this| {
                 this.child(self.render_status_bar(window.viewport_size().width - sheet_width, cx))
+            })
+            .when(self.zen && has_workspace, |this| {
+                this.children(
+                    self.render_zen_figures(window.viewport_size().width - sheet_width, cx),
+                )
             })
             .when_some(self.peek.clone(), |this, (kind, pos)| {
                 this.child(self.render_peek_card(&kind, pos, window, cx))

@@ -31,6 +31,12 @@ impl SettingsView {
                 })));
         for bar in Bar::ALL {
             rows = rows.child(ui.section(bar.label(language), cx).mt_2());
+            if bar == Bar::Status {
+                rows = rows.child(div().text_xs().text_color(cx.theme().muted_foreground).child(language.text(
+                    "Pin figures here or choose Zen to show them in Zen mode. Set writing goals in the command palette.",
+                    "Fest tall her eller velg Zen for å vise dem i Zen-modus. Angi skrivemål i kommandopaletten.",
+                )));
+            }
             let pinned = layout.visible(bar);
             let count = pinned.clone().count();
             let hidden = bar
@@ -80,6 +86,30 @@ impl SettingsView {
                             )),
                         );
                     }
+                }
+                if tool.writing_figure() {
+                    let zen = layout.zen_figures().contains(&tool);
+                    let verb = if zen {
+                        language.text("Hide in Zen", "Skjul i Zen")
+                    } else {
+                        language.text("Show in Zen", "Vis i Zen")
+                    };
+                    controls = controls.child(
+                        Button::new(("zen-figure", tool as usize))
+                            .small()
+                            .when(zen, |b| b.primary())
+                            .when(!zen, |b| b.ghost())
+                            .label("Zen")
+                            .accessibility_label(format!("{verb} · {name}"))
+                            .tooltip(verb)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.update_setting(
+                                    cx,
+                                    |s| s.toolbar_layout.set_zen(tool, !zen),
+                                    window,
+                                );
+                            })),
+                    );
                 }
                 rows = rows.child(Self::row(
                     cx,

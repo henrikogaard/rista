@@ -161,6 +161,8 @@ pub enum LinkFormat {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    #[serde(deserialize_with = "crate::writing::read_goals")]
+    pub(crate) writing_goals: crate::writing::Goals,
     #[serde(deserialize_with = "crate::panel_layout::read_layout")]
     pub panel_layout: crate::panel_layout::PanelLayout,
     pub vault_panels: std::collections::BTreeMap<PathBuf, crate::panel_layout::VaultPanels>,
@@ -459,6 +461,7 @@ impl Default for SidebarPanes {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            writing_goals: Default::default(),
             panel_layout: Default::default(),
             vault_panels: Default::default(),
             terminal_shell: String::new(),

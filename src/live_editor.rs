@@ -1011,6 +1011,17 @@ impl LiveView {
             },
         );
 
+        // Selection-only changes do not emit InputEvent::Change. The source
+        // editor may still have an unrelated range from a previous mode.
+        let mut last_selection = None;
+        let selection_sub = cx.observe(&block_editor, move |this, editor, cx| {
+            let range = editor.read(cx).selected_range();
+            let selection = (!range.is_empty()).then_some(range);
+            if last_selection != selection {
+                last_selection = selection;
+                this.notify_selection(cx);
+            }
+        });
         let title_sub = cx.subscribe_in(
             &title_input,
             window,
@@ -1080,8 +1091,22 @@ impl LiveView {
             folded_headings: BTreeSet::new(),
             scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
-            _subscriptions: vec![block_sub, title_sub, doc_sub],
+            _subscriptions: vec![block_sub, selection_sub, title_sub, doc_sub],
         }
+    }
+
+    fn notify_selection(&self, cx: &mut Context<Self>) {
+        self.doc.update(cx, |_, cx| {
+            cx.emit(crate::document::DocumentEvent::Selection)
+        });
+    }
+
+    pub(crate) fn selection_stats(&self, cx: &App) -> Option<(usize, usize)> {
+        self.active_range.as_ref()?;
+        if self.editing_title {
+            return None;
+        }
+        crate::writing::selection_stats(self.block_editor.read(cx))
     }
 
     /// Replace `range` inside the canonical `Document::editor` and snapshot the resulting
@@ -1316,6 +1341,7 @@ impl LiveView {
         self.history.break_burst();
         self.active_range = None;
         self.active_kind = None;
+        self.notify_selection(cx);
         self.focus_handle.focus(window, cx);
         cx.notify();
     }
@@ -1947,6 +1973,7 @@ impl LiveView {
     fn begin_inline_title_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let stem = self.doc.read(cx).title();
         self.editing_title = true;
+        self.notify_selection(cx);
         self.title_input.update(cx, |input, cx| {
             input.set_value(stem, window, cx);
             input.focus(window, cx);
@@ -1956,6 +1983,7 @@ impl LiveView {
 
     fn commit_inline_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editing_title = false;
+        self.notify_selection(cx);
         let next_name = self.title_input.read(cx).value().trim().to_string();
         let current_stem = self.doc.read(cx).title();
         if next_name.is_empty() || next_name == current_stem {
