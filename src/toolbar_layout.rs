@@ -136,7 +136,7 @@ impl ToolbarLayout {
             || !matches!(id, "toggle_agent_panel" | "toggle_terminal" | "open_tools")
     }
 
-    pub fn visible(&self, bar: Bar) -> impl DoubleEndedIterator<Item = Tool> + '_ {
+    pub fn visible(&self, bar: Bar) -> impl DoubleEndedIterator<Item = Tool> + Clone + '_ {
         self.pinned
             .iter()
             .copied()
