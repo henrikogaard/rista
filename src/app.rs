@@ -15027,7 +15027,7 @@ impl Workspace {
                             .id("properties-empty")
                             .w_full()
                             .when(readable, |el| el.max_w(px(readable_width)).mx_auto())
-                            .px(ui.margin)
+                            .px_6()
                             .py_1()
                             .mt_1()
                             .cursor_pointer()
@@ -15105,8 +15105,8 @@ impl Workspace {
                             .w_full()
                             .h_full()
                             .when(readable, |this| this.max_w(px(readable_width)).mx_auto())
-                            .px(ui.margin)
-                            .py(ui.inset),
+                            .px_6()
+                            .py_4(),
                     )
                     .when(show_toc_rail, |container| {
                         container.child(ui.outline_rail(&headings, cx, move |line, window, cx| {
@@ -16428,14 +16428,14 @@ impl Workspace {
         Some(
             h_flex()
                 .w_full()
-                .flex_shrink_0()
                 .min_h(ui.header)
                 .flex_wrap()
+                .flex_shrink_0()
                 .when(readable && !split, |this| {
                     this.max_w(px(readable_width)).mx_auto()
                 })
-                .px(ui.margin)
-                .pt_1()
+                .px_6()
+                .pt_2()
                 .gap_x(ui.gap)
                 .gap_y(px(4.))
                 .items_center()
@@ -16451,15 +16451,14 @@ impl Workspace {
     /// handler (⌘V arrives as the action, not a raw key event — the menu's
     /// key equivalent intercepts it on macOS).
     fn editor_container(&self, doc: &Entity<Document>, cx: &mut Context<Self>) -> Div {
-        let ui = Metrics::get(cx);
         let context_doc = doc.clone();
         let note_style = doc.read(cx).resolved_style.clone();
         let undo_doc = doc.clone();
         let redo_doc = doc.clone();
         div()
             .size_full()
-            .px(ui.margin - px(8.))
-            .py(ui.inset)
+            .px_3()
+            .py_4()
             .when_some(
                 note_style.colors.get("background").copied(),
                 |this, color| this.bg(color),

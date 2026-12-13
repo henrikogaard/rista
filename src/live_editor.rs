@@ -2575,8 +2575,8 @@ impl Render for LiveView {
             .w_full()
             .min_h_full()
             .when(readable, |el| el.max_w(px(readable_width)).mx_auto())
-            .px(ui.margin)
-            .pt(ui.inset)
+            .px_6()
+            .pt_4()
             .pb_8();
 
         // ── Inline Editable Title (when the note doesn't already start with a matching H1) ──
@@ -3041,7 +3041,7 @@ impl Render for LiveView {
                     v_flex()
                         .w_full()
                         .when(readable, |el| el.max_w(px(readable_width)).mx_auto())
-                        .px(ui.margin)
+                        .px_6()
                         .py_2()
                         .border_t_1()
                         .border_color(theme.border.opacity(0.5))
