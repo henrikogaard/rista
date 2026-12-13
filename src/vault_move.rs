@@ -214,6 +214,16 @@ pub(crate) struct Index {
     aliases: HashMap<String, Vec<PathBuf>>,
 }
 
+// Compare ordinary drive paths with canonical Windows vault roots without
+// following symlinks or requiring the projected destination to exist.
+fn absolute_cover<'a>(root: &Path, path: &'a Path) -> Option<&'a Path> {
+    use crate::native_path::{desktop, local_absolute};
+    if !local_absolute(path) {
+        return None;
+    }
+    desktop(path).strip_prefix(desktop(root)).ok()
+}
+
 impl Index {
     pub(crate) fn add(&mut self, root: &Path, path: &Path, aliases: &[String]) {
         let relative = path
@@ -242,9 +252,7 @@ impl Index {
     fn resolve(&self, root: &Path, note: &Path, raw: &str, wiki: bool) -> &[PathBuf] {
         // Absolute covers identify one indexed file. Never fall back to a basename.
         if Path::new(raw).is_absolute() {
-            return Path::new(raw)
-                .strip_prefix(root)
-                .ok()
+            return absolute_cover(root, Path::new(raw))
                 .and_then(|path| {
                     self.file(
                         &path.to_string_lossy().replace('\\', "/").to_lowercase(),
@@ -433,7 +441,13 @@ impl<'a> MovePaths<'a> {
             // A bare wiki name may need qualification if this move introduces
             // a duplicate. Preserve aliases that still resolve, even on rename.
             let mut value = if Path::new(&path).is_absolute() {
-                mapped.to_str().ok_or(Error::InvalidPath)?.to_owned()
+                let original = Path::new(&path);
+                let output = if crate::native_path::desktop(original) == original {
+                    crate::native_path::desktop(&mapped)
+                } else {
+                    &mapped
+                };
+                output.to_str().ok_or(Error::InvalidPath)?.to_owned()
             } else if wiki && !is_relative_link_path(&path) {
                 let full = mapped
                     .strip_prefix(self.root)
@@ -599,9 +613,11 @@ pub(crate) fn markdown_targets(
             .next()
             .unwrap()
             .trim();
+        // A Windows drive colon is meaningful only after decoding the YAML scalar.
+        let cover = matches!(kind, LinkKind::Cover(_));
         if body.is_empty()
-            || (body.starts_with(['/', '\\']) && !matches!(kind, LinkKind::Cover(_)))
-            || (body.contains(':') && (wiki || !body.starts_with("file:")))
+            || (body.starts_with(['/', '\\']) && !cover)
+            || (body.contains(':') && !cover && (wiki || !body.starts_with("file:")))
         {
             continue;
         }
@@ -627,9 +643,11 @@ pub(crate) fn markdown_targets(
             LinkKind::Wiki | LinkKind::Cover(None) => body.to_string(),
             LinkKind::FileUrl => unreachable!(),
         };
-        if Path::new(&path).is_absolute()
-            && !(matches!(kind, LinkKind::Cover(_)) && Path::new(&path).starts_with(root))
-        {
+        if Path::new(&path).is_absolute() {
+            if !cover || absolute_cover(root, Path::new(&path)).is_none() {
+                continue;
+            }
+        } else if cover && path.contains(':') {
             continue;
         }
         let start = span.start + raw.len() - raw.trim_start().len();
@@ -1078,18 +1096,23 @@ mod tests {
     #[test]
     fn attachment_cover_yaml_indicators_stay_scalar_after_a_move() {
         use crate::attachments::{scan, Usage};
-        for name in ["- it's.png", "? foo.png"] {
+        for name in ["- it's.png", "? foo.png", "@ foo.png"] {
             let f = Fixture::new();
             f.write("photo.png", "image");
             let original = "---\r\ncover: photo.png # keep\r\n---\r\n";
             f.write("note.md", original);
             let plan = f.plan("photo.png", name, &[]).unwrap();
-            plan.apply(&f.0).unwrap();
-            let note = f.read("note.md");
-            let yaml = crate::properties::frontmatter_yaml(&note).unwrap();
+            let note = &plan.edits[0].after;
+            let yaml = crate::properties::frontmatter_yaml(note).unwrap();
             let parsed: serde_yaml::Mapping = serde_yaml::from_str(&yaml).unwrap();
             assert_eq!(parsed["cover"].as_str(), Some(name));
             assert!(note.contains(" # keep\r\n"));
+            // Windows cannot create the '?' filename, but its YAML must still round-trip.
+            if cfg!(windows) && name.starts_with('?') {
+                continue;
+            }
+            plan.apply(&f.0).unwrap();
+            assert_eq!(f.read("note.md"), *note);
             assert_eq!(
                 scan(&f.0, &Default::default()).files[0].usage(),
                 Usage::Used
@@ -1110,7 +1133,7 @@ mod tests {
             let quoted = image.display().to_string().replace('\'', "''");
             format!(
                 "---\ncover: {} # keep\nbanner: '{quoted}'\n---\n",
-                image.display()
+                crate::native_path::desktop(image).display()
             )
         };
         let original = note(&photo);
@@ -1312,11 +1335,19 @@ mod tests {
             Error::ExternalChange
         );
         let plan = f.plan("O'Brien.md", target, &[]).unwrap();
-        plan.apply(&f.0).unwrap();
         assert_eq!(
-            f.read("index.md"),
+            plan.edits[0].after,
             "---\na: '[[Anna''s \"House\"]]'\nb: \"[[Anna's \\\"House\\\"]]\"\n...\n[[Anna's \"House\"]]\n"
         );
+        // Exercise the transaction with a legal filename after checking both
+        // quote styles above. Windows forbids literal double quotes in names.
+        let plan = if cfg!(windows) {
+            f.plan("O'Brien.md", "Anna's House.md", &[]).unwrap()
+        } else {
+            plan
+        };
+        plan.apply(&f.0).unwrap();
+        assert_eq!(f.read("index.md"), plan.edits[0].after);
         f.undo(&plan).unwrap();
         assert_eq!(f.read("index.md"), before);
     }

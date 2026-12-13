@@ -8519,7 +8519,7 @@ mod tests {
         let (row, _, _) = cached_row(&root, &source, &present, &mut cache);
         assert_eq!(
             row.props["related"],
-            Lit::Str(target.to_string_lossy().into_owned())
+            Lit::Str(crate::native_path::portable(&target))
         );
         let (row, _, _) = cached_row(&root, &source, &missing, &mut cache);
         assert_eq!(row.props["related"], Lit::Str("[[Target]]".into()));

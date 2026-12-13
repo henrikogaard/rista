@@ -41,6 +41,7 @@ records what shipped in each release, including the four modes in 0.4.0.
 - [Performance checks](performance.md) — synthetic vaults, native editor measurements and regression limits.
 - [Test cases](TEST-CASES.md) — manual regression checklist; items are intentionally not marked complete.
 - [Product roadmap](PRODUCT-ROADMAP.md) — the six milestones, their scope and remaining verification.
+- [Linux and Windows](native-desktop.md) — build evidence, experimental packages and desktop checks.
 
 For UI changes, [run the rendered checks](rendered-checks.md#start-a-repeatable-check)
 and keep the results with the tested revision. See the

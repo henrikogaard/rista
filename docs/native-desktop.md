@@ -17,6 +17,24 @@ Wayland, high DPI, Windows on ARM, network shares and other distributions
 remain unqualified. A headless CI result alone cannot verify a desktop.
 Track host-specific evidence on [#329](https://github.com/henrikogaard/rista/issues/329).
 
+## Native check on 13 December 2026
+
+At [`1e4bda8`](https://github.com/henrikogaard/rista/commit/1e4bda84addd2523505f7371e68d376c8475ccfe),
+Rust 1.100.1 built the locked binary on both hosts. Each binary opened a
+temporary vault through the CLI, created a note under a Unicode path,
+refused a duplicate, appended exact bytes and checked history, search,
+links and backlinks. The build used optimisation level 1 with LTO disabled.
+
+| Runner | Native tests | SHA-256 of the tested executable |
+| --- | --- | --- |
+| [Ubuntu 24.04 x86_64](https://github.com/henrikogaard/rista/actions/runs/49137939173/job/151155935704) | 729 passed, 1 ignored | `43ccf5fc28a6269165d82fd23d079436d32df643e4b52a55d52f0615eab61d1c` |
+| [Windows Server 2025 x64, build 26100](https://github.com/henrikogaard/rista/actions/runs/49137939173/job/151155935423) | 696 passed, 9 failed, 1 ignored | `9e76da7d3fa475d6e716c08ee7c14a3a4dc5e0ea545a224da5f203ebed2647c1` |
+
+Windows failures involved template locations, relation and link paths, and
+attachment moves. The ignored case is a manual large-vault benchmark.
+The runners did not install packages, open a graphical session or publish
+the binaries. These results apply to the recorded revision only.
+
 ## Build on the target machine
 
 Use a clean checkout of the intended commit, Git, native stable Rust with

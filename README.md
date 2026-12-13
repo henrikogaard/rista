@@ -226,11 +226,11 @@ sharing a note.
 [Download the latest release](https://github.com/henrikogaard/rista/releases/latest)
 for **Apple Silicon Macs**. The bundle declares macOS 13 as its minimum.
 The 0.4.0 release candidate was tested on macOS 27. Other macOS versions,
-Linux and Windows have separate [verification limits](docs/PRODUCT-ROADMAP.md).
+Linux and Windows have separate [build, installation and verification instructions](docs/native-desktop.md).
 
-On Linux, Rísta draws with Vulkan. Without a Vulkan driver it starts but never
-opens a window. Most desktops have one; on Debian and Ubuntu, `mesa-vulkan-drivers`
-provides it (including a software renderer for machines without a GPU).
+On Linux, Rísta needs a graphical session and a Vulkan driver. If the first
+window fails to open, check `vulkaninfo --summary`. On Debian and Ubuntu,
+`mesa-vulkan-drivers` includes a software renderer for machines without a GPU.
 
 A desktop entry lets GNOME and other desktops show Rísta's name and
 icon. With `rista` on your `PATH` (desktops read `PATH` at login), install it

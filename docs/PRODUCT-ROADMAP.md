@@ -32,8 +32,8 @@ notes from the previous renderer.
   vault. Large-vault measurements and assistive-technology checks need
   separate evidence for each tested build.
 - The 0.4.0 release candidate was tested on Apple Silicon with macOS 27.
-  macOS 13 is the declared minimum. Linux and Windows builds, packages
-  and keyboard mappings are unverified.
+  macOS 13 is the declared minimum. [Linux and Windows](native-desktop.md)
+  still need current package, graphical launch and keyboard checks.
 - Check signing, installation and updates against the actual release
   artifacts under [#330](https://github.com/henrikogaard/rista/issues/330).
   Use the [release checklist](RELEASE-CHECKLIST.md) to record those results.

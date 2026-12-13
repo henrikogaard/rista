@@ -118,9 +118,13 @@ impl Rule {
                 .ok_or(Problem::Source),
             None => {
                 let period = self.period.ok_or(Problem::Source)?;
-                let path = Path::new(&settings.templates_dir).join(format!("{}.md", period.name()));
-                let path =
-                    checked_vault_path(root, &path.to_string_lossy()).ok_or(Problem::Source)?;
+                let name = format!("{}.md", period.name());
+                let path = if settings.templates_dir.is_empty() {
+                    name
+                } else {
+                    format!("{}/{name}", settings.templates_dir)
+                };
+                let path = checked_vault_path(root, &path).ok_or(Problem::Source)?;
                 match path.try_exists() {
                     Ok(true) => Ok(Some(path)),
                     Ok(false) => Ok(None),
@@ -192,15 +196,14 @@ impl Problem {
     }
 }
 
+// Only native paths acquire Windows separators. Configured paths stay slash-only.
+fn recheck_vault_path(root: &Path, path: &Path) -> Option<PathBuf> {
+    let relative = path.strip_prefix(root).ok()?.to_str()?;
+    checked_vault_path(root, &relative.replace(std::path::MAIN_SEPARATOR, "/"))
+}
+
 pub(super) fn read_template(root: &Path, file: &Path) -> Result<String, Problem> {
-    let path = checked_vault_path(
-        root,
-        file.strip_prefix(root)
-            .map_err(|_| Problem::Source)?
-            .to_str()
-            .ok_or(Problem::Source)?,
-    )
-    .ok_or(Problem::Source)?;
+    let path = recheck_vault_path(root, file).ok_or(Problem::Source)?;
     if !path.is_file() || !crate::cli::is_markdown(&path) {
         return Err(Problem::Source);
     }
@@ -272,12 +275,7 @@ impl TemplateJob {
 // Recheck containment after prompts and before committing the exact preview.
 // Publish a fully written file exclusively, even if a second window raced us.
 pub(super) fn write(root: &Path, path: &Path, text: &str) -> Result<(), Problem> {
-    let relative = path
-        .strip_prefix(root)
-        .map_err(|_| Problem::Destination)?
-        .to_str()
-        .ok_or(Problem::Destination)?;
-    let path = checked_vault_path(root, relative).ok_or(Problem::Destination)?;
+    let path = recheck_vault_path(root, path).ok_or(Problem::Destination)?;
     crate::cli::create_parent_directories(root, &path).map_err(|_| Problem::Write)?;
     crate::cli::write_new_file(&path, text.as_bytes()).map_err(|err| {
         if err.kind() == std::io::ErrorKind::AlreadyExists {
@@ -291,6 +289,7 @@ pub(super) fn write(root: &Path, path: &Path, text: &str) -> Result<(), Problem>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::app::template_files;
     use std::fs;
 
