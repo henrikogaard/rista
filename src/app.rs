@@ -2056,9 +2056,9 @@ impl Workspace {
         self.nav_suppress = false;
         self.move_undo.clear();
         self.inbox_undo.clear();
+        self.select_preferences(Some(&root), window, cx);
         self.explorer_search
             .update(cx, |input, cx| input.set_value("", window, cx));
-        self.select_preferences(Some(&root), window, cx);
         self.vault.update(cx, |vault, cx| {
             vault.tree_sort = self.settings.tree_sort;
             vault.show_other_files = self.settings.show_other_files;
@@ -9564,8 +9564,12 @@ impl Workspace {
             );
             return;
         }
-        let (mut proposed, _) =
-            crate::windows::merge_preferences(&effective, &proposed, &latest, Some(expected_root));
+        let (mut proposed, _) = crate::windows::merge_preferences(
+            &effective,
+            &proposed,
+            &latest,
+            Some(crate::scoped_preferences::Change::Import(expected_root)),
+        );
         if !plan.hotkeys.is_empty() {
             let overrides = proposed
                 .vault_preferences

@@ -1,6 +1,6 @@
 use crate::actions::*;
+use crate::scoped_preferences::Bindings;
 use crate::settings::{self, Language};
-use crate::vault_preferences::Bindings;
 use crate::windows::WindowManager;
 use gpui_kit::component::input;
 use gpui_kit::*;
@@ -587,8 +587,8 @@ impl HotkeyNotice {
             ),
             Self::SaveFailed => language
                 .text(
-                    "Could not save keymap.json; active shortcuts were not changed.",
-                    "Kunne ikke lagre keymap.json; aktive snarveier ble ikke endret.",
+                    "Could not save shortcuts. Previous bindings remain active.",
+                    "Kunne ikke lagre snarveiene. Tidligere snarveier er fortsatt aktive.",
                 )
                 .to_string(),
         }

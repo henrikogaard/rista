@@ -10,7 +10,7 @@ The preview names the target vault. Import saves preferences and shortcuts as lo
 
 ## Inheritance and reset
 
-Open **Settings → Vault preferences** to see the current vault's effective values and their sources. **Reset** on a vault row restores inheritance. Under **App defaults**, Reset restores the built-in value for every vault that inherits that setting. Edit app defaults in a window with no vault open. Existing settings and `keymap.json` continue to supply those defaults after an upgrade.
+Open **Settings → Vault preferences** to see the current vault's effective values and their sources. **Reset** on a vault row restores inheritance. Returning a control to its current app value also restores inheritance. A confirmed import keeps its explicit changes even if they match an app default. Under **App defaults**, Reset restores the built-in value for every vault that inherits that setting. Edit app defaults in a window with no vault open. Existing settings and `keymap.json` continue to supply those defaults after an upgrade.
 
 With a vault open, changes to appearance, snippets, editor layout, focus and typewriter modes, graph display, file and folder rules, templates, periodic notes and shortcuts apply to that vault. The Hotkeys section shows the source of each binding. Reset there inherits the app shortcut, while Unbind explicitly disables it. Keyboard dispatch and native menu shortcuts follow the active window. Language, terminal configuration and spelling preferences remain app-wide. Tabs, pane modes, sidebar geometry and open panels still belong to each window session.
 
@@ -28,6 +28,10 @@ The importer reads these files when present:
 - `.obsidian/community-plugins.json`
 
 Importable values include daily and periodic note folders/formats, selected period templates, the templates folder, folder templates, attachment folder, link format, literal and regular-expression ignore filters, compatible bookmarks, and supported shortcuts. Unsupported enabled plugin IDs are reported, not installed.
+
+## How settings reach a window
+
+The window manager keeps app defaults and local overrides separate. Each workspace resolves its settings for the canonical vault before indexing or opening notes. A GPUI root plugin installs the cached window theme before rendering. The CLI uses the same resolved daily-note and template paths. [Scoped preferences](../src/scoped_preferences.rs) lists the settings that can be overridden.
 
 ## Safety and limits
 

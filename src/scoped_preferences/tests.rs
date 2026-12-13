@@ -1,6 +1,13 @@
 use super::*;
 use crate::settings::{Appearance, LinkFormat};
-use crate::windows::merge_preferences as merge;
+fn merge(
+    baseline: &Settings,
+    updated: &Settings,
+    app: &Settings,
+    root: Option<&Path>,
+) -> (Settings, bool) {
+    crate::windows::merge_preferences(baseline, updated, app, root.map(Change::Edit))
+}
 
 #[test]
 fn editing_a_vault_never_writes_effective_preferences_to_app_defaults() {
@@ -206,7 +213,8 @@ fn import_stays_in_its_canonical_vault_and_cli_uses_the_same_destination() {
     assert!(plan.apply_settings(&mut app.clone()).is_err());
     let mut edited = baseline.clone();
     plan.apply_settings(&mut edited).unwrap();
-    let (saved, _) = merge(&baseline, &edited, &saved, Some(&root));
+    let (saved, _) =
+        crate::windows::merge_preferences(&baseline, &edited, &saved, Some(Change::Import(&root)));
     assert_eq!(saved.daily_dir, "Diary");
     assert_eq!(
         saved
@@ -245,7 +253,12 @@ fn optional_display_fields_follow_the_current_schema_and_preserve_null_resets() 
     let mut next = serde_json::json!({"density":"comfortable","column_width":null,"focus_dimming":0.6,
         "typography":{"size":18,"family":"System"},"terminal_shell":"/private/new"});
     let mut app = serde_json::json!({"vault_preferences":{}});
-    assert!(capture(Path::new("/work"), &baseline, &mut next, &mut app));
+    assert!(capture(
+        Change::Edit(Path::new("/work")),
+        &baseline,
+        &mut next,
+        &mut app
+    ));
     let values = &app["vault_preferences"]["/work"];
     assert_eq!(
         *values,
@@ -287,4 +300,61 @@ fn folder_template_edits_leave_unrelated_rules_inherited() {
             ("New".into(), "C.md".into())
         ])
     );
+}
+
+#[test]
+fn cancelling_a_preview_restores_inheritance_without_pinning_the_current_default() {
+    let app = Settings::default();
+    let root = Some(Path::new("/work"));
+    let mut preview = app.clone();
+    preview.appearance = Appearance::Light;
+    let (saved, _) = merge(&app, &preview, &app, root);
+    assert_eq!(saved.clone().for_vault(root).appearance, Appearance::Light);
+    let (mut saved, changed) = merge(&preview, &app, &saved, root);
+    assert!(changed);
+    assert!(saved.vault_preferences.is_empty());
+    saved.appearance = Appearance::System;
+    assert_eq!(saved.for_vault(root).appearance, Appearance::System);
+}
+
+#[test]
+fn explicit_import_matching_an_app_value_is_distinct_from_reset() {
+    let root = Path::new("/work");
+    let app = Settings::default();
+    let mut local = app.clone();
+    local.daily_dir = "Previous".into();
+    let (saved, _) = merge(&app, &local, &app, Some(root));
+    let (mut saved, _) =
+        crate::windows::merge_preferences(&local, &app, &saved, Some(Change::Import(root)));
+    saved.daily_dir = "New default".into();
+    assert_eq!(saved.clone().for_vault(Some(root)).daily_dir, app.daily_dir);
+    reset(&mut saved, Some(root), "daily_dir");
+    assert_eq!(saved.for_vault(Some(root)).daily_dir, "New default");
+}
+
+#[test]
+fn preview_roundtrip_unpins_optional_fields_but_keeps_unrelated_overrides() {
+    let root = Path::new("/work");
+    let mut app = serde_json::json!({"density":"compact","column_width":null,"focus_dimming":0.5,
+        "typography":{"size":14,"family":"System"},
+        "vault_preferences":{"/work":{"typography":{"family":"Paper"},"bindings":{"save":null}}}});
+    let inherited = serde_json::json!({"density":"compact","column_width":null,"focus_dimming":0.5,
+        "typography":{"size":14,"family":"Paper"}});
+    let preview = serde_json::json!({"density":"normal","column_width":540,"focus_dimming":0.8,
+        "typography":{"size":16,"family":"Paper"}});
+    let original = app.clone();
+    assert!(capture(
+        Change::Edit(root),
+        &inherited,
+        &mut preview.clone(),
+        &mut app
+    ));
+    assert_ne!(app, original);
+    assert!(capture(
+        Change::Edit(root),
+        &preview,
+        &mut inherited.clone(),
+        &mut app
+    ));
+    assert_eq!(app, original);
 }

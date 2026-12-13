@@ -897,7 +897,15 @@ impl SettingsView {
             language.text("App", "App")
         };
         let current_label = Self::shortcut_label(current.as_deref(), unbound);
-        let default_label = Self::shortcut_label(spec.default, unbound);
+        let inherited = hotkeys::shortcut_for(cx, None, spec.id);
+        let default_label = Self::shortcut_label(
+            if root.is_some() {
+                inherited.as_deref()
+            } else {
+                spec.default
+            },
+            unbound,
+        );
         let recording = self.recording.as_deref() == Some(spec.id);
         let record_text = if recording {
             language.text("Press a shortcut…", "Trykk en snarvei…")
@@ -936,7 +944,7 @@ impl SettingsView {
                             .ml_2()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child(language.text("Default", "Standard")),
+                            .child(language.text("After reset", "Etter tilbakestilling")),
                     )
                     .child(default_label),
             )
@@ -1080,7 +1088,6 @@ impl Render for SettingsView {
                             .text_color(cx.theme().muted_foreground)
                             .child("APPEARANCE"),
                     )
-                    .child(crate::vault_preferences::button(self.workspace.clone(), settings.language, cx))
                     .child(Self::row(
                         cx,
                         settings.language.text("Appearance", "Utseende"),
@@ -1358,29 +1365,31 @@ impl Render for SettingsView {
                         "Editor font",
                         Select::new(&self.font_select).w(px(180.)),
                     ))
-                    .child(Self::row(
-                        cx,
-                        settings
-                            .language
-                            .text("Navigation language", "Navigasjonsspråk"),
-                        TabBar::new("navigation-language")
-                            .segmented()
-                            .selected_index(usize::from(settings.language == Language::Norwegian))
-                            .children([Tab::new().label("English"), Tab::new().label("Norsk")])
-                            .on_click(cx.listener(|this, &ix, window, cx| {
-                                this.update_setting(
-                                    cx,
-                                    |s| {
-                                        s.language = if ix == 1 {
-                                            Language::Norwegian
-                                        } else {
-                                            Language::English
-                                        }
-                                    },
-                                    window,
-                                );
-                            })),
-                    ))
+                    .child(v_flex().gap_2()
+                        .child(Self::row(
+                            cx,
+                            settings
+                                .language
+                                .text("Navigation language", "Navigasjonsspråk"),
+                            TabBar::new("navigation-language")
+                                .segmented()
+                                .selected_index(usize::from(settings.language == Language::Norwegian))
+                                .children([Tab::new().label("English"), Tab::new().label("Norsk")])
+                                .on_click(cx.listener(|this, &ix, window, cx| {
+                                    this.update_setting(
+                                        cx,
+                                        |s| {
+                                            s.language = if ix == 1 {
+                                                Language::Norwegian
+                                            } else {
+                                                Language::English
+                                            }
+                                        },
+                                        window,
+                                    );
+                                })),
+                        ))
+                        .child(crate::scoped_preferences::button(self.workspace.clone(), settings.language, cx)))
                     .child(Self::row(
                         cx,
                         "Editor size",

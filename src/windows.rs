@@ -1092,7 +1092,12 @@ pub(crate) fn publish(
     }
     let (settings, shared_settings, changed) = {
         let manager = cx.global::<WindowManager>();
-        let (mut merged, changed) = merge_preferences(baseline, current, &manager.settings, root);
+        let (mut merged, changed) = merge_preferences(
+            baseline,
+            current,
+            &manager.settings,
+            root.map(crate::scoped_preferences::Change::Edit),
+        );
         let mut session = WindowSession::from_settings(id, current);
         session.geometry = manager.session(id).and_then(|session| session.geometry);
         update_session(&mut merged, session);
@@ -1218,7 +1223,7 @@ pub(crate) fn merge_preferences(
     baseline: &Settings,
     updated: &Settings,
     authoritative: &Settings,
-    root: Option<&Path>,
+    change: Option<crate::scoped_preferences::Change<'_>>,
 ) -> (Settings, bool) {
     let Ok(baseline) = serde_json::to_value(baseline) else {
         return (authoritative.clone(), false);
@@ -1229,8 +1234,13 @@ pub(crate) fn merge_preferences(
     let Ok(mut authoritative_value) = serde_json::to_value(authoritative) else {
         return (authoritative.clone(), false);
     };
-    let mut changed = root.is_some_and(|path| {
-        crate::vault_preferences::capture(path, &baseline, &mut updated, &mut authoritative_value)
+    let mut changed = change.is_some_and(|change| {
+        crate::scoped_preferences::capture(
+            change,
+            &baseline,
+            &mut updated,
+            &mut authoritative_value,
+        )
     });
     changed |= merge_object(&baseline, &updated, &mut authoritative_value, true);
     if !changed {

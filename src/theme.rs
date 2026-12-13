@@ -534,6 +534,20 @@ impl gpui_kit::base::RootPlugin for WindowTheme {
         };
         let snapshot = workspace.read(cx).window_theme.clone();
         snapshot.install(cx);
+        if !window.is_window_active() {
+            // A background repaint must not change the palette read by the
+            // next keyboard or document event in the foreground window.
+            cx.defer(|cx| {
+                if let Some(active) = cx
+                    .global::<crate::windows::WindowManager>()
+                    .active()
+                    .and_then(|record| record.workspace.upgrade())
+                {
+                    let snapshot = active.read(cx).window_theme.clone();
+                    snapshot.install(cx);
+                }
+            });
+        }
     }
 }
 

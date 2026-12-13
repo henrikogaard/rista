@@ -23,9 +23,6 @@ Rísta v0.1.0 is a Rust 2021 single-binary desktop application built with GPUI t
 | `src/emoji.rs` | Emoji support. |
 | `src/decorations.rs` | Editor decorations. |
 | `src/settings.rs` | Persisted settings and runtime theme, source, split, and preview preferences. |
-| `src/vault_preferences.rs`, `src/vault_preferences/` | Scoped vault overrides, source and reset controls, and explicit Markdown class edits. |
-
-The window manager keeps app defaults and local overrides separate. Each workspace resolves [preferences](vault-settings-import.md#inheritance-and-reset) for its canonical vault before indexing or opening notes. A GPUI root plugin installs the cached window theme before rendering. Keyboard and menu bindings follow window activation.
 
 On macOS, settings are stored at `~/Library/Application Support/no.ogard.rista/settings.json`.
 

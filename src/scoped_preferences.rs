@@ -143,34 +143,84 @@ impl Settings {
     }
 }
 
+pub(crate) enum Change<'a> {
+    Edit(&'a Path),
+    Import(&'a Path),
+}
+
+fn write_override(
+    patch: &mut serde_json::Map<String, Value>,
+    key: &str,
+    next: Option<&Value>,
+    inherited: Option<&Value>,
+    explicit: bool,
+) {
+    if !explicit && next == inherited {
+        patch.remove(key);
+    } else {
+        patch.insert(key.to_owned(), next.cloned().unwrap_or(Value::Null));
+    }
+}
+
 // Use the same serialized snapshots as the shared three-way merge. Restore
 // changed vault fields to their baseline in the input to that merge, so
 // their effective values can never be written back over the app defaults.
-pub(crate) fn capture(root: &Path, baseline: &Value, updated: &mut Value, app: &mut Value) -> bool {
-    let mut changed = false;
+pub(crate) fn capture(
+    change: Change<'_>,
+    baseline: &Value,
+    updated: &mut Value,
+    app: &mut Value,
+) -> bool {
+    let (root, explicit) = match change {
+        Change::Edit(path) => (path, false),
+        Change::Import(path) => (path, true),
+    };
     let path = root.to_string_lossy();
+    let mut changed = false;
     for &(key, _, _) in FIELDS {
         let (Some(old), Some(new)) = (baseline.get(key), updated.get_mut(key)) else {
             continue;
         };
-        if old != new {
-            let target = &mut app["vault_preferences"][path.as_ref()][key];
-            let next = std::mem::replace(new, old.clone());
-            if let (Some(previous), Some(updated)) = (old.as_object(), next.as_object()) {
-                // A folder rule or heading edit must not pin unrelated defaults.
-                for (name, value) in updated {
-                    if previous.get(name) != Some(value) {
-                        target[name] = value.clone();
-                    }
-                }
-                for name in previous.keys().filter(|name| !updated.contains_key(*name)) {
-                    target[name] = Value::Null;
-                }
-            } else {
-                *target = next;
-            }
-            changed = true;
+        if old == new {
+            continue;
         }
+        let inherited = app.get(key).cloned();
+        let vault = &mut app["vault_preferences"][path.as_ref()];
+        if !vault.is_object() {
+            *vault = serde_json::json!({});
+        }
+        let patch = vault.as_object_mut().expect("vault overrides are a map");
+        let next = std::mem::replace(new, old.clone());
+        if let (Some(previous), Some(updated)) = (old.as_object(), next.as_object()) {
+            // A folder rule or heading edit must not pin unrelated defaults.
+            let mut entries = patch
+                .remove(key)
+                .and_then(|value| match value {
+                    Value::Object(map) => Some(map),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            for name in previous
+                .keys()
+                .chain(updated.keys().filter(|k| !previous.contains_key(*k)))
+            {
+                if previous.get(name) != updated.get(name) {
+                    let default = inherited.as_ref().and_then(|v| v.get(name));
+                    write_override(&mut entries, name, updated.get(name), default, explicit);
+                }
+            }
+            if !entries.is_empty() {
+                patch.insert(key.to_owned(), Value::Object(entries));
+            }
+        } else {
+            write_override(patch, key, Some(&next), inherited.as_ref(), explicit);
+        }
+        if patch.is_empty() {
+            if let Some(vaults) = app["vault_preferences"].as_object_mut() {
+                vaults.remove(path.as_ref());
+            }
+        }
+        changed = true;
     }
     changed
 }

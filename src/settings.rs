@@ -156,7 +156,7 @@ pub enum LinkFormat {
 pub struct Settings {
     #[serde(default)]
     pub(crate) vault_preferences:
-        std::collections::BTreeMap<PathBuf, crate::vault_preferences::Overrides>,
+        std::collections::BTreeMap<PathBuf, crate::scoped_preferences::Overrides>,
     pub terminal_shell: String,
     pub terminal_font: String,
     pub terminal_font_size: f32,
