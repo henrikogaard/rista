@@ -145,13 +145,39 @@ impl Workspace {
                 )
                 .child(
                     action_button(
+                        "quick_open",
+                        self.tr("Open a file or folder", "Åpne en fil eller mappe"),
+                        assets::IconName::FolderSearch,
+                        cx,
+                    )
+                    .max_w(px(340.))
+                    .on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.on_quick_open(&QuickOpen, window, cx)
+                        }),
+                    ),
+                )
+                .child(
+                    action_button(
                         "open_command_palette",
-                        self.tr("Search commands and notes", "Søk i kommandoer og notater"),
+                        self.tr("Command palette", "Kommandopalett"),
+                        assets::IconName::Command,
+                        cx,
+                    )
+                    .max_w(px(340.))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))),
+                )
+                .child(
+                    action_button(
+                        "open_project_search",
+                        self.tr("Search vault contents", "Søk i hvelvets innhold"),
                         assets::IconName::Search,
                         cx,
                     )
-                    .max_w(px(320.))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))),
+                    .max_w(px(340.))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.on_open_project_search(&OpenProjectSearch, window, cx)
+                    })),
                 )
                 .into_any_element();
         }

@@ -71,16 +71,23 @@ links and tasks are written. Press `⌘1` to return to Live.
 
 ### Write in Markdown, beautifully
 
-- Live, Source, Split, and Preview (`⌘1` through `⌘4`), with the
-  preview following your place as you write.
+- Switch between Live (`⌘1`), Source (`⌘2`), Split (`⌘3`) and Preview
+  (`⌘4`). In Split, the preview can follow your place as you write.
+- In Live, click where you want to write. Drag or use Shift and the arrow
+  keys to select across paragraphs, headings and lists. Option-click to
+  edit a link.
 - Cover images, image embeds, callouts, tables, task lists, and note icons such
   as `:LiInbox:` — all from standard Markdown.
-- An outline for every note, link and image completion with `[[` and `![[`,
-  and gentle warnings for links that point nowhere.
+- A [heading rail and outline](docs/ARCHITECTURE.md#section-navigation)
+  that follow your place in a note. Press **⌘K** and choose **Focus heading
+  rail** to browse by keyboard or **Toggle heading rail** to hide or show it.
+- Link and image completion with `[[` and `![[`, and gentle warnings for
+  links that point nowhere.
 - Tabs that behave like a code editor's: single-click to preview, double-click or
   start typing to keep it open.
 - Autosave, session restore, local page history, and a zen mode for focused
-  writing. A typewriter mode keeps the caret vertically centred as you type.
+  writing. Combine [sentence focus](docs/sentence-focus.md) with typewriter
+  scrolling to keep the current sentence in view as you type.
 - **Quick capture** (`⌘⇧I`) saves a thought as its own note in `Inbox/`
   without leaving what you are writing; `rista inbox` does the same from the
   terminal, Raycast, or Shortcuts. The **Inbox** view lists captures oldest
@@ -114,15 +121,17 @@ links and tasks are written. Press `⌘1` to return to Live.
 - Turn on **Show non-Markdown files** to browse images, PDFs, and other files
   alongside your notes, with previews and *Open in default app*. **Unused
   attachments…** lists images no note references, largest first.
-- Layout and pins are stored in the folder's own Markdown frontmatter, so they
-  travel with your vault.
+- Open **Home** to continue writing, revisit recent notes and favourites,
+  or jump to today’s tasks. Choose **Sections** to hide or reorder groups.
+  Each folder remembers your view locally. The [shared introduction](docs/folder-pages.md)
+  carries the default layout, pins, sort order and filters with your vault.
 
 ### Notes that connect
 
 - Wikilinks, aliases, note embeds, backlinks, outgoing links, and tags.
 - A local graph docked beside your note that follows you from page to page,
   plus a full vault graph (`⌘G`) with search, zoom, and drag.
-- A right-hand inspector for properties, outline, links, tasks, and calendar.
+- A [customizable sidebar and inspector](docs/workspace-design.md#arrange-panels) with tabs and stacked panels.
 
 ### Databases from your own files
 
@@ -185,6 +194,9 @@ sharing a note.
 - Open Settings (`⌘,`) to adjust appearance, fonts and language.
   Windows remember their own vault, tabs and pane layout. See
   [what travels with a note](#personalise-notes-and-colours).
+- [Customize toolbars and the status bar](docs/settings.md#customize-the-toolbars-and-status-bar)
+  per window. Turn off **Show developer tools** to hide Agent, Terminal
+  and Tools while you write.
 - Navigation available in English and Norwegian.
 
 ## Get Rísta
@@ -224,8 +236,9 @@ An optional `<folder>/<folder>.md` introduction (or `README.md` fallback) suppor
 Markdown and local images, including frontmatter covers. **Customize page**
 opens the ordinary Markdown file; no separate dashboard format is created.
 
-The titlebar inspector button shows or hides properties, outline, links, tasks,
-calendar, and tags on the right. Settings preserve the inspector and active folder.
+Use **Arrange panels** in the command palette (⌘K) to hide the sidebar calendar,
+move Pinned below Notes or put Outline and Links in one tab group. Each vault
+remembers its layout. F6 brings back a hidden file tree.
 New navigation labels support English and Norwegian through **Navigation language**
 in Settings; translation of older app-wide controls is not yet complete.
 
@@ -238,13 +251,14 @@ replaced by browsing.
 
 - Use `:LiInbox:` or `:lucide-inbox:` in headings and prose for bundled note
   icons. Unknown icons stay readable as text; Markdown source stays unchanged.
-- Settings → **Properties** controls whether frontmatter starts expanded,
-  collapsed, or hidden. The inspector still provides editing when hidden.
+- Properties start collapsed in Live and Preview. Choose **Expanded** or
+  **Hidden** in Settings → **Properties**. The inspector keeps them editable.
 - [Style snippets](docs/style-snippets.md) live on this Mac. Turn one on in
   Settings to style multiple notes, or add its filename without `.json` to a note's
   `cssclasses`. The class names travel with the note. Copy the matching
   snippet to each Mac that should use it.
-- Vault history and dashboard settings stay with the folder. A
+- Vault history and shared dashboard defaults stay with the folder.
+  Personal dashboard choices stay on this Mac. A
   [vault settings import](docs/vault-settings-import.md) previews compatible
   preferences and shows which settings will change before you confirm.
 - Choose independent light and dark palettes: Graphite (default), Slate, Fjord,
@@ -294,23 +308,49 @@ Open it from the file tree. Rows come from your notes; properties remain in
 their frontmatter. `.base` implements a supported expression/view subset,
 not a promise of complete compatibility with other tools.
 
+### Find and replace in a note
+
+Press `⌘F` in Live, Source, Split, or Preview to search the current note's
+Markdown, including folded sections and frontmatter. Use Return and
+Shift-Return to move between matches, **Aa** to match case, and Escape
+to return to the note. In an editable view, Tab from the search field to
+the replacement field and press Return to replace the current match.
+**Replace all** changes just this note in one undo step. In Preview,
+choose **Edit in Source** to make changes. Use `⌘⇧F` for vault search.
+
 ## Keyboard essentials
 
-| Action | macOS |
+Use the **Quick switcher** in the sidebar to open files and folders by name
+or path. Recent items come first. For notes with the same name, compare the
+folder and the first lines of text. When a new note name has no matches,
+choose **Create note** in the switcher.
+
+The **Command palette** in the title bar puts actions for the current note
+or vault first. Type `>` in either picker to filter commands, or use `#` in
+the palette to jump to a heading. Use the arrow keys and Return to pick a
+result. Escape clears the query, then dismisses the picker.
+
+Use **Search vault contents** for [full-text search and filters](docs/advanced-search.md).
+The search button in either picker carries the query into vault search.
+Settings shows the current shortcuts, including vault overrides. An unbound
+action stays available from its button or menu.
+
+| Action | macOS defaults |
 |---|---|
 | New note / Open file / Open folder | `⌘N` / `⌘O` / `⌘⇧O` |
 | Save / Save as | `⌘S` / `⌘⇧S` |
 | Live / Source / Split / Preview | `⌘1` / `⌘2` / `⌘3` / `⌘4` |
-| Find / Search vault | `⌘F` / `⌘⇧F` |
+| Find in note / Search vault contents | `⌘F` / `⌘⇧F` |
 | Command palette | `⌘K` |
-| Quick open file/folder | `⌘P` |
+| Quick switcher | `⌘P` |
 | Toggle sidebar / Zen mode | `⌘B` / `⌘⇧Enter` |
+| Sentence focus / Typewriter mode | `⌥⌘J` / `⌥⌘T` |
 | Daily note / Graph | `⌘⇧D` / `⌘G` |
 | Quick capture | `⌘⇧I` |
 | Schedule task | `⌘⇧M` |
 | Settings | `⌘,` |
 
-These are the defaults. Check **Settings → Hotkeys** for the bindings on
+These are the defaults. Check **Settings → Keyboard shortcuts** for the bindings on
 your Mac. The [shortcut registry](src/hotkeys.rs) defines the commands.
 
 ## Build from source
