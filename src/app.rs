@@ -66,6 +66,8 @@ mod pdf_export_ui;
 mod replace;
 #[path = "saved_workspaces.rs"]
 mod saved_workspaces;
+#[path = "sections.rs"]
+mod sections;
 #[path = "tools_panel.rs"]
 mod tools_panel;
 #[path = "writing_focus.rs"]
@@ -272,6 +274,7 @@ pub struct Workspace {
     /// current entry. Recorded on every `open_document` activation and
     /// truncated past `nav_pos` like a browser history.
     nav_stack: Vec<PathBuf>,
+    nav_sections: HashMap<usize, sections::Location>,
     nav_pos: usize,
     /// Set while back/forward itself activates a doc — that traversal
     /// must not append a new history entry.
@@ -355,6 +358,7 @@ struct OpenDoc {
     base: Option<Entity<bases::BaseView>>,
     /// Present for Markdown documents — block-level Live Preview (WYSIWYG) view.
     live: Option<Entity<crate::live_editor::LiveView>>,
+    sections: sections::Sections,
     _sub: Subscription,
     _focus_sub: Subscription,
 }
@@ -649,6 +653,8 @@ pub(crate) enum PaletteCmd {
     BrowseTags,
     Backlinks,
     Outline,
+    FocusRail,
+    ToggleRail,
     WritingFocus,
     ToggleFocus,
     ToggleTypewriter,
@@ -772,6 +778,8 @@ impl PaletteCmd {
         Self::BrowseTags,
         Self::Backlinks,
         Self::Outline,
+        Self::FocusRail,
+        Self::ToggleRail,
         Self::WritingFocus,
         Self::ToggleFocus,
         Self::ToggleTypewriter,
@@ -891,6 +899,8 @@ impl PaletteCmd {
             BrowseTags => "browse_tags",
             Backlinks => "open_backlinks",
             Outline => "open_outline",
+            FocusRail => "focus_heading_rail",
+            ToggleRail => "toggle_heading_rail",
             WritingFocus => "writing_focus",
             ToggleFocus => "toggle_focus_mode",
             ToggleTypewriter => "toggle_typewriter_mode",
@@ -1015,6 +1025,8 @@ impl PaletteCmd {
             BrowseTags => "Bla gjennom emneknagger",
             Backlinks => "Åpne tilbakekoblinger",
             Outline => "Åpne disposisjon",
+            FocusRail => "Fokuser på overskriftslisten",
+            ToggleRail => "Vis eller skjul overskriftslisten",
             WritingFocus => "Skrivefokus…",
             ToggleFocus => "Veksle setningsfokus",
             ToggleTypewriter => "Veksle skrivemaskinmodus",
@@ -1448,6 +1460,16 @@ impl PaletteCmd {
                 "Document outline…",
                 &["outline", "headings", "sections", "toc", "jump"],
             ),
+            FocusRail => (
+                assets::IconName::List,
+                "Focus heading rail",
+                &["outline", "headings", "minimap", "overskrifter"],
+            ),
+            ToggleRail => (
+                assets::IconName::List,
+                "Toggle heading rail",
+                &["show", "hide", "minimap", "overskrifter"],
+            ),
             WritingFocus => (
                 assets::IconName::Frame,
                 "Writing focus…",
@@ -1764,6 +1786,7 @@ impl Workspace {
             zen_origin: None,
             typewriter_origin: None,
             nav_stack: Vec::new(),
+            nav_sections: HashMap::new(),
             nav_pos: 0,
             nav_suppress: false,
             sidebar_details_scroll: ScrollHandle::new(),
@@ -2027,6 +2050,7 @@ impl Workspace {
         self.graph = None;
         self.graph_dock = None;
         self.nav_stack.clear();
+        self.nav_sections.clear();
         self.nav_pos = 0;
         self.nav_suppress = false;
         self.move_undo.clear();
@@ -2075,6 +2099,7 @@ impl Workspace {
         self.clear_file_menu();
         self.graph = None;
         self.nav_stack.clear();
+        self.nav_sections.clear();
         self.nav_pos = 0;
         self.nav_suppress = false;
         self.vault.update(cx, |vault, cx| vault.close(cx));
@@ -3496,7 +3521,7 @@ impl Workspace {
                     this.status_note = None;
                     cx.notify();
                 }
-                DocumentEvent::Selection => cx.notify(),
+                DocumentEvent::Selection => this.source_position(changed_doc, false, cx),
                 DocumentEvent::ComposerHistoryConflict => {
                     this.note_status(
                         this.tr(
@@ -3518,6 +3543,11 @@ impl Workspace {
                     cx,
                 ),
                 DocumentEvent::SourceScrolled => {
+                    let view = cx.weak_entity();
+                    let source = changed_doc.clone();
+                    window.on_next_frame(move |_, cx| {
+                        let _ = view.update(cx, |ws, cx| ws.source_position(&source, true, cx));
+                    });
                     let follows_in_group = this
                         .docs
                         .iter()
@@ -3655,7 +3685,9 @@ impl Workspace {
                 )
             })
         });
+        let sections = sections::Sections::new(&doc, window, cx);
         let opened = OpenDoc {
+            sections,
             entity: doc.clone(),
             preview,
             base,
@@ -3703,6 +3735,7 @@ impl Workspace {
             return;
         }
         self.nav_stack.truncate(self.nav_pos + 1);
+        self.nav_sections.retain(|ix, _| *ix <= self.nav_pos);
         if self.nav_stack.last().map(|p| p == path).unwrap_or(false) {
             self.nav_pos = self.nav_stack.len() - 1;
             return;
@@ -3716,10 +3749,7 @@ impl Workspace {
             return;
         }
         self.nav_pos -= 1;
-        let path = self.nav_stack[self.nav_pos].clone();
-        self.nav_suppress = true;
-        self.open_document(path, window, cx);
-        self.nav_suppress = false;
+        self.visit_history(window, cx);
     }
 
     fn nav_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3727,10 +3757,7 @@ impl Workspace {
             return;
         }
         self.nav_pos += 1;
-        let path = self.nav_stack[self.nav_pos].clone();
-        self.nav_suppress = true;
-        self.open_document(path, window, cx);
-        self.nav_suppress = false;
+        self.visit_history(window, cx);
     }
 
     fn on_navigate_back(&mut self, _: &NavigateBack, window: &mut Window, cx: &mut Context<Self>) {
@@ -8661,24 +8688,7 @@ impl Workspace {
             .cloned();
         match entry {
             Some(PaletteEntry::File(path)) => self.open_document(path, window, cx),
-            Some(PaletteEntry::Heading(line)) => {
-                if self.settings.view_mode == ViewMode::Live {
-                    if let Some(live) = self
-                        .active
-                        .and_then(|i| self.docs.get(i))
-                        .and_then(|d| d.live.clone())
-                    {
-                        live.update(cx, |lv, cx| lv.focus_block_for_line(line, window, cx));
-                        return;
-                    }
-                }
-                if let Some(doc) = self.active_doc().cloned() {
-                    doc.update(cx, |doc, cx| {
-                        doc.jump_to_line(line, window, cx);
-                        doc.reveal_preview_line(line.saturating_sub(1), cx);
-                    });
-                }
-            }
+            Some(PaletteEntry::Heading(line)) => self.jump_section(line, window, cx),
             Some(PaletteEntry::Command(cmd)) => self.run_command(cmd, window, cx),
             Some(PaletteEntry::Tool(tool)) => self.confirm_tool(tool, window, cx),
             None => {}
@@ -8915,6 +8925,8 @@ impl Workspace {
             PaletteCmd::BrowseTags => self.defer_dialog(Self::show_tags, window, cx),
             PaletteCmd::Backlinks => self.defer_dialog(Self::show_backlinks, window, cx),
             PaletteCmd::Outline => self.defer_dialog(Self::show_outline, window, cx),
+            PaletteCmd::FocusRail => self.focus_rail(window, cx),
+            PaletteCmd::ToggleRail => self.toggle_rail(window, cx),
             PaletteCmd::WritingFocus => self.on_writing_focus(&WritingFocus, window, cx),
             PaletteCmd::ToggleFocus => self.on_toggle_focus(&ToggleSentenceFocus, window, cx),
             PaletteCmd::ToggleTypewriter => {
@@ -11259,78 +11271,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Heading navigator for the active note — picks a heading, jumps
-    /// the editor caret to its line (fences skipped so `#` inside code
-    /// blocks doesn't list).
-    /// (line 1-based, level, text) for the active document, skipping
-    /// fenced code — shared by the outline dialog and sidebar pane.
-    fn doc_headings(&self, cx: &App) -> Vec<(usize, usize, String)> {
-        let Some(doc) = self.active_doc() else {
-            return Vec::new();
-        };
-        let raw = doc.read(cx).editor.read(cx).value().to_string();
-        crate::preview::headings(&raw)
-    }
-
-    fn show_outline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(doc) = self.active_doc().cloned() else {
-            self.note_status("Open a note first", cx);
-            return;
-        };
-        let headings = self.doc_headings(cx);
-        window.open_dialog(cx, move |dialog, _window, cx| {
-            let theme = cx.theme();
-            let mut list = v_flex().w_full().py_1();
-            if headings.is_empty() {
-                list = list.child(
-                    div()
-                        .px_3()
-                        .py_2()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child("No headings"),
-                );
-            }
-            for (ix, (line, level, text)) in headings.iter().enumerate() {
-                let (line, level, text) = (*line, *level, text.clone());
-                let doc = doc.clone();
-                list = list.child(
-                    div()
-                        .id(("outline-row", ix))
-                        .w_full()
-                        .px_3()
-                        .pl(px(12. + 12. * (level as f32 - 1.)))
-                        .py_1p5()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme.muted))
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(if level == 1 {
-                                    theme.foreground
-                                } else {
-                                    theme.muted_foreground
-                                })
-                                .child(text),
-                        )
-                        .on_click(move |_, window, cx| {
-                            doc.update(cx, |doc, cx| doc.jump_to_line(line, window, cx));
-                            window.close_dialog(cx);
-                        }),
-                );
-            }
-            dialog
-                .title("Outline")
-                .w(px(360.))
-                .overlay_closable(true)
-                .child(
-                    gpui_kit::component::scroll::ScrollableElement::overflow_y_scrollbar(
-                        list.max_h(px(360.)),
-                    ),
-                )
-        });
-    }
-
     /// List `templates/**/*.md`; clicking one inserts it at the cursor
     /// with `{{date}}`/`{{time}}`/`{{title}}`/`{{cursor}}` expansion.
     fn show_templates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -12730,12 +12670,20 @@ impl Workspace {
     fn render_outline(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let headings = self.doc_headings(cx);
+        let tab = self.active.and_then(|i| self.docs.get(i));
+        let current = tab.and_then(|tab| tab.current_heading(self.settings.view_mode, cx));
+        let language = self.settings.language;
+        let title = self.tr("Outline", "Disposisjon");
 
         v_flex()
             .w_full()
             .child(
                 div()
                     .id("outline-toggle")
+                    .role(Role::Button)
+                    .aria_label(title)
+                    .tab_index(0)
+                    .focus_visible(|s| s.border_2().border_color(theme.ring))
                     .w_full()
                     .px_2()
                     .py_1p5()
@@ -12756,7 +12704,7 @@ impl Workspace {
                                 div()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child(format!("Outline · {}", headings.len())),
+                                    .child(format!("{title} · {}", headings.len())),
                             ),
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -12775,8 +12723,13 @@ impl Workspace {
                 let rows = v_flex().w_full().children(headings.iter().enumerate().map(
                     |(ix, (line, level, text))| {
                         let (line, level, text) = (*line, *level, text.clone());
+                        let selected = current == Some(ix);
+                        let name = sections::heading_name(language, &headings[ix], selected);
                         h_flex()
                             .id(("outline-side", ix))
+                            .min_h(px(26.))
+                            .flex_shrink_0()
+                            .when(selected, |row| row.bg(theme.accent))
                             .w_full()
                             .px_2()
                             .pl(px(8. + 10. * (level as f32 - 1.)))
@@ -12788,16 +12741,32 @@ impl Workspace {
                             .hover(|s| s.bg(theme.muted.opacity(0.5)))
                             .child(
                                 div()
+                                    .id(("outline-jump", ix))
+                                    .role(Role::Button)
+                                    .aria_label(name.clone())
+                                    .tooltip(move |window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(name.clone())
+                                            .build(window, cx)
+                                    })
+                                    .tab_index(0)
+                                    .focus_visible(|s| s.border_2().border_color(theme.ring))
                                     .flex_1()
                                     .min_w_0()
                                     .text_sm()
                                     .truncate()
-                                    .text_color(if level == 1 {
+                                    .text_color(if selected {
+                                        theme.accent_foreground
+                                    } else if level == 1 {
                                         theme.foreground
                                     } else {
                                         theme.muted_foreground
                                     })
-                                    .child(text),
+                                    .when(selected, |row| row.font_semibold().child("▸ "))
+                                    .child(text)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.jump_section(line, window, cx);
+                                    })),
                             )
                             .when(can_edit_outline && headings.len() > 1, |row| {
                                 row.child(
@@ -12852,32 +12821,18 @@ impl Workspace {
                                 )
                             })
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                if this.settings.view_mode == ViewMode::Live {
-                                    if let Some(live) = this
-                                        .active
-                                        .and_then(|i| this.docs.get(i))
-                                        .and_then(|d| d.live.clone())
-                                    {
-                                        live.update(cx, |lv, cx| {
-                                            lv.focus_block_for_line(line, window, cx);
-                                        });
-                                        return;
-                                    }
-                                }
-                                if let Some(doc) = this.active_doc().cloned() {
-                                    doc.update(cx, |doc, cx| {
-                                        doc.jump_to_line(line, window, cx);
-                                        doc.reveal_preview_line(line.saturating_sub(1), cx);
-                                    });
-                                }
+                                this.jump_section(line, window, cx);
                             }))
                     },
                 ));
-                this.child(
-                    gpui_kit::component::scroll::ScrollableElement::overflow_y_scrollbar(
-                        rows.max_h(px(180.)),
-                    ),
-                )
+                let rows = rows
+                    .id("outline-scroll")
+                    .max_h(px(180.))
+                    .overflow_y_scroll();
+                this.child(rows.when_some(tab, |rows, tab| {
+                    tab.sections.follow_outline(current);
+                    rows.track_scroll(&tab.sections.outline)
+                }))
             })
             .when(self.outline_open && headings.is_empty(), |this| {
                 this.child(
@@ -12885,7 +12840,10 @@ impl Workspace {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child("No headings in this note"),
+                            .child(self.tr(
+                                "No headings in this note",
+                                "Ingen overskrifter i dette notatet",
+                            )),
                     ),
                 )
             })
@@ -14829,12 +14787,6 @@ impl Workspace {
             self.settings.readable_width
         };
         let readable_width = base_ctx.style.readable_width.unwrap_or(READABLE_WIDTH);
-        let headings = {
-            let raw = doc.read(cx).editor.read(cx).value().to_string();
-            preview::headings(&raw)
-        };
-        let show_toc_rail = headings.len() >= 2 && self.settings.view_mode == ViewMode::Preview;
-        let toc_doc = doc.clone();
         let preview_group = self.layout.focused();
         v_flex()
             .track_focus(&doc.read(cx).preview_focus)
@@ -14894,119 +14846,60 @@ impl Workspace {
                 },
             )
             .child(
-                div()
-                    .relative()
-                    .w_full()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        gpui_kit::base::TextView::new(&state)
-                            .style(preview::text_style(&base_ctx, cx))
-                            .when_some(base_ctx.style.typography.body_font.clone(), |this, font| {
-                                this.font_family(font)
-                            })
-                            .text_size(px(base_ctx
-                                .style
-                                .typography
-                                .body_size
-                                .unwrap_or(self.settings.ui_font_size + PREVIEW_BODY_STEP)))
-                            .when_some(base_ctx.style.typography.line_height, |this, height| {
-                                this.line_height(relative(height))
-                            })
-                            .markdown_extensions(preview::extensions(&folds, Some(&base_ctx), true))
-                            .selectable(true)
-                            .scrollable(true)
-                            .on_link_click({
-                                let view = view.clone();
-                                move |link, _event, window, cx| {
-                                    let url = link.to_string();
-                                    if let Some(target) = url.strip_prefix("wiki:") {
-                                        let target = target.to_string();
-                                        view.update(cx, |this, cx| {
-                                            this.open_wikilink(&target, window, cx);
-                                        });
-                                    } else if let Some(target) = url.strip_prefix("missing:") {
-                                        // Unresolved `![[file]]` embed — not a note.
-                                        let target = target.to_string();
-                                        view.update(cx, |this, cx| {
-                                            this.note_status(
-                                                format!("No file named “{}”", target),
-                                                cx,
-                                            );
-                                        });
-                                    } else if let Some(tag) = url.strip_prefix("tag:") {
-                                        // `#tag` in the note — project search for it,
-                                        // same as the sidebar tag pane.
-                                        let query = format!("#{tag}");
-                                        let view = view.clone();
-                                        crate::search::open_project_search_for(
-                                            view,
-                                            Some(query.as_str()),
-                                            window,
-                                            cx,
-                                        );
-                                    } else {
-                                        cx.open_url(&url);
-                                    }
+                div().relative().w_full().flex_1().min_h_0().child(
+                    gpui_kit::base::TextView::new(&state)
+                        .style(preview::text_style(&base_ctx, cx))
+                        .when_some(base_ctx.style.typography.body_font.clone(), |this, font| {
+                            this.font_family(font)
+                        })
+                        .text_size(px(base_ctx
+                            .style
+                            .typography
+                            .body_size
+                            .unwrap_or(self.settings.ui_font_size + PREVIEW_BODY_STEP)))
+                        .when_some(base_ctx.style.typography.line_height, |this, height| {
+                            this.line_height(relative(height))
+                        })
+                        .markdown_extensions(preview::extensions(&folds, Some(&base_ctx), true))
+                        .selectable(true)
+                        .scrollable(true)
+                        .on_link_click({
+                            let view = view.clone();
+                            move |link, _event, window, cx| {
+                                let url = link.to_string();
+                                if let Some(target) = url.strip_prefix("wiki:") {
+                                    let target = target.to_string();
+                                    view.update(cx, |this, cx| {
+                                        this.open_wikilink(&target, window, cx);
+                                    });
+                                } else if let Some(target) = url.strip_prefix("missing:") {
+                                    // Unresolved `![[file]]` embed — not a note.
+                                    let target = target.to_string();
+                                    view.update(cx, |this, cx| {
+                                        this.note_status(format!("No file named “{}”", target), cx);
+                                    });
+                                } else if let Some(tag) = url.strip_prefix("tag:") {
+                                    // `#tag` in the note — project search for it,
+                                    // same as the sidebar tag pane.
+                                    let query = format!("#{tag}");
+                                    let view = view.clone();
+                                    crate::search::open_project_search_for(
+                                        view,
+                                        Some(query.as_str()),
+                                        window,
+                                        cx,
+                                    );
+                                } else {
+                                    cx.open_url(&url);
                                 }
-                            })
-                            .w_full()
-                            .h_full()
-                            .when(readable, |this| this.max_w(px(readable_width)).mx_auto())
-                            .px_6()
-                            .py_4(),
-                    )
-                    .when(show_toc_rail, |container| {
-                        let ticks =
-                            headings
-                                .iter()
-                                .take(24)
-                                .enumerate()
-                                .map(|(ix, (line, level, _))| {
-                                    let line = *line;
-                                    let tick_w = match *level {
-                                        1 => px(14.),
-                                        2 => px(10.),
-                                        _ => px(6.),
-                                    };
-                                    let tick_color = if ix == 0 {
-                                        theme.red.opacity(0.75)
-                                    } else {
-                                        theme.muted_foreground.opacity(0.32)
-                                    };
-                                    let doc = toc_doc.clone();
-                                    div()
-                                        .id(("preview-toc-tick", ix))
-                                        .w(px(18.))
-                                        .h(px(8.))
-                                        .flex()
-                                        .items_center()
-                                        .justify_end()
-                                        .cursor_pointer()
-                                        .on_click(move |_, window, cx| {
-                                            doc.update(cx, |doc, cx| {
-                                                doc.jump_to_line(line, window, cx)
-                                            });
-                                        })
-                                        .child(
-                                            div()
-                                                .w(tick_w)
-                                                .h(px(1.5))
-                                                .rounded_full()
-                                                .bg(tick_color)
-                                                .hover(|s| s.bg(theme.foreground)),
-                                        )
-                                });
-                        container.child(
-                            v_flex()
-                                .absolute()
-                                .right_3()
-                                .top(px(72.))
-                                .gap(px(1.))
-                                .items_end()
-                                .children(ticks),
-                        )
-                    }),
+                            }
+                        })
+                        .w_full()
+                        .h_full()
+                        .when(readable, |this| this.max_w(px(readable_width)).mx_auto())
+                        .px_6()
+                        .py_4(),
+                ),
             )
             .when(!mentions.is_empty(), |this| {
                 this.child(render_linked_mentions(
@@ -15885,6 +15778,7 @@ impl Workspace {
                 )
                 .into_any_element(),
         };
+        let content = self.with_heading_rail(doc, mode, content, cx);
         let content = match self.render_document_header(Some((group, mode)), doc, cx) {
             Some(header) => v_flex()
                 .size_full()

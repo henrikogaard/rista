@@ -244,8 +244,15 @@ pub fn extensions(
         .plugin(MermaidPlugin)
 }
 
-/// Rewrite the reference editor syntax into CommonMark for the preview pipeline.
-pub fn navigation_blocks(source: &str) -> Vec<(usize, String)> {
+/// Source offsets for reveal, and source lines for the top-level rows of
+/// the scrollable Preview. Derive both from the same Markdown parse.
+#[derive(Default)]
+pub struct Navigation {
+    pub blocks: Vec<(usize, String)>,
+    pub rows: Vec<usize>,
+}
+
+pub fn navigation_blocks(source: &str) -> Navigation {
     fn collect(node: &markdown::mdast::Node, out: &mut Vec<(usize, String)>) {
         use markdown::mdast::Node;
         if matches!(node, Node::Heading(_) | Node::Paragraph(_) | Node::Code(_)) {
@@ -263,9 +270,15 @@ pub fn navigation_blocks(source: &str) -> Vec<(usize, String)> {
     }
     let mut options = markdown::ParseOptions::gfm();
     options.constructs.frontmatter = true;
-    let mut out = Vec::new();
+    let mut out = Navigation::default();
     if let Ok(node) = markdown::to_mdast(source, &options) {
-        collect(&node, &mut out);
+        collect(&node, &mut out.blocks);
+        out.rows = node
+            .children()
+            .into_iter()
+            .flatten()
+            .filter_map(|block| block.position().map(|p| p.start.line))
+            .collect();
     }
     out
 }
@@ -679,7 +692,7 @@ mod navigation_tests {
     fn source_blocks_map_to_rendered_text_not_markdown_offsets() {
         let source = "# Øgård\n\n**Bold** and [a link](note.md).\n\n## Øgård\n";
         let rendered = "Øgård\nBold and a link.\nØgård\n";
-        let mapped = match_navigation_blocks(&navigation_blocks(source), rendered);
+        let mapped = match_navigation_blocks(&navigation_blocks(source).blocks, rendered);
         assert_eq!(
             mapped,
             vec![

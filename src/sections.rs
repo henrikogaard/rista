@@ -1,0 +1,663 @@
+//! One heading index and navigation path for the rail, palette and outline.
+use super::*;
+use gpui_kit::component::tooltip::Tooltip;
+use std::cell::Cell;
+
+type Heading = (usize, usize, String);
+type Headings = Rc<Vec<Heading>>;
+
+fn current(headings: &[Heading], line: usize) -> Option<usize> {
+    headings
+        .partition_point(|(start, _, _)| *start <= line)
+        .checked_sub(1)
+}
+
+pub(super) struct Sections {
+    index: RefCell<Option<(u64, Headings)>>,
+    source_line: Option<usize>,
+    preview_line: usize,
+    rail: ScrollHandle,
+    pub(super) outline: ScrollHandle,
+    last_rail: Cell<Option<usize>>,
+    last_outline: Cell<Option<usize>>,
+    focus: FocusHandle,
+    keyboard: Option<usize>,
+    _subscriptions: [Subscription; 2],
+}
+
+impl Sections {
+    pub(super) fn new(
+        doc: &Entity<Document>,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> Self {
+        let focus = cx.focus_handle().tab_index(0).tab_stop(true);
+        let id = doc.entity_id();
+        let on_focus = cx.on_focus(&focus, window, move |ws, _, cx| {
+            let Some(ix) = ws.docs.iter().position(|d| d.entity.entity_id() == id) else {
+                return;
+            };
+            if let Some(group) = ws.layout.group_for(ws.doc_tokens[ix]) {
+                ws.focus_pane(group, cx);
+            }
+            let tab = &ws.docs[ix];
+            let current = tab.current_heading(ws.settings.view_mode, cx).unwrap_or(0);
+            ws.docs[ix].sections.keyboard = Some(current);
+            cx.notify();
+        });
+        let on_blur = cx.on_blur(&focus, window, move |ws, _, cx| {
+            if let Some(tab) = ws.docs.iter_mut().find(|d| d.entity.entity_id() == id) {
+                tab.sections.keyboard = None;
+                cx.notify();
+            }
+        });
+        let view = cx.weak_entity();
+        doc.read(cx)
+            .preview
+            .read(cx)
+            .list_state()
+            .set_scroll_handler(move |event, window, cx| {
+                let first = event.visible_range.start;
+                let view = view.clone();
+                // The list still holds its mutable layout borrow in the handler.
+                window.defer(cx, move |_, cx| {
+                    let _ = view.update(cx, |ws, cx| {
+                        let Some(tab) = ws.docs.iter_mut().find(|d| d.entity.entity_id() == id)
+                        else {
+                            return;
+                        };
+                        let d = tab.entity.read(cx);
+                        let list = d.preview.read(cx).list_state();
+                        let line = if list.is_scrolled_to_end() == Some(true) && first > 0 {
+                            usize::MAX
+                        } else {
+                            d.preview_blocks.rows.get(first).copied().unwrap_or(1)
+                        };
+                        if line != tab.sections.preview_line {
+                            tab.sections.preview_line = line;
+                            cx.notify();
+                        }
+                    });
+                });
+            });
+        Self {
+            index: Default::default(),
+            source_line: None,
+            preview_line: 1,
+            rail: ScrollHandle::new(),
+            outline: ScrollHandle::new(),
+            last_rail: Cell::new(None),
+            last_outline: Cell::new(None),
+            focus,
+            keyboard: None,
+            _subscriptions: [on_focus, on_blur],
+        }
+    }
+
+    pub(super) fn follow_outline(&self, current: Option<usize>) {
+        if self.last_outline.replace(current) != current {
+            if let Some(ix) = current {
+                self.outline.scroll_to_item(ix);
+            }
+        }
+    }
+}
+
+impl OpenDoc {
+    fn headings(&self, cx: &App) -> Headings {
+        let doc = self.entity.read(cx);
+        let mut cache = self.sections.index.borrow_mut();
+        if let Some((revision, headings)) = &*cache {
+            if *revision == doc.content_revision {
+                return headings.clone();
+            }
+        }
+        let headings = Rc::new(preview::headings(&doc.editor.read(cx).value()));
+        *cache = Some((doc.content_revision, headings.clone()));
+        headings
+    }
+
+    fn line(&self, mode: ViewMode, cx: &App) -> usize {
+        match mode {
+            ViewMode::Live => self.live.as_ref().map_or(1, |v| v.read(cx).section_line()),
+            ViewMode::Preview => self.sections.preview_line,
+            ViewMode::Source | ViewMode::Split => self.sections.source_line.unwrap_or_else(|| {
+                self.entity.read(cx).editor.read(cx).cursor_position().line as usize + 1
+            }),
+        }
+    }
+
+    pub(super) fn current_heading(&self, mode: ViewMode, cx: &App) -> Option<usize> {
+        current(&self.headings(cx), self.line(mode, cx))
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Location {
+    doc: EntityId,
+    line: usize,
+    revision: u64,
+    heading: Option<usize>,
+    origin: Option<Origin>,
+}
+
+#[derive(Clone)]
+enum Origin {
+    Live(Option<Range<usize>>, Point<Pixels>),
+    Source(Range<usize>, Point<Pixels>),
+    Preview(ListOffset),
+}
+
+impl Location {
+    fn new(tab: &OpenDoc, line: usize, cx: &App) -> Self {
+        Self {
+            doc: tab.entity.entity_id(),
+            line,
+            revision: tab.entity.read(cx).content_revision,
+            heading: current(&tab.headings(cx), line),
+            origin: None,
+        }
+    }
+
+    fn capture(tab: &OpenDoc, mode: ViewMode, cx: &App) -> Self {
+        let mut place = Self::new(tab, tab.line(mode, cx), cx);
+        let doc = tab.entity.read(cx);
+        let editor = doc.editor.read(cx);
+        place.origin = match mode {
+            ViewMode::Live => tab.live.as_ref().map(|v| {
+                let live = v.read(cx);
+                Origin::Live(live.document_selection(cx), live.scroll_handle().offset())
+            }),
+            ViewMode::Preview => Some(Origin::Preview(
+                doc.preview.read(cx).list_state().logical_scroll_top(),
+            )),
+            _ => Some(Origin::Source(
+                editor.selected_range(),
+                editor.scroll_offset(),
+            )),
+        };
+        place
+    }
+}
+
+impl Workspace {
+    pub(super) fn doc_headings(&self, cx: &App) -> Headings {
+        self.active
+            .and_then(|i| self.docs.get(i))
+            .map(|tab| tab.headings(cx))
+            .unwrap_or_default()
+    }
+
+    pub(super) fn source_position(
+        &mut self,
+        doc: &Entity<Document>,
+        scrolled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tab) = self.docs.iter_mut().find(|tab| tab.entity == *doc) {
+            tab.sections.source_line = if scrolled {
+                doc.read(cx)
+                    .editor
+                    .read(cx)
+                    .visible_row_range()
+                    .map(|rows| rows.start + 1)
+            } else {
+                None
+            };
+            cx.notify();
+        }
+    }
+
+    pub(super) fn jump_section(
+        &mut self,
+        line: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ix) = self.active else { return };
+        let tab = &self.docs[ix];
+        let path = tab.entity.read(cx).path.clone();
+        let from = Location::capture(tab, self.settings.view_mode, cx);
+        let target = Location::new(tab, line, cx);
+        self.record_nav(&path);
+        // Duplicate tabs share a path, but have independent reading positions.
+        if self
+            .nav_sections
+            .get(&self.nav_pos)
+            .is_some_and(|entry| entry.doc != from.doc)
+        {
+            self.nav_stack.push(path.clone());
+            self.nav_pos += 1;
+        }
+        self.nav_sections.insert(self.nav_pos, from);
+        self.nav_stack.push(path);
+        self.nav_pos += 1;
+        self.nav_sections.insert(self.nav_pos, target.clone());
+        self.show_section(ix, target, window, cx);
+    }
+
+    pub(super) fn visit_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.nav_stack[self.nav_pos].clone();
+        let location = self.nav_sections.get(&self.nav_pos).cloned();
+        if let Some(place) = &location {
+            if let Some(ix) = self
+                .docs
+                .iter()
+                .position(|d| d.entity.entity_id() == place.doc && d.entity.read(cx).path == path)
+            {
+                if self.active != Some(ix) || self.folder.is_some() || self.graph.is_some() {
+                    self.layout.activate(self.doc_tokens[ix]);
+                    self.folder = None;
+                    self.graph = None;
+                    self.persist_tabs(cx);
+                    self.reveal_active_file(cx);
+                }
+                self.show_section(ix, place.clone(), window, cx);
+                return;
+            }
+        }
+        self.nav_suppress = true;
+        self.open_document(path.clone(), window, cx);
+        self.nav_suppress = false;
+        if let (Some(ix), Some(place)) = (self.active, location) {
+            if self.docs[ix].entity.read(cx).path == path {
+                self.show_section(ix, place, window, cx);
+            }
+        }
+    }
+
+    fn show_section(
+        &mut self,
+        ix: usize,
+        place: Location,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_editor_focus = None;
+        let tab = &mut self.docs[ix];
+        let doc = tab.entity.clone();
+        let same_revision =
+            doc.entity_id() == place.doc && doc.read(cx).content_revision == place.revision;
+        // After an earlier edit, heading order survives line insertions and
+        // renames. Never apply old byte selections to a different revision.
+        let line = if same_revision {
+            place.line
+        } else {
+            place
+                .heading
+                .and_then(|i| tab.headings(cx).get(i).map(|h| h.0))
+                .unwrap_or(place.line)
+        };
+        let origin = place.origin.filter(|_| same_revision);
+        match self.settings.view_mode {
+            ViewMode::Live => {
+                if let Some(live) = &tab.live {
+                    live.update(cx, |live, cx| match origin {
+                        Some(Origin::Live(selection, offset)) => {
+                            live.return_to_position(line, selection, offset, window, cx)
+                        }
+                        _ => live.focus_block_for_line(line, window, cx),
+                    });
+                }
+            }
+            ViewMode::Preview => {
+                tab.sections.preview_line = line;
+                if let Some(Origin::Preview(top)) = origin {
+                    doc.read(cx).preview.read(cx).list_state().scroll_to(top);
+                } else {
+                    doc.update(cx, |doc, cx| {
+                        doc.reveal_preview_line(line.saturating_sub(1), cx)
+                    });
+                }
+                doc.read(cx).preview_focus.clone().focus(window, cx);
+            }
+            ViewMode::Source | ViewMode::Split => {
+                tab.sections.source_line = Some(line);
+                doc.update(cx, |doc, cx| {
+                    if let Some(Origin::Source(selection, offset)) = origin {
+                        doc.editor.update(cx, |ed, cx| {
+                            ed.set_selected_range(selection, cx);
+                            ed.set_scroll_offset(offset, cx);
+                            ed.focus(window, cx);
+                        });
+                        doc.reveal_preview_line(line.saturating_sub(1), cx);
+                    } else {
+                        doc.jump_to_line(line, window, cx);
+                    }
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn toggle_rail(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.show_heading_rail = !self.settings.show_heading_rail;
+        self.persist_settings(cx);
+        self.refocus(window, cx);
+    }
+
+    pub(super) fn focus_rail(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.settings.view_mode, ViewMode::Live | ViewMode::Preview)
+            || self.doc_headings(cx).len() < 2
+        {
+            self.defer_dialog(Self::show_outline, window, cx);
+            return;
+        }
+        if !self.settings.show_heading_rail {
+            self.toggle_rail(window, cx);
+        }
+        if let Some(ix) = self.active {
+            self.docs[ix].sections.focus.focus(window, cx);
+        }
+    }
+
+    pub(super) fn with_heading_rail(
+        &self,
+        doc: &Entity<Document>,
+        mode: ViewMode,
+        content: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if !self.settings.show_heading_rail || !matches!(mode, ViewMode::Live | ViewMode::Preview) {
+            return content;
+        }
+        let Some(tab) = self
+            .docs
+            .iter()
+            .find(|tab| tab.entity == *doc && tab.live.is_some())
+        else {
+            return content;
+        };
+        let headings = tab.headings(cx);
+        if headings.len() < 2 {
+            return content;
+        }
+        let sections = &tab.sections;
+        let current = tab.current_heading(mode, cx);
+        let keyboard = sections.keyboard.map(|ix| ix.min(headings.len() - 1));
+        let shown = keyboard.or(current);
+        if sections.last_rail.replace(shown) != shown {
+            if let Some(ix) = shown {
+                sections.rail.scroll_to_item(ix);
+            }
+        }
+        let id = doc.entity_id();
+        let theme = cx.theme();
+        let language = self.settings.language;
+        let rail = v_flex()
+            .id(("heading-rail", id.as_non_zero_u64().get()))
+            .role(Role::ListBox)
+            .aria_label(self.tr("Heading rail", "Overskriftsliste"))
+            .track_focus(&sections.focus)
+            .key_context("HeadingRail")
+            .h_full()
+            .w(px(36.))
+            .flex_shrink_0()
+            .overflow_y_scroll()
+            .track_scroll(&sections.rail)
+            .on_key_down(cx.listener(move |ws, event: &KeyDownEvent, window, cx| {
+                let Some(tab) = ws.docs.iter_mut().find(|d| d.entity.entity_id() == id) else {
+                    return;
+                };
+                let Some(ix) = tab.sections.keyboard else {
+                    return;
+                };
+                let headings = tab.headings(cx);
+                let Some(last) = headings.len().checked_sub(1) else {
+                    return;
+                };
+                let ix = ix.min(last);
+                let key = event.keystroke.key.as_str();
+                match key {
+                    "escape" => ws.refocus(window, cx),
+                    "enter" | "return" | "space" => ws.jump_section(headings[ix].0, window, cx),
+                    _ => {
+                        let Some(next) = rail_step(key, ix, last) else {
+                            return;
+                        };
+                        tab.sections.keyboard = Some(next);
+                    }
+                }
+                cx.notify();
+                cx.stop_propagation();
+            }))
+            .children(headings.iter().enumerate().map(|(ix, heading)| {
+                let (line, level, _) = *heading;
+                let active = current == Some(ix);
+                let name = heading_name(language, heading, active);
+                let focused = keyboard == Some(ix);
+                h_flex()
+                    .id(("heading-tick", ix))
+                    .role(Role::ListBoxOption)
+                    .aria_label(name.clone())
+                    .aria_selected(active)
+                    .when(focused, |row| {
+                        row.aria_active_descendant()
+                            .border_2()
+                            .border_color(theme.ring)
+                    })
+                    .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
+                    .w_full()
+                    .h(px(26.))
+                    .flex_shrink_0()
+                    .rounded(px(4.))
+                    .justify_end()
+                    .pr(px(6.))
+                    .cursor_pointer()
+                    .hover(|row| row.bg(theme.muted))
+                    .when(active, |row| row.bg(theme.accent))
+                    .child(
+                        div()
+                            .rounded_full()
+                            .w(px(26. - 3. * level as f32))
+                            .h(px(if active { 5. } else { 2. }))
+                            .bg(if active {
+                                theme.accent_foreground
+                            } else {
+                                theme.muted_foreground
+                            }),
+                    )
+                    .on_click(cx.listener(move |ws, _, window, cx| {
+                        cx.stop_propagation();
+                        let Some(i) = ws.docs.iter().position(|d| d.entity.entity_id() == id)
+                        else {
+                            return;
+                        };
+                        if let Some(group) = ws.layout.group_for(ws.doc_tokens[i]) {
+                            ws.focus_pane(group, cx);
+                            ws.jump_section(line, window, cx);
+                        }
+                    }))
+            }));
+        // Allocate a real column. Neither the controls nor the keyboard
+        // caption cover the note or share its scrollable region.
+        v_flex()
+            .size_full()
+            .min_w_0()
+            .when_some(keyboard, |panel, ix| {
+                panel.child(
+                    div()
+                        .w_full()
+                        .flex_shrink_0()
+                        .px_3()
+                        .py_1()
+                        .bg(theme.muted)
+                        .text_sm()
+                        .truncate()
+                        .child(heading_name(language, &headings[ix], current == Some(ix))),
+                )
+            })
+            .child(
+                h_flex()
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .overflow_hidden()
+                            .child(content),
+                    )
+                    .child(rail),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn show_outline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active.and_then(|i| self.docs.get(i)) else {
+            self.note_status(self.tr("Open a note first", "Åpne et notat først"), cx);
+            return;
+        };
+        let headings = tab.headings(cx);
+        let current = tab.current_heading(self.settings.view_mode, cx);
+        let language = self.settings.language;
+        let view = cx.entity();
+        let scroll = ScrollHandle::new();
+        if let Some(ix) = current {
+            scroll.scroll_to_item(ix);
+        }
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let theme = cx.theme();
+            let list = v_flex()
+                .id("outline-list")
+                .w_full()
+                .max_h(px(360.))
+                .overflow_y_scroll()
+                .track_scroll(&scroll)
+                .when(headings.is_empty(), |list| {
+                    list.child(language.text("No headings", "Ingen overskrifter"))
+                })
+                .children(headings.iter().enumerate().map(|(ix, heading)| {
+                    let (line, level, text) = heading;
+                    let line = *line;
+                    let view = view.clone();
+                    let selected = current == Some(ix);
+                    div()
+                        .id(("outline-row", ix))
+                        .role(Role::Button)
+                        .aria_label(heading_name(language, heading, selected))
+                        .tab_index(0)
+                        .focus_visible(|s| s.border_2().border_color(theme.ring))
+                        .w_full()
+                        .py_1p5()
+                        .flex_shrink_0()
+                        .pl(px(12. * *level as f32))
+                        .pr_2()
+                        .text_sm()
+                        .truncate()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.muted))
+                        .when(selected, |s| {
+                            s.bg(theme.accent)
+                                .text_color(theme.accent_foreground)
+                                .font_semibold()
+                        })
+                        .child(format!(
+                            "{}{}  ·  L{line}",
+                            if selected { "▸ " } else { "" },
+                            text
+                        ))
+                        .on_click(move |_, window, cx| {
+                            window.close_dialog(cx);
+                            view.update(cx, |ws, cx| ws.jump_section(line, window, cx));
+                        })
+                }));
+            dialog
+                .title(language.text("Outline", "Disposisjon"))
+                .w(px(380.))
+                .overlay_closable(true)
+                .child(list)
+        });
+    }
+}
+
+fn rail_step(key: &str, ix: usize, last: usize) -> Option<usize> {
+    Some(match key {
+        "up" => ix.saturating_sub(1),
+        "down" => (ix + 1).min(last),
+        "home" => 0,
+        "end" => last,
+        _ => return None,
+    })
+}
+
+pub(super) fn heading_name(language: Language, heading: &Heading, active: bool) -> String {
+    let (line, level, title) = heading;
+    let prefix = if active {
+        language.text("Current section · ", "Gjeldende seksjon · ")
+    } else {
+        ""
+    };
+    format!(
+        "{prefix}H{level} · {title} · {} {line}",
+        language.text("Line", "Linje")
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{current, heading_name, rail_step, Language};
+    use crate::preview::headings;
+    use crate::settings::Settings;
+
+    fn long_note() -> String {
+        (0..48)
+            .map(|i| format!("{} Same\n\nBody {i}\n\n", "#".repeat(i % 6 + 1)))
+            .collect()
+    }
+
+    #[test]
+    fn keyboard_and_pointer_reach_the_same_last_duplicate_after_edits() {
+        let mut raw = long_note();
+        for _ in 0..2 {
+            let index = headings(&raw);
+            let last = index.len() - 1;
+            let pointer = index[last].0;
+            let keyboard = rail_step("end", 0, last).unwrap();
+            assert_eq!(keyboard, 47);
+            assert_eq!(current(&index, pointer + 1), Some(keyboard));
+            assert_eq!(current(&index, pointer - 1), Some(keyboard - 1));
+            assert_eq!(rail_step("down", keyboard, last), Some(keyboard));
+            assert_eq!(rail_step("up", keyboard, last), Some(46));
+            assert_eq!(rail_step("home", keyboard, last), Some(0));
+            assert_eq!(rail_step("up", 0, last), Some(0));
+            assert_eq!(
+                heading_name(Language::Norwegian, &index[last], true),
+                format!("Gjeldende seksjon · H6 · Same · Linje {pointer}")
+            );
+            raw = raw.replacen("# Same", "Intro\n\n# Edited", 1);
+        }
+        assert_eq!(current(&headings(&raw), 1), None);
+    }
+
+    #[test]
+    fn rail_visibility_survives_existing_and_saved_preferences() {
+        let mut settings: Settings = serde_json::from_str(r#"{"view_mode":"preview"}"#).unwrap();
+        assert!(settings.show_heading_rail);
+        settings.show_heading_rail = false;
+        let saved: Settings =
+            serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
+        assert!(!saved.show_heading_rail);
+        assert_eq!(saved.view_mode, settings.view_mode);
+    }
+
+    #[test]
+    fn lookup_cost_in_long_notes() {
+        use std::{hint::black_box, time::Instant};
+        for repeats in [1, 100] {
+            let index = headings(&long_note().repeat(repeats));
+            let now = Instant::now();
+            for n in 0..10_000 {
+                let ix = n % index.len();
+                assert_eq!(current(black_box(&index), index[ix].0 + 1), Some(ix));
+            }
+            eprintln!(
+                "10,000 section lookups, {} headings: {:?}",
+                index.len(),
+                now.elapsed()
+            );
+        }
+    }
+}

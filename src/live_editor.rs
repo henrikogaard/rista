@@ -28,6 +28,7 @@ use std::rc::Rc;
 use unicode_segmentation::UnicodeSegmentation;
 
 mod prose;
+mod sections;
 mod selection;
 
 /// Kind of WYSIWYG block in Live Preview.
@@ -632,6 +633,9 @@ pub fn build_render_slots(
 
     for vis in &visible {
         let block = &parsed.blocks[vis.index];
+        // A collapsed section occupies one row. Consume its entire source
+        // span before measuring blank lines between visible blocks.
+        let visible_end = parsed.blocks[vis.index + vis.collapsed_count].range.end;
         let base_normal_nl = if !seen_any_block {
             leading_normal_nl
         } else if prev_was_list && block.kind.is_list_item() {
@@ -674,7 +678,7 @@ pub fn build_render_slots(
                         index: vis.index,
                         collapsed_count: vis.collapsed_count,
                     });
-                    prev_end = block.range.end;
+                    prev_end = visible_end;
                     prev_was_list = block.kind.is_list_item();
                     seen_any_block = true;
                     continue;
@@ -693,7 +697,7 @@ pub fn build_render_slots(
                         kind: active_kind_owned.clone(),
                     });
                     active_emitted = true;
-                    prev_end = block.range.end.max(act.end);
+                    prev_end = visible_end.max(act.end);
                     prev_was_list = active_kind_owned.is_list_item();
                     seen_any_block = true;
                     continue;
@@ -713,7 +717,7 @@ pub fn build_render_slots(
             index: vis.index,
             collapsed_count: vis.collapsed_count,
         });
-        prev_end = block.range.end;
+        prev_end = visible_end;
         prev_was_list = block.kind.is_list_item();
         seen_any_block = true;
     }
@@ -881,6 +885,7 @@ pub struct LiveView {
     title_input: Entity<InputState>,
     editing_title: bool,
     folded_headings: BTreeSet<usize>,
+    section: sections::Position,
     scroll: ScrollHandle,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -1025,6 +1030,7 @@ impl LiveView {
             title_input,
             editing_title: false,
             folded_headings: BTreeSet::new(),
+            section: Default::default(),
             scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
             _subscriptions: vec![block_sub, title_sub, doc_sub, selection_sub, search_sub],
@@ -1082,7 +1088,6 @@ impl LiveView {
         let raw = self.doc.read(cx).editor.read(cx).value().to_string();
         let parsed = parse_live_document(&raw);
         if parsed.blocks.is_empty() {
-            self.append_and_focus_block(window, cx);
             return;
         }
         let target = parsed
@@ -1092,7 +1097,8 @@ impl LiveView {
             .rfind(|(_, b)| b.start_line <= line)
             .map(|(ix, _)| ix)
             .unwrap_or(0);
-        self.folded_headings.clear();
+        sections::unfold_path(&parsed.blocks, target, &mut self.folded_headings);
+        self.section.reveal = Some(line);
         self.activate_block_index(target, true, window, cx);
     }
 
@@ -2460,10 +2466,6 @@ impl Render for LiveView {
             enabled_style_snippets,
         };
 
-        let headings = preview::headings(&raw);
-        let show_toc_rail = headings.len() >= 2;
-        let view_entity = cx.entity();
-
         let mut column = v_flex()
             .w_full()
             .min_h_full()
@@ -2752,10 +2754,13 @@ impl Render for LiveView {
                             .size_3(),
                         )
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             if !this.folded_headings.remove(&heading_line) {
                                 this.folded_headings.insert(heading_line);
+                                this.deactivate_block(window, cx);
+                                this.section.line = heading_line;
+                                App::notify(cx, this.workspace.entity_id());
                             }
                             cx.notify();
                         })),
@@ -2828,6 +2833,7 @@ impl Render for LiveView {
                 })),
         );
 
+        column = self.track_sections(column, &parsed, &slots, cx);
         let doc_for_mentions = self.doc.clone();
         let ws_for_mentions = self.workspace.clone();
         let root_for_mentions = vault_root.unwrap_or_default();
@@ -2875,51 +2881,7 @@ impl Render for LiveView {
                             }))
                             .child(column),
                     )
-                    .vertical_scrollbar(&self.scroll)
-                    .when(show_toc_rail, |container| {
-                        container.child(
-                            v_flex()
-                                .id("live-toc-rail")
-                                .absolute()
-                                .top(px(28.))
-                                .right(px(10.))
-                                .gap(px(5.))
-                                .items_end()
-                                .py_2()
-                                .px_1()
-                                .children(headings.iter().take(24).enumerate().map(
-                                    |(ix, (line, level, _))| {
-                                        let line = *line;
-                                        let width = match level {
-                                            1 => px(16.),
-                                            2 => px(12.),
-                                            _ => px(8.),
-                                        };
-                                        let is_first = ix == 0;
-                                        let live_view = view_entity.clone();
-                                        div()
-                                            .id(("live-toc-tick", ix))
-                                            .h(px(6.))
-                                            .flex()
-                                            .items_center()
-                                            .cursor_pointer()
-                                            .on_click(move |_, window, cx| {
-                                                cx.stop_propagation();
-                                                live_view.update(cx, |this, cx| {
-                                                    this.focus_block_for_line(line, window, cx);
-                                                });
-                                            })
-                                            .child(div().w(width).h(px(2.)).rounded(px(1.)).bg(
-                                                if is_first {
-                                                    theme.red.opacity(0.85)
-                                                } else {
-                                                    theme.muted_foreground.opacity(0.32)
-                                                },
-                                            ))
-                                    },
-                                )),
-                        )
-                    }),
+                    .vertical_scrollbar(&self.scroll),
             )
             .when(mentions_count > 0, |this| {
                 this.child(
@@ -3162,6 +3124,12 @@ mod tests {
         assert_eq!(vis[2].index, 2);
         assert_eq!(vis[2].collapsed_count, 3);
         assert_eq!(vis[3].index, 6);
+        // Folded source must not come back as clickable empty rows in the
+        // gap before the next section, including when the heading is active.
+        for active in [None, Some(&doc.blocks[2].range)] {
+            let slots = build_render_slots(raw, &doc, active, None, &folded);
+            assert_eq!(slots.len(), vis.len());
+        }
 
         let active_range = doc.blocks[4].range.clone();
         let vis_active = visible_blocks(&doc.blocks, &folded, Some(&active_range));
