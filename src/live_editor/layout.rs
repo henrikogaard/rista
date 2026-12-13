@@ -8,6 +8,18 @@ use gpui_kit::*;
 use std::cell::Cell;
 use std::rc::Rc;
 
+pub(super) fn row_spacing<E: Styled>(el: E, kind: &BlockKind, style: &Typography) -> E {
+    let gap = if kind.is_list_item() {
+        style.list_spacing
+    } else {
+        style.paragraph_spacing
+    };
+    match gap {
+        Some(value) => el.py(px(value * 0.5)),
+        None => el.py_0p5(),
+    }
+}
+
 pub(super) struct BlockFont {
     pub size: f32,
     pub leading: f32,
@@ -49,7 +61,11 @@ impl BlockFont {
                 }
             }
             _ => Self {
-                size,
+                size: if matches!(kind, BlockKind::Code) {
+                    style.code_size.unwrap_or(size)
+                } else {
+                    size
+                },
                 leading: style.line_height.unwrap_or(1.5),
                 family: if matches!(kind, BlockKind::Code) {
                     style.code_font.clone().map(Into::into).unwrap_or(mono)
@@ -310,6 +326,15 @@ impl LiveView {
                             _ => return line,
                         };
                         let mut font = window.text_style().font();
+                        if let Some(gap) = doc
+                            .read(cx)
+                            .resolved_style
+                            .typography
+                            .letter_spacing
+                            .filter(|gap| *gap > 0.)
+                        {
+                            font.features = crate::typography::spacing::features(gap);
+                        }
                         if let Some(body) = &doc.read(cx).resolved_style.typography.body_font {
                             font.family = body.clone().into();
                         }

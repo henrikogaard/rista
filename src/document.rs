@@ -4145,11 +4145,14 @@ impl Document {
                 std::sync::Arc::new(crate::style_snippets::ResolvedStyle::default());
             return;
         };
-        self.resolved_style = std::sync::Arc::new(crate::style_snippets::resolve(
-            &catalog.snapshot,
-            &self.enabled_style_snippets,
-            &self.css_classes,
-            cx.theme().is_dark(),
+        self.resolved_style = std::sync::Arc::new(crate::typography::note(
+            crate::style_snippets::resolve(
+                &catalog.snapshot,
+                &self.enabled_style_snippets,
+                &self.css_classes,
+                cx.theme().is_dark(),
+            ),
+            cx,
         ));
     }
 }

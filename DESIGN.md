@@ -100,9 +100,15 @@ Syntax colours live under `highlight.syntax`; retain that nested object.
 - Wikilinks keep the surrounding text size and carry a faint underline that
   strengthens on hover, so they read as links in monochrome palettes too.
 - Style snippets can supply a shared theme-color overlay and note-scoped
-  typography/layout via JSON; note-local styles resolve from frontmatter
+  typography and layout via JSON. Note-local styles resolve from frontmatter
   classes and never mutate the application theme. See
   [Style snippets](docs/style-snippets.md).
+
+[Writing typography](docs/typography.md) sets independent local fonts and
+sizes for prose, headings, fenced code, Source and the interface. The UI
+defaults to the theme font at 13 px. Live and Preview default to 14 px prose
+with 1.5 leading and heading weight 600. Source and code use a monospace
+fallback such as Menlo.
 
 ## Spacing & radius
 

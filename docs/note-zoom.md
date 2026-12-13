@@ -1,8 +1,9 @@
 # Note text size and zoom
 
 Choose **Settings → Note text size** to set the default body size from 10 to
-28 px. Live, Source and Preview use the same size. In Split, both sides change
-together. The setting applies across notes and windows and survives a restart.
+28 px. By default Live, Source and Preview use the same size. In Split,
+both sides change together unless Source has an explicit size. The setting
+applies across notes and windows and survives a restart.
 
 | View menu | Default macOS shortcut | Result |
 | --- | --- | --- |
@@ -15,9 +16,10 @@ mode. Custom shortcuts take precedence. When a Canvas board has focus, its
 [board zoom controls](canvas.md) still apply.
 
 **Interface size** controls the app interface. **Source font** selects the
-typeface for Markdown source. To change the typeface of rendered paragraphs or
-adjust line spacing, use a [style snippet](style-snippets.md). A snippet with
-this content keeps the default size adjustable and sets line spacing to 1.8.
+typeface for Markdown source. Choose [Writing typography](typography.md) to change
+the typeface of rendered paragraphs, adjust line spacing or set independent
+sizes for Source, fenced code and headings. A [style snippet](style-snippets.md)
+like this keeps the default size adjustable and sets line spacing to 1.8.
 
 ```json
 { "typography": { "line_height": 1.8 } }

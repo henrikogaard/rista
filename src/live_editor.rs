@@ -2005,7 +2005,7 @@ impl LiveView {
         )
     }
 
-    fn handle_link_click(
+    pub(crate) fn handle_link_click(
         workspace: WeakEntity<Workspace>,
         link: SharedString,
         window: &mut Window,
@@ -2323,7 +2323,7 @@ impl LiveView {
             .id(("live-active-block", slot_ix))
             .relative()
             .w_full()
-            .py_0p5()
+            .map(|el| layout::row_spacing(el, kind, &self.doc.read(cx).resolved_style.typography))
             .child(block_surface)
             .when_some(toolbar, |container, bar| container.child(bar))
             .into_any_element()
@@ -2376,7 +2376,7 @@ impl Render for LiveView {
             vault_root,
             settings_language,
             properties_visibility,
-            readable_setting,
+            page,
             metrics,
             enabled_style_snippets,
         ) = {
@@ -2387,24 +2387,13 @@ impl Render for LiveView {
                 ws.vault_entity().read(cx).root.clone(),
                 s.language,
                 s.properties_visibility,
-                s.readable_width,
+                s.page(&style, &note_classes),
                 s.note_metrics(&style.typography),
                 s.enabled_style_snippets.clone(),
             )
         };
 
-        let readable = if note_classes.iter().any(|c| c == "wide") {
-            false
-        } else if note_classes
-            .iter()
-            .any(|c| c == "narrow" || c == "readable")
-            || style.readable_width.is_some()
-        {
-            true
-        } else {
-            readable_setting
-        };
-        let readable_width = style.readable_width.unwrap_or(720.0);
+        let style = workspace.read(cx).settings().for_render(&style);
         let body_font_size = metrics.size;
         let theme = cx.theme().colors;
         let mark_colors = preview::MarkColors::from_theme(cx.theme());
@@ -2469,13 +2458,25 @@ impl Render for LiveView {
             .line_height(relative(metrics.line_height))
             .w_full()
             .min_h_full()
-            .when(readable, |el| el.max_w(px(readable_width)).mx_auto())
-            .px_6()
+            .map(|el| page.column(el))
+            .map(|el| style.typography.spaced(el))
             .pt_4()
             .pb_8();
 
         // ── Inline Editable Title (when the note doesn't already start with a matching H1) ──
         if show_inline_title {
+            let title = layout::BlockFont::new(
+                &BlockKind::Heading(1),
+                body_font_size,
+                cx.theme().font_family.clone(),
+                cx.theme().mono_font_family.clone(),
+                &style.typography,
+            );
+            let title_style = StyleRefinement::default()
+                .text_size(px(title.size))
+                .font_family(title.family)
+                .font_weight(title.weight)
+                .line_height(relative(title.leading));
             if self.editing_title {
                 column = column.child(
                     div()
@@ -2489,8 +2490,7 @@ impl Render for LiveView {
                                 .aria_label(settings_language.text("Note title", "Notattittel"))
                                 .appearance(false)
                                 .bordered(false)
-                                .text_size(px(body_font_size + 12.))
-                                .font_bold(),
+                                .refine_style(&title_style),
                         ),
                 );
             } else {
@@ -2507,8 +2507,7 @@ impl Render for LiveView {
                         .cursor_text()
                         .rounded(px(6.))
                         .hover(|s| s.bg(theme.muted.opacity(0.25)))
-                        .text_size(px(body_font_size + 12.))
-                        .font_bold()
+                        .refine_style(&title_style)
                         .text_color(theme.foreground)
                         .child(doc_title.clone())
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -2759,7 +2758,7 @@ impl Render for LiveView {
                 .w_full()
                 .items_start()
                 .rounded(px(6.))
-                .py_0p5()
+                .map(|el| layout::row_spacing(el, &block.kind, &style.typography))
                 .cursor_text()
                 .hover(|s| s.bg(theme.muted.opacity(0.14)))
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -2959,8 +2958,7 @@ impl Render for LiveView {
                 this.child(
                     v_flex()
                         .w_full()
-                        .when(readable, |el| el.max_w(px(readable_width)).mx_auto())
-                        .px_6()
+                        .map(|el| page.column(el))
                         .py_2()
                         .border_t_1()
                         .border_color(theme.border.opacity(0.5))

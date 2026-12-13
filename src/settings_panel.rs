@@ -58,7 +58,7 @@ const FONT_SIZES: &[&str] = &[
     "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25",
     "26", "27", "28",
 ];
-const UI_SIZES: &[&str] = &["11", "12", "13", "14"];
+const UI_SIZES: &[&str] = &["11", "12", "13", "14", "15", "16"];
 const TAB_SIZES: &[&str] = &["2", "4", "8"];
 
 impl SettingsView {
@@ -106,18 +106,18 @@ impl SettingsView {
         let light_theme_select =
             Self::theme_select(ThemeMode::Light, &settings.light_theme, window, cx);
 
-        let font_ix = EDITOR_FONTS
+        let mut families = cx.text_system().all_font_names();
+        families.extend(EDITOR_FONTS.iter().map(|name| name.to_string()));
+        families.push(settings.editor_font_family.clone());
+        families.sort();
+        families.dedup();
+        let font_ix = families
             .iter()
             .position(|f| *f == settings.editor_font_family)
             .unwrap_or(0);
         let font_select = cx.new(|cx| {
             SelectState::new(
-                SearchableVec::new(
-                    EDITOR_FONTS
-                        .iter()
-                        .map(|s| s.to_string())
-                        .collect::<Vec<_>>(),
-                ),
+                SearchableVec::new(families),
                 Some(IndexPath::new(font_ix)),
                 window,
                 cx,
@@ -1472,6 +1472,7 @@ impl Render for SettingsView {
                         source_font,
                         Select::new(&self.font_select).accessibility_label(source_font).w(px(180.)),
                     ))
+                    .child(crate::typography::entry(self.workspace.clone(), settings.language))
                     .child(Self::row(
                         cx,
                         settings
