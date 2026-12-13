@@ -369,6 +369,8 @@ pub fn builtin_json() -> serde_json::Value {
 pub struct ThemeCatalog {
     pub themes: Vec<std::rc::Rc<ThemeConfig>>,
     pub errors: Vec<String>,
+    // Keep unknown JSON keys when duplicating a theme in the visual editor.
+    pub sources: std::collections::HashMap<String, serde_json::Value>,
 }
 impl Global for ThemeCatalog {}
 
@@ -377,7 +379,17 @@ pub fn themes_dir() -> std::path::PathBuf {
 }
 
 pub fn install_themes(cx: &mut App) {
-    let set: ThemeSet = serde_json::from_value(builtin_json()).expect("bundled themes must parse");
+    let mut sources = std::collections::HashMap::new();
+    let mut remember = |set: &serde_json::Value| {
+        for variant in set["themes"].as_array().into_iter().flatten() {
+            if let Some(name) = variant["name"].as_str() {
+                sources.insert(name.to_owned(), variant.clone());
+            }
+        }
+    };
+    let builtins = builtin_json();
+    remember(&builtins);
+    let set: ThemeSet = serde_json::from_value(builtins).expect("bundled themes must parse");
     let mut themes: Vec<_> = set.themes.into_iter().map(std::rc::Rc::new).collect();
     let mut errors = Vec::new();
     if let Ok(entries) = std::fs::read_dir(themes_dir()) {
@@ -390,14 +402,15 @@ pub fn install_themes(cx: &mut App) {
         for path in paths {
             let loaded = std::fs::read_to_string(&path)
                 .map_err(anyhow::Error::from)
-                .and_then(|raw| parse_custom(&raw));
+                .and_then(|raw| Ok((parse_custom(&raw)?, raw)));
             match loaded {
-                Ok(set)
+                Ok((set, raw))
                     if set
                         .themes
                         .iter()
                         .all(|candidate| !themes.iter().any(|t| t.name == candidate.name)) =>
                 {
+                    remember(&serde_json::from_str(&raw).expect("validated theme JSON"));
                     themes.extend(set.themes.into_iter().map(std::rc::Rc::new));
                 }
                 _ => errors.push(
@@ -409,19 +422,28 @@ pub fn install_themes(cx: &mut App) {
             }
         }
     }
-    cx.set_global(ThemeCatalog { themes, errors });
+    cx.set_global(ThemeCatalog {
+        themes,
+        errors,
+        sources,
+    });
 }
 
-fn parse_custom(raw: &str) -> anyhow::Result<ThemeSet> {
+pub(crate) fn parse_custom(raw: &str) -> anyhow::Result<ThemeSet> {
     let json: serde_json::Value = serde_json::from_str(raw)?;
     for theme in json["themes"].as_array().into_iter().flatten() {
-        for value in theme["colors"]
+        for (role, value) in theme["colors"]
             .as_object()
             .into_iter()
-            .flat_map(|colors| colors.values())
+            .flat_map(|colors| colors.iter())
         {
             if let Some(color) = value.as_str() {
-                anyhow::ensure!(valid_hex(color), "Invalid colour");
+                anyhow::ensure!(
+                    valid_hex(color),
+                    "Invalid colour for {role}. Use #RRGGBB or #RRGGBBAA."
+                );
+            } else if matches!(role.as_str(), "rista.tag" | "rista.code") {
+                anyhow::bail!("Expected a hex colour for {role}");
             }
         }
     }
@@ -437,10 +459,19 @@ fn parse_custom(raw: &str) -> anyhow::Result<ThemeSet> {
     Ok(set)
 }
 
-fn valid_hex(color: &str) -> bool {
+pub(crate) fn valid_hex(color: &str) -> bool {
     color
         .strip_prefix('#')
         .is_some_and(|hex| matches!(hex.len(), 6 | 8) && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+pub fn note_color(role: &str, cx: &App) -> Option<Hsla> {
+    use gpui_kit::component::{ActiveTheme, Colorize};
+    let variant = cx
+        .try_global::<ThemeCatalog>()?
+        .sources
+        .get(cx.theme().theme_name().as_ref())?;
+    Hsla::parse_hex(variant["colors"][role].as_str()?).ok()
 }
 
 pub fn theme_names(mode: ThemeMode, cx: &App) -> Vec<String> {
@@ -781,6 +812,7 @@ mod tests {
         let catalog = super::ThemeCatalog {
             themes: set.themes.into_iter().map(std::rc::Rc::new).collect(),
             errors: Vec::new(),
+            sources: Default::default(),
         };
         assert_eq!(
             super::selected_theme(&catalog, "Rísta Night", ThemeMode::Dark)
@@ -808,6 +840,7 @@ mod tests {
                 .unwrap()
                 .clone()],
             errors: Vec::new(),
+            sources: Default::default(),
         };
         assert_eq!(
             super::selected_theme(&incomplete, "Missing", ThemeMode::Light)

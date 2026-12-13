@@ -82,6 +82,10 @@ pub fn text_style(ctx: &PreviewCtx, cx: &App) -> gpui_kit::base::TextViewStyle {
         corner_radii: table.corner_radii.clone(),
         ..Default::default()
     };
+    let code_block = match crate::theme::note_color("rista.code", cx) {
+        Some(color) => code_block.bg(resolved_color(ctx, "muted.background", color)),
+        None => code_block,
+    };
     let table_head_background = resolved_color(ctx, "table.head.background", theme.table_head);
     let table_head_foreground =
         resolved_color(ctx, "table.head.foreground", theme.table_head_foreground);
@@ -1602,12 +1606,7 @@ impl MarkdownPlugin for PropertiesPlugin {
         }
         let default_folded = visibility == crate::settings::PropertiesVisibility::Collapsed;
         let folded = self.folds.is_folded(*key, default_folded);
-        let tag_role = self
-            .ctx
-            .as_ref()
-            .and_then(|ctx| ctx.style.tag_token.as_deref())
-            .unwrap_or("link");
-        let tag_color = semantic_color(tag_role, self.ctx.as_ref(), cx);
+        let tag_color = tag_color(self.ctx.as_ref(), cx);
         let folds = self.folds.clone();
         let key = *key;
         // Rows open the property-edit dialog only on the document's own
@@ -2298,6 +2297,15 @@ fn callout_accent(kind: &str, ctx: Option<&PreviewCtx>, cx: &App) -> gpui_kit::H
     } else {
         color
     }
+}
+
+fn tag_color(ctx: Option<&PreviewCtx>, cx: &App) -> Hsla {
+    if let Some(role) = ctx.and_then(|ctx| ctx.style.tag_token.as_deref()) {
+        return semantic_color(role, ctx, cx);
+    }
+    ctx.and_then(|ctx| ctx.style.colors.get("link").copied())
+        .or_else(|| crate::theme::note_color("rista.tag", cx))
+        .unwrap_or(cx.theme().link)
 }
 
 fn semantic_color(role: &str, ctx: Option<&PreviewCtx>, cx: &App) -> Hsla {
@@ -3561,8 +3569,7 @@ impl MarkdownPlugin for TagLinkPlugin {
     fn render(&self, node: &MarkdownNode, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tag_link = node.data::<TagLink>().expect("tag-link data");
         let tag = tag_link.tag.clone();
-        let role = self.ctx.style.tag_token.as_deref().unwrap_or("link");
-        let color = semantic_color(role, Some(&self.ctx), cx);
+        let color = tag_color(Some(&self.ctx), cx);
         let query = format!("#{tag}");
         let label = tag_link.label.clone();
         let key = tag_link.source_offset;

@@ -655,8 +655,37 @@ impl SettingsView {
         })
     }
 
+    pub(crate) fn studio_settings(&self, cx: &App) -> Option<Settings> {
+        Some(self.workspace.upgrade()?.read(cx).settings().clone())
+    }
+
+    pub(crate) fn use_pair(
+        &mut self,
+        dark: String,
+        light: String,
+        appearance: Appearance,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_setting(
+            cx,
+            |settings| {
+                settings.dark_theme = dark;
+                settings.light_theme = light;
+                settings.appearance = appearance;
+            },
+            window,
+        );
+        self.refresh_palettes(window, cx);
+    }
+
     fn reload_themes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         theme::install_themes(cx);
+        self.update_setting(cx, |_| {}, window);
+        self.refresh_palettes(window, cx);
+    }
+
+    fn refresh_palettes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ws) = self.workspace.upgrade() else {
             return;
         };
@@ -680,8 +709,7 @@ impl SettingsView {
                 select.set_selected_index(Some(IndexPath::new(index)), window, cx);
             });
         }
-        ws.update(cx, |ws, cx| ws.apply_settings(settings, window, cx));
-        self.settings_cache = ws.read(cx).settings().clone();
+        self.settings_cache = settings;
         cx.notify();
     }
 
@@ -1090,6 +1118,7 @@ impl Render for SettingsView {
                     .child(
                         h_flex()
                             .gap_2()
+                            .child(crate::theme_studio::entry(cx.weak_entity(), settings.language))
                             .child(
                                 Button::new("create-theme")
                                     .small()
