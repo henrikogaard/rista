@@ -19,6 +19,7 @@ mod cli;
 #[cfg(target_os = "macos")]
 mod cli_install;
 mod cli_ipc;
+mod collection_import;
 mod daily_carryover;
 mod date_phrase;
 mod decorations;

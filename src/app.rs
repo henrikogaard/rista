@@ -578,6 +578,7 @@ pub(crate) enum PaletteCmd {
     NewFolder,
     OpenFile,
     OpenFolder,
+    ImportCollection,
     RecentVaults,
     DailyNote,
     WeeklyNote,
@@ -710,6 +711,7 @@ impl PaletteCmd {
         Self::Inbox,
         Self::OpenFile,
         Self::OpenFolder,
+        Self::ImportCollection,
         Self::RecentVaults,
         Self::NewFolder,
         Self::Save,
@@ -828,6 +830,7 @@ impl PaletteCmd {
             Inbox => "open_inbox",
             OpenFile => "open_file",
             OpenFolder => "open_folder",
+            ImportCollection => "import_collection",
             RecentVaults => "open_recent_vault",
             NewFolder => "new_folder",
             Save => "save",
@@ -951,6 +954,7 @@ impl PaletteCmd {
             Inbox => "Innboks",
             OpenFile => "Åpne fil…",
             OpenFolder => "Åpne mappe…",
+            ImportCollection => "Importer notatsamling…",
             RecentVaults => "Åpne nylig brukt hvelv…",
             NewFolder => "Ny mappe",
             Save => "Lagre",
@@ -1103,6 +1107,11 @@ impl PaletteCmd {
                 assets::IconName::FolderOpen,
                 "Open folder…",
                 &["vault", "workspace"],
+            ),
+            ImportCollection => (
+                assets::IconName::FolderOpen,
+                "Import note collection…",
+                &["notion", "bear", "apple notes", "markdown", "migration"],
             ),
             RecentVaults => (
                 assets::IconName::FolderOpen,
@@ -8752,6 +8761,19 @@ impl Workspace {
             PaletteCmd::NewFolder => self.on_new_folder(&NewFolder, window, cx),
             PaletteCmd::OpenFile => self.on_open_file(&OpenFile, window, cx),
             PaletteCmd::OpenFolder => self.on_open_folder(&OpenFolder, window, cx),
+            PaletteCmd::ImportCollection => self.defer_dialog(
+                |this, window, cx| {
+                    let root = this.vault.read(cx).root.clone();
+                    crate::collection_import::open(
+                        this.settings.language,
+                        root.as_deref(),
+                        window,
+                        cx,
+                    );
+                },
+                window,
+                cx,
+            ),
             PaletteCmd::RecentVaults => self.defer_dialog(Self::show_recent_vaults, window, cx),
             PaletteCmd::DailyNote => self.on_open_daily(&OpenDailyNote, window, cx),
             PaletteCmd::WeeklyNote => self.open_period_today(Period::Week, window, cx),
