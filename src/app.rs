@@ -14786,11 +14786,11 @@ impl Workspace {
                                                                         },
                                                                     )
                                                                     .size(px(11.))
-                                                                    .text_color(
-                                                                        theme
-                                                                            .muted_foreground
-                                                                            .opacity(0.65),
-                                                                    ),
+                                                                    .text_color(if this.settings.panel_layout.folder_icons {
+                                                                        theme.muted_foreground.opacity(0.65)
+                                                                    } else {
+                                                                        folder_icon_color
+                                                                    }),
                                                                 ),
                                                         )
                                                     })
@@ -15021,11 +15021,11 @@ impl Workspace {
                 .sections
                 .iter()
                 .filter(|&&s| layout.visible(s))
-                .map(|section| match section {
-                    Section::Navigation => navigation.take().unwrap().into_any_element(),
-                    Section::Pinned => self.render_starred(cx).into_any_element(),
-                    Section::Notes => notes.take().unwrap().into_any_element(),
-                    Section::Calendar => self.render_calendar_pane(cx).into_any_element(),
+                .filter_map(|section| match section {
+                    Section::Navigation => navigation.take().map(IntoElement::into_any_element),
+                    Section::Pinned => Some(self.render_starred(cx).into_any_element()),
+                    Section::Notes => notes.take().map(IntoElement::into_any_element),
+                    Section::Calendar => Some(self.render_calendar_pane(cx).into_any_element()),
                 }),
         )
     }
@@ -17745,7 +17745,10 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.panel_active(Panel::Graph) && self.graph_dock.is_none() {
+        if self.graph_dock.is_none()
+            && self.settings.graph_dock_open
+            && self.panel_active(Panel::Graph)
+        {
             self.ensure_graph_dock(window, cx);
         }
         for (index, tab) in self.terminals.iter().enumerate() {
