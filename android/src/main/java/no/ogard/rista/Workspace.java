@@ -34,6 +34,7 @@ final class Workspace {
         library.setBackgroundColor(app.getColor(R.color.panel));
         root.addView(library, wide ? dp(304) : MATCH_PARENT, MATCH_PARENT);
         heading = label("Rísta", 21, R.color.ink);
+        heading.setMaxLines(1);
         bar(library, heading, button("Open", app::openMenu), button("More", app::settings));
         query = new EditText(app);
         query.setHint("Search vault");

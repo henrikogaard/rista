@@ -55,4 +55,6 @@ Record the commit, SDK, model, API, provider and results separately for an emula
 
 On 13 December 2026, revision `2a542d9` built the debug and test APKs with JDK 21, Gradle 8.14.3 and SDK 36. Eight JVM tests passed. An Android 15 arm64 emulator (API 35) passed three instrumentation tests covering preferences, draft recovery and share delivery. Separate checks covered Find, keyboard input, process recreation and light and dark layouts at phone and tablet widths.
 
-Those checks predate the wikilink and search count changes. Physical device testing, TalkBack, real document provider failures and a full desktop round trip remain open.
+At `bb22b42`, all 11 JVM tests and three instrumentation tests passed. The emulator displayed **1 note** in light and dark appearances. Two ambiguous wikilinks stayed unresolved and four explicit targets opened the intended files. All five fixture files remained byte-identical. When checking long vault names, confirm that the header stays on one line and accessibility services receive the full name.
+
+Physical device testing, TalkBack, real document provider failures and a full desktop round trip remain open.
