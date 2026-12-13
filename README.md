@@ -87,8 +87,10 @@ the look and feel of the Mac.
 - Turn on **Show non-Markdown files** to browse images, PDFs, and other files
   alongside your notes, with previews and *Open in default app*. **Unused
   attachments…** lists images no note references, largest first.
-- Layout and pins are stored in the folder's own Markdown frontmatter, so they
-  travel with your vault.
+- Open **Home** to continue writing, revisit recent notes and favourites,
+  or jump to today’s tasks. Choose **Sections** to hide or reorder groups.
+  Each folder remembers your view locally. The [shared introduction](docs/folder-pages.md)
+  carries the default layout, pins, sort order and filters with your vault.
 
 ### Notes that connect
 

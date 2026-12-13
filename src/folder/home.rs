@@ -43,6 +43,16 @@ impl Home {
     }
 }
 
+/// Filter before taking the first item so missing paths cannot mask the
+/// next valid note. Match path components, not string prefixes or basenames.
+pub fn in_scope<'a>(
+    paths: impl Iterator<Item = &'a Path> + 'a,
+    folder: &'a Path,
+    indexed: impl Fn(&Path) -> bool + 'a,
+) -> impl Iterator<Item = &'a Path> + 'a {
+    paths.filter(move |p| p.starts_with(folder) && is_note(p) && indexed(p))
+}
+
 pub fn is_note(path: &Path) -> bool {
     matches!(
         crate::file_preview::extension(path).as_str(),
@@ -148,6 +158,20 @@ mod tests {
         prefs.toggle(Section::Recent);
         assert_eq!(prefs.sections()[0], Section::Recent);
         assert!(prefs.visible(Section::Recent));
+    }
+
+    #[test]
+    fn shortcuts_skip_missing_notes_and_never_cross_project_boundaries() {
+        let paths = [
+            "/v/P/gone.md",
+            "/v/Peer/main.md",
+            "/v/P/map.base",
+            "/v/P/Sub/main.md",
+        ];
+        let found = in_scope(paths.iter().map(Path::new), Path::new("/v/P"), |path| {
+            !path.ends_with("gone.md")
+        });
+        assert_eq!(found.collect::<Vec<_>>(), [Path::new("/v/P/Sub/main.md")]);
     }
 
     #[test]

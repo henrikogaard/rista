@@ -36,7 +36,7 @@ pub fn frontmatter_span(text: &str) -> Option<Range<usize>> {
 }
 
 /// YAML body inside the frontmatter block (between the delimiters).
-fn frontmatter_yaml(text: &str) -> Option<String> {
+pub(crate) fn frontmatter_yaml(text: &str) -> Option<String> {
     let span = frontmatter_span(text)?;
     let mut body = String::new();
     let mut seen_open = false;

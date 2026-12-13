@@ -39,7 +39,10 @@ after watcher-driven document reloads. Introductions prefer an open note buffer,
 otherwise read `<folder>.md` or `README.md` from disk. Tree disclosure never opens
 a page, and opening a page never reveals/expands its tree ancestors.
 
-Dashboard view controls persist in the introduction's `dashboard` frontmatter.
+The introduction’s `dashboard` frontmatter supplies shared defaults, pins, sort
+and filters. `Settings.homes` stores recent note paths per vault and personal
+layout, file sort and section choices per folder. The dashboard checks paths
+against the vault index and reads daily tasks from the existing note cache.
 The local extension API registers tool commands without rebuilding; process
 execution requires explicit confirmation and is not sandboxed. See
 [folder pages](folder-pages.md) and [extensions](extensions.md) for schemas and limits.

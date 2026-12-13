@@ -32,7 +32,7 @@ pub enum Sort {
     Type,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Dashboard {
     pub layout: Layout,
@@ -217,6 +217,34 @@ pub fn dashboard(raw: &str) -> Dashboard {
         .unwrap_or_default()
 }
 
+/// Only shared actions come here. Preserve unknown dashboard fields and leave
+/// implicit defaults implicit when changing one of the known fields.
+pub fn shared_body(raw: &str, original: &Dashboard, config: &Dashboard) -> anyhow::Result<String> {
+    use serde_yaml::{Mapping, Value};
+    let mut frontmatter: Mapping = if raw.starts_with("---") {
+        let yaml = crate::properties::frontmatter_yaml(raw)
+            .ok_or_else(|| anyhow::anyhow!("invalid frontmatter"))?;
+        serde_yaml::from_str(&yaml)?
+    } else {
+        Mapping::new()
+    };
+    let dashboard = frontmatter
+        .entry("dashboard".into())
+        .or_insert_with(|| Value::Mapping(Mapping::new()));
+    let current: Dashboard = serde_yaml::from_value(dashboard.clone())?;
+    anyhow::ensure!(&current == original, "dashboard changed");
+    let fields = dashboard
+        .as_mapping_mut()
+        .ok_or_else(|| anyhow::anyhow!("invalid dashboard"))?;
+    let before = serde_yaml::to_value(original)?;
+    for (key, value) in serde_yaml::from_value::<Mapping>(serde_yaml::to_value(config)?)? {
+        if before.get(&key) != Some(&value) {
+            fields.insert(key, value);
+        }
+    }
+    Ok(serde_yaml::to_string(&frontmatter)?)
+}
+
 pub fn summary(path: &Path) -> String {
     use std::io::Read;
     let mut raw = Vec::new();
@@ -367,6 +395,30 @@ mod tests {
         config.status = "Done".into();
         assert!(!metadata.matches("", &config));
         assert_eq!(dashboard("# plain").layout, Layout::Cards);
+    }
+
+    #[test]
+    fn shared_edits_preserve_custom_fields_and_reject_stale_or_invalid_metadata() {
+        let raw = "---\ntitle: Studio\ndashboard: {layout: gallery, pinned: [Z.md, A.md], custom: [1, 2]}\n---\nBody";
+        let before = dashboard(raw);
+        let mut after = before.clone();
+        after.sort = Sort::Type;
+        let yaml = shared_body(raw, &before, &after).unwrap();
+        let updated = crate::properties::splice_frontmatter(raw, Some(yaml.clone()));
+        assert_eq!(dashboard(&updated), after);
+        assert_eq!(body(&updated), "Body");
+        let data = serde_yaml::from_str::<serde_yaml::Value>(&yaml).unwrap();
+        assert_eq!(data["title"], "Studio");
+        assert_eq!(data["dashboard"]["custom"][1], 2);
+        assert!(data["dashboard"].get("status").is_none());
+        assert!(shared_body(&updated, &before, &after).is_err());
+        for broken in [
+            "---\nfoo: x",
+            "---\ndashboard: [bad]\n---",
+            "---\ndashboard: {layout: invalid}\n---",
+        ] {
+            assert!(shared_body(broken, &Dashboard::default(), &after).is_err());
+        }
     }
 
     #[test]

@@ -4999,15 +4999,19 @@ impl Workspace {
     /// `<dir>/<format>.md` for the `period` note holding `date` — the
     /// format setting is Moment syntax (`YYYY-MM-DD`, `gggg-[W]ww`).
     fn period_path(&self, period: Period, date: NaiveDate, cx: &App) -> Option<PathBuf> {
-        let root = self.vault.read(cx).root.clone()?;
+        let root = self.vault.read(cx).root.as_ref()?;
+        let relative = self.period_relative(period, date)?;
+        crate::vault_settings_import::checked_vault_path(root, &relative)
+    }
+
+    fn period_relative(&self, period: Period, date: NaiveDate) -> Option<String> {
         let (dir, format) = self.settings.period(period);
         let name = crate::bases::format_moment(date.and_hms_opt(0, 0, 0)?, format);
-        let relative = if dir.is_empty() {
+        Some(if dir.is_empty() {
             format!("{name}.md")
         } else {
             format!("{dir}/{name}.md")
-        };
-        crate::vault_settings_import::checked_vault_path(&root, &relative)
+        })
     }
 
     /// The period and a date of the note at `path`, when it is a
@@ -14274,6 +14278,7 @@ impl Workspace {
                                     .xsmall()
                                     .selected(home_active)
                                     .icon(assets::IconName::House)
+                                    .accessibility_label(self.tr("Home dashboard", "Hjem-oversikt"))
                                     .tooltip(self.tr("Home dashboard", "Hjem-oversikt"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         if let Some(root) = this.vault.read(cx).root.clone() {
