@@ -100,7 +100,12 @@ locale, text size, appearance, window size, input method and result bundle.
 4. Open the saved **Research** note in a second window. Append `One` in the
    first and `Two` in the second. Suspend and resume. Save the first, then
    the second. Expect a conflict, with both versions visible in Compare.
-   Save a copy. Confirm the original ends in `One` and the copy in `Two`.
+   In the second window, leave the conflict open beside **Sound map**.
+   Add an unsaved word in **Sound map** and select it. With **Sound map**
+   still active, choose **Save a copy** in **Research**. Confirm the copy
+   appears in that same pane with `Two`, the original ends in `One`, and
+   **Sound map** keeps its selection, unsaved word and active tab. Repeat
+   with the panes reversed.
    Make a fresh edit in the first window. Check the second window cannot
    discard that active draft.
 5. Compare the returned sample with the original on desktop using

@@ -221,9 +221,19 @@ struct NoteView: View {
                 if copy {
                     let name = (path as NSString).deletingPathExtension + " (recovered \(current.id.uuidString.prefix(8))).md"
                     try await files.create(name, data: Data(current.text.utf8))
+                    if workspace.session.isTablet, workspace.files !== files { return }
                     try clearRecovery()
-                    draft = nil
-                    workspace.open(name)
+                    if workspace.session.isTablet {
+                        if workspace.session.drafts[name] == nil, workspace.session.layout.openCopy(name, of: path) {
+                            workspace.session.carets[name] = current.caret
+                            workspace.remember()
+                        } else {
+                            await reload()
+                        }
+                    } else {
+                        draft = nil
+                        workspace.open(name)
+                    }
                     await workspace.refresh()
                 } else {
                     let saved = try await files.save(current)

@@ -30,6 +30,17 @@ struct TabletLayout: Codable, Equatable {
         selected = path
     }
 
+    // A copy can finish after focus moved to the other editor or the source tab closed.
+    mutating func openCopy(_ copy: String, of source: String) -> Bool {
+        guard !tabs.contains(copy), primary == source || secondary == source else { return false }
+        tabs.append(copy)
+        if primary == source { primary = copy } else { secondary = copy }
+        if selected == source { selected = copy }
+        selections[copy] = selections[source]
+        modes[copy] = modes[source]
+        return true
+    }
+
     mutating func cycle(_ step: Int) {
         guard let selected, let index = tabs.firstIndex(of: selected) else { return }
         open(tabs[(index + tabs.count + step) % tabs.count])
