@@ -50,8 +50,11 @@ Each window remembers its own choices, including when you save a workspace.
 
 Turn off **Show developer tools** for a writing window. This hides Agent,
 Terminal, Tools and the command-line installer, including their menu and
-selection actions. Their shortcuts stop working in this window. Existing
-processes continue running. To restore access, press ⌘, and search for
+selection actions. Their shortcuts no longer open those tools in this
+window. A key combination that also maps to another command on your
+keyboard can still run that command. Existing processes continue running.
+
+To restore access, press ⌘, and search for
 `agent` or `terminal`. Open **Toolbars and status bar** and turn the switch
 back on. Your pins and custom shortcuts are preserved.
 
