@@ -4,10 +4,22 @@ This is a manual regression checklist for native Rísta. Items are deliberately 
 
 ## Fixtures and settings
 
+Start with the [Coast Journal walkthrough](rendered-checks.md). It includes a
+clean macOS profile, a disposable vault, expected results, byte comparisons
+and instructions for saving native window captures. Add the extra cases below
+as needed for the affected features.
+
 - [ ] Back up the active settings file before changing preferences: `~/Library/Application Support/no.ogard.rista/settings.json`.
 - [ ] Prepare a disposable vault containing ordinary Markdown, frontmatter, Unicode filenames, duplicate note stems in different folders, wiki links, local images, `.base` files, and notes with relations/rollups.
 - [ ] Record fixture file bytes before each save test so comparisons are exact, not visual-only.
-- [ ] Change theme and source/split/preview preferences; restart and confirm they persist without modifying unrelated note files.
+- [ ] Change appearance and switch between Live, Source, Split and Preview. Restart and confirm the theme and pane mode persist without modifying unrelated note files.
+
+## First launch
+
+- [ ] In English and Norwegian, check the welcome actions and accessible labels in both appearances. Use Tab and the keyboard to activate them. Reassign New file and clear Open file, then compare the hints with actual dispatch.
+- [ ] Choose New note and type immediately. Wait past autosave, cancel Save, try an existing name and an unwritable destination, then save to a fresh name and reopen. Check the original file and the saved bytes. A vault switch or quit must keep unsaved text open.
+- [ ] Cancel each picker, then create a blank vault and a separate example vault. Confirm the sample opens Start here, has a daily note, linked pages and properties, and shows the Logbook folder dashboard. Check a missing recent folder and reopen a valid one.
+- [ ] Open a vault with compatible Obsidian settings. Cancel the preview, compare the original settings and notes, then retry from the command palette. Verify that only explicit confirmation applies preferences.
 
 ## Editing, saving, and document lifecycle
 
@@ -18,6 +30,12 @@ This is a manual regression checklist for native Rísta. Items are deliberately 
 - [ ] Delete an opened document externally. Confirm save rejects the missing file and does not recreate or overwrite it silently.
 - [ ] Reopen duplicate stems with Unicode names in separate folders and confirm selection, tabs, and links resolve to the intended files.
 - [ ] Change a standalone file externally. Confirm the 500 ms poll only invalidates after metadata changes and the changed content is noticed without an unconditional idle read/render loop.
+
+## Find and replace in a note
+
+- [ ] With the first Live paragraph active, use **⌘F** for a word found only in the second paragraph. Confirm **1/1**, a visible match and unchanged pane and mode. Repeat with no block active, inside a folded section, and from Source, Split and Preview.
+- [ ] Check zero results, repeated matches and wraparound with Return and Shift-Return. Escape should return keyboard focus to the note. Check a narrow pane and large type in both themes for overlap.
+- [ ] In Live, Source and Split, replace one match, then all matches. Save and compare exact bytes after each change and Undo. Include Unicode, a link and frontmatter. In Preview, confirm replacement requires **Edit in Source**. Confirm **⌘⇧F** still opens vault search.
 
 ## Native file opening and windows
 
@@ -32,11 +50,16 @@ This is a manual regression checklist for native Rísta. Items are deliberately 
 - [ ] In a note with 48 headings cycling through levels 1–6 and repeated names, scroll, edit an early heading and fold its parent. Check the outline and rail agree. Reach the final duplicate by pointer and by **Focus heading rail** → End → Return, then use Back and Forward. Verify mode, folds, selection and unchanged Markdown after undoing the edit.
 - [ ] Open the same note in two panes, one Live and one Preview. Check independent section indicators at large text sizes in both appearances. Check the focused name, level, source line and current marker with accessibility tools. Toggle the rail off, reopen and focus it again.
 - [ ] Check headings, local images, cover/banner content, callouts, wiki links, note transclusion, and base embeds in preview.
+- [ ] Move rapidly between file rows and resolved wiki links, including a row and link for the same note. Only the current target should show a card. Move away, press Escape, switch tabs, navigate, or hide the sidebar with ⌘B and confirm the card closes without taking typing focus.
+- [ ] Drag a note across another note into a folder, then use Undo last move. Repeat with a cancelled drag. No hover card should remain over the editor, and hovering a file or wiki link again should still show its preview.
 - [ ] Check representative supported math notation; do not treat this as full TeX coverage.
 - [ ] Check vault indexing and wikilink aliases after file create, rename, delete, and recreate operations.
+- [ ] Link to `Reference/Skagen lighthouse.md` from another note with `[[Reference/Skagen lighthouse]]` and `[map](Reference/Skagen%20lighthouse.md)`. Drag the file to Journal. Check the saved paths, inspector and CLI, reopen the note, follow both links, then use **Undo last move** and compare the original bytes. Repeat with **Rename / move**, a nested folder containing a Canvas and an attachment, and Inbox **Move to…** and **Undo**.
+- [ ] Try an ambiguous bare link, a dirty referring tab in another window, and a disk edit before Undo. Confirm the operation stops without overwriting edits.
 - [ ] Check `.base` query/formula results in table, cards, gallery, kanban, board, and calendar views.
 - [ ] Mutate a `.base` source row that is not selected in the current view; confirm derived views, relations, and rollups refresh correctly.
 - [ ] Re-run preview and `.base` regression after changing a note's frontmatter properties.
+- [ ] In a timeline view, change a note's date and verify that it moves to the corresponding month.
 
 ## Themes, input, and accessibility
 

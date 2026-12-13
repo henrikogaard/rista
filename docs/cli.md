@@ -25,11 +25,11 @@ newline. If its text argument is omitted or is `-`, it reads standard input.
 Input larger than 2 MiB is rejected rather than truncated. `new`, `daily`, and
 `append` only target `.md` or `.markdown` notes; `.md` is added when the name
 has no extension. Creating a note never overwrites an existing path. `daily`
-uses the vault's configured daily folder and date format, with an optional
-`daily.md` template in the configured templates folder. `new --template`
-resolves the template inside that configured folder. Templates requiring
-interactive prompts, clipboard, or selection context are not supported by the
-CLI.
+uses the configured daily folder, date format and [template rule](template-workflows.md).
+An explicit daily rule takes precedence over `daily.md`. Without a template,
+a new daily note starts with a title. `new` uses the exact folder rule unless
+`--template` selects a file in the templates folder. The CLI rejects templates
+requiring interactive prompts, clipboard, or selection context.
 
 `inbox` creates one new note per capture in `Inbox/` at the vault root,
 creating the folder on first use. The note is named
@@ -43,12 +43,15 @@ Like `append`, an omitted text argument or `-` reads standard input; empty
 text is rejected. The command prints the new note's path, which suits Raycast
 script commands or a macOS Shortcuts **Run Shell Script** action. In the app,
 **Quick capture** (`⌘⇧I`) writes the same kind of note.
+For a system-wide shortcut and the native macOS Share menu, see
+[Desktop Capture](desktop-capture.md).
 
 `search` prints matching filesystem paths using the vault's existing search
 behavior, which may include non-Markdown files. `links` prints resolved local
 Markdown targets, and `backlinks` prints source paths that link to the requested note.
-These are deterministic, disk-only results; unsaved editor contents are not
-included. `links` and `backlinks` use the current directory as the vault when
+An explicit wikilink path must match its folder. Only bare names can fall back
+to a basename or alias. Relative wikilinks and Markdown paths resolve from the
+referring note. Results reflect the saved files on disk. `links` and `backlinks` use the current directory as the vault when
 `--vault` is omitted. Remote URLs are never fetched. Hidden folders and
 symlinks are excluded from note scans. Link indexing is bounded to 16 MiB of
 note content.
@@ -56,6 +59,11 @@ note content.
 `--help` lists the commands and `--version` prints the application version.
 Bare paths and multiple paths retain the legacy behavior of opening them in
 the app. Use `rista -- open` to open a path whose name is also a command.
+
+Open a downloaded [web clip](web-clipper.md) with
+`rista ~/Downloads/your-file.ristaclip`. This brings up the review dialog in
+the running app or restores your session first. The command hands off a
+local file path. You choose the vault and confirm the write in the dialog.
 
 ## URL actions
 

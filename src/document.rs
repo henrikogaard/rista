@@ -10,6 +10,7 @@ use crate::sentence_focus::{Dimming, FocusLayer, Typewriter};
 use crate::settings::Settings;
 use crate::spellcheck::{self, Analysis, Projection, SpellChecker};
 use crate::vim::{Effect as VimEffect, Key as VimKey, Outcome as VimOutcome, VimState};
+use crate::writing::{word_stats, SessionGoal};
 use gpui_kit::component::input::{
     EditorState, InputEvent, RopeExt, TabSize, TextDecoration, TextDecorationCollection,
 };
@@ -150,14 +151,17 @@ pub enum DocumentEvent {
         changes: Vec<ComposerFileChange>,
         path_references: ComposerPathReferenceDelta,
     },
-    /// Caret moved — the status bar's Ln/Col display tracks it.
+    /// Caret or selection changed.
     Selection,
+    Statistics,
     SourceScrolled,
 }
 
 impl EventEmitter<DocumentEvent> for Document {}
 
 pub struct Document {
+    /// Empty only for an in-memory note before its first successful save.
+    /// Never use a suggested filename as a filesystem identity.
     pub path: PathBuf,
     pub(crate) is_canvas: bool,
     /// The note's title, shared with its `/` completions so template
@@ -207,6 +211,7 @@ pub struct Document {
     enabled_style_snippets: Vec<String>,
     /// Cached `(words, chars)` refreshed with the preview.
     pub stats: (usize, usize),
+    pub(crate) session_goal: Option<SessionGoal>,
     /// Live-preview emphasis layer over the source editor — bold,
     /// italic, dimmed markers. Lazily created on first refresh.
     decorations: Option<TextDecorationCollection>,
@@ -233,9 +238,8 @@ pub struct Document {
     typewriter: Typewriter,
     pub(crate) typewriter_mode: bool,
     caret_line_start: Option<usize>,
-    /// Last caret offset broadcast as `DocumentEvent::Selection` —
-    /// dedupes so unchanged cursors don't re-render the workspace.
-    status_cursor: Option<usize>,
+    /// A selection can collapse without moving the caret.
+    status_cursor: Option<(usize, std::ops::Range<usize>)>,
     source_scroll_offset: Point<Pixels>,
     /// Vault for link-graph lookups (linked mentions). Absent for
     /// documents opened outside a vault.
@@ -260,8 +264,9 @@ pub struct Document {
     vim_insert_keystroke_pending: bool,
 }
 
+#[derive(Default)]
 pub(crate) struct InitialDocument {
-    path: PathBuf,
+    pub(crate) path: PathBuf,
     content: String,
     disk_bytes: Option<Vec<u8>>,
     mtime: Option<SystemTime>,
@@ -376,7 +381,15 @@ impl Document {
 
         let is_canvas = crate::canvas::is_canvas(&path);
         let completions_vault = vault.clone();
-        let completion_title = Rc::new(std::cell::RefCell::new(note_title(&path)));
+        let title = if path.as_os_str().is_empty() {
+            settings
+                .language
+                .text("Untitled", "Uten tittel")
+                .to_string()
+        } else {
+            note_title(&path)
+        };
+        let completion_title = Rc::new(std::cell::RefCell::new(title));
         let completions_title = completion_title.clone();
         let completion_path = Rc::new(std::cell::RefCell::new(path.clone()));
         let completions_path = completion_path.clone();
@@ -390,7 +403,9 @@ impl Document {
                     tab_size: settings.tab_size,
                     hard_tabs: false,
                 })
-                .searchable(!is_canvas);
+                // Only raw base YAML uses the built-in overlay. Markdown
+                // delegates Find to the pane, even with the editor focused.
+                .searchable(crate::app::is_base(&path));
             if !is_canvas {
                 state.lsp_mut().completion_provider =
                     Some(Rc::new(crate::slash::VaultCompletions::new(
@@ -466,6 +481,7 @@ impl Document {
             image_resolver,
             banner,
             stats: word_stats(&content),
+            session_goal: None,
             css_classes: crate::properties::frontmatter_cssclasses(&content),
             resolved_style: std::sync::Arc::new(crate::style_snippets::ResolvedStyle::default()),
             enabled_style_snippets: settings.enabled_style_snippets.clone(),
@@ -665,8 +681,9 @@ impl Document {
                         this.typewriter.follow(&editor, None, cx);
                     }
                 }
-                if this.status_cursor != Some(cursor) {
-                    this.status_cursor = Some(cursor);
+                let status = (cursor, editor.read(cx).selected_range());
+                if this.status_cursor.as_ref() != Some(&status) {
+                    this.status_cursor = Some(status);
                     cx.emit(DocumentEvent::Selection);
                 }
                 if !this.is_canvas {
@@ -784,7 +801,11 @@ impl Document {
     }
 
     pub fn title(&self) -> String {
-        note_title(&self.path)
+        self.completion_title.borrow().clone()
+    }
+
+    pub(crate) fn is_untitled(&self) -> bool {
+        self.path.as_os_str().is_empty()
     }
 
     /// Point the document at a renamed/moved/saved-as file.
@@ -796,6 +817,9 @@ impl Document {
     }
 
     pub fn file_name(&self) -> String {
+        if self.is_untitled() {
+            return format!("{}.md", self.title());
+        }
         self.path
             .file_name()
             .and_then(|s| s.to_str())
@@ -865,14 +889,16 @@ impl Document {
         }));
 
         // Autosave — quiet, after the pause.
-        self.save_task = Some(cx.spawn(async move |this: WeakEntity<Document>, cx| {
-            smol::Timer::after(std::time::Duration::from_millis(800)).await;
-            let _ = this.update(&mut *cx, |this, cx| {
-                if this.revision == revision && this.dirty && !this.conflict {
-                    let _ = this.save(cx);
-                }
-            });
-        }));
+        self.save_task = (!self.is_untitled()).then(|| {
+            cx.spawn(async move |this: WeakEntity<Document>, cx| {
+                smol::Timer::after(std::time::Duration::from_millis(800)).await;
+                let _ = this.update(&mut *cx, |this, cx| {
+                    if this.revision == revision && this.dirty && !this.conflict {
+                        let _ = this.save(cx);
+                    }
+                });
+            })
+        });
         self.complete_composer_history_action(window, cx);
         cx.notify();
     }
@@ -1103,12 +1129,19 @@ impl Document {
             &*resolver,
             &preview::MarkColors::from_theme(cx.theme()),
         );
+        if let Ok(mut views) = self.base_embeds.lock() {
+            views.retain(|_, view| view.read(cx).still_embedded(&raw, &text));
+        }
         self.preview_line_offsets = offsets;
         self.image_preview.refresh(&raw, self.revision, image_spans);
         self.preview_blocks = preview::navigation_blocks(&text, &self.preview_line_offsets);
         self.mapped_preview = None;
         self.banner = preview::banner_spec(&raw, &doc_dir, &*resolver);
-        self.stats = word_stats(&raw);
+        let stats = word_stats(&raw);
+        if self.stats != stats {
+            self.stats = stats;
+            cx.emit(DocumentEvent::Statistics);
+        }
         self.css_classes = crate::properties::frontmatter_cssclasses(&raw);
         self.refresh_style(cx);
         self.preview
@@ -1457,6 +1490,10 @@ impl Document {
         });
     }
 
+    pub(crate) fn preview_line_range(&self, line: usize) -> Option<std::ops::Range<usize>> {
+        Some(*self.preview_line_offsets.get(line)?..*self.preview_line_offsets.get(line + 1)?)
+    }
+
     pub fn reveal_preview_line(&mut self, line: usize, cx: &mut Context<Self>) {
         let Some(&source) = self.preview_line_offsets.get(line) else {
             return;
@@ -1725,6 +1762,16 @@ impl Document {
     }
 
     pub fn flush_and_save(&mut self, cx: &mut Context<Self>) -> io::Result<()> {
+        if self.is_untitled() {
+            return if self.editor.read(cx).text().len() == 0 {
+                Ok(())
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Choose a location for the new note first",
+                ))
+            };
+        }
         if !self.is_read_only()
             && !self.dirty
             && self
@@ -1757,13 +1804,19 @@ impl Document {
                 "Save As cannot convert between Canvas and text documents",
             ));
         }
-        if same_existing_path(&self.path, &path) {
-            return self.save(cx);
-        }
-        let path = canonical_save_path(&path)?;
         let text = self.editor.read(cx).value();
-        std::fs::write(&path, text.as_bytes())?;
+        let path = if self.is_untitled() {
+            save_new_note(path, text.as_bytes())?
+        } else {
+            if same_existing_path(&self.path, &path) {
+                return self.save(cx);
+            }
+            let path = canonical_save_path(&path)?;
+            std::fs::write(&path, text.as_bytes())?;
+            path
+        };
         self.set_path(path);
+        self.stats = word_stats(&text);
         self.disk_bytes = Some(text.as_bytes().to_vec());
         self.mtime = std::fs::metadata(&self.path)
             .and_then(|m| m.modified())
@@ -2273,7 +2326,7 @@ impl Document {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.is_canvas {
+        if self.is_canvas || self.is_read_only() || self.conflict {
             return false;
         }
         self.editor.update(cx, |editor, cx| {
@@ -2307,6 +2360,21 @@ impl Document {
                         .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
                 if !bullet {
                     return false;
+                }
+                if next == "x" && seg.contains("@due(") {
+                    match crate::task_plan::recurrence_edit(
+                        &text,
+                        line,
+                        chrono::Local::now().date_naive(),
+                    ) {
+                        Ok(Some((range, date))) => {
+                            editor.set_selected_range(range, cx);
+                            editor.replace(date, window, cx);
+                            return true;
+                        }
+                        Err(()) => return false,
+                        Ok(None) => {}
+                    }
                 }
                 editor.set_selected_range(at + 1..at + 2, cx);
                 editor.replace(next.to_string(), window, cx);
@@ -2418,21 +2486,25 @@ impl Document {
             let mut at = 0;
             while let Some(mid) = line[at..].find("](") {
                 let mid = at + mid;
-                let Some(close) = line[mid + 2..].find(')') else {
-                    break;
+                let Some((target, _, used)) = crate::preview::split_link_dest(&line[mid + 2..])
+                else {
+                    at = mid + 2;
+                    continue;
                 };
-                let close = mid + 2 + close;
+                let close = mid + 2 + used - 1;
                 let Some(open) = line[..mid].rfind('[') else {
                     break;
                 };
                 if open <= rel && rel <= close {
-                    let target = line[mid + 2..close].trim_start_matches('<');
-                    let target = target.trim_end_matches('>').trim_start_matches("./");
                     return Some(
                         if target.starts_with("http://") || target.starts_with("https://") {
                             LinkTarget::Url(target.to_string())
                         } else {
-                            LinkTarget::Note(target.to_string())
+                            LinkTarget::Note(markdown_note_target(
+                                self.vault_root.as_deref(),
+                                &self.path,
+                                target,
+                            ))
                         },
                     );
                 }
@@ -2464,6 +2536,9 @@ impl Document {
 
     /// Called when the watcher noticed a filesystem change under this path.
     pub fn check_external(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_untitled() {
+            return;
+        }
         if let Some(pdf) = &self.pdf {
             pdf.update(cx, |pdf, cx| {
                 pdf.set_path(self.path.clone(), cx);
@@ -4074,17 +4149,7 @@ impl Document {
             && spellcheck::target_matches(&text, self.revision, revision, start, end, original)
     }
 
-    /// Apply live-editing settings onto this editor.
-    pub fn apply_settings(
-        &mut self,
-        settings: &Settings,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.enabled_style_snippets != settings.enabled_style_snippets {
-            self.enabled_style_snippets = settings.enabled_style_snippets.clone();
-            self.refresh_style(cx);
-        }
+    pub(crate) fn refresh_canvas_settings(&self, settings: &Settings, cx: &mut Context<Self>) {
         if let Some(canvas) = &self.canvas_view {
             let style = self.resolved_style.clone();
             let enabled_style_snippets = self.enabled_style_snippets.clone();
@@ -4098,6 +4163,20 @@ impl Document {
                 )
             });
         }
+    }
+
+    /// Apply live-editing settings onto this editor.
+    pub fn apply_settings(
+        &mut self,
+        settings: &Settings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.enabled_style_snippets != settings.enabled_style_snippets {
+            self.enabled_style_snippets = settings.enabled_style_snippets.clone();
+            self.refresh_style(cx);
+        }
+        self.refresh_canvas_settings(settings, cx);
         if let Some(pdf) = &self.pdf {
             pdf.update(cx, |pdf, cx| {
                 pdf.set_language(settings.language, window, cx)
@@ -4122,6 +4201,13 @@ impl Document {
         self.editor.update(cx, |editor, cx| {
             editor.set_soft_wrap(settings.soft_wrap, window, cx);
             editor.set_line_number(settings.show_line_numbers, window, cx);
+            editor.set_tab_size(
+                TabSize {
+                    tab_size: settings.tab_size,
+                    hard_tabs: false,
+                },
+                cx,
+            );
         });
         if spell_changed {
             self.schedule_spellcheck(cx);
@@ -4135,11 +4221,14 @@ impl Document {
                 std::sync::Arc::new(crate::style_snippets::ResolvedStyle::default());
             return;
         };
-        self.resolved_style = std::sync::Arc::new(crate::style_snippets::resolve(
-            &catalog.snapshot,
-            &self.enabled_style_snippets,
-            &self.css_classes,
-            cx.theme().is_dark(),
+        self.resolved_style = std::sync::Arc::new(crate::typography::note(
+            crate::style_snippets::resolve(
+                &catalog.snapshot,
+                &self.enabled_style_snippets,
+                &self.css_classes,
+                cx.theme().is_dark(),
+            ),
+            cx,
         ));
     }
 }
@@ -4166,6 +4255,31 @@ fn normalize_vim_key(keystroke: &Keystroke) -> Option<VimKey> {
             (!value.is_empty()).then(|| VimKey::Text(value.to_string()))
         }
     }
+}
+
+/// Turn a local Markdown destination into the same vault target as Preview.
+fn markdown_note_target(root: Option<&Path>, source: &Path, raw: &str) -> String {
+    let (path, fragment) = raw
+        .split_once('#')
+        .map_or((raw, None), |(path, fragment)| (path, Some(fragment)));
+    let mut target = root
+        .and_then(|root| {
+            let file = crate::vault::markdown_target(Some(root), source.parent()?, path)?;
+            Some(
+                file.strip_prefix(root)
+                    .ok()?
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+            )
+        })
+        .unwrap_or_else(|| {
+            crate::vault::percent_decode(path.split('?').next().unwrap_or_default())
+        });
+    if let Some(fragment) = fragment {
+        target.push('#');
+        target.push_str(&crate::vault::percent_decode(fragment));
+    }
+    target
 }
 
 /// What `link_at_cursor` resolved — a vault note or an external URL.
@@ -4256,10 +4370,6 @@ fn note_title(path: &Path) -> String {
         .and_then(|s| s.to_str())
         .unwrap_or("Untitled")
         .to_string()
-}
-
-pub fn word_stats(text: &str) -> (usize, usize) {
-    (text.split_whitespace().count(), text.chars().count())
 }
 
 /// The `id` of a line's trailing ` ^id` block marker (or of a lone
@@ -4726,10 +4836,27 @@ fn same_existing_path(source: &Path, target: &Path) -> bool {
             .is_some_and(|(source, target)| source == target)
 }
 
+fn save_new_note(mut path: PathBuf, bytes: &[u8]) -> io::Result<PathBuf> {
+    if path.extension().is_none() {
+        path.set_extension("md");
+    }
+    if !path.is_absolute() || !crate::cli::is_markdown(&path) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    // Resolve only the parent. The last component must be created exclusively.
+    let path = canonical_parent_and_name(&path)?;
+    crate::cli::write_new_file(&path, bytes)?;
+    Ok(path)
+}
+
 fn canonical_save_path(path: &Path) -> io::Result<PathBuf> {
     if path.exists() {
         return path.canonicalize();
     }
+    canonical_parent_and_name(path)
+}
+
+fn canonical_parent_and_name(path: &Path) -> io::Result<PathBuf> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -4958,6 +5085,71 @@ mod tests {
             std::process::id(),
             NEXT_PATH.fetch_add(1, Ordering::Relaxed)
         ))
+    }
+
+    #[test]
+    fn vault_move_source_follows_escaped_and_relative_markdown_targets() {
+        let root = test_path();
+        let note = root.join("Folder/map.md");
+        std::fs::create_dir_all(note.parent().unwrap()).unwrap();
+        std::fs::create_dir(root.join("Journal")).unwrap();
+        std::fs::write(root.join("Journal/Skagen lighthouse.md"), "").unwrap();
+        for path in [
+            "Journal/Skagen%20lighthouse.md?x=1#North%20sea",
+            "../Journal/Skagen%20lighthouse.md#North%20sea",
+        ] {
+            assert_eq!(
+                super::markdown_note_target(Some(&root), &note, path),
+                "Journal/Skagen lighthouse.md#North sea"
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn first_save_preserves_bytes_and_allows_retry_without_replacing_a_file() {
+        let dir = test_path();
+        std::fs::create_dir(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let existing = dir.join("Existing.md");
+        let original = b"---\nstatus: done\n---\n\n# Keep\n";
+        std::fs::write(&existing, original).unwrap();
+        let draft = "---\ntitle: Æøå\n---\n\n[[Existing]]".as_bytes();
+        let save = |name: &str| super::save_new_note(dir.join(name), draft);
+        assert_eq!(
+            save("Existing").unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert!(save("Existing.md/Child.md").is_err());
+        assert!(save("Missing/Note.md").is_err());
+        assert!(save("Not a note.base").is_err());
+        assert!(super::save_new_note("relative.md".into(), draft).is_err());
+        assert_eq!(std::fs::read(&existing).unwrap(), original);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let path = save("Draft").unwrap();
+        assert_eq!(path, dir.join("Draft.md"));
+        let reopened = super::Document::load_initial(&path).unwrap();
+        assert_eq!(reopened.content.as_bytes(), draft);
+        assert_eq!(reopened.disk_bytes.as_deref(), Some(draft));
+        assert_eq!(save("Other.MARKDOWN").unwrap(), dir.join("Other.MARKDOWN"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn first_save_never_follows_an_existing_or_dangling_file_symlink() {
+        let dir = test_path();
+        std::fs::create_dir(&dir).unwrap();
+        let link = dir.join("Draft.md");
+        let target = dir.join("Original.md");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(super::save_new_note(link.clone(), b"draft").is_err());
+        assert!(!target.exists());
+        std::fs::write(&target, b"original").unwrap();
+        assert!(super::save_new_note(link.clone(), b"draft").is_err());
+        assert!(link.is_symlink());
+        assert_eq!(std::fs::read(&target).unwrap(), b"original");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

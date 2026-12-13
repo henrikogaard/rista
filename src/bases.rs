@@ -21,9 +21,17 @@
 //!   aggregates across a relation; lists also take `.sum()/.avg()/.min()/
 //!   .max()/.count()/.unique()/.join(sep)` and `sum(list)` friends.
 
+mod compatibility;
+mod dataview;
+mod report_view;
+pub use compatibility::base_diagnostics;
+use compatibility::Filter;
+pub use dataview::dataview_diagnostic;
+
 use crate::app::Workspace;
 use crate::document::Document;
 use crate::properties;
+use crate::settings::Language;
 use crate::vault::{Vault, VaultEvent};
 use chrono::Datelike as _;
 use gpui_kit::assets;
@@ -215,14 +223,49 @@ enum Tok {
     Comma,
 }
 
-fn tokenize(src: &str) -> Result<Vec<Tok>, String> {
+fn tokenize(src: &str, dataview: bool) -> Result<Vec<Tok>, String> {
+    if src.len() > 8192 {
+        return Err("8192 bytes".into());
+    }
     let bytes = src.as_bytes();
     let mut ix = 0;
     let mut toks = Vec::new();
     while ix < bytes.len() {
+        if toks.len() >= 256 {
+            return Err("256 tokens".into());
+        }
         let b = bytes[ix];
         match b {
-            b' ' | b'\t' | b'\n' => ix += 1,
+            b' ' | b'\t' | b'\n' | b'\r' => ix += 1,
+            b'#' if dataview => {
+                let tag = src[ix..].split_whitespace().next().unwrap();
+                if tag.len() == 1
+                    || !tag[1..]
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || "_-/".contains(c))
+                {
+                    return Err(tag.into());
+                }
+                toks.push(Tok::Ident(tag.into()));
+                ix += tag.len();
+            }
+            b'[' if dataview && src[ix..].starts_with("[[") => {
+                let (target, _) = src[ix + 2..].split_once("]]").ok_or("[[...]]")?;
+                if target.trim().is_empty() || target.contains(['|', '#', '[', ']']) {
+                    return Err(target.into());
+                }
+                toks.extend([
+                    Tok::Ident("link".into()),
+                    Tok::LParen,
+                    Tok::Str(target.into()),
+                    Tok::RParen,
+                ]);
+                ix += target.len() + 4;
+            }
+            b'=' if dataview && !src[ix..].starts_with("==") => {
+                toks.push(Tok::Op("=="));
+                ix += 1;
+            }
             b'(' => {
                 toks.push(Tok::LParen);
                 ix += 1;
@@ -255,8 +298,9 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, String> {
                     if bytes[ix] == b'\\' && ix + 1 < bytes.len() {
                         ix += 1;
                     }
-                    s.push(bytes[ix] as char);
-                    ix += 1;
+                    let ch = src[ix..].chars().next().unwrap();
+                    s.push(ch);
+                    ix += ch.len_utf8();
                 }
                 if ix >= bytes.len() {
                     return Err("unterminated string".into());
@@ -272,11 +316,7 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, String> {
                 toks.push(Tok::Num(src[start..ix].parse().map_err(|_| "bad number")?));
             }
             b'!' | b'=' | b'<' | b'>' | b'&' | b'|' => {
-                let two = if ix + 1 < bytes.len() {
-                    &src[ix..ix + 2]
-                } else {
-                    ""
-                };
+                let two = src.get(ix..ix + 2).unwrap_or_default();
                 let op = match two {
                     "==" => Some("=="),
                     "!=" => Some("!="),
@@ -326,9 +366,49 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, String> {
                 {
                     ix += 1;
                 }
-                toks.push(Tok::Ident(src[start..ix].to_string()));
+                let ident = &src[start..ix];
+                if dataview && ident == "date" && src[ix..].starts_with('(') {
+                    if let Some((date, _)) = src[ix + 1..].split_once(')') {
+                        if date.starts_with(|c: char| c.is_ascii_digit()) {
+                            toks.extend([
+                                Tok::Ident("date".into()),
+                                Tok::LParen,
+                                Tok::Str(date.into()),
+                                Tok::RParen,
+                            ]);
+                            ix += date.len() + 2;
+                            continue;
+                        }
+                    }
+                }
+                toks.push(Tok::Ident(
+                    if dataview
+                        && matches!(ident.to_ascii_lowercase().as_str(), "and" | "or" | "not")
+                    {
+                        ident.to_ascii_lowercase()
+                    } else {
+                        ident.into()
+                    },
+                ));
             }
             _ => return Err(format!("unexpected '{}'", b as char)),
+        }
+    }
+    let mut depth = 0usize;
+    let mut unary = 0;
+    for token in &toks {
+        match token {
+            Tok::LParen | Tok::LBracket => depth += 1,
+            Tok::RParen | Tok::RBracket => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        unary = if matches!(token, Tok::Op("!" | "-")) {
+            unary + 1
+        } else {
+            0
+        };
+        if depth > 24 || unary > 24 {
+            return Err("expression nesting".into());
         }
     }
     Ok(toks)
@@ -540,7 +620,7 @@ impl Parser {
 
 fn parse_expr(src: &str) -> Result<Expr, String> {
     let mut parser = Parser {
-        toks: tokenize(src)?,
+        toks: tokenize(src, false)?,
         pos: 0,
     };
     let expr = parser.expr()?;
@@ -728,21 +808,30 @@ fn row_data(root: &Path, path: &Path) -> (RowData, Vec<String>, Vec<String>) {
         file_meta.insert("day".into(), Lit::Num(day.and_utc().timestamp() as f64));
     }
     let text = std::fs::read_to_string(path).unwrap_or_default();
+    let properties = properties::properties(&text);
     // `file.tags` — the `#name`-shaped tag list (frontmatter +
     // inline `#tag`s, code-span and fence safe).
     file_meta.insert(
         "tags".into(),
         Lit::List(
-            properties::note_tags(&text)
+            properties::note_tags(&text, &properties)
                 .into_iter()
                 .map(|t| Lit::Str(format!("#{t}")))
                 .collect(),
         ),
     );
-    let targets = link_targets(&text);
-    let embeds = embed_targets(&text);
+    // A literal [[target]] in an embedded report is not an outgoing link.
+    let mut fences = properties::FenceTracker::default();
+    let mut targets = vec![];
+    let mut embeds = vec![];
+    if text.contains("[[") {
+        for line in text.lines().filter(|line| !fences.in_fence(line)) {
+            targets.extend(link_targets(line));
+            embeds.extend(embed_targets(line));
+        }
+    }
     let mut link_props = std::collections::BTreeSet::new();
-    let props = properties::properties(&text)
+    let props = properties
         .into_iter()
         .map(|(k, v)| {
             if prop_had_links(&v) {
@@ -976,13 +1065,23 @@ fn eval(expr: &Expr, env: &mut Env) -> Result<Lit, String> {
         },
         Expr::Unary(_, _) => unreachable!(),
         Expr::Binary(op, a, b) => {
-            let (x, y) = (eval(a, env)?, eval(b, env)?);
+            let x = eval(a, env)?;
+            if (*op == "&&" && !x.truthy()) || (*op == "||" && x.truthy()) {
+                return Ok(Lit::Bool(x.truthy()));
+            }
+            let y = eval(b, env)?;
             match *op {
                 "&&" => Ok(Lit::Bool(x.truthy() && y.truthy())),
                 "||" => Ok(Lit::Bool(x.truthy() || y.truthy())),
                 "==" => Ok(Lit::Bool(lit_eq(&x, &y))),
                 "!=" => Ok(Lit::Bool(!lit_eq(&x, &y))),
                 ">" | ">=" | "<" | "<=" => {
+                    if matches!(x, Lit::Null) || matches!(y, Lit::Null) {
+                        return Ok(Lit::Bool(false));
+                    }
+                    if std::mem::discriminant(&x) != std::mem::discriminant(&y) {
+                        return Err(format!("incompatible values for {op}"));
+                    }
                     let ord = lit_cmp(&x, &y);
                     Ok(Lit::Bool(match *op {
                         ">" => ord == std::cmp::Ordering::Greater,
@@ -1003,9 +1102,8 @@ fn eval(expr: &Expr, env: &mut Env) -> Result<Lit, String> {
                         "-" => a - b,
                         "*" => a * b,
                         "/" if b != 0.0 => a / b,
-                        "/" => 0.0,
                         _ if b != 0.0 => a % b,
-                        _ => 0.0,
+                        _ => return Err("division by zero".into()),
                     })),
                     _ => Err(format!("{op} needs numbers")),
                 },
@@ -1062,7 +1160,7 @@ fn eval(expr: &Expr, env: &mut Env) -> Result<Lit, String> {
                             folder == arg || folder.starts_with(&format!("{arg}/")),
                         ));
                     }
-                    "hasLink" => {
+                    "hasLink" | "hasBacklink" => {
                         // `file.hasLink("note")` — outgoing-link membership,
                         // like `file.links.contains(link("note"))`. Both the
                         // argument and the stored links resolve through the
@@ -1076,9 +1174,14 @@ fn eval(expr: &Expr, env: &mut Env) -> Result<Lit, String> {
                             .unwrap_or_default();
                         let target = (env.resolve)(&raw).or_else(|| {
                             let p = PathBuf::from(&raw);
-                            p.exists().then_some(p)
+                            p.is_absolute().then_some(p)
                         });
-                        let links = match env.row.file_meta.get("links") {
+                        let key = if name == "hasBacklink" {
+                            "backlinks"
+                        } else {
+                            "links"
+                        };
+                        let links = match env.row.file_meta.get(key) {
                             Some(Lit::List(items)) => items.clone(),
                             _ => Vec::new(),
                         };
@@ -1104,12 +1207,12 @@ fn eval(expr: &Expr, env: &mut Env) -> Result<Lit, String> {
                 // `link("x")` — canonical relation target for filters like
                 // `related.contains(link("daily-note"))`.
                 "link" => {
-                    return match args.first().map(|a| eval(a, env)) {
-                        Some(Ok(Lit::Str(s))) => Ok((env.resolve)(&s)
-                            .map(|p| Lit::Str(p.to_string_lossy().replace('\\', "/")))
-                            .unwrap_or(Lit::Null)),
-                        _ => Ok(Lit::Null),
-                    }
+                    let Some(Lit::Str(s)) = args.first().map(|a| eval(a, env)).transpose()? else {
+                        return Err("link() wants a string".into());
+                    };
+                    return Ok((env.resolve)(&s)
+                        .map(|p| Lit::Str(p.to_string_lossy().replace('\\', "/")))
+                        .unwrap_or_else(|| Lit::Str(format!("[[{s}]]"))));
                 }
                 // `rollup(related, "hours", "sum")` — aggregate a field
                 // across a link property.
@@ -1389,7 +1492,8 @@ fn apply_fn(name: &str, args: &[Lit]) -> Result<Lit, String> {
             [Lit::Num(epoch), Lit::Str(pattern)] => {
                 let dt = chrono::DateTime::from_timestamp(*epoch as i64, 0)
                     .ok_or("format() wants a timestamp")?;
-                Ok(Lit::Str(dt.format(&moment_to_chrono(pattern)).to_string()))
+                let fmt = moment_to_chrono(&pattern.replace('%', "%%"));
+                Ok(Lit::Str(dt.format(&fmt).to_string()))
             }
             _ => Err("format(date, pattern) wants timestamp + string".into()),
         },
@@ -1507,8 +1611,9 @@ pub(crate) fn moment_to_chrono(pattern: &str) -> String {
             out.push_str(fmt);
             rest = &rest[tok.len()..];
         } else {
-            out.push(rest.chars().next().unwrap());
-            rest = &rest[1..];
+            let ch = rest.chars().next().unwrap();
+            out.push(ch);
+            rest = &rest[ch.len_utf8()..];
         }
     }
     out
@@ -1524,7 +1629,12 @@ pub(crate) fn format_moment(dt: chrono::NaiveDateTime, pattern: &str) -> String 
     use chrono::Datelike;
     // Locale week: the week's Saturday decides its year; its day-of-year
     // decides the number.
-    let sat = dt.date() + chrono::Duration::days(6 - dt.weekday().num_days_from_sunday() as i64);
+    let sat = dt
+        .date()
+        .checked_add_signed(chrono::Duration::days(
+            6 - dt.weekday().num_days_from_sunday() as i64,
+        ))
+        .unwrap_or(dt.date());
     let locale_week = sat.ordinal0() / 7 + 1;
     let mut out = String::with_capacity(pattern.len() * 2);
     let mut rest = pattern;
@@ -1609,12 +1719,15 @@ fn parse_duration(s: &str) -> Option<Dur> {
     let mut it = s.split_whitespace();
     let n: f64 = it.next()?.parse().ok()?;
     let unit = it.next().unwrap_or("seconds");
+    if !n.is_finite() || it.next().is_some() {
+        return None;
+    }
     Some(match unit.trim_end_matches('s').to_lowercase().as_str() {
-        "second" => Dur::Delta(chrono::Duration::seconds(n as i64)),
-        "minute" => Dur::Delta(chrono::Duration::minutes(n as i64)),
-        "hour" => Dur::Delta(chrono::Duration::hours(n as i64)),
-        "day" => Dur::Delta(chrono::Duration::days(n as i64)),
-        "week" => Dur::Delta(chrono::Duration::weeks(n as i64)),
+        "second" => Dur::Delta(chrono::Duration::try_seconds(n as i64)?),
+        "minute" => Dur::Delta(chrono::Duration::try_minutes(n as i64)?),
+        "hour" => Dur::Delta(chrono::Duration::try_hours(n as i64)?),
+        "day" => Dur::Delta(chrono::Duration::try_days(n as i64)?),
+        "week" => Dur::Delta(chrono::Duration::try_weeks(n as i64)?),
         "month" => Dur::Months(n as u32),
         "year" => Dur::Months((n * 12.0) as u32),
         _ => return None,
@@ -1631,6 +1744,7 @@ struct SortKey {
 }
 
 struct ViewSpec {
+    condition: Result<Filter, String>,
     name: String,
     /// `table` (default) or `cards`/`gallery`/`kanban`/`board`.
     kind: String,
@@ -1662,6 +1776,29 @@ struct ViewSpec {
     summaries: Vec<(String, String)>,
 }
 
+impl Default for ViewSpec {
+    fn default() -> Self {
+        Self {
+            condition: Ok(Filter::All(vec![])),
+            name: "Table".into(),
+            kind: "table".into(),
+            group_by: None,
+            group_desc: false,
+            date_prop: None,
+            columns: Vec::new(),
+            sort: Vec::new(),
+            limit: None,
+            filters: None,
+            image_prop: None,
+            image_fit: None,
+            image_aspect: None,
+            col_size: BTreeMap::new(),
+            summaries: Vec::new(),
+        }
+    }
+}
+
+#[derive(Default)]
 struct BaseSpec {
     filters: Option<Value>,
     formulas: BTreeMap<String, Expr>,
@@ -1678,15 +1815,7 @@ struct BaseSpec {
 
 fn parse_spec(yaml: &str) -> BaseSpec {
     let parsed = serde_yaml::from_str::<Value>(yaml);
-    let mut spec = BaseSpec {
-        filters: None,
-        formulas: BTreeMap::new(),
-        formula_srcs: BTreeMap::new(),
-        summaries: BTreeMap::new(),
-        properties: BTreeMap::new(),
-        views: Vec::new(),
-        error: None,
-    };
+    let mut spec = BaseSpec::default();
     let root = match parsed {
         Ok(Value::Mapping(m)) => m,
         Ok(_) => {
@@ -1748,9 +1877,8 @@ fn parse_spec(yaml: &str) -> BaseSpec {
 
     if let Some(Value::Sequence(views)) = get("views") {
         for view in views {
-            let Some(map) = view.as_mapping() else {
-                continue;
-            };
+            let empty = serde_yaml::Mapping::new();
+            let map = view.as_mapping().unwrap_or(&empty);
             let getv = |key: &str| map.get(Value::String(key.into()));
             let name = getv("name")
                 .and_then(|n| n.as_str())
@@ -1852,6 +1980,7 @@ fn parse_spec(yaml: &str) -> BaseSpec {
                 })
                 .unwrap_or_default();
             spec.views.push(ViewSpec {
+                condition: Ok(Filter::All(vec![])),
                 name,
                 kind,
                 group_by,
@@ -1887,22 +2016,20 @@ fn parse_spec(yaml: &str) -> BaseSpec {
 
     // A base with no views gets a default table.
     if spec.views.is_empty() {
-        spec.views.push(ViewSpec {
-            name: "Table".into(),
-            kind: "table".into(),
-            group_by: None,
-            group_desc: false,
-            date_prop: None,
-            columns: Vec::new(),
-            sort: Vec::new(),
-            limit: None,
-            filters: None,
-            image_prop: None,
-            image_fit: None,
-            image_aspect: None,
-            col_size: BTreeMap::new(),
-            summaries: Vec::new(),
-        });
+        spec.views.push(ViewSpec::default());
+    }
+    if spec.error.is_none() {
+        spec.error = compatibility::root(&root, &spec).err();
+    }
+    for i in 0..spec.views.len() {
+        let entry = get("views").and_then(|vs| vs.get(i));
+        let map = entry.and_then(Value::as_mapping);
+        let view = &spec.views[i];
+        spec.views[i].condition = if entry.is_some() && map.is_none() {
+            Err(format!("views[{}]", i + 1))
+        } else {
+            compatibility::condition(map, &spec, view).map_err(|e| format!("{}: {e}", view.name))
+        };
     }
     spec
 }
@@ -1911,6 +2038,7 @@ fn parse_spec(yaml: &str) -> BaseSpec {
 // Evaluation pipeline — shared between views and tests.
 // ------------------------------------------------------------------
 
+#[derive(Clone)]
 struct Cell {
     /// Display string.
     text: String,
@@ -1922,6 +2050,7 @@ struct Cell {
 }
 
 struct Row {
+    line: Option<usize>,
     path: PathBuf,
     /// Display cells aligned with `Computed::headers`.
     cells: Vec<Cell>,
@@ -2024,7 +2153,7 @@ fn stem_of(s: &str) -> String {
 /// `prop!=v`, `prop~v` (contains) and bare `prop=` (empty cell) match a
 /// named column by header or expression tail; any other term
 /// contains-matches the file stem + every displayed cell.
-fn search_term_match(row: &Row, computed: &Computed, term: &str) -> bool {
+fn search_term_match(row: &Row, computed: &Computed, term: &str, lang: Language) -> bool {
     let (prop, cmp, val) = if let Some((p, v)) = term.split_once("!=") {
         (p, "!=", v)
     } else if let Some((p, v)) = term.split_once('=') {
@@ -2049,6 +2178,10 @@ fn search_term_match(row: &Row, computed: &Computed, term: &str) -> bool {
         .headers
         .iter()
         .position(|h| h.eq_ignore_ascii_case(prop))
+        .or_else(|| {
+            (0..computed.headers.len())
+                .find(|&i| computed.header(i, lang).eq_ignore_ascii_case(prop))
+        })
         .or_else(|| {
             computed
                 .columns
@@ -2079,8 +2212,10 @@ fn search_term_match(row: &Row, computed: &Computed, term: &str) -> bool {
     }
 }
 
+#[derive(Default)]
 struct Computed {
     headers: Vec<String>,
+    custom_name: bool,
     /// Column expressions (`note.status`, `formula.x`, `file.name`) —
     /// `headers` indexes into this; frontmatter columns are editable.
     columns: Vec<String>,
@@ -2429,53 +2564,23 @@ fn filter_terms(node: &Value) -> Vec<String> {
     }
 }
 
-fn eval_filter_node(node: &Value, env: &mut Env) -> Result<bool, String> {
-    match node {
-        Value::String(src) => Ok(parse_expr(src).and_then(|e| eval(&e, env))?.truthy()),
-        Value::Sequence(items) => {
-            // A bare list is a conjunction.
-            items
-                .iter()
-                .try_fold(true, |acc, item| Ok(acc && eval_filter_node(item, env)?))
+impl Computed {
+    // Keep persisted sort keys and explicit display names independent of the UI language.
+    fn header(&self, ix: usize, lang: Language) -> &str {
+        if !self.custom_name && self.columns[ix] == "file.name" {
+            lang.text("Name", "Navn")
+        } else {
+            &self.headers[ix]
         }
-        Value::Mapping(map) => {
-            let mut result = true;
-            for (key, value) in map {
-                match key.as_str() {
-                    Some("and") => match value {
-                        Value::Sequence(items) => {
-                            for item in items {
-                                if !eval_filter_node(item, env)? {
-                                    result = false;
-                                }
-                            }
-                        }
-                        other => result &= eval_filter_node(other, env)?,
-                    },
-                    Some("or") => match value {
-                        Value::Sequence(items) => {
-                            let mut any = false;
-                            for item in items {
-                                any |= eval_filter_node(item, env)?;
-                            }
-                            result &= any;
-                        }
-                        other => result &= eval_filter_node(other, env)?,
-                    },
-                    Some("not") => match value {
-                        Value::Sequence(items) => {
-                            for item in items {
-                                result &= !eval_filter_node(item, env)?;
-                            }
-                        }
-                        other => result &= !eval_filter_node(other, env)?,
-                    },
-                    _ => {}
-                }
-            }
-            Ok(result)
+    }
+
+    fn invalid(spec: &BaseSpec, error: String) -> Self {
+        Self {
+            view_names: spec.views.iter().map(|v| v.name.clone()).collect(),
+            view_kinds: spec.views.iter().map(|v| v.kind.clone()).collect(),
+            error: Some(error),
+            ..Self::default()
         }
-        _ => Ok(true),
     }
 }
 
@@ -2493,6 +2598,7 @@ fn is_date_column(name: &str) -> bool {
 struct VaultIndexes<'a> {
     images: &'a std::collections::HashMap<String, PathBuf>,
     starred: &'a std::collections::BTreeSet<String>,
+    tasks: &'a [properties::VaultTask],
 }
 
 fn compute(
@@ -2504,6 +2610,10 @@ fn compute(
     this_path: Option<&Path>,
     row_cache: &mut RowCache,
 ) -> Computed {
+    let condition = match &view.condition {
+        Ok(condition) => condition,
+        Err(error) => return Computed::invalid(spec, error.clone()),
+    };
     // Link index: vault-relative path, file name, and bare stem all
     // resolve — `[[a]]` finds notes/a.md, `[[notes/a.md]]` hits directly.
     let mut index: std::collections::HashMap<String, PathBuf> = std::collections::HashMap::new();
@@ -2609,7 +2719,6 @@ fn compute(
 
     // Default columns: file.name plus every property seen in the vault.
     let mut columns = view.columns.clone();
-    let mut error = spec.error.clone();
 
     // `this` — the note hosting an embedded base — looks itself up in
     // the row set so `this.*` reads the same row any other note sees.
@@ -2625,27 +2734,15 @@ fn compute(
             resolve: &resolve,
             depth: 0,
         };
-        let pass = {
-            let top_ok = spec
-                .filters
-                .as_ref()
-                .map(|f| eval_filter_node(f, &mut env))
-                .unwrap_or(Ok(true));
-            let view_ok = view
-                .filters
-                .as_ref()
-                .map(|f| eval_filter_node(f, &mut env))
-                .unwrap_or(Ok(true));
-            match (top_ok, view_ok) {
-                (Ok(a), Ok(b)) => a && b,
-                (Err(e), _) | (_, Err(e)) => {
-                    error = Some(format!("filter: {e}"));
-                    false
-                }
+        match condition.matches(&mut env) {
+            Ok(true) => rows_ix.push(i),
+            Ok(false) => {}
+            Err(e) => {
+                return Computed::invalid(
+                    spec,
+                    format!("{} · {} · filters: {e}", view.name, rel_of(&row.path)),
+                )
             }
-        };
-        if pass {
-            rows_ix.push(i);
         }
     }
 
@@ -2692,6 +2789,20 @@ fn compute(
         }
     }
 
+    // Hidden sort keys affect ordering and limit without becoming visible.
+    let visible_count = columns.len();
+    for key in &view.sort {
+        if !columns.contains(&key.prop) {
+            columns.push(key.prop.clone());
+        }
+    }
+    let mut expressions = Vec::new();
+    for col in &columns {
+        match parse_expr(col) {
+            Ok(e) => expressions.push(e),
+            Err(e) => return Computed::invalid(spec, format!("{} · {col}: {e}", view.name)),
+        }
+    }
     // Evaluate every column once per row so sorts compare values.
     let mut rows: Vec<(&RowData, Vec<Lit>, Option<String>)> = Vec::new();
     for row in rows_ix.iter().map(|i| &all_rows[*i]) {
@@ -2704,20 +2815,18 @@ fn compute(
             resolve: &resolve,
             depth: 0,
         };
-        let cells: Vec<Lit> = columns
-            .iter()
-            .map(
-                |col| match parse_expr(col).and_then(|e| eval(&e, &mut env)) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        if error.is_none() {
-                            error = Some(format!("column '{col}': {e}"));
-                        }
-                        Lit::Null
-                    }
-                },
-            )
-            .collect();
+        let mut cells = Vec::with_capacity(columns.len());
+        for (expr, col) in expressions.iter().zip(&columns) {
+            match eval(expr, &mut env) {
+                Ok(value) => cells.push(value),
+                Err(e) => {
+                    return Computed::invalid(
+                        spec,
+                        format!("{} · {} · {col}: {e}", view.name, rel_of(&row.path)),
+                    )
+                }
+            }
+        }
         let cover = cover_of(row, root, indexes.images, view.image_prop.clone());
         rows.push((row, cells, cover));
     }
@@ -2745,62 +2854,60 @@ fn compute(
         });
     }
 
+    columns.truncate(visible_count);
+
     // `summaries:` aggregate over the filtered row set (before
     // `limit`) — `(column ix, name, display text)` aligned with
-    // `headers`. Column props not in `order:` have no cell to land
-    // under, so they're skipped.
+    // `headers`. A missing summary column is a definition error.
     let mut summaries: Vec<(usize, String, String)> = Vec::new();
     for (prop, name) in &view.summaries {
-        let (Ok(expr), Some(col_ix)) = (parse_expr(prop), columns.iter().position(|c| c == prop))
-        else {
-            continue;
+        let Some(col_ix) = columns.iter().position(|c| c == prop) else {
+            return Computed::invalid(spec, format!("{} · summaries.{prop}", view.name));
         };
-        let vals: Vec<Lit> = rows
+        let vals: Vec<_> = rows
             .iter()
-            .map(|(row, _, _)| {
-                let mut env = Env {
-                    row,
-                    rows: &all_rows,
-                    formulas: &spec.formulas,
-                    values: None,
-                    this_row,
-                    resolve: &resolve,
-                    depth: 0,
-                };
-                eval(&expr, &mut env).unwrap_or(Lit::Null)
-            })
+            .map(|(_, cells, _)| cells[col_ix].clone())
             .collect();
-        let lit = summarize_builtin(name, &vals).or_else(|| {
-            spec.summaries.get(name).and_then(|expr| {
-                let mut env = Env {
-                    row: &SUMMARY_ROW,
-                    rows: &all_rows,
-                    formulas: &spec.formulas,
-                    values: Some(vals.clone()),
-                    this_row,
-                    resolve: &resolve,
-                    depth: 0,
-                };
-                eval(expr, &mut env).ok()
-            })
-        });
-        if let Some(lit) = lit {
-            summaries.push((col_ix, name.clone(), lit.display()));
-        }
+        let lit = if let Some(value) = summarize_builtin(name, &vals) {
+            value
+        } else if let Some(expr) = spec.summaries.get(name) {
+            let mut env = Env {
+                row: &SUMMARY_ROW,
+                rows: &all_rows,
+                formulas: &spec.formulas,
+                values: Some(vals),
+                this_row,
+                resolve: &resolve,
+                depth: 0,
+            };
+            match eval(expr, &mut env) {
+                Ok(value) => value,
+                Err(e) => {
+                    return Computed::invalid(
+                        spec,
+                        format!("{} · summaries.{prop} · {name}: {e}", view.name),
+                    )
+                }
+            }
+        } else {
+            Lit::Null
+        };
+        summaries.push((col_ix, name.clone(), lit.display()));
     }
 
-    if let Some(limit) = view.limit {
+    if let Some(limit) = view.limit.filter(|_| view.kind != "task") {
         rows.truncate(limit);
     }
 
     // Display pass — timestamps render as local datetimes, link
     // columns as name chips, everything else via Lit::display.
-    let rows: Vec<Row> = rows
+    let mut rows: Vec<Row> = rows
         .into_iter()
         .map(|(data, cells, cover)| {
             let path = data.path.clone();
             let cells = cells
                 .iter()
+                .take(visible_count)
                 .enumerate()
                 .map(|(ix, cell)| {
                     let col = &columns[ix];
@@ -2817,6 +2924,15 @@ fn compute(
                     }
                     if is_date_column(col) {
                         if let Lit::Num(epoch) = cell {
+                            if col == "file.day" {
+                                return Cell {
+                                    text: chrono::DateTime::from_timestamp(*epoch as i64, 0)
+                                        .map(|d| d.date_naive().to_string())
+                                        .unwrap_or_default(),
+                                    link: None,
+                                    lit: cell.clone(),
+                                };
+                            }
                             if *epoch > 0.0 {
                                 return Cell {
                                     text: crate::history::format_epoch(*epoch as u64)
@@ -2865,9 +2981,17 @@ fn compute(
                     }
                 })
                 .collect();
-            Row { path, cells, cover }
+            Row {
+                path,
+                cells,
+                cover,
+                line: None,
+            }
         })
         .collect();
+    if view.kind == "task" {
+        rows = dataview::task_rows(rows, indexes.tasks, view.limit);
+    }
 
     let headers: Vec<String> = columns
         .iter()
@@ -2943,6 +3067,7 @@ fn compute(
         .collect();
     Computed {
         headers,
+        custom_name: spec.properties.contains_key("file.name"),
         columns,
         rows,
         view_names: spec.views.iter().map(|v| v.name.clone()).collect(),
@@ -2972,7 +3097,7 @@ fn compute(
         image_fit: view.image_fit.clone(),
         image_aspect: view.image_aspect,
         col_size,
-        error,
+        error: None,
     }
 }
 
@@ -4269,11 +4394,35 @@ pub fn reorder_views(src: &str, from: usize, to: usize) -> Option<(usize, usize,
 // View — renders inside the workspace for `.base` documents.
 // ------------------------------------------------------------------
 
-/// Where the base spec comes from: a `.base` document, or an inline
-/// ```` ```base ```` code fence embedded in a note.
-enum SpecSrc {
+/// A Base document, a fenced report, or an embedded external Base.
+pub(crate) enum SpecSrc {
     Doc(Entity<Document>),
     Inline(String),
+    Transclusion { target: String, spec: String },
+    Dataview(String),
+    Unsupported(String),
+}
+
+impl SpecSrc {
+    pub(crate) fn fence(language: &str, spec: String) -> Self {
+        match language {
+            "base" => Self::Inline(spec),
+            "dataview" => Self::Dataview(spec),
+            _ => Self::Unsupported(language.into()),
+        }
+    }
+
+    fn still_embedded(&self, raw: &str, preview: &str) -> bool {
+        match self {
+            Self::Dataview(source) | Self::Inline(source) => raw.contains(source.as_str()),
+            // Both wiki and relative Markdown embeds have normalized targets here.
+            Self::Transclusion { target, .. } => preview.split("transclude:").skip(1).any(|dest| {
+                dest.strip_prefix(target.as_str())
+                    .is_some_and(|tail| tail.starts_with(['>', ')', '|']))
+            }),
+            Self::Doc(_) | Self::Unsupported(_) => false,
+        }
+    }
 }
 
 pub struct BaseView {
@@ -4412,19 +4561,26 @@ impl BaseView {
         view
     }
 
-    /// Inline embed — spec text fixed at creation; the parent Document
-    /// swaps in a fresh view when the fence's contents change.
-    pub fn for_inline(
-        spec: String,
+    /// Both fences and transclusions have fixed spec text until replaced.
+    pub(crate) fn for_inline(
+        src: SpecSrc,
         vault: Entity<Vault>,
         workspace: WeakEntity<Workspace>,
         this_path: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut view = Self::init(SpecSrc::Inline(spec), vault, workspace, window, cx);
+        let mut view = Self::init(src, vault, workspace, window, cx);
         view.this_path = this_path;
         view
+    }
+
+    pub(crate) fn matches_transclusion(&self, yaml: &str) -> bool {
+        matches!(&self.spec_src, SpecSrc::Transclusion {spec, ..} if spec == yaml)
+    }
+
+    pub(crate) fn still_embedded(&self, raw: &str, preview: &str) -> bool {
+        self.spec_src.still_embedded(raw, preview)
     }
 
     fn init(
@@ -4438,17 +4594,17 @@ impl BaseView {
             // Sidebar disclosure changes don't touch the row set —
             // only file index events and star flips invalidate rows.
             if matches!(event, VaultEvent::Files { .. } | VaultEvent::Starred) {
-                if let VaultEvent::Files {
-                    changed: Some(paths),
-                } = event
-                {
-                    forget_rows(&mut this.row_cache, paths);
+                if let VaultEvent::Files { changed } = event {
+                    match changed {
+                        Some(paths) => forget_rows(&mut this.row_cache, paths),
+                        None => this.row_cache.clear(),
+                    }
                 }
                 this.notes_epoch += 1;
                 cx.notify();
             }
         });
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search or prop=value"));
+        let search = cx.new(|cx| InputState::new(window, cx));
         let search_sub = cx.subscribe(&search, |_this, _search, event, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -4480,7 +4636,8 @@ impl BaseView {
     pub(crate) fn spec_view_name(&self, cx: &App) -> Option<String> {
         let yaml = match &self.spec_src {
             SpecSrc::Doc(doc) => doc.read(cx).editor.read(cx).value().to_string(),
-            SpecSrc::Inline(spec) => spec.clone(),
+            SpecSrc::Inline(spec) | SpecSrc::Transclusion { spec, .. } => spec.clone(),
+            _ => return None,
         };
         parse_spec(&yaml)
             .views
@@ -4491,7 +4648,8 @@ impl BaseView {
     pub(crate) fn has_view_named(&self, name: &str, cx: &App) -> bool {
         let yaml = match &self.spec_src {
             SpecSrc::Doc(doc) => doc.read(cx).editor.read(cx).value().to_string(),
-            SpecSrc::Inline(spec) => spec.clone(),
+            SpecSrc::Inline(spec) | SpecSrc::Transclusion { spec, .. } => spec.clone(),
+            _ => return false,
         };
         parse_spec(&yaml)
             .views
@@ -4528,11 +4686,12 @@ impl BaseView {
     }
 
     /// `![[db.base#View]]` — switch the embed to the named view
-    /// (case-insensitive). Unknown names keep the first view.
+    /// (case-insensitive). An unknown embed anchor must not show unrelated rows.
     pub fn select_view_by_name(&mut self, name: &str, cx: &mut Context<Self>) {
         let yaml = match &self.spec_src {
             SpecSrc::Doc(doc) => doc.read(cx).editor.read(cx).value().to_string(),
-            SpecSrc::Inline(spec) => spec.clone(),
+            SpecSrc::Inline(spec) | SpecSrc::Transclusion { spec, .. } => spec.clone(),
+            _ => return,
         };
         let spec = parse_spec(&yaml);
         if let Some(ix) = spec
@@ -4540,10 +4699,24 @@ impl BaseView {
             .iter()
             .position(|v| v.name.eq_ignore_ascii_case(name))
         {
+            if self.view_ix == ix {
+                return;
+            }
             self.view_ix = ix;
-            self.cached = None;
-            cx.notify();
+        } else if matches!(self.spec_src, SpecSrc::Transclusion { .. }) {
+            self.spec_src = SpecSrc::Unsupported(format!("Base · #{name}"));
+        } else {
+            return;
         }
+        self.cached = None;
+        cx.notify();
+    }
+
+    #[cfg(feature = "perf-probe")]
+    pub(crate) fn rendered_paths(&self) -> Vec<&Path> {
+        let result = self.cached.as_ref().expect("Base was not rendered");
+        assert_eq!(result.error, None);
+        result.rows.iter().map(|row| row.path.as_path()).collect()
     }
 
     fn computed(&mut self, cx: &App) -> std::rc::Rc<Computed> {
@@ -4553,49 +4726,37 @@ impl BaseView {
                 return cached.clone();
             }
         }
-        let (yaml, doc_path) = match &self.spec_src {
+        let (spec, doc_path) = match &self.spec_src {
             SpecSrc::Doc(doc) => {
                 let doc = doc.read(cx);
                 (
-                    doc.editor.read(cx).value().to_string(),
+                    parse_spec(&doc.editor.read(cx).value()),
                     Some(doc.path.clone()),
                 )
             }
-            SpecSrc::Inline(spec) => (spec.clone(), None),
+            SpecSrc::Inline(spec) | SpecSrc::Transclusion { spec, .. } => (parse_spec(spec), None),
+            SpecSrc::Dataview(source) => (
+                dataview::parse(source).unwrap_or_else(|e| BaseSpec {
+                    error: Some(format!("Dataview · {e}")),
+                    ..BaseSpec::default()
+                }),
+                None,
+            ),
+            SpecSrc::Unsupported(name) => (
+                BaseSpec {
+                    error: Some(name.clone()),
+                    ..BaseSpec::default()
+                },
+                None,
+            ),
         };
-        let spec = parse_spec(&yaml);
         // A mid-reload or invalid spec can leave no views at all —
         // render the error state instead of indexing `len() - 1`.
         if spec.views.is_empty() {
-            let computed = std::rc::Rc::new(Computed {
-                headers: Vec::new(),
-                columns: Vec::new(),
-                rows: Vec::new(),
-                view_names: Vec::new(),
-                view_kinds: Vec::new(),
-                kind: "table".into(),
-                group_ix: None,
-                grouped: false,
-                group_desc: false,
-                group_prop: None,
-                prefill: Vec::new(),
-                available: Vec::new(),
-                groupable: Vec::new(),
-                sort_spec: None,
-                filters_by_view: Vec::new(),
-                view_filters: Vec::new(),
-                view_columns: Vec::new(),
-                formula_srcs: BTreeMap::new(),
-                summaries: Vec::new(),
-                image_fit: None,
-                image_aspect: None,
-                col_size: Vec::new(),
-                error: Some(
-                    spec.error
-                        .clone()
-                        .unwrap_or_else(|| "no views defined".into()),
-                ),
-            });
+            let computed = std::rc::Rc::new(Computed::invalid(
+                &spec,
+                spec.error.clone().unwrap_or_else(|| "views".into()),
+            ));
             self.cache_key = Some(key);
             self.cached = Some(computed.clone());
             return computed;
@@ -4614,6 +4775,13 @@ impl BaseView {
         let notes: Vec<_> = notes
             .into_iter()
             .filter(|n| Some(n) != doc_path.as_ref())
+            .filter(|n| {
+                !matches!(self.spec_src, SpecSrc::Dataview(_))
+                    || matches!(
+                        crate::file_preview::extension(n).as_str(),
+                        "md" | "markdown"
+                    )
+            })
             .collect();
         let computed = std::rc::Rc::new(compute(
             &spec,
@@ -4623,10 +4791,19 @@ impl BaseView {
             VaultIndexes {
                 images: &images.borrow(),
                 starred: &starred,
+                tasks: &self.vault.read(cx).tasks,
             },
             self.this_path.as_deref(),
             &mut self.row_cache,
         ));
+        // An external edit can remove or reorder the sorted column.
+        if let (Some(old), Some((ix, desc))) = (&self.cached, self.sort) {
+            self.sort = old
+                .columns
+                .get(ix)
+                .and_then(|col| computed.columns.iter().position(|c| c == col))
+                .map(|i| (i, desc));
+        }
         self.cache_key = Some(key);
         self.cached = Some(computed.clone());
         computed
@@ -4967,9 +5144,23 @@ fn timeline_bounds(
 }
 
 impl Render for BaseView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let computed = self.computed(cx);
+        if computed.error.is_some() || matches!(self.spec_src, SpecSrc::Dataview(_)) {
+            return self.render_report(computed, cx);
+        }
+        let lang = self
+            .workspace
+            .upgrade()
+            .map(|ws| ws.read(cx).language())
+            .unwrap_or_default();
+        let placeholder = lang.text("Search or prop=value", "Søk eller felt=verdi");
+        if self.search.read(cx).presentation().placeholder().as_ref() != placeholder {
+            self.search.update(cx, |input, cx| {
+                input.set_placeholder(placeholder, window, cx)
+            });
+        }
+        let theme = cx.theme();
         let this = cx.entity();
 
         // Effective column sizes — `columnSize:` overlaid with the
@@ -4994,7 +5185,7 @@ impl Render for BaseView {
             .filter(|r| {
                 query
                     .split_whitespace()
-                    .all(|term| search_term_match(r, &computed, term))
+                    .all(|term| search_term_match(r, &computed, term, lang))
             })
             .collect();
 
@@ -6253,9 +6444,11 @@ impl Render for BaseView {
                     .gap_2()
                     .items_center()
                     .child(
-                        div()
-                            .w(px(150.))
-                            .child(Input::new(&self.search).appearance(true)),
+                        div().w(px(150.)).child(
+                            Input::new(&self.search)
+                                .appearance(true)
+                                .aria_label(placeholder),
+                        ),
                     )
                     .child(
                         Button::new("base-new-note")
@@ -6287,6 +6480,13 @@ impl Render for BaseView {
                     ),
             );
 
+        let noun = |count| {
+            if count == 1 {
+                lang.text("note", "notat")
+            } else {
+                lang.text("notes", "notater")
+            }
+        };
         let cards = matches!(computed.kind.as_str(), "cards" | "gallery");
         let kanban = matches!(computed.kind.as_str(), "kanban" | "board");
         let calendar = computed.kind == "calendar";
@@ -6302,6 +6502,7 @@ impl Render for BaseView {
                 let this = this.clone();
                 let this_menu = this.clone();
                 let this_drag = this.clone();
+                let label = computed.header(ix, lang);
                 let sorted = self.sort.filter(|(c, _)| *c == ix);
                 let writable = matches!(self.spec_src, SpecSrc::Doc(_));
                 sized_cell(div().id(("base-h", ix)), &eff_sizes, ix)
@@ -6312,9 +6513,9 @@ impl Render for BaseView {
                     .truncate()
                     .cursor_pointer()
                     .child(match sorted {
-                        Some((_, true)) => format!("{h} ▼"),
-                        Some(_) => format!("{h} ▲"),
-                        None => h.clone(),
+                        Some((_, true)) => format!("{label} ▼"),
+                        Some(_) => format!("{label} ▲"),
+                        None => label.to_owned(),
                     })
                     // Drag-resize handle on the cell's right edge —
                     // live width overlays `eff_sizes` while dragging,
@@ -6370,7 +6571,7 @@ impl Render for BaseView {
                     .when(matches!(self.spec_src, SpecSrc::Doc(_)), |d| {
                         let this = this_drag.clone();
                         d.on_drag(ColDrag(ix), {
-                            let label: SharedString = h.clone().into();
+                            let label: SharedString = label.to_owned().into();
                             move |_, _, _, cx| {
                                 cx.new(|_| KanbanDrag {
                                     label: label.clone(),
@@ -7314,11 +7515,7 @@ impl Render for BaseView {
                             let path = row.path.clone();
                             move |ev: &gpui::MouseMoveEvent, _window, cx| {
                                 let _ = workspace.update(cx, |ws, cx| {
-                                    ws.peek_at(
-                                        crate::app::PeekKind::Note(path.clone()),
-                                        ev.position,
-                                        cx,
-                                    )
+                                    ws.peek_at(crate::app::PeekKind::Note(path.clone()), ev, cx)
                                 });
                             }
                         })
@@ -7484,11 +7681,7 @@ impl Render for BaseView {
                         let path = row.path.clone();
                         move |ev: &gpui::MouseMoveEvent, _window, cx| {
                             let _ = workspace.update(cx, |ws, cx| {
-                                ws.peek_at(
-                                    crate::app::PeekKind::Note(path.clone()),
-                                    ev.position,
-                                    cx,
-                                )
+                                ws.peek_at(crate::app::PeekKind::Note(path.clone()), ev, cx)
                             });
                         }
                     })
@@ -7635,11 +7828,7 @@ impl Render for BaseView {
                         let path = row.path.clone();
                         move |ev: &gpui::MouseMoveEvent, _window, cx| {
                             let _ = workspace.update(cx, |ws, cx| {
-                                ws.peek_at(
-                                    crate::app::PeekKind::Note(path.clone()),
-                                    ev.position,
-                                    cx,
-                                )
+                                ws.peek_at(crate::app::PeekKind::Note(path.clone()), ev, cx)
                             });
                         }
                     })
@@ -7859,8 +8048,9 @@ impl Render for BaseView {
                                         )
                                         .text_sm()
                                         .truncate()
-                                        .text_color(theme.accent)
+                                        .text_color(theme.link)
                                         .cursor_pointer()
+                                        .hover(|s| s.underline())
                                         .on_click(move |ev, window, cx| {
                                             cx.stop_propagation();
                                             open_path_click(
@@ -7938,11 +8128,7 @@ impl Render for BaseView {
                             let path = row.path.clone();
                             move |ev: &gpui::MouseMoveEvent, _window, cx| {
                                 let _ = workspace.update(cx, |ws, cx| {
-                                    ws.peek_at(
-                                        crate::app::PeekKind::Note(path.clone()),
-                                        ev.position,
-                                        cx,
-                                    )
+                                    ws.peek_at(crate::app::PeekKind::Note(path.clone()), ev, cx)
                                 });
                             }
                         })
@@ -7998,7 +8184,7 @@ impl Render for BaseView {
             );
         }
 
-        if visible.is_empty() && computed.error.is_none() {
+        if visible.is_empty() {
             rows = rows.child(
                 div()
                     .px_3()
@@ -8146,7 +8332,7 @@ impl Render for BaseView {
                                     s.bg(theme.muted.opacity(0.4)).text_color(theme.foreground)
                                 })
                                 .child(Icon::new(assets::IconName::Plus).size(px(10.)))
-                                .child(div().text_xs().child("Filter"))
+                                .child(div().text_xs().child(lang.text("Filter", "Filtrer")))
                                 .on_click(move |_, window, cx| {
                                     filter_pick_prop(
                                         this.clone(),
@@ -8164,15 +8350,6 @@ impl Render for BaseView {
             .when(!cards && !kanban && !calendar && !list && !timeline, |v| {
                 v.child(header)
             })
-            .children(computed.error.iter().map(|e| {
-                div()
-                    .w_full()
-                    .px_3()
-                    .py_1p5()
-                    .text_xs()
-                    .text_color(theme.danger)
-                    .child(e.clone())
-            }))
             // Kanban columns run past the pane's width — the board
             // scrolls horizontally (and vertically) rather than
             // clipping the rightmost column.
@@ -8204,22 +8381,29 @@ impl Render for BaseView {
                             })
                             .count();
                         format!(
-                            "{} {} · {} undated",
+                            "{} {} · {} {}",
                             visible.len(),
-                            if visible.len() == 1 { "note" } else { "notes" },
-                            undated
+                            noun(visible.len()),
+                            undated,
+                            lang.text("undated", "uten dato")
                         )
                     } else {
-                        let noun = if visible.len() == 1 { "note" } else { "notes" };
                         // Show the pre-filter total when the search box
                         // is hiding rows — "8 of 10 notes".
                         if query.is_empty() || visible.len() == computed.rows.len() {
-                            format!("{} {}", visible.len(), noun)
+                            format!("{} {}", visible.len(), noun(visible.len()))
                         } else {
-                            format!("{} of {} {}", visible.len(), computed.rows.len(), noun)
+                            format!(
+                                "{} {} {} {}",
+                                visible.len(),
+                                lang.text("of", "av"),
+                                computed.rows.len(),
+                                noun(computed.rows.len())
+                            )
                         }
                     }),
             )
+            .into_any_element()
     }
 }
 
@@ -8286,12 +8470,37 @@ mod moment_tests {
 #[cfg(test)]
 mod tests {
     use super::{
-        eval, eval_filter_node, parse_expr, parse_spec, prefill_pairs, timeline_bounds, Env, Lit,
-        RowData,
+        eval, parse_expr, parse_spec, prefill_pairs, timeline_bounds, Env, Filter, Lit, RowData,
     };
     use serde_yaml::Value;
     use std::collections::BTreeMap;
     use std::path::PathBuf;
+
+    #[test]
+    fn transcluded_base_survives_host_edits_until_its_reference_changes() {
+        use super::SpecSrc;
+        let yaml = "views: [{type: table, name: Daily}]";
+        let source = SpecSrc::Transclusion {
+            target: "Metrics.base#Daily".into(),
+            spec: yaml.into(),
+        };
+        assert!(source.still_embedded(
+            "New text\n![[Metrics.base#Daily|400]]",
+            "New text\n![](<transclude:Metrics.base#Daily|400>)",
+        ));
+        assert!(source.still_embedded(
+            "![Stats](../Metrics.base#Daily)",
+            "![Stats](transclude:Metrics.base#Daily)",
+        ));
+        assert!(!source.still_embedded(
+            "![[Metrics.base#Daily2]]",
+            "![](<transclude:Metrics.base#Daily2>)",
+        ));
+        assert!(!source.still_embedded(yaml, yaml));
+        let fence = SpecSrc::Inline(yaml.into());
+        assert!(fence.still_embedded(yaml, yaml));
+        assert!(!fence.still_embedded("![[Metrics.base]]", "![](<transclude:Metrics.base>)"));
+    }
 
     #[test]
     fn cached_relations_follow_resolver_changes_without_source_edits() {
@@ -8595,7 +8804,10 @@ mod tests {
             "and:\n  - 'status == \"draft\"'\n  - or:\n      - 'false'\n      - 'true'",
         )
         .unwrap();
-        assert!(eval_filter_node(&spec, &mut env).unwrap());
+        assert!(Filter::parse(&spec, &parse_spec("{}"))
+            .unwrap()
+            .matches(&mut env)
+            .unwrap());
     }
 
     #[test]
@@ -9059,3 +9271,6 @@ views:
         assert!(super::splice_view_filter_remove(spec, 0, 2).is_none());
     }
 }
+
+#[cfg(test)]
+mod report_tests;

@@ -75,6 +75,20 @@ pub struct Typography {
     pub editor_font: Option<String>,
     pub code_font: Option<String>,
     pub heading_font: Option<String>,
+    pub ui_font: Option<String>,
+    pub body_fallback: Option<String>,
+    pub heading_fallback: Option<String>,
+    pub code_fallback: Option<String>,
+    pub editor_fallback: Option<String>,
+    pub ui_fallback: Option<String>,
+    pub ui_size: Option<f32>,
+    pub editor_size: Option<f32>,
+    pub code_size: Option<f32>,
+    pub letter_spacing: Option<f32>,
+    pub paragraph_spacing: Option<f32>,
+    pub list_spacing: Option<f32>,
+    pub page_margin: Option<f32>,
+    pub align_left: Option<bool>,
     pub body_size: Option<f32>,
     pub line_height: Option<f32>,
     pub heading_sizes: Option<Vec<Option<f32>>>,
@@ -244,31 +258,8 @@ fn validate(file: &SnippetFile) -> Result<(), ValidationError> {
             }
         }
     }
-    if let Some(typography) = &file.typography {
-        for font in [
-            &typography.body_font,
-            &typography.editor_font,
-            &typography.code_font,
-            &typography.heading_font,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if font.trim().is_empty() || font.len() > MAX_TEXT {
-                return Err(ValidationError::InvalidValue);
-            }
-        }
-        if typography
-            .body_size
-            .is_some_and(|value| !value.is_finite() || !(8.0..=72.0).contains(&value))
-            || typography
-                .line_height
-                .is_some_and(|value| !value.is_finite() || !(1.0..=3.0).contains(&value))
-            || invalid_heading_values(typography.heading_sizes.as_deref(), 120.0)
-            || invalid_weights(typography.heading_weights.as_deref())
-        {
-            return Err(ValidationError::InvalidValue);
-        }
+    if file.typography.as_ref().is_some_and(|t| !t.valid()) {
+        return Err(ValidationError::InvalidValue);
     }
     if file
         .readable_width
@@ -289,6 +280,45 @@ fn validate(file: &SnippetFile) -> Result<(), ValidationError> {
         }
     }
     Ok(())
+}
+
+impl Typography {
+    pub fn valid(&self) -> bool {
+        for font in [
+            &self.ui_font,
+            &self.body_fallback,
+            &self.heading_fallback,
+            &self.code_fallback,
+            &self.editor_fallback,
+            &self.ui_fallback,
+            &self.body_font,
+            &self.editor_font,
+            &self.code_font,
+            &self.heading_font,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if font.trim().is_empty() || font.len() > MAX_TEXT {
+                return false;
+            }
+        }
+        [
+            (self.body_size, 8., 72.),
+            (self.line_height, 1., 3.),
+            (self.ui_size, 11., 16.),
+            (self.editor_size, 8., 72.),
+            (self.code_size, 8., 72.),
+            (self.letter_spacing, 0., 3.),
+            (self.paragraph_spacing, 0., 64.),
+            (self.list_spacing, 0., 40.),
+            (self.page_margin, 0., 96.),
+        ]
+        .into_iter()
+        .all(|(value, lo, hi)| value.is_none_or(|v| (lo..=hi).contains(&v)))
+            && !invalid_heading_values(self.heading_sizes.as_deref(), 120.0)
+            && !invalid_weights(self.heading_weights.as_deref())
+    }
 }
 
 fn invalid_heading_values(values: Option<&[Option<f32>]>, max: f32) -> bool {
@@ -507,8 +537,14 @@ fn apply_snippet(resolved: &mut ResolvedStyle, snippet: &Snippet, dark: bool) {
     }
 }
 
-fn merge_typography(target: &mut Typography, source: &Typography) {
+pub(crate) fn merge_typography(target: &mut Typography, source: &Typography) {
     for (target, source) in [
+        (&mut target.ui_font, &source.ui_font),
+        (&mut target.body_fallback, &source.body_fallback),
+        (&mut target.heading_fallback, &source.heading_fallback),
+        (&mut target.code_fallback, &source.code_fallback),
+        (&mut target.editor_fallback, &source.editor_fallback),
+        (&mut target.ui_fallback, &source.ui_fallback),
         (&mut target.body_font, &source.body_font),
         (&mut target.editor_font, &source.editor_font),
         (&mut target.code_font, &source.code_font),
@@ -519,6 +555,13 @@ fn merge_typography(target: &mut Typography, source: &Typography) {
         }
     }
     for (target, source) in [
+        (&mut target.ui_size, &source.ui_size),
+        (&mut target.editor_size, &source.editor_size),
+        (&mut target.code_size, &source.code_size),
+        (&mut target.letter_spacing, &source.letter_spacing),
+        (&mut target.paragraph_spacing, &source.paragraph_spacing),
+        (&mut target.list_spacing, &source.list_spacing),
+        (&mut target.page_margin, &source.page_margin),
         (&mut target.body_size, &source.body_size),
         (&mut target.line_height, &source.line_height),
     ] {
@@ -526,6 +569,7 @@ fn merge_typography(target: &mut Typography, source: &Typography) {
             *target = *source;
         }
     }
+    target.align_left = source.align_left.or(target.align_left);
     merge_sparse_array(&mut target.heading_sizes, &source.heading_sizes);
     merge_sparse_array(&mut target.heading_weights, &source.heading_weights);
 }
@@ -728,6 +772,29 @@ mod tests {
 
     fn parse_file(raw: &str) -> Snippet {
         parse(raw.as_bytes(), "paper", "paper.json").expect("valid snippet")
+    }
+
+    #[test]
+    fn writing_typography_round_trips_and_rejects_invalid_spacing() {
+        let file = parse_file(r#"{"typography":{"body_font":"Georgia","body_fallback":"Times","heading_font":"Avenir Next","editor_size":16,"code_size":15,"ui_font":"Helvetica","ui_size":13,"line_height":1.6,"letter_spacing":0.5,"paragraph_spacing":16,"list_spacing":6,"page_margin":24,"align_left":true},"readable_width":680}"#).file;
+        assert_eq!(
+            parse_file(&serde_json::to_string(&file).unwrap()).file,
+            file
+        );
+        for field in [
+            "\"letter_spacing\":12",
+            "\"paragraph_spacing\":-1",
+            "\"list_spacing\":500",
+            "\"editor_size\":0",
+            "\"ui_size\":95",
+            "\"heading_fallback\":\"\"",
+        ] {
+            let json = format!("{{\"typography\":{{{field}}}}}");
+            assert_eq!(
+                parse(json.as_bytes(), "bad", "bad.json"),
+                Err(WarningReason::InvalidValue)
+            );
+        }
     }
 
     #[test]

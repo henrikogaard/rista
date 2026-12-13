@@ -77,6 +77,7 @@ pub(crate) struct ImportWarning {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PreviewChange {
+    setting: Option<ImportedField>,
     pub category: ImportCategory,
     pub field: String,
     pub value: String,
@@ -119,6 +120,25 @@ impl ImportPlan {
             .any(|state| *state != SourceState::Missing)
     }
 
+    /// Narrow both the write set and its stale-value checks to the preview choices.
+    pub(crate) fn selected(&self, choices: &[bool]) -> Self {
+        let mut plan = self.clone();
+        plan.preview.clear();
+        for (index, row) in self.preview.iter().enumerate() {
+            if choices.get(index) == Some(&true) {
+                plan.preview.push(row.clone());
+            } else if let Some(field) = &row.setting {
+                plan.changed_fields.remove(field);
+            } else if row.category == ImportCategory::Hotkeys {
+                plan.hotkeys.remove(&row.field);
+                plan.hotkey_baseline.remove(&row.field);
+            } else if row.category == ImportCategory::Bookmarks {
+                plan.bookmarks.clear();
+            }
+        }
+        plan
+    }
+
     pub(crate) fn apply_settings(&self, current: &mut Settings) -> Result<(), Vec<String>> {
         let conflicts: Vec<_> = self
             .changed_fields
@@ -136,7 +156,7 @@ impl ImportPlan {
     }
 
     pub(crate) fn has_settings_changes(&self) -> bool {
-        !self.changed_fields.is_empty() || !self.bookmarks.is_empty()
+        !self.changed_fields.is_empty()
     }
 
     pub(crate) fn validate_targets(&self) -> bool {
@@ -174,7 +194,14 @@ impl ImportPlan {
                     }
                     _ => unreachable!(),
                 };
-                safe(value)
+                if matches!(
+                    field,
+                    ImportedField::PeriodTemplate(_) | ImportedField::FolderTemplate(_)
+                ) {
+                    value.is_empty() || validate_markdown_template(&self.root, value).is_ok()
+                } else {
+                    safe(value)
+                }
             }
             ImportedField::DailyFormat | ImportedField::PeriodFormat(_) => {
                 let period = match field {
@@ -604,6 +631,7 @@ pub(crate) fn plan_import(root: &Path, settings: &Settings) -> Result<ImportPlan
                     plan.proposed.link_format = format;
                     plan.changed_fields.insert(ImportedField::LinkFormat);
                     plan.preview.push(PreviewChange {
+                        setting: Some(ImportedField::LinkFormat),
                         category: ImportCategory::Links,
                         field: "newLinkFormat".to_string(),
                         value,
@@ -662,6 +690,7 @@ pub(crate) fn plan_import(root: &Path, settings: &Settings) -> Result<ImportPlan
                         plan.proposed.user_ignore_filters = accepted.clone();
                         plan.changed_fields.insert(ImportedField::IgnoreFilters);
                         plan.preview.push(PreviewChange {
+                            setting: Some(ImportedField::IgnoreFilters),
                             category: ImportCategory::IgnoreFilters,
                             field: "userIgnoreFilters".to_string(),
                             value: if accepted.is_empty() {
@@ -693,6 +722,7 @@ pub(crate) fn plan_import(root: &Path, settings: &Settings) -> Result<ImportPlan
                     plan.bookmarks_skipped = result.skipped;
                     if !plan.bookmarks.is_empty() {
                         plan.preview.push(PreviewChange {
+                            setting: None,
                             category: ImportCategory::Bookmarks,
                             field: "bookmarks".to_string(),
                             value: plan.bookmarks.len().to_string(),
@@ -731,13 +761,6 @@ pub(crate) fn plan_import(root: &Path, settings: &Settings) -> Result<ImportPlan
                 }
                 plan.unsupported_plugins.sort();
                 plan.unsupported_plugins.dedup();
-                if !plan.unsupported_plugins.is_empty() {
-                    plan.preview.push(PreviewChange {
-                        category: ImportCategory::CommunityPlugins,
-                        field: "enabled community plugins".to_string(),
-                        value: plan.unsupported_plugins.join(", "),
-                    });
-                }
             }
             None => warn(
                 &mut plan,
@@ -749,6 +772,18 @@ pub(crate) fn plan_import(root: &Path, settings: &Settings) -> Result<ImportPlan
         }
     }
 
+    // A plugin can supersede a core value, or repeat a folder rule. Only the
+    // final, effective value may be selected, once, even on a second import.
+    plan.changed_fields
+        .retain(|field| !same_field(&plan.baseline, &plan.proposed, field));
+    let mut seen = BTreeSet::new();
+    plan.preview.reverse();
+    plan.preview.retain(|row| {
+        row.setting
+            .as_ref()
+            .is_none_or(|field| plan.changed_fields.contains(field) && seen.insert(field.clone()))
+    });
+    plan.preview.reverse();
     Ok(plan)
 }
 
@@ -1150,8 +1185,9 @@ fn set_imported_field(
             ImportedField::PeriodFormat(period) => format!("{period} format"),
             _ => label.to_string(),
         };
-        plan.changed_fields.insert(field);
+        plan.changed_fields.insert(field.clone());
         plan.preview.push(PreviewChange {
+            setting: Some(field),
             category,
             field: field_label,
             value,
@@ -1265,8 +1301,9 @@ fn import_period_template(
             .period_templates
             .insert(key.clone(), relative.clone());
         plan.changed_fields
-            .insert(ImportedField::PeriodTemplate(key));
+            .insert(ImportedField::PeriodTemplate(key.clone()));
         plan.preview.push(PreviewChange {
+            setting: Some(ImportedField::PeriodTemplate(key)),
             category,
             field: format!("{period} template"),
             value: if relative.is_empty() {
@@ -1394,6 +1431,7 @@ fn import_folder_templates(
             plan.changed_fields
                 .insert(ImportedField::FolderTemplate(folder.clone()));
             plan.preview.push(PreviewChange {
+                setting: Some(ImportedField::FolderTemplate(folder.clone())),
                 category: ImportCategory::Templates,
                 field: format!("folder template {folder}"),
                 value: template,
@@ -1488,11 +1526,12 @@ fn import_hotkeys(plan: &mut ImportPlan, value: &Value) {
             ),
         }
     }
-    if !plan.hotkeys.is_empty() {
+    for (id, binding) in &plan.hotkeys {
         plan.preview.push(PreviewChange {
+            setting: None,
             category: ImportCategory::Hotkeys,
-            field: "shortcuts".to_string(),
-            value: plan.hotkeys.len().to_string(),
+            field: id.clone(),
+            value: binding.clone().unwrap_or_default(),
         });
     }
 }
@@ -1537,7 +1576,7 @@ fn format_shortcut(value: &Value) -> Option<String> {
         return None;
     }
     let key = object.get("key")?.as_str()?;
-    if key.is_empty() || key.chars().any(char::is_whitespace) {
+    if key.is_empty() || (key != " " && key.chars().any(char::is_whitespace)) {
         return None;
     }
     let modifiers = object.get("modifiers")?.as_array()?;
@@ -2075,6 +2114,125 @@ mod tests {
         assert_eq!(latest.appearance, crate::settings::Appearance::Light);
         latest.daily_dir = "changed after preview".to_string();
         assert!(plan.apply_settings(&mut latest).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn preview_exposes_individual_shortcuts_and_only_the_effective_folder() {
+        let root = fixture();
+        write(
+            &root,
+            ".obsidian/hotkeys.json",
+            br#"{"editor:save-file":[],"app:open-daily-note":[]}"#,
+        );
+        write(&root, ".obsidian/templates.json", br#"{"folder":"Old"}"#);
+        write(
+            &root,
+            ".obsidian/community-plugins.json",
+            br#"["templater-obsidian"]"#,
+        );
+        write(
+            &root,
+            ".obsidian/plugins/templater-obsidian/data.json",
+            br#"{"templates_folder":"Snippets"}"#,
+        );
+        let plan = plan_import(&root, &Settings::default()).unwrap();
+        let rows = |category| plan.preview.iter().filter(move |c| c.category == category);
+        assert_eq!(rows(ImportCategory::Hotkeys).count(), 2);
+        assert_eq!(
+            rows(ImportCategory::Templates)
+                .map(|row| row.value.as_str())
+                .collect::<Vec<_>>(),
+            ["Snippets"]
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn duplicate_folder_rules_resolve_once_and_only_existing_templates_apply() {
+        let root = fixture();
+        write(&root, ".obsidian/templates.json", br#"{"folder":"Old"}"#);
+        write(
+            &root,
+            ".obsidian/community-plugins.json",
+            br#"["templater-obsidian"]"#,
+        );
+        write(&root,".obsidian/plugins/templater-obsidian/data.json",br#"{"templates_folder":"Notes","enable_folder_templates":true,"folder_templates":[{"folder":"Trips","template":"First"},{"folder":"Trips","template":"Final"}]}"#);
+        write(&root, "Notes/First.md", b"First");
+        write(&root, "Notes/Final.md", b"Final");
+        let mut current = Settings::default();
+        let plan = plan_import(&root, &current).unwrap();
+        assert_eq!(
+            plan.preview
+                .iter()
+                .filter(|r| r.field == "folder template Trips")
+                .count(),
+            1
+        );
+        plan.apply_settings(&mut current).unwrap();
+        assert_eq!(current.folder_templates["Trips"], "Notes/Final.md");
+        assert!(plan_import(&root, &current).unwrap().preview.is_empty());
+        fs::remove_file(root.join("Notes/Final.md")).unwrap();
+        assert!(!plan.validate_targets());
+        assert!(plan.selected(&[]).validate_targets());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn import_space_preserves_the_modifiers() {
+        let root = fixture();
+        write(
+            &root,
+            ".obsidian/hotkeys.json",
+            br#"{"app:open-settings":[{"modifiers":["Ctrl"],"key":" "}]}"#,
+        );
+        let plan = plan_import(&root, &Settings::default()).unwrap();
+        assert_eq!(
+            plan.hotkeys.get("open_settings"),
+            Some(&Some("ctrl-space".into()))
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn excluded_mappings_are_neither_written_nor_checked_for_conflicts() {
+        let root = fixture();
+        write(
+            &root,
+            ".obsidian/hotkeys.json",
+            br#"{"editor:save-file":[],"app:open-daily-note":[]}"#,
+        );
+        write(
+            &root,
+            ".obsidian/app.json",
+            br#"{"newLinkFormat":"relative","attachmentFolderPath":"Media"}"#,
+        );
+        write(
+            &root,
+            ".obsidian/bookmarks.json",
+            br#"{"items":[{"type":"file","path":"Note.md"}]}"#,
+        );
+        write(&root, "Note.md", b"# Title");
+        let mut current = Settings::default();
+        let mut plan = plan_import(&root, &current).unwrap();
+        assert_eq!(plan.bookmarks.len(), 1);
+        plan.hotkey_baseline = plan.hotkeys.clone();
+        let choices = plan
+            .preview
+            .iter()
+            .map(|r| r.category == ImportCategory::Attachments || r.field == "save")
+            .collect::<Vec<_>>();
+        let kept = plan.selected(&choices);
+        assert_eq!(kept.hotkeys.len(), 1);
+        assert_eq!(kept.hotkeys.get("save"), Some(&None));
+        assert_eq!(kept.hotkey_baseline, kept.hotkeys);
+        assert!(kept.bookmarks.is_empty());
+        current.link_format = LinkFormat::Absolute;
+        kept.apply_settings(&mut current).unwrap();
+        assert_eq!(current.link_format, LinkFormat::Absolute);
+        assert_eq!(current.attachments_dir, "Media");
+        let none = plan.selected(&[]);
+        assert!(none.hotkeys.is_empty() && !none.has_settings_changes());
         fs::remove_dir_all(root).unwrap();
     }
 
