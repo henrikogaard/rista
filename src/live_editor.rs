@@ -9,6 +9,7 @@
 use crate::app::Workspace;
 use crate::document::Document;
 use crate::preview;
+use crate::sentence_focus::{Dimming, FocusLayer, Typewriter};
 use gpui_kit::assets;
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -861,6 +862,9 @@ pub struct LiveView {
     doc: Entity<Document>,
     block_editor: Entity<EditorState>,
     block_decorations: Option<TextDecorationCollection>,
+    focus_layer: FocusLayer,
+    typewriter: Typewriter,
+    searching: bool,
     /// Exact byte span in `Document::editor` currently being edited in `block_editor`.
     /// Empty (`start == end`) represents an active blank line/paragraph at `start`.
     active_range: Option<Range<usize>>,
@@ -956,14 +960,23 @@ impl LiveView {
             },
         );
 
-        let selection_sub = cx.observe(&block_editor, |this, editor, cx| {
+        let selection_sub = cx.observe_in(&block_editor, window, |this, editor, window, cx| {
             if this.active_range.is_some()
                 && editor.read(cx).value().as_ref() == this.last_block_text
             {
                 this.sync_selection(cx);
+                this.refresh_writing(window, cx);
             }
         });
         let doc_editor = doc.read(cx).editor.clone();
+        let search_sub = cx.observe_in(&doc_editor, window, |this, editor, window, cx| {
+            let searching = editor.read(cx).search_session().is_active();
+            if this.searching != searching {
+                this.searching = searching;
+                this.refresh_writing(window, cx);
+                cx.notify();
+            }
+        });
         let doc_sub = cx.subscribe_in(
             &doc_editor,
             window,
@@ -999,6 +1012,9 @@ impl LiveView {
             doc,
             block_editor,
             block_decorations: None,
+            focus_layer: Default::default(),
+            typewriter: Default::default(),
+            searching: false,
             active_range: None,
             active_kind: None,
             last_doc_text: initial_doc_text,
@@ -1011,7 +1027,7 @@ impl LiveView {
             folded_headings: BTreeSet::new(),
             scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
-            _subscriptions: vec![block_sub, title_sub, doc_sub, selection_sub],
+            _subscriptions: vec![block_sub, title_sub, doc_sub, selection_sub, search_sub],
         }
     }
 
@@ -1093,7 +1109,49 @@ impl LiveView {
         }
     }
 
+    pub(crate) fn scroll_handle(&self) -> ScrollHandle {
+        self.scroll.clone()
+    }
+
+    pub(crate) fn writing_modes_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.doc.read(cx).typewriter_mode {
+            self.typewriter.reset();
+        }
+        self.refresh_writing(window, cx);
+        cx.notify();
+    }
+
+    fn dimming(&self, cx: &App) -> Option<Dimming> {
+        self.doc
+            .read(cx)
+            .dimming
+            .filter(|_| self.active_range.is_some() && !self.searching)
+    }
+
+    fn refresh_writing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dimming = self.dimming(cx);
+        self.focus_layer.update(&self.block_editor, dimming, cx);
+        if self.doc.read(cx).typewriter_mode
+            && !self.searching
+            && self.active_range.is_some()
+            && self.drag.is_none()
+            && self
+                .block_editor
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            && self
+                .typewriter
+                .follow(&self.block_editor, Some(&self.scroll), cx)
+        {
+            cx.notify();
+        }
+    }
+
     fn refresh_block_decorations(&mut self, cx: &mut Context<Self>) {
+        self.focus_layer.invalidate();
+        let dimming = self.dimming(cx);
+        self.focus_layer.update(&self.block_editor, dimming, cx);
         if matches!(self.active_kind, Some(BlockKind::Code)) {
             if let Some(collection) = &self.block_decorations {
                 collection.set(Vec::new(), cx);
@@ -1103,12 +1161,7 @@ impl LiveView {
         let items = self.block_editor.update(cx, |state, cx| {
             let text = state.value().to_string();
             let caret = state.cursor();
-            crate::decorations::markdown_decorations_with_caret(
-                &text,
-                cx.theme(),
-                None,
-                Some(caret),
-            )
+            crate::decorations::markdown_decorations_with_caret(&text, cx.theme(), Some(caret))
         });
         match &self.block_decorations {
             Some(collection) => collection.set(items, cx),
@@ -2529,6 +2582,7 @@ impl Render for LiveView {
         }
 
         // ── Live Blocks (matched strictly by byte span; never duplicated) ──
+        let dimming = self.dimming(cx);
         let empty_line_h = (body_font_size * 1.5).ceil();
         for (slot_ix, slot) in slots.iter().enumerate() {
             let (block_ix, collapsed_count) = match slot {
@@ -2708,7 +2762,13 @@ impl Render for LiveView {
                 );
             }
 
-            row = row.child(div().flex_1().min_w_0().child(block_body_el));
+            row = row.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .when_some(dimming, |body, level| body.opacity(1. - level.fade()))
+                    .child(block_body_el),
+            );
 
             if is_folded && collapsed_count > 0 {
                 row = row.child(

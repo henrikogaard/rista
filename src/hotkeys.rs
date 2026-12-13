@@ -332,11 +332,35 @@ const ACTION_COMMANDS: &[CommandSpec] = &[
     ),
     action_command!(
         "toggle_zen",
-        "Toggle focus mode",
-        "Veksle fokusmodus",
+        "Toggle Zen mode",
+        "Veksle Zen-modus",
         Some("secondary-shift-enter"),
         None,
         ToggleZen
+    ),
+    action_command!(
+        "toggle_focus_mode",
+        "Toggle sentence focus",
+        "Veksle setningsfokus",
+        Some("secondary-alt-j"),
+        None,
+        ToggleSentenceFocus
+    ),
+    action_command!(
+        "toggle_typewriter_mode",
+        "Toggle typewriter mode",
+        "Veksle skrivemaskinmodus",
+        Some("secondary-alt-t"),
+        None,
+        ToggleTypewriter
+    ),
+    action_command!(
+        "writing_focus",
+        "Writing focus…",
+        "Skrivefokus…",
+        None,
+        None,
+        WritingFocus
     ),
     action_command!(
         "view_live",
@@ -819,16 +843,34 @@ fn parse_config(source: &str) -> Result<KeymapConfig, HotkeyNotice> {
     if file.version != 1 {
         return Err(HotkeyNotice::UnsupportedVersion(file.version));
     }
-    for (id, shortcut) in &file.bindings {
+    let mut bindings = file.bindings;
+    let mut assigned = Vec::new();
+    for (id, shortcut) in &bindings {
         let spec = command(id).ok_or_else(|| HotkeyNotice::UnknownCommand(id.clone()))?;
         if let Some(shortcut) = shortcut {
-            parse_keystrokes(shortcut)
-                .map_err(|_| HotkeyNotice::InvalidShortcut(spec.id.to_string()))?;
+            assigned.push(
+                parse_keystrokes(shortcut)
+                    .map_err(|_| HotkeyNotice::InvalidShortcut(spec.id.to_string()))?,
+            );
         }
     }
-    Ok(KeymapConfig {
-        bindings: file.bindings,
-    })
+    // These palette commands used to have no defaults. A pre-existing
+    // assignment takes precedence over a new default on keymap load.
+    for id in ["toggle_focus_mode", "toggle_typewriter_mode"] {
+        if bindings.contains_key(id) {
+            continue;
+        }
+        if let Some(default) = command(id).and_then(|spec| spec.default) {
+            let keys = parse_keystrokes(default)?;
+            if assigned
+                .iter()
+                .any(|other| sequences_conflict(&keys, other))
+            {
+                bindings.insert(id.into(), None);
+            }
+        }
+    }
+    Ok(KeymapConfig { bindings })
 }
 
 fn read_config(path: &Path) -> Result<KeymapConfig, HotkeyNotice> {
@@ -1134,6 +1176,29 @@ mod tests {
             .id
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')));
+    }
+
+    #[test]
+    fn sentence_focus_defaults_yield_to_existing_keymaps() {
+        let config = parse_config(r#"{"version":1,"bindings":{"save":"secondary-alt-j","toggle_typewriter_mode":"ctrl-9"}}"#).unwrap();
+        resolve_bindings(&[], &test_bindings(), &[], &config, &mapper()).unwrap();
+        assert_eq!(
+            effective_shortcut(&config, "save").as_deref(),
+            Some("secondary-alt-j")
+        );
+        assert_eq!(effective_shortcut(&config, "toggle_focus_mode"), None);
+        assert_eq!(
+            effective_shortcut(&config, "toggle_typewriter_mode").as_deref(),
+            Some("ctrl-9")
+        );
+        let defaults = KeymapConfig::default();
+        for (id, key) in [
+            ("toggle_focus_mode", "secondary-alt-j"),
+            ("toggle_typewriter_mode", "secondary-alt-t"),
+            ("toggle_zen", "secondary-shift-enter"),
+        ] {
+            assert_eq!(effective_shortcut(&defaults, id).as_deref(), Some(key));
+        }
     }
 
     #[test]

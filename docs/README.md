@@ -12,6 +12,7 @@ This index covers the native Rust/GPUI application shipped as Rísta v0.1.0. The
 - [AGENTS.md](../AGENTS.md) — repository and engineering guidance.
 - [Architecture](ARCHITECTURE.md) — current runtime structure and file behavior.
 - [Advanced search](advanced-search.md) — query operators, scopes, and embedded query blocks.
+- [Sentence focus](sentence-focus.md) — dimming, typewriter scrolling and Zen.
 - [Vim mode](vim-mode.md) — the optional modal editing command subset and limitations.
 - [Command-line interface](cli.md) — local commands, URL actions, and installation.
 - [JSON Canvas](canvas.md) — native boards, supported controls, preservation, and current limitations.

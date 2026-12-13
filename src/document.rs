@@ -6,11 +6,12 @@ use crate::actions::{SpellCorrection, SpellIgnore, SpellLearn};
 use crate::canvas_history::CanvasHistory;
 use crate::history;
 use crate::preview;
+use crate::sentence_focus::{Dimming, FocusLayer, Typewriter};
 use crate::settings::Settings;
 use crate::spellcheck::{self, Analysis, Projection, SpellChecker};
 use crate::vim::{Effect as VimEffect, Key as VimKey, Outcome as VimOutcome, VimState};
 use gpui_kit::component::input::{
-    EditorState, InputEvent, TabSize, TextDecoration, TextDecorationCollection,
+    EditorState, InputEvent, RopeExt, TabSize, TextDecoration, TextDecorationCollection,
 };
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::ActiveTheme;
@@ -227,20 +228,11 @@ pub struct Document {
     composer_rollback_action: Option<ComposerHistoryDirection>,
     native_history_action: Option<u64>,
     selection_history: edit::SelectionHistory,
-    /// Focus mode: only the block under the caret stays lit —
-    /// decorations recompute on cursor moves while this is on.
-    pub focus_mode: bool,
-    /// Last caret position decorations were computed for. `collection.set`
-    /// itself notifies the editor, so without this guard refresh → notify
-    /// → refresh would spin forever.
-    focus_cursor: Option<usize>,
-    /// Line byte-start decorations were last computed for (cursor-aware reveal).
+    focus_layer: FocusLayer,
+    pub(crate) dimming: Option<Dimming>,
+    typewriter: Typewriter,
+    pub(crate) typewriter_mode: bool,
     caret_line_start: Option<usize>,
-    /// Typewriter mode: keep the caret vertically centred while typing.
-    pub typewriter_mode: bool,
-    /// The scroll offset typewriter mode last requested — a request clamped
-    /// at the document's top or bottom must not be re-requested forever.
-    typewriter_target: Option<f32>,
     /// Last caret offset broadcast as `DocumentEvent::Selection` —
     /// dedupes so unchanged cursors don't re-render the workspace.
     status_cursor: Option<usize>,
@@ -496,11 +488,11 @@ impl Document {
             composer_rollback_action: None,
             native_history_action: None,
             selection_history: edit::SelectionHistory::default(),
-            focus_mode: false,
-            focus_cursor: None,
+            focus_layer: Default::default(),
+            dimming: None,
             caret_line_start: None,
             typewriter_mode: false,
-            typewriter_target: None,
+            typewriter: Default::default(),
             status_cursor: None,
             source_scroll_offset: Point::default(),
             vault,
@@ -633,13 +625,15 @@ impl Document {
                     if !is_vim_edit && !is_insert_keystroke {
                         this.vim.invalidate_external_edit();
                     }
+                    this.focus_layer.invalidate();
+                    this.refresh_focus(cx);
                     this.on_edited(window, cx);
                 }
             }),
             // gpui-base never clears `completion.trigger_start_offset`, so a
             // later '/' at an earlier offset would be ignored. While the menu
             // is closed, keep the trigger anchor pinned to the cursor instead.
-            cx.observe(&this.editor, |this, editor, cx| {
+            cx.observe_in(&this.editor, window, |this, editor, window, cx| {
                 let offset = editor.read(cx).scroll_offset();
                 if this.source_scroll_offset != offset {
                     this.source_scroll_offset = offset;
@@ -654,34 +648,22 @@ impl Document {
                     editor.present_completion_items(cursor, "", vec![], cx);
                     cursor
                 });
-                // Focus mode & cursor-aware syntax reveal follow the caret.
-                // Skipping unchanged positions breaks the set→notify loop.
                 if !this.is_canvas {
-                    if this.focus_mode && this.focus_cursor != Some(cursor) {
-                        this.focus_cursor = Some(cursor);
-                        let raw = this.editor.read(cx).value();
-                        let line_start = raw
-                            .as_ref()
-                            .get(..cursor.min(raw.len()))
-                            .and_then(|prefix| prefix.rfind('\n').map(|i| i + 1))
-                            .unwrap_or(0);
+                    let state = editor.read(cx);
+                    let text = state.text();
+                    let line_start = text.line_start_offset(text.offset_to_point(cursor).row);
+                    if this.caret_line_start != Some(line_start) {
                         this.caret_line_start = Some(line_start);
+                        let raw = state.value();
                         this.refresh_decorations(&raw, cx);
-                    } else if !this.focus_mode {
-                        let raw = this.editor.read(cx).value();
-                        let line_start = raw
-                            .as_ref()
-                            .get(..cursor.min(raw.len()))
-                            .and_then(|prefix| prefix.rfind('\n').map(|i| i + 1))
-                            .unwrap_or(0);
-                        if this.caret_line_start != Some(line_start) {
-                            this.caret_line_start = Some(line_start);
-                            this.refresh_decorations(&raw, cx);
-                        }
                     }
-                }
-                if this.typewriter_mode && !this.is_canvas {
-                    this.center_caret(cx);
+                    this.refresh_focus(cx);
+                    if this.typewriter_mode
+                        && editor.read(cx).focus_handle(cx).is_focused(window)
+                        && !editor.read(cx).search_session().is_active()
+                    {
+                        this.typewriter.follow(&editor, None, cx);
+                    }
                 }
                 if this.status_cursor != Some(cursor) {
                     this.status_cursor = Some(cursor);
@@ -1163,68 +1145,38 @@ impl Document {
         }
     }
 
-    /// Rebuild the live-emphasis decoration layer — markdown markers
-    /// dim, inline styling applied. Runs on the same debounce as the
-    /// preview sync, so it lands once per typing burst.
-    pub fn set_focus_mode(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.focus_mode = on;
-        self.focus_cursor = None;
-        let raw = self.editor.read(cx).value();
-        self.refresh_decorations(&raw, cx);
-    }
-
-    /// Typewriter mode: keep the caret vertically centred while typing.
-    pub fn set_typewriter_mode(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.typewriter_mode = on;
-        self.typewriter_target = None;
-        if on && !self.is_canvas {
-            self.center_caret(cx);
+    pub(crate) fn set_writing_modes(&mut self, settings: &Settings, cx: &mut Context<Self>) {
+        if self.is_canvas {
+            return;
         }
+        self.dimming = settings.focus_mode.then_some(settings.focus_dimming);
+        self.refresh_focus(cx);
+        if self.typewriter_mode != settings.typewriter_mode {
+            self.typewriter_mode = settings.typewriter_mode;
+            self.typewriter.reset();
+            if self.typewriter_mode {
+                self.editor.update(cx, |_, cx| cx.notify());
+            }
+        }
+        cx.notify();
     }
 
-    /// Scroll so the caret sits at the vertical middle of the viewport.
-    ///
-    /// The editor lays the caret out in content space, so its position on
-    /// screen is `scroll_offset.y + content_y`; centre that and let the
-    /// editor clamp at the document's edges. One request is remembered so a
-    /// clamped one does not repeat and spin the editor's notify loop.
-    fn center_caret(&mut self, cx: &mut Context<Self>) {
-        self.editor.update(cx, |editor, cx| {
-            let Some((caret, _)) = editor.cursor_layout() else {
-                return;
-            };
-            let viewport = editor.input_bounds();
-            if f32::from(viewport.size.height) <= 0. {
-                return;
-            }
-            let content_y = f32::from(caret.origin.y) - f32::from(viewport.origin.y);
-            let desired = f32::from(viewport.size.height) * 0.5 - content_y;
-            let current = editor.scroll_offset();
-            if self.typewriter_target == Some(desired)
-                || (f32::from(current.y) - desired).abs() <= 0.5
-            {
-                return;
-            }
-            self.typewriter_target = Some(desired);
-            editor.set_scroll_offset(point(current.x, px(desired)), cx);
-        });
+    fn refresh_focus(&mut self, cx: &mut Context<Self>) {
+        let dimming = self
+            .dimming
+            .filter(|_| !self.editor.read(cx).search_session().is_active());
+        self.focus_layer.update(&self.editor, dimming, cx);
     }
 
     fn refresh_decorations(&mut self, raw: &str, cx: &mut Context<Self>) {
         if self.is_canvas {
             return;
         }
-        let focus = self.focus_mode;
-        let items = self.editor.update(cx, |state, cx| {
-            let caret = state.cursor();
-            let cursor = focus.then_some(caret);
-            crate::decorations::markdown_decorations_with_caret(
-                raw,
-                cx.theme(),
-                cursor,
-                Some(caret),
-            )
-        });
+        let items = crate::decorations::markdown_decorations_with_caret(
+            raw,
+            cx.theme(),
+            Some(self.editor.read(cx).cursor()),
+        );
         match &self.decorations {
             Some(collection) => collection.set(items, cx),
             None => {

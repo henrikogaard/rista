@@ -48,6 +48,9 @@ actions!(
         FollowLink,
         ToggleSidebar,
         ToggleZen,
+        ToggleSentenceFocus,
+        ToggleTypewriter,
+        WritingFocus,
         // View
         ViewLive,
         ViewSource,
