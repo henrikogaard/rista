@@ -27,7 +27,8 @@ struct TabletInspector: View {
                             }
                             .accessibilityLabel("Heading \(heading.level), \(heading.title)")
                             .onDrag {
-                                TabletReference(vault: draft.vault, path: draft.path, heading: heading.title).provider
+                                guard let vault = workspace.session.vault else { return NSItemProvider() }
+                                return TabletReference.provider(vault, draft.path, heading: heading.title)
                             }
                         }
                     }

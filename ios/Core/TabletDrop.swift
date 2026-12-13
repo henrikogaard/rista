@@ -4,6 +4,14 @@ struct TabletReference: Codable {
     let vault: UUID
     let path: String
     var heading: String?
+    var fileID: String?
+
+    static func capture(in vault: Vault, path: String, heading: String? = nil) throws -> Self {
+        let identity = try vault.access { root in
+            try Vault.resourceID(Vault.target(path, in: root), type: .typeRegular)
+        }
+        return Self(vault: vault.id, path: path, heading: heading, fileID: identity)
+    }
 }
 
 struct TabletFile {
@@ -22,7 +30,7 @@ enum TabletDrop {
         let prefix = try vault.access { $0.standardizedFileURL.path + "/" }
         let path = url.standardizedFileURL.path
         if path.hasPrefix(prefix) {
-            return .reference(TabletReference(vault: vault.id, path: String(path.dropFirst(prefix.count))))
+            return .reference(try TabletReference.capture(in: vault, path: String(path.dropFirst(prefix.count))))
         }
         let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
         guard url.isFileURL, values.isRegularFile == true, values.isSymbolicLink != true else { throw VaultError.unsafePath }
@@ -69,12 +77,16 @@ struct LinkedImportError: LocalizedError {
 
 extension VaultFiles {
     func insert(_ drop: TabletDrop, into draft: Draft) throws -> String {
-        guard draft.vault == vault.id, try open(draft.path).baseline == draft.baseline else { throw VaultError.conflict }
+        guard draft.vault == vault.id else { throw VaultError.conflict }
+        let saved = try open(draft.path)
+        guard saved.baseline == draft.baseline, saved.fileID == draft.fileID else { throw VaultError.conflict }
         let listing = try list()
         guard listing.unavailable.isEmpty else { throw VaultError.unavailable }
         switch drop {
         case .reference(let item):
             guard item.vault == vault.id else { throw VaultError.unsafePath }
+            let current = try TabletReference.capture(in: vault, path: item.path)
+            guard item.fileID == current.fileID else { throw VaultError.conflict }
             if let heading = item.heading {
                 let matches = Markdown.outline(try open(item.path).text).filter { $0.title == heading }
                 guard matches.count == 1 else { throw VaultError.conflict }

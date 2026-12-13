@@ -81,6 +81,9 @@ final class TabletTests: XCTestCase {
         let item = TabletFile(name: "Ferry.md", bytes: Data("# Ferry".utf8))
         let link = try await files.insert(.file(item), into: draft)
         XCTAssertEqual(link, "[[Ferry]]")
+        let reference = try TabletReference.capture(in: files.vault, path: "Log/Ferry.md", heading: "Ferry")
+        let heading = try await files.insert(.reference(reference), into: draft)
+        XCTAssertEqual(heading, "[[Ferry#Ferry]]")
         let again = try await files.insert(.file(item), into: draft)
         XCTAssertEqual(again, link)
         let other = TabletFile(name: "Ferry.md", bytes: Data("other".utf8))
@@ -94,7 +97,11 @@ final class TabletTests: XCTestCase {
                      .reference(TabletReference(vault: files.vault.id, path: "Stale.md"))] {
             do { _ = try await files.insert(drop, into: draft); XCTFail("Accepted a stale or unsafe drop") } catch {}
         }
-        try Data("changed".utf8).write(to: folder.appending(path: path))
+        let ferry = folder.appending(path: "Log/Ferry.md")
+        try item.bytes.write(to: ferry, options: .atomic)
+        do { _ = try await files.insert(.reference(reference), into: draft); XCTFail("Replaced target") }
+        catch VaultError.conflict {}
+        try draft.baseline.write(to: folder.appending(path: path), options: .atomic)
         do {
             _ = try await files.insert(.file(TabletFile(name: "New.md", bytes: Data())), into: draft)
             XCTFail("Stale editor")

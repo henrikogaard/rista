@@ -127,10 +127,11 @@ struct TabletPane: ViewModifier {
 extension TabletReference {
     static let type = "no.ogard.rista.vault-reference"
 
-    var provider: NSItemProvider {
+    static func provider(_ vault: Vault, _ path: String, heading: String? = nil) -> NSItemProvider {
         let item = NSItemProvider()
+        let reference = Result { try capture(in: vault, path: path, heading: heading) }
         item.registerDataRepresentation(forTypeIdentifier: Self.type, visibility: .ownProcess) { complete in
-            do { complete(try JSONEncoder().encode(self), nil) }
+            do { complete(try JSONEncoder().encode(reference.get()), nil) }
             catch { complete(nil, error) }
             return nil
         }

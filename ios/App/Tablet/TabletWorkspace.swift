@@ -17,7 +17,7 @@ struct TabletWorkspace: View {
         } detail: {
             VStack(spacing: 0) {
                 if let files = workspace.files, let path = layout.selected {
-                    TabletTabs(workspace: workspace, vault: files.vault.id)
+                    TabletTabs(workspace: workspace, vault: files.vault)
                     Divider()
                     GeometryReader { geometry in
                         let split = sizeClass != .compact && geometry.size.width >= 2 * paneWidth
@@ -116,7 +116,7 @@ struct TabletWorkspace: View {
 
 private struct TabletTabs: View {
     let workspace: Workspace
-    let vault: UUID
+    let vault: Vault
 
     var body: some View {
         let layout = workspace.session.layout
@@ -144,7 +144,7 @@ private struct TabletTabs: View {
                         .accessibilityLabel(path)
                         .accessibilityValue(workspace.session.drafts[path] == nil ? "Saved" : "Local draft")
                         .accessibilityAddTraits(selected ? .isSelected : [])
-                        .onDrag { TabletReference(vault: vault, path: path).provider }
+                        .onDrag { TabletReference.provider(vault, path) }
                         .contextMenu {
                             Button("Open beside", systemImage: "rectangle.split.2x1") {
                                 workspace.openTab(path, beside: true)
@@ -178,7 +178,7 @@ struct TabletRow: ViewModifier {
             content
                 .hoverEffect(.highlight)
                 .accessibilityAddTraits(workspace.session.layout.selected == path ? .isSelected : [])
-                .onDrag { TabletReference(vault: vault.id, path: path).provider }
+                .onDrag { TabletReference.provider(vault, path) }
                 .contextMenu {
                     Button("Open beside", systemImage: "rectangle.split.2x1") { workspace.openTab(path, beside: true) }
                     Button("Open in new window", systemImage: "macwindow.badge.plus") {
