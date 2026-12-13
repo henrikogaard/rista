@@ -1,32 +1,73 @@
 # Architecture
 
-Rísta v0.1.0 is a Rust 2021 single-binary desktop application built with GPUI through `gpui-kit` 0.7. The runtime is a native workspace and editor; the pre-GPUI renderer architecture is retained only in the [archive](archive/pre-gpui/README.md).
+Rísta is a Rust 2021 desktop binary built with GPUI through `gpui-kit` 0.7.
+The [release history](../CHANGELOG.md) records the introduction of Live in
+0.4.0. Earlier renderer designs live in the [archive](archive/pre-gpui/README.md).
 
 ## Runtime map
 
 | Module | Responsibility |
 | --- | --- |
 | `src/main.rs` | Bootstraps the app, themes, menus, key bindings, application-level file URLs, and workspace recreation after the last window closes. |
-| `src/app.rs` | Workspace, tabs, vault UI, dialogs, and application interactions. |
+| `src/windows.rs`, `src/editor_layout.rs` | Window creation and session restore, split tree, tab groups, selected tab and view mode per group. |
+| `src/app.rs` | Workspace destinations, active pane, focus, dialogs, palette and action routing. |
+| `src/actions.rs`, `src/hotkeys.rs` | Action types, command IDs, default shortcuts, keymap overrides and conflict checks. |
+| `src/toolbar_layout.rs`, `src/toolbars.rs`, `src/settings_panel/toolbars.rs` | Ordered pins per window, developer tool visibility, toolbar controls and document status. |
 | `src/document.rs` | Editor state, dirty baseline, save/conflict handling, autosave, and preview synchronization. |
+| `src/live_editor.rs` | Markdown blocks, focused block editor, folds and the floating selection toolbar. |
+| `src/search.rs`, `src/search_query.rs`, `src/search_service.rs` | Project search UI, query parsing, matching and replacement plans. |
 | `src/canvas.rs`, `src/canvas_view.rs`, `src/canvas_history.rs` | Loss-preserving JSON Canvas model, native board interaction, and per-document Canvas history. |
 | `src/vault.rs` | Vault indexing and the 250 ms filesystem watcher; note and image indexes include cached wikilink aliases. |
-| `src/folder.rs`, `src/folder_dashboard.rs` | Direct-child filesystem snapshots, folder introductions, dashboard rendering, breadcrumbs, and right inspector. |
+| `src/folder.rs`, `src/folder_dashboard.rs` | Direct-child filesystem snapshots, folder introductions, dashboard rendering and breadcrumbs. |
+| `src/panel_layout.rs`, `src/panel_navigation.rs` | Stable panel identities, sidebar order, inspector groups, resizing and keyboard controls. |
 | `src/extensions.rs`, `src/tools_panel.rs` | Bounded declarative JSON manifests, command registration, and per-launch process confirmation. |
 | `src/terminal_session.rs`, `src/terminal.rs` | Portable PTY lifecycle, bounded VT screen/scrollback, and native terminal input/rendering. |
 | `src/preview.rs` | Markdown preview and its `MarkdownPlugin` processing pipeline. |
-| `src/bases.rs` | YAML `.base` queries and formulas; table, cards, gallery, kanban, board, and calendar views; relations and rollups. |
+| `src/bases.rs` | YAML `.base` queries, formulas, relations, rollups and views including calendar and timeline. |
 | `src/properties.rs` | Frontmatter properties. |
 | `src/history.rs` | Vault-local history under `.rista/history` and trash. |
 | `src/graph.rs` | Note and link graph. |
 | `src/slash.rs` | Slash-command completions. |
 | `src/emoji.rs` | Emoji support. |
 | `src/decorations.rs` | Editor decorations. |
-| `src/settings.rs` | Persisted settings and runtime theme, source, split, and preview preferences. |
+| `src/settings.rs`, `src/settings_panel.rs` | Preferences, saved window state and the Settings sheet. |
+| `src/theme.rs`, `src/style_snippets.rs` | Built-in and custom palettes, global snippets and per-note style resolution. |
 
-On macOS, settings are stored at `~/Library/Application Support/no.ogard.rista/settings.json`.
+## From a shortcut to a saved note
+
+1. `main.rs` installs menus and initializes the [shortcut registry](../src/hotkeys.rs)
+   with the internal focus-context bindings. The registry applies user overrides.
+   The active workspace handles view actions such as `ViewSplit` and routes
+   palette commands to the current pane or document.
+2. Each editor group in `EditorLayout` owns a mode. Live projects Markdown
+   blocks from the document and writes edits back to the underlying editor.
+   Source edits that buffer directly. Split pairs Source with a synchronized
+   rendering of the same buffer. Preview displays the rendered page. Splitting
+   the workspace into two independent groups is a separate layout operation.
+3. For a saved file the document tracks the last bytes read or written.
+   Edits schedule preview updates and a save after 800 ms. Explicit save and
+   lifecycle flushes use the [conflict guard](#save-and-conflict-behavior).
+   Live and Source share an [undo history](#live-editing) for edits to the
+   same document.
+
+## Persistence boundaries
+
+| Scope | Storage and examples |
+| --- | --- |
+| App | On macOS, `~/Library/Application Support/no.ogard.rista/` contains `settings.json`, `keymap.json`, `themes/` and `snippets/`. Language applies across vaults. Each vault can override the app defaults for appearance and shortcuts. See [import scope](vault-settings-import.md#scope). |
+| Window and pane | Window sessions in `settings.json` retain vault, tabs, active folder, sidebar and inspector. The editor layout records pane groups and modes. See `LOCAL_FIELDS` in [windows.rs](../src/windows.rs). |
+| Vault | Markdown, attachments, `.base` and `.canvas` files stay in the selected folder. Vault history and trash use `.rista/`. The introduction’s frontmatter supplies shared dashboard defaults. Personal dashboard choices stay in `Settings.homes` on this device. |
+| Note | Properties, links and `cssclasses` travel with the Markdown. The matching snippet files belong to the app configuration. [Snippet resolution](style-snippets.md) applies enabled global snippets before note classes. |
 
 ## Files and workspace lifecycle
+
+Panel edits leave the editor tree mounted. Each window session and saved
+workspace carries `panel_layout`, panel sizes, disclosure states and the
+property display choice. The window manager also keeps the latest panel
+settings per canonical vault path in `vault_panels`. Opening another vault
+restores that subset without loading a tab list from it. Only the active
+panel in each visible group renders. The graph and agent keep their existing
+views. Selecting an agent tab does not launch a process.
 
 Users can open a vault with **⌘⇧O** or a standalone Markdown file with **⌘O**. The app registers `.md` and `.markdown` documents for native opening. Application-level URL handling accepts file-open events, and Finder/Dock reopen events recreate a workspace after the final window has closed; no recovery click is required.
 
@@ -39,18 +80,73 @@ after watcher-driven document reloads. Introductions prefer an open note buffer,
 otherwise read `<folder>.md` or `README.md` from disk. Tree disclosure never opens
 a page, and opening a page never reveals/expands its tree ancestors.
 
-Dashboard view controls persist in the introduction's `dashboard` frontmatter.
+The introduction’s `dashboard` frontmatter supplies shared defaults, pins, sort
+and filters. `Settings.homes` stores recent note paths per vault and personal
+layout, file sort and section choices per folder. The dashboard checks paths
+against the vault index and reads daily tasks from the existing note cache.
 The local extension API registers tool commands without rebuilding; process
 execution requires explicit confirmation and is not sandboxed. See
 [folder pages](folder-pages.md) and [extensions](extensions.md) for schemas and limits.
 
 ## Save and conflict behavior
 
+Without a vault, **New note** opens an ordinary document with an empty path
+and no disk baseline. It stays out of file polling, autosave and session
+restore until a successful first save. Both Save and Save As write the bytes
+to a temporary file beside the destination, then use a hard link to create
+the final name without replacing an existing file. Cancellation or failure,
+including on a volume without hard links, leaves the editor intact.
+The [welcome view](../src/welcome.rs) creates blank and example vaults only
+in new directories and routes them through the normal vault opener.
+
 Documents keep a byte baseline for the last observed on-disk content. Before writing, save compares current bytes with that baseline and rejects an external edit or deletion, including a same-length edit. Dirty-document lifecycle flushes abort when a save fails.
 
 The comparison is a guarded check followed by a write, not an atomic compare-and-swap. Do not promise that it eliminates every concurrent-write race or guarantees zero data loss.
 
 ## Preview and structured notes
+
+### Live editing
+
+Live and Source share the document editor's UTF-8 selection and native undo
+transactions. `src/live_editor/prose.rs` maps painted text runs to Markdown
+offsets. `src/live_editor/selection.rs` projects one block or the complete span
+of a selection into the focused editor. A selection across blocks includes the
+original Markdown between its endpoints. Rich embeds and tables retain their
+preview plugins and block editing controls.
+
+`src/document/edit.rs` applies the changed bytes to the document and remembers
+selection adjustments for structural edits. Undo and redo travel through the
+same editor and file-conflict checks in both modes. The workspace routes
+commands and manages focus.
+
+Run `python3 scripts/dev/live-selection.py SPACE /path/to/rista` with Cua Spaces
+and a dedicated macOS test desktop. The binary path is on the test machine.
+The script creates a temporary profile and synthetic note, checks saved
+Markdown, and prints the capture directory for checking the visible selection.
+
+### Section navigation
+
+Live and Preview reserve a separate strip for notes with at least two
+headings. Scroll the strip to reach every heading. Shorter marks indicate
+deeper headings and a thicker mark identifies the current section. Hover a
+mark for its title, level and source line. A note can start with a preamble
+before the first section.
+
+In **⌘K**, choose **Focus heading rail** (*Fokuser på overskriftslisten*).
+Use ↑/↓, Home or End, then Return or Space to jump. Escape returns to the
+note. **Toggle heading rail** (*Vis eller skjul overskriftslisten*) saves
+`show_heading_rail` in app settings. Focusing a hidden rail shows it again.
+The inspector outline, **Document outline…** and the palette’s heading
+results use the same destinations. Back and Forward revisit sections in the
+pane’s current mode.
+
+`src/sections.rs` indexes headings once per open document revision and
+identifies destinations by source line, including repeated names. Live uses
+the laid-out rows in `src/live_editor/sections.rs`. A jump opens folded
+ancestors. Back restores the prior selection, scroll offset and folds in
+unchanged Live text. After edits, history uses heading order to avoid stale
+byte offsets. Inserting, removing or reordering headings can change which
+section occupies a saved position.
 
 ### Moving tabs between windows
 
@@ -79,4 +175,8 @@ images. Image files themselves are never modified.
 
 ## Platform and release scope
 
-The v0.1.0 package was tested on Apple Silicon macOS. Its declared minimum is macOS 13; not every OS version has been tested. Linux and Windows are intended targets, but their builds, packages, and keyboard mappings are not verified. See the [release checklist](RELEASE-CHECKLIST.md) and [test cases](TEST-CASES.md) for validation work.
+The bundle declares macOS 13 as its minimum. The 0.4.0 release candidate
+was tested on Apple Silicon with macOS 27. The [rendered checks](rendered-checks.md)
+exercise development builds. Signed packages and updates have a separate
+[release checklist](RELEASE-CHECKLIST.md). Linux and Windows builds, packages
+and keyboard mappings remain unverified.

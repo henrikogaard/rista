@@ -1,5 +1,6 @@
 use super::*;
 use crate::explorer::FileFilter;
+use crate::vault_move::{MovePlan, Unsaved};
 
 #[derive(Clone)]
 pub(super) enum PathPicker {
@@ -20,155 +21,166 @@ fn recent_first<'a>(
         .collect()
 }
 
-pub(super) struct CanvasMoveRewrite {
-    destination: PathBuf,
-    before: String,
-    after: String,
-    disk_before: Option<Vec<u8>>,
-    document: Option<Entity<crate::document::Document>>,
-}
-
 impl Workspace {
-    pub(super) fn prepare_canvas_move_rewrites(
-        &self,
+    fn collect_unsaved(&self, root: &Path, unsaved: &mut Vec<Unsaved>, cx: &App) {
+        for open in &self.docs {
+            let doc = open.entity.read(cx);
+            if !doc.path.starts_with(root) || doc.is_read_only() {
+                continue;
+            }
+            let text = doc.composer_source(cx);
+            if doc.dirty
+                || doc.conflict
+                || !doc.disk_matches_loaded()
+                || doc.composer_disk_baseline().as_deref() != Some(text.as_bytes())
+            {
+                unsaved.push(Unsaved {
+                    path: doc.path.clone(),
+                    text,
+                });
+            }
+        }
+    }
+
+    pub(super) fn move_with_links(
+        &mut self,
+        source: PathBuf,
+        destination: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(plan) = self.commit_move(&source, &destination, None, window, cx) {
+            self.move_undo.push(plan);
+            let message = if source.file_name() == destination.file_name() {
+                self.tr(
+                    "Moved · Undo available in explorer",
+                    "Flyttet · Angre er tilgjengelig i filutforskeren",
+                )
+            } else {
+                self.tr(
+                    "Renamed · Undo available in explorer",
+                    "Navnet er endret · Angre er tilgjengelig i filutforskeren",
+                )
+            };
+            self.note_status(message, cx);
+        }
+    }
+
+    pub(super) fn commit_move(
+        &mut self,
         source: &Path,
         destination: &Path,
-        cx: &App,
-    ) -> Result<Vec<CanvasMoveRewrite>, String> {
-        let root = self
+        undo: Option<&MovePlan>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Rc<MovePlan>> {
+        if source == destination {
+            return None;
+        }
+        if crate::canvas::rejects_canvas_kind_change(source, destination, source.is_dir()) {
+            self.note_status(
+                self.tr(
+                    "Renaming cannot convert between Canvas and text documents.",
+                    "Et nytt filnavn kan ikke konvertere mellom Canvas- og tekstdokumenter.",
+                ),
+                cx,
+            );
+            return None;
+        }
+        let Some(root) = self
             .vault
             .read(cx)
             .root
             .clone()
-            .ok_or_else(|| "Open a vault before moving Canvas references.".to_string())?;
-        let source_relative = source
-            .strip_prefix(&root)
-            .map_err(|_| "The moved path is outside the open vault.".to_string())?;
-        let destination_relative = destination
-            .strip_prefix(&root)
-            .map_err(|_| "The destination is outside the open vault.".to_string())?;
-        let source_relative = source_relative.to_path_buf();
-        let destination_relative = destination_relative.to_path_buf();
-        let canvas_paths = self
-            .vault
-            .read(cx)
-            .notes
-            .iter()
-            .filter(|path| crate::canvas::is_canvas(path))
-            .cloned()
-            .collect::<Vec<_>>();
-        let mut rewrites = Vec::new();
-        for path in canvas_paths {
-            let mut next_path = path.clone();
-            crate::explorer::repoint_path(&mut next_path, source, destination);
-            let open_document = self
-                .docs
-                .iter()
-                .find(|open| open.entity.read(cx).path == path)
-                .map(|open| open.entity.clone());
-            let (before, disk_before) = if let Some(document) = &open_document {
-                let document = document.read(cx);
-                if document.conflict || !document.disk_matches_loaded() {
-                    return Err(format!(
-                        "Canvas references were not updated because {} has an unresolved disk conflict.",
-                        path.display()
-                    ));
+            .filter(|root| source.starts_with(root))
+        else {
+            // An editable standalone title can still be renamed in its own directory.
+            if let Some(dir) = source
+                .parent()
+                .filter(|dir| Some(*dir) == destination.parent())
+            {
+                if crate::explorer::move_entry(dir, source, destination).is_ok() {
+                    self.repoint_moved_entry(source, destination, &[], window, cx);
+                    self.note_status(self.tr("Renamed", "Navnet er endret"), cx);
+                    return None;
                 }
-                (document.editor.read(cx).value().to_string(), None)
-            } else {
-                let bytes = std::fs::read(&path).map_err(|error| {
-                    format!(
-                        "Canvas references were not updated because {} could not be read: {error}",
-                        path.display()
-                    )
-                })?;
-                let text = String::from_utf8(bytes.clone()).map_err(|_| {
-                    format!(
-                        "Canvas references were not updated because {} is not UTF-8.",
-                        path.display()
-                    )
-                })?;
-                (text, Some(bytes))
-            };
-            let Ok(mut canvas) = crate::canvas::CanvasDocument::parse(&before) else {
-                continue;
-            };
-            if !canvas.retarget_paths(
-                &source_relative,
-                &destination_relative,
-                path.strip_prefix(&root).unwrap_or(&path),
-                next_path.strip_prefix(&root).unwrap_or(&next_path),
-                Some(&|target, wiki| {
-                    let vault = self.vault.read(cx);
-                    let resolved = if wiki {
-                        vault.resolve_link_target(target)
-                    } else {
-                        vault.md_link_path(target, path.parent().unwrap_or(&root))
-                    }?;
-                    resolved.strip_prefix(&root).ok().map(Path::to_path_buf)
-                }),
-            ) {
-                continue;
             }
-            let after = canvas.serialize().map_err(|error| {
-                format!(
-                    "Canvas references in {} could not be serialized: {error}",
-                    path.display()
-                )
-            })?;
-            if after != before {
-                rewrites.push(CanvasMoveRewrite {
-                    destination: next_path,
-                    before,
-                    after,
-                    disk_before,
-                    document: open_document,
-                });
-            }
-        }
-        Ok(rewrites)
-    }
+            self.note_status(
+                self.tr("Cannot rename this file.", "Kan ikke endre filnavnet."),
+                cx,
+            );
+            return None;
+        };
 
-    pub(super) fn apply_canvas_move_rewrites(
-        &mut self,
-        rewrites: Vec<CanvasMoveRewrite>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let mut complete = true;
-        for rewrite in rewrites {
-            if let Some(document) = rewrite.document {
-                let applied = document.update(cx, |document, cx| {
-                    document.apply_canvas_snapshot(
-                        &rewrite.before,
-                        &rewrite.after,
-                        None,
-                        window,
-                        cx,
-                    )
-                });
-                complete &= applied;
-            } else if let Some(baseline) = rewrite.disk_before {
-                if let Some(root) = self.vault.read(cx).root.as_deref() {
-                    if std::fs::read(&rewrite.destination).ok().as_deref()
-                        == Some(baseline.as_slice())
-                    {
-                        crate::history::snapshot_before_write(
-                            root,
-                            &rewrite.destination,
-                            &rewrite.after,
-                        );
-                    }
-                }
-                complete &= crate::document::guarded_write(
-                    &rewrite.destination,
-                    &baseline,
-                    rewrite.after.as_bytes(),
-                )
-                .is_ok();
+        let peers = cx.global::<crate::windows::WindowManager>().records.clone();
+        let mut unsaved = Vec::new();
+        self.collect_unsaved(&root, &mut unsaved, cx);
+        for peer in peers.iter().filter(|peer| peer.id != self.window_id) {
+            let result = peer.window.update(cx, |_, _, cx| {
+                peer.workspace.update(cx, |workspace, cx| {
+                    workspace.collect_unsaved(&root, &mut unsaved, cx);
+                })
+            });
+            if !matches!(result, Ok(Ok(()))) {
+                self.note_status(
+                    self.tr(
+                        "Could not check another window.",
+                        "Kunne ikke kontrollere et annet vindu.",
+                    ),
+                    cx,
+                );
+                return None;
             }
         }
-        complete
+
+        let result = MovePlan::prepare(
+            &root,
+            source,
+            destination,
+            &self.vault.read(cx).ignore_filters,
+            &unsaved,
+            undo,
+        )
+        .and_then(|plan| {
+            plan.apply(&root)?;
+            Ok(plan)
+        });
+        let plan = match result {
+            Ok(plan) => plan,
+            Err(error) => {
+                use crate::note_composer::ComposeError;
+                let message = match error {
+                    ComposeError::ExternalChange => self.tr(
+                        "Move stopped. Save or resolve changes in the affected files first.",
+                        "Flytting stoppet. Lagre eller løs endringer i de berørte filene først.",
+                    ),
+                    ComposeError::RecoveryConflict => self.tr(
+                        "Move recovery is incomplete. Check both locations before continuing.",
+                        "Gjenopprettingen er ufullstendig. Kontroller begge plasseringene før du fortsetter.",
+                    ),
+                    _ => error.message(self.settings.language == Language::Norwegian),
+                };
+                self.note_status(message, cx);
+                return None;
+            }
+        };
+        let changed = plan.changed_files().collect::<Vec<_>>();
+        self.repoint_moved_entry(source, destination, &changed, window, cx);
+        for peer in peers.iter().filter(|peer| peer.id != self.window_id) {
+            let _ = peer.window.update(cx, |_, window, cx| {
+                peer.workspace.update(cx, |workspace, cx| {
+                    if workspace.vault.read(cx).root.as_ref() == Some(&root)
+                        || workspace
+                            .docs
+                            .iter()
+                            .any(|open| open.entity.read(cx).path.starts_with(&root))
+                    {
+                        workspace.repoint_moved_entry(source, destination, &changed, window, cx);
+                    }
+                })
+            });
+        }
+        Some(Rc::new(plan))
     }
 
     pub(super) fn render_explorer_controls(&self, cx: &mut Context<Self>) -> Div {
@@ -191,6 +203,7 @@ impl Workspace {
                     .xsmall()
                     .label(self.tr(en, nb))
                     .selected(filter == selected)
+                    .toggled(filter == selected)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.vault.update(cx, |vault, cx| {
                             vault.explorer_filter = filter;
@@ -221,6 +234,7 @@ impl Workspace {
                     )
                     .child(
                         Input::new(&self.explorer_search)
+                            .aria_label(self.tr("Filter files", "Filtrer filer"))
                             .small()
                             .appearance(false)
                             .bordered(false)
@@ -231,6 +245,7 @@ impl Workspace {
                     .when(has_query, |row| {
                         row.child(
                             Button::new("explorer-clear-search")
+                                .named_icon(self.tr("Clear filter", "Tøm filter"))
                                 .ghost()
                                 .xsmall()
                                 .icon(assets::IconName::Close)
@@ -268,7 +283,7 @@ impl Workspace {
                                 .ghost()
                                 .xsmall()
                                 .icon(assets::IconName::Locate)
-                                .tooltip(self.tr("Reveal active file", "Vis aktiv fil"))
+                                .named_icon(self.tr("Reveal active file", "Vis aktiv fil"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.explorer_search
                                         .update(cx, |input, cx| input.set_value("", window, cx));
@@ -295,10 +310,12 @@ impl Workspace {
             })
     }
 
-    pub(super) fn repoint_moved_entry(
+    fn repoint_moved_entry(
         &mut self,
         source: &Path,
         destination: &Path,
+        changed: &[&Path],
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let repoint = |path: &mut PathBuf| {
@@ -312,6 +329,10 @@ impl Workspace {
                     doc.set_path(path);
                     doc.resync_preview(cx);
                     cx.notify();
+                }
+                if changed.contains(&doc.path.as_path()) {
+                    doc.invalidate_disk_stamp();
+                    doc.check_external(window, cx);
                 }
             });
         }
@@ -333,9 +354,19 @@ impl Workspace {
             repoint(&mut path);
             *value = path.to_string_lossy().to_string();
         }
+        if let Some(home) = self
+            .vault
+            .read(cx)
+            .root
+            .as_ref()
+            .and_then(|root| self.settings.homes.get_mut(root))
+        {
+            home.repoint(source, destination);
+        }
         self.settings.bookmarks.repoint(source, destination);
         self.persist_bookmarks(cx);
-        self.vault.update(cx, |vault, cx| vault.refresh(cx));
+        self.vault
+            .update(cx, |vault, cx| vault.refresh_after_move(changed, cx));
         if let Some(page) = &self.folder {
             let mut path = page.path.clone();
             repoint(&mut path);
@@ -345,48 +376,62 @@ impl Workspace {
     }
 
     fn undo_file_move(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((source, destination)) = self.move_undo.last().cloned() else {
+        let Some(plan) = self.move_undo.last().cloned() else {
             return;
         };
-        let Some(root) = self.vault.read(cx).root.clone() else {
-            return;
-        };
-        let rewrites = match self.prepare_canvas_move_rewrites(&destination, &source, cx) {
-            Ok(rewrites) => rewrites,
-            Err(_) => {
-                self.note_status(
-                    self.tr(
-                        "Cannot undo this move because Canvas references have a conflict.",
-                        "Kan ikke angre flyttingen fordi Canvas-referanser har en konflikt.",
-                    ),
-                    cx,
-                );
-                return;
-            }
-        };
-        if crate::explorer::move_entry(&root, &destination, &source).is_ok() {
+        if self
+            .commit_move(&plan.destination, &plan.source, Some(&plan), window, cx)
+            .is_some()
+        {
             self.move_undo.pop();
-            self.repoint_moved_entry(&destination, &source, cx);
-            let complete = self.apply_canvas_move_rewrites(rewrites, window, cx);
-            self.note_status(
-                self.tr(
-                    if complete {
-                        "Move undone"
-                    } else {
-                        "Move undone, but some Canvas references were not updated."
-                    },
-                    if complete {
-                        "Flytting angret"
-                    } else {
-                        "Flytting angret, men noen Canvas-referanser ble ikke oppdatert."
-                    },
-                ),
-                cx,
-            );
-        } else {
-            self.note_status(self.tr("Cannot undo: a path changed or the original location is occupied.", "Kan ikke angre: en sti er endret eller den opprinnelige plasseringen er opptatt."), cx);
+            self.note_status(self.tr("Move undone", "Flytting angret"), cx);
         }
         cx.notify();
+    }
+
+    pub(super) fn on_focus_files(
+        &mut self,
+        _: &FocusFiles,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.vault.read(cx).is_open() || self.zen {
+            self.refocus(window, cx);
+            return;
+        }
+        if !self.settings.panel_layout.visible(Section::Notes) {
+            self.settings.panel_layout.set_visible(Section::Notes, true);
+            self.persist_settings(cx);
+            cx.notify();
+        }
+        if self.settings.sidebar_collapsed {
+            self.on_toggle_sidebar(&ToggleSidebar, window, cx);
+        }
+        let tree = self.vault.read(cx).tree.clone();
+        tree.update(cx, |tree, cx| {
+            if tree.selected_item().is_none() && tree.entry(0).is_some() {
+                tree.set_selected_index(Some(0), cx);
+            }
+            if let Some(ix) = tree
+                .selected_item()
+                .and_then(|item| tree.index_of(&item.id))
+            {
+                tree.scroll_to_item(ix, ScrollStrategy::Nearest);
+            }
+            tree.focus(window, cx);
+        });
+    }
+
+    pub(super) fn on_open_tree_entry(
+        &mut self,
+        _: &OpenTreeEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tree = self.vault.read(cx).tree.read(cx);
+        if let Some(entry) = tree.selected_entry().filter(|entry| !entry.is_disabled()) {
+            self.open_explorer_path(PathBuf::from(entry.item().id.as_str()), false, window, cx);
+        }
     }
 
     pub(super) fn open_explorer_path(
@@ -534,20 +579,58 @@ impl Workspace {
         self.open_path_switcher(paths, folder, PathPicker::Browse, window, cx);
     }
 
-    pub(super) fn sibling_button(
-        &self,
-        id: usize,
-        folder: PathBuf,
-        cx: &mut Context<Self>,
-    ) -> Button {
-        Button::new(("browse-siblings", id))
-            .ghost()
-            .xsmall()
-            .icon(assets::IconName::ChevronDown)
-            .tooltip(self.tr("Browse this folder", "Bla i denne mappen"))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.open_siblings(folder.clone(), window, cx)
-            }))
+    /// A folder name opens the page. The adjacent chevron browses its children.
+    /// Both targets share one background, outer radius and straight divider.
+    pub(super) fn folder_crumb(&self, id: usize, folder: PathBuf, cx: &mut Context<Self>) -> Div {
+        let ui = Metrics::get(cx);
+        let theme = cx.theme().colors;
+        let target = folder.clone();
+        let name = folder
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let open = format!("{} {name}", self.tr("Open folder", "Åpne mappe"));
+        let browse = format!("{} {name}", self.tr("Browse folder", "Bla i mappe"));
+        let segment = |id: ElementId, label: String| {
+            h_flex()
+                .id(id)
+                .named_action(label, theme.ring)
+                .h(ui.target)
+                .min_w(ui.target)
+                .items_center()
+                .justify_center()
+                .text_color(theme.foreground)
+                .cursor_pointer()
+                .hover(move |style| style.bg(theme.border))
+        };
+        let radius = cx.theme().radius;
+        h_flex()
+            .flex_none()
+            .h(ui.target)
+            .items_center()
+            .rounded(radius)
+            .bg(theme.muted)
+            .child(
+                segment(("open-folder-crumb", id).into(), open)
+                    .rounded_l(radius)
+                    .px(ui.gap)
+                    .text_size(ui.label)
+                    .child(div().max_w(px(152.)).truncate().child(name))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_folder_page(target.clone(), window, cx)
+                    })),
+            )
+            .child(div().w(px(1.)).h_full().bg(theme.border))
+            .child(
+                segment(("browse-siblings", id).into(), browse)
+                    .rounded_r(radius)
+                    .w(ui.target)
+                    .child(Icon::new(assets::IconName::ChevronDown).with_size(ui.icon))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_siblings(folder.clone(), window, cx)
+                    })),
+            )
     }
 }
 
