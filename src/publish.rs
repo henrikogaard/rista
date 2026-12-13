@@ -1,4 +1,6 @@
 //! Publication is an opt-in rendering policy. A page owns all the bytes the reader gets.
+pub(crate) mod destination;
+
 use crate::{
     export::{self, ExportError, Format, Options, Output, Style},
     settings::Language,
@@ -30,6 +32,8 @@ pub(crate) struct Page {
     pub title: String,
     pub assets: Vec<Asset>,
     pub omitted_links: usize,
+    /// Private, for the local review only. Never include these in the HTML or a public manifest.
+    pub omitted_targets: Vec<String>,
     pub omitted_embeds: usize,
     pub anchors: Vec<String>,
     pub links: Vec<String>,
@@ -75,6 +79,7 @@ pub(crate) fn render(
         included,
         index,
         wiki: Vec::new(),
+        link_bytes: 0,
     };
     let options = Options {
         format: Format::Html,
@@ -96,10 +101,37 @@ pub(crate) struct Review<'a> {
     images: HashSet<&'a Path>,
     included: &'a HashMap<PathBuf, String>,
     index: Index,
+    link_bytes: usize,
     pub wiki: Vec<String>,
 }
 
 impl Review<'_> {
+    // Link destinations are handled separately. A literal path in public prose,
+    // code or a diagram can't be shortened reliably (filenames can contain spaces).
+    pub fn check_literal(&self, node: &Node) -> Result<(), ExportError> {
+        let text = match node {
+            Node::Text(v) => &v.value,
+            Node::Code(v) => &v.value,
+            Node::InlineCode(v) => &v.value,
+            Node::Math(v) => &v.value,
+            Node::InlineMath(v) => &v.value,
+            _ => return Ok(()),
+        };
+        static LOCAL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r#"(?i)(^|[\s"'=(>])(?:file:/|~/|/(?:users|home|volumes|private|var|tmp)/|[a-z]:[\\/]|(?:\.rista|\.obsidian)/)"#).unwrap()
+        });
+        if LOCAL.is_match(text)
+            || self
+                .root
+                .or_else(|| self.path.parent())
+                .and_then(Path::to_str)
+                .is_some_and(|root| root.len() > 1 && text.contains(root))
+        {
+            return Err(ExportError::PrivatePath);
+        }
+        Ok(())
+    }
+
     pub fn allows_image(&self, path: &Path) -> bool {
         self.root.is_none() || self.images.contains(path)
     }
@@ -171,19 +203,25 @@ impl Review<'_> {
         Some(href)
     }
 
-    pub fn link(&mut self, url: &str, wiki: bool) -> Option<String> {
+    pub fn link(&mut self, url: &str, wiki: bool) -> Result<Option<String>, ExportError> {
+        // Repeated references can expand one very long definition even when omitted from HTML.
+        self.link_bytes += url.len();
+        if self.link_bytes > 64 * 1024 * 1024 {
+            return Err(ExportError::TooLarge);
+        }
         if !wiki
             && url::Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https" | "mailto"))
         {
             self.page.external_links.push(url.to_owned());
-            return Some(url.to_owned());
+            return Ok(Some(url.to_owned()));
         }
         if let Some(href) = self.internal(url, wiki) {
             self.page.links.push(href.clone());
-            Some(href)
+            Ok(Some(href))
         } else {
             self.page.omitted_links += 1;
-            None
+            self.page.omitted_targets.push(url.to_owned());
+            Ok(None)
         }
     }
 }
