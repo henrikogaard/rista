@@ -10,6 +10,7 @@ mod agent;
 mod app;
 mod attachments;
 mod bases;
+pub use bases::{base_diagnostics, dataview_diagnostic};
 mod bookmarks;
 mod canvas;
 mod canvas_history;
