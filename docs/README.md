@@ -15,6 +15,7 @@ records what shipped in each release, including the four modes in 0.4.0.
 - [Architecture](ARCHITECTURE.md) — current runtime structure and file behavior.
 - [Advanced search](advanced-search.md) — query operators, scopes, and embedded query blocks.
 - [Vim mode](vim-mode.md) — the optional modal editing command subset and limitations.
+- [Note text size and zoom](note-zoom.md) — sizing, wrapping and style overrides in Live, Source, Preview and Split.
 - [Command-line interface](cli.md) — local commands, URL actions, and installation.
 - [Keyboard and VoiceOver](accessibility.md) — writing, navigation, focus, and macOS test evidence.
 - [JSON Canvas](canvas.md) — native boards, supported controls, preservation, and current limitations.

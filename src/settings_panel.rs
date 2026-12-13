@@ -54,7 +54,10 @@ pub struct SettingsView {
     _subscriptions: Vec<Subscription>,
 }
 
-const FONT_SIZES: &[&str] = &["12", "13", "14", "15", "16", "17", "18", "20", "22"];
+const FONT_SIZES: &[&str] = &[
+    "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25",
+    "26", "27", "28",
+];
 const UI_SIZES: &[&str] = &["11", "12", "13", "14"];
 const TAB_SIZES: &[&str] = &["2", "4", "8"];
 
@@ -123,7 +126,7 @@ impl SettingsView {
         let size_ix = FONT_SIZES
             .iter()
             .position(|s| s.parse::<f32>().ok() == Some(settings.editor_font_size))
-            .unwrap_or(2);
+            .unwrap_or(4);
         let font_size_select = cx.new(|cx| {
             SelectState::new(
                 SearchableVec::new(FONT_SIZES.iter().map(|s| s.to_string()).collect::<Vec<_>>()),
@@ -1823,4 +1826,16 @@ fn is_vault_relative(dir: &str) -> bool {
                 std::path::Component::ParentDir | std::path::Component::Prefix(_)
             )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FONT_SIZES;
+
+    #[test]
+    fn note_zoom_sizes_can_all_be_selected() {
+        for size in 10..=28 {
+            assert!(FONT_SIZES.contains(&size.to_string().as_str()), "{size} px");
+        }
+    }
 }
