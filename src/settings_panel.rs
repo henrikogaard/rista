@@ -6,7 +6,7 @@ mod preview;
 pub(crate) use catalog::{entries, Target};
 use catalog::{Category, Setting};
 use navigation::{search_prompt, Navigation};
-use preview::Preview;
+use preview::{sync_text, Preview};
 
 use crate::app::Workspace;
 use crate::hotkeys::{self, CommandSpec, HotkeyNotice};
@@ -496,6 +496,16 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.sync_settings(settings, true, window, cx);
+    }
+
+    fn sync_settings(
+        &mut self,
+        settings: &Settings,
+        preserve_edits: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.preview.reconcile(settings);
         let previous = &self.settings_cache;
         for (input, old, new) in [
@@ -540,15 +550,18 @@ impl SettingsView {
                 settings.unique_note_format.as_str(),
             ),
         ] {
-            if old != new && input.read(cx).value().as_ref() == old {
+            if sync_text(old, new, input.read(cx).value().as_ref(), preserve_edits) {
                 input.update(cx, |input, cx| input.set_value(new.to_string(), window, cx));
             }
         }
         let old_terminal_size = previous.terminal_font_size.to_string();
         let new_terminal_size = settings.terminal_font_size.to_string();
-        if old_terminal_size != new_terminal_size
-            && self.terminal_size_input.read(cx).value().as_ref() == old_terminal_size.as_str()
-        {
+        if sync_text(
+            &old_terminal_size,
+            &new_terminal_size,
+            self.terminal_size_input.read(cx).value().as_ref(),
+            preserve_edits,
+        ) {
             self.terminal_size_input.update(cx, |input, cx| {
                 input.set_value(new_terminal_size, window, cx)
             });
@@ -560,7 +573,7 @@ impl SettingsView {
                 (directory, old_directory, new_directory),
                 (format, old_format, new_format),
             ] {
-                if old != new && input.read(cx).value().as_ref() == old {
+                if sync_text(old, new, input.read(cx).value().as_ref(), preserve_edits) {
                     input.update(cx, |input, cx| input.set_value(new.to_string(), window, cx));
                 }
             }
@@ -1044,6 +1057,16 @@ impl SettingsView {
         patch: impl FnOnce(&mut Settings),
         window: &mut Window,
     ) {
+        self.apply_patch(cx, patch, window, true);
+    }
+
+    fn apply_patch(
+        &mut self,
+        cx: &mut Context<Self>,
+        patch: impl FnOnce(&mut Settings),
+        window: &mut Window,
+        preserve_edits: bool,
+    ) {
         let Some(ws) = self.workspace.upgrade() else {
             return;
         };
@@ -1053,7 +1076,7 @@ impl SettingsView {
         self.preview.record(&before, &settings);
         ws.update(cx, |ws, cx| ws.apply_settings(settings, window, cx));
         let applied = ws.read(cx).settings().clone();
-        self.sync_external_settings(&applied, window, cx);
+        self.sync_settings(&applied, preserve_edits, window, cx);
     }
 
     fn density_row(&self, settings: &Settings, cx: &mut Context<Self>) -> gpui_kit::Div {
@@ -1928,7 +1951,7 @@ impl SettingsView {
                                     .accessibility_label(format!("{reset} {label}"))
                                     .disabled(id.is_default(settings, &defaults))
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.update_setting(cx, |s| id.reset(s), window);
+                                        this.apply_patch(cx, |s| id.reset(s), window, false);
                                         // Reset becomes disabled. Keep Tab and Escape in the sheet.
                                         this.nav
                                             .search

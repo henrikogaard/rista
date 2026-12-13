@@ -63,9 +63,25 @@ visual_changes! {
     terminal_font_size: f32,
 }
 
+// Leave unfinished input alone during ordinary edits and external updates.
+// Reset and Cancel preview replace the text in the fields they restore.
+pub(super) fn sync_text(old: &str, new: &str, input: &str, preserve_edits: bool) -> bool {
+    old != new && input != new && (!preserve_edits || input == old)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reset_replaces_noncanonical_text_and_preserves_unrelated_edits() {
+        assert!(sync_text("18", "13", "18.0", false));
+        assert!(sync_text("Notes", "", " Notes ", false));
+        assert!(!sync_text("Notes", "Notes", "unfinished", false));
+        assert!(!sync_text("18", "13", "18.0", true));
+        assert!(!sync_text("13", "10", "1", true));
+        assert!(sync_text("18", "13", "18", true));
+    }
 
     #[test]
     fn cancel_restores_only_our_live_changes_and_respects_other_windows() {

@@ -213,7 +213,7 @@ impl SettingsView {
                     .label(language.text("Cancel preview", "Avbryt forhåndsvisning"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         let preview = std::mem::take(&mut this.preview);
-                        this.update_setting(cx, |s| preview.restore(s), window);
+                        this.apply_patch(cx, |s| preview.restore(s), window, false);
                         this.preview = Default::default();
                         this.nav
                             .search
