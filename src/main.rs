@@ -64,6 +64,7 @@ mod terminal_session;
 mod theme;
 mod updater;
 mod vault;
+mod vault_check;
 mod vault_settings_import;
 mod vim;
 mod windows;

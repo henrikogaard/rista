@@ -1676,6 +1676,53 @@ struct BaseSpec {
     error: Option<String>,
 }
 
+/// Inspect structure and expression syntax without loading or evaluating notes.
+pub(crate) fn base_diagnostics(yaml: &str) -> Vec<Result<(), String>> {
+    fn filter(expr: &Value) -> Result<(), String> {
+        match expr {
+            Value::String(s) => parse_expr(s).map(|_| ()),
+            Value::Sequence(seq) => seq.iter().try_for_each(filter),
+            Value::Mapping(map) => map.iter().try_for_each(|(op, inner)| {
+                if matches!(op.as_str(), Some("and" | "or" | "not")) {
+                    filter(inner)
+                } else {
+                    Err("filters".into())
+                }
+            }),
+            _ => Err("filters".into()),
+        }
+    }
+    let spec = parse_spec(yaml);
+    if let Some(error) = spec.error {
+        return vec![Err(error)];
+    }
+    if let Some(Err(error)) = spec.filters.as_ref().map(filter) {
+        return vec![Err(error)];
+    }
+    spec.views
+        .into_iter()
+        .map(|v| {
+            if !matches!(
+                v.kind.as_str(),
+                "list"
+                    | "table"
+                    | "calendar"
+                    | "timeline"
+                    | "board"
+                    | "kanban"
+                    | "cards"
+                    | "gallery"
+            ) {
+                return Err(format!("{} · {}", v.name, v.kind));
+            }
+            if let Some(expr) = v.filters {
+                filter(&expr).map_err(|e| format!("{} · {e}", v.name))?;
+            }
+            Ok(())
+        })
+        .collect()
+}
+
 fn parse_spec(yaml: &str) -> BaseSpec {
     let parsed = serde_yaml::from_str::<Value>(yaml);
     let mut spec = BaseSpec {
