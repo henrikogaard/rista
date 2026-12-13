@@ -93,6 +93,9 @@ links and tasks are written. Press `⌘1` to return to Live.
   terminal, Raycast, or Shortcuts. The **Inbox** view lists captures oldest
   first, with **Open**, **Move to…** (links follow the note), and **Done**
   (moves it to the vault trash), each undoable.
+- The [local web clipper](docs/web-clipper.md) saves a selection, article,
+  image or bookmark. Open the download to review Markdown, source, date and
+  images before choosing a vault and saving to Inbox or another folder.
 - **[Task agenda](docs/task-agenda.md)** shows today's tasks, overdue dates,
   upcoming work and local reminders. Use **Edit task due date…** to keep
   a recurring checkbox in its project note, for example

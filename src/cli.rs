@@ -1501,7 +1501,11 @@ fn validate_markdown_destination(path: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
-fn validate_destination(root: &Path, destination: &Path, allow_file: bool) -> Result<(), CliError> {
+pub(crate) fn validate_destination(
+    root: &Path,
+    destination: &Path,
+    allow_file: bool,
+) -> Result<(), CliError> {
     let relative = destination.strip_prefix(root).map_err(|_| {
         CliError::new(
             "Destination is outside the vault",
@@ -1751,7 +1755,7 @@ fn include_reference_name(reference: &str) -> &str {
         .unwrap_or(reference)
 }
 
-fn create_exclusive(destination: &Path, bytes: &[u8]) -> Result<(), CliError> {
+pub(crate) fn create_exclusive(destination: &Path, bytes: &[u8]) -> Result<(), CliError> {
     if bytes.len() > MAX_NOTE_BYTES {
         return Err(size_error());
     }

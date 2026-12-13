@@ -58,6 +58,11 @@ note content.
 Bare paths and multiple paths retain the legacy behavior of opening them in
 the app. Use `rista -- open` to open a path whose name is also a command.
 
+Open a downloaded [web clip](web-clipper.md) with
+`rista ~/Downloads/your-file.ristaclip`. This brings up the review dialog in
+the running app or restores your session first. The command hands off a
+local file path. You choose the vault and confirm the write in the dialog.
+
 ## URL actions
 
 The app accepts `rista:` URLs using percent-encoded UTF-8 query values:

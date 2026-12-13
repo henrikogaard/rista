@@ -76,6 +76,7 @@ mod vault_check;
 mod vault_move;
 mod vault_settings_import;
 mod vim;
+mod web_clip;
 mod windows;
 mod workspace_design;
 mod workspace_presets;
