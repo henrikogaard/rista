@@ -13,6 +13,7 @@ records what shipped in each release, including the four modes in 0.4.0.
 - [CHANGELOG.md](../CHANGELOG.md) — native release history.
 - [AGENTS.md](../AGENTS.md) — repository and engineering guidance.
 - [Architecture](ARCHITECTURE.md) — current runtime structure and file behavior.
+- [Optional encrypted sync](optional-sync.md) — storage choices, recovery and the recommendation to defer a managed service.
 - [Theme editor](theme-editor.md) — preview, save and exchange a pair of palettes.
 - [Structured reports](structured-reports.md) — Bases and Dataview compatibility, task queries and examples.
 - [Advanced search](advanced-search.md) — query operators, scopes, and embedded query blocks.
