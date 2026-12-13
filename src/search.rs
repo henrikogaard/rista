@@ -1,6 +1,7 @@
 //! Project-wide text search — a small dialog: one input, results beneath.
 //! Picking a hit opens the note at its first matching line.
 
+use crate::accessibility::{ActionExt, DialogExt};
 use crate::search_service::{ReplacePlan, SearchOptions, SearchService, SearchSort};
 use crate::vault::VaultEvent;
 use crate::{
@@ -351,7 +352,15 @@ impl Render for ProjectSearch {
             .on_action(cx.listener(Self::on_search_previous))
             .w_full()
             .gap_2()
-            .child(Input::new(&self.query_input).appearance(true))
+            .child(
+                Input::new(&self.query_input)
+                    .aria_label(if norwegian {
+                        "Søk i prosjektet"
+                    } else {
+                        "Find in project"
+                    })
+                    .appearance(true),
+            )
             .child(
                 // One-click search operator filter chips — styled as tactile mineral
                 // pills distinct from the action bar below.
@@ -376,6 +385,13 @@ impl Render for ProjectSearch {
                             let theme = cx.theme();
                             div()
                                 .id(("search-chip", ix))
+                                .named_action(
+                                    format!(
+                                        "{} {hint}",
+                                        if norwegian { "Filtrer" } else { "Filter" }
+                                    ),
+                                    theme.ring,
+                                )
                                 .px_1p5()
                                 .py_0p5()
                                 .rounded(px(5.))
@@ -521,6 +537,7 @@ impl Render for ProjectSearch {
                     )
                     .child(
                         Button::new("search-replace-toggle")
+                            .toggled(replace_open)
                             .ghost()
                             .xsmall()
                             .label(if replace_open {
@@ -610,9 +627,15 @@ impl Render for ProjectSearch {
                     None => h_flex()
                         .gap_1()
                         .child(
-                            div()
-                                .flex_1()
-                                .child(Input::new(&replace_input).appearance(true)),
+                            div().flex_1().child(
+                                Input::new(&replace_input)
+                                    .aria_label(if norwegian {
+                                        "Erstatt med"
+                                    } else {
+                                        "Replace with"
+                                    })
+                                    .appearance(true),
+                            ),
                         )
                         .child(
                             Button::new("replace-all")
@@ -694,6 +717,8 @@ impl Render for ProjectSearch {
                             }
                         } else if norwegian {
                             format!("{} treff", self.total)
+                        } else if self.total == 1 {
+                            "1 result".to_string()
                         } else {
                             format!("{} results", self.total)
                         }),
@@ -706,6 +731,7 @@ impl Render for ProjectSearch {
                         .child(
                             h_flex().child(
                                 Button::new("search-explain")
+                                    .toggled(explanation_open)
                                     .ghost()
                                     .xsmall()
                                     .label(if explanation_open {
@@ -830,7 +856,7 @@ impl Render for ProjectSearch {
                                                 .w(px(28.))
                                                 .flex_shrink_0()
                                                 .text_xs()
-                                                .text_color(theme.muted_foreground.opacity(0.65))
+                                                .text_color(theme.muted_foreground)
                                                 .child(format!("{line_no}")),
                                         )
                                         .child(
@@ -859,6 +885,12 @@ impl Render for ProjectSearch {
                     .child(
                         v_flex()
                             .id("project-search-results")
+                            .role(Role::ListBox)
+                            .aria_label(if norwegian {
+                                "Søkeresultater"
+                            } else {
+                                "Search results"
+                            })
                             .when(preview_pane.is_some(), |col| {
                                 col.w(px(320.)).flex_shrink_0()
                             })
@@ -879,11 +911,21 @@ impl Render for ProjectSearch {
                                     (None, _) => hit.sample.clone(),
                                 };
                                 ListItem::new(ix)
+                                    .role(Role::ListBoxOption)
+                                    .aria_selected(ix == selected_index)
+                                    .accessibility_label(format!(
+                                        "{name}, {}, {subtitle}",
+                                        hit.count
+                                    ))
                                     .w_full()
                                     .px_2p5()
                                     .py_1p5()
                                     .rounded(theme.radius)
-                                    .when(ix == selected_index, |this| this.bg(theme.secondary))
+                                    .when(ix == selected_index, |this| {
+                                        this.bg(theme.secondary)
+                                            .border_l_2()
+                                            .border_color(theme.ring)
+                                    })
                                     .child(
                                         v_flex()
                                             .w_full()
@@ -997,15 +1039,14 @@ fn show_project_search(
     }
     let input = search.read(cx).query_input.clone();
     let seeded = search.clone();
-    let norwegian = workspace.read(cx).language() == crate::settings::Language::Norwegian;
+    let language = workspace.read(cx).language();
     window.open_dialog(cx, move |dialog, _window, _cx| {
         dialog
-            .title(if norwegian {
-                "Søk i prosjektet"
-            } else {
-                "Find in project"
-            })
-            .w(px(780.))
+            .named_dialog(
+                language.text("Find in project", "Søk i prosjektet"),
+                language,
+            )
+            .w(px(780.).min(_window.viewport_size().width - px(32.)))
             .overlay_closable(true)
             // PressEnter opens the hit; the dialog must not also restore its old focus.
             .on_ok(|_, _, _| false)

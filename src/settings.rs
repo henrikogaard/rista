@@ -154,6 +154,9 @@ pub enum LinkFormat {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    #[serde(default)]
+    pub(crate) vault_preferences:
+        std::collections::BTreeMap<PathBuf, crate::scoped_preferences::Overrides>,
     pub terminal_shell: String,
     pub terminal_font: String,
     pub terminal_font_size: f32,
@@ -167,6 +170,7 @@ pub struct Settings {
     pub agent_open: bool,
     pub active_folder: Option<PathBuf>,
     pub appearance: Appearance,
+    pub density: crate::workspace_design::Density,
     #[serde(deserialize_with = "deserialize_theme_name")]
     pub dark_theme: String,
     #[serde(deserialize_with = "deserialize_theme_name")]
@@ -200,9 +204,9 @@ pub struct Settings {
     pub dock_width: Option<f32>,
     #[serde(default)]
     pub dock_heights: std::collections::BTreeMap<String, f32>,
-    /// the reference-editor style: reveal markup around the cursor (live preview).
-    /// Kept off — the raw buffer stays honest.
+    /// Sentence focus and its remembered strength are app preferences.
     pub focus_mode: bool,
+    pub focus_dimming: crate::sentence_focus::Dimming,
     /// Typewriter mode: keep the caret vertically centred while typing.
     pub typewriter_mode: bool,
     /// The folder that was open last — reopened on launch.
@@ -466,6 +470,7 @@ impl Default for SidebarPanes {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            vault_preferences: Default::default(),
             terminal_shell: String::new(),
             terminal_font: if cfg!(target_os = "macos") {
                 "Menlo"
@@ -484,6 +489,7 @@ impl Default for Settings {
             agent_open: false,
             active_folder: None,
             appearance: Appearance::Dark,
+            density: Default::default(),
             dark_theme: crate::theme::NIGHT_THEME_NAME.to_string(),
             light_theme: crate::theme::DAY_THEME_NAME.to_string(),
             properties_visibility: PropertiesVisibility::default(),
@@ -507,6 +513,7 @@ impl Default for Settings {
             dock_width: None,
             dock_heights: Default::default(),
             focus_mode: false,
+            focus_dimming: Default::default(),
             typewriter_mode: false,
             last_vault: None,
             recent_vaults: Vec::new(),
@@ -833,6 +840,27 @@ mod tests {
                 .unwrap();
         assert_eq!(graphite.dark_theme, "Graphite Night");
         assert_eq!(graphite.light_theme, "Graphite Day");
+    }
+
+    #[test]
+    fn workspace_density_preserves_older_profiles_and_custom_palettes() {
+        for (value, expected) in [
+            (None, "compact"),
+            (Some("compact"), "compact"),
+            (Some("comfortable"), "comfortable"),
+            (Some("spacious"), "spacious"),
+            (Some("future"), "compact"),
+        ] {
+            let mut profile = serde_json::json!({"dark_theme":"Ink", "ui_font_size": 15.});
+            if let Some(value) = value {
+                profile["density"] = value.into();
+            }
+            let settings: Settings = serde_json::from_value(profile).unwrap();
+            let saved = serde_json::to_value(settings).unwrap();
+            assert_eq!(saved["density"], expected);
+            assert_eq!(saved["dark_theme"], "Ink");
+            assert_eq!(saved["ui_font_size"], 15.);
+        }
     }
 
     #[test]

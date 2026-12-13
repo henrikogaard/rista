@@ -5,6 +5,7 @@
 #[cfg(target_os = "macos")]
 mod about;
 
+mod accessibility;
 mod actions;
 mod agent;
 mod app;
@@ -49,9 +50,11 @@ mod preview;
 mod properties;
 mod query_embed;
 mod schedule_tasks;
+mod scoped_preferences;
 mod search;
 pub mod search_query;
 pub mod search_service;
+mod sentence_focus;
 mod settings;
 mod settings_panel;
 mod slash;
@@ -64,9 +67,11 @@ mod theme;
 mod typography;
 mod updater;
 mod vault;
+mod vault_move;
 mod vault_settings_import;
 mod vim;
 mod windows;
+mod workspace_design;
 
 use crate::actions::*;
 use gpui_kit::component::input;
@@ -304,6 +309,7 @@ fn main() {
     });
     app.on_reopen(|cx| open_paths(Vec::new(), cx));
     app.run(move |cx| {
+        theme::register_window_theme(cx);
         gpui_kit::init(cx);
         pdf::init(cx);
         theme::install_themes(cx);
@@ -480,6 +486,9 @@ pub(crate) fn internal_keymap() -> Vec<KeyBinding> {
         "ctrl-y"
     };
     let mut bindings = vec![
+        KeyBinding::new("f6", FocusFiles, Some("Rista")),
+        KeyBinding::new("enter", OpenTreeEntry, Some("Tree")),
+        KeyBinding::new("escape", FocusEditor, Some("Tree")),
         KeyBinding::new(undo_key, input::Undo, Some("RistaPreview")),
         KeyBinding::new(redo_key, input::Redo, Some("RistaPreview")),
         KeyBinding::new(undo_key, input::Undo, Some("RistaLivePreview")),
@@ -872,12 +881,24 @@ fn menus(language: settings::Language) -> Vec<Menu> {
                 disabled: false,
             },
             MenuItem::Action {
-                name: "Zen Mode".into(),
+                name: language.text("Zen Mode", "Zen-modus").into(),
                 action: Box::new(ToggleZen),
                 os_action: None,
                 checked: false,
                 disabled: false,
             },
+            MenuItem::action(
+                language.text("Sentence Focus", "Setningsfokus"),
+                ToggleSentenceFocus,
+            ),
+            MenuItem::action(
+                language.text("Typewriter Mode", "Skrivemaskinmodus"),
+                ToggleTypewriter,
+            ),
+            MenuItem::action(
+                language.text("Writing Focus…", "Skrivefokus…"),
+                WritingFocus,
+            ),
             MenuItem::separator(),
             MenuItem::Action {
                 name: "Command Palette…".into(),

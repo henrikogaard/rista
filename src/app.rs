@@ -1,6 +1,7 @@
 //! Workspace: the root view — title bar, sidebar, tabs, editor, preview,
 //! status bar, palette, dialogs. Everything routes through here.
 
+use crate::accessibility::{ActionExt, DialogExt, IconButtonExt};
 use crate::actions::*;
 use crate::bases;
 use crate::bookmarks::{BookmarkKind, DropTarget};
@@ -16,10 +17,10 @@ use crate::settings::{Appearance, Language, Period, Settings, TreeSort, ViewMode
 use crate::settings_panel::SettingsView;
 use crate::theme;
 use crate::vault::{Vault, VaultEvent, IMAGE_EXTS};
+use crate::workspace_design::Metrics;
 use chrono::NaiveDate;
 use gpui_kit::assets;
 use gpui_kit::base::ElementExt;
-use gpui_kit::base::Placement;
 use gpui_kit::base::Selectable;
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariant, ButtonVariants as _};
@@ -60,22 +61,28 @@ mod folder_dashboard;
 mod history_view;
 #[path = "inbox_panel.rs"]
 mod inbox_panel;
+#[path = "note_find.rs"]
+mod note_find;
 #[path = "pdf_export_ui.rs"]
 mod pdf_export_ui;
+#[cfg(feature = "perf-probe")]
+#[path = "performance.rs"]
+mod performance;
 #[path = "replace.rs"]
 mod replace;
 #[path = "saved_workspaces.rs"]
 mod saved_workspaces;
 #[path = "tools_panel.rs"]
 mod tools_panel;
+#[path = "writing_focus.rs"]
+mod writing_focus;
 
 /// What a dialog's main button and its Enter key both run; false keeps the
 /// dialog open.
 type DialogConfirm = Rc<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App) -> bool>;
 
-/// A footer of plain buttons: Cancel closes the dialog, the main button runs
-/// `confirm` and closes on true. Neither is a Tab stop, so keyboard focus stays
-/// in the body input where Enter confirms through the dialog's own binding.
+/// Keep both actions reachable by Tab. Enter in the body uses the same
+/// confirmation callback as the primary button.
 fn dialog_footer(
     cancel: &'static str,
     (confirm_id, confirm_label): (&'static str, &'static str),
@@ -85,20 +92,33 @@ fn dialog_footer(
         .child(
             Button::new("dialog-cancel")
                 .label(cancel)
-                .tab_stop(false)
                 .on_click(|_, window, cx| window.close_dialog(cx)),
         )
         .child(
             Button::new(confirm_id)
                 .label(confirm_label)
                 .primary()
-                .tab_stop(false)
                 .on_click(move |event, window, cx| {
                     if confirm(event, window, cx) {
                         window.close_dialog(cx);
                     }
                 }),
         )
+}
+
+fn tab_label(title: &str, dirty: bool, pinned: bool, preview: bool, language: Language) -> String {
+    let mut label = title.to_owned();
+    for (present, state) in [
+        (dirty, language.text("unsaved", "ulagret")),
+        (pinned, language.text("pinned", "festet")),
+        (preview, language.text("preview", "forhåndsvisning")),
+    ] {
+        if present {
+            label.push_str(", ");
+            label.push_str(state);
+        }
+    }
+    label
 }
 
 /// The command palette's default shortcut as shown in the title bar.
@@ -211,6 +231,7 @@ pub struct Workspace {
     window_id: u64,
     vault: Entity<Vault>,
     search_service: SearchService,
+    note_find: Option<note_find::NoteFind>,
     docs: Vec<OpenDoc>,
     doc_tokens: Vec<TabToken>,
     layout: EditorLayout,
@@ -221,7 +242,7 @@ pub struct Workspace {
     folder_search: Entity<InputState>,
     explorer_search: Entity<InputState>,
     explorer_search_open: bool,
-    move_undo: Vec<(PathBuf, PathBuf)>,
+    move_undo: Vec<Rc<crate::vault_move::MovePlan>>,
     inbox_undo: Vec<crate::inbox::InboxUndo>,
     terminals: Vec<tools_panel::TerminalTab>,
     active_terminal: Option<usize>,
@@ -229,10 +250,12 @@ pub struct Workspace {
     terminal_visible: bool,
     settings: Settings,
     settings_baseline: Settings,
+    pub(crate) window_theme: theme::Snapshot,
     zen: bool,
     palette_state: Entity<CommandState>,
     palette_sections: Vec<Vec<PaletteEntry>>,
     settings_view: Entity<SettingsView>,
+    settings_sheet: Option<(FocusHandle, WeakFocusHandle)>,
     rename_input: Entity<InputState>,
     /// Input backing the base-cell edit dialog.
     cell_input: Entity<InputState>,
@@ -257,10 +280,8 @@ pub struct Workspace {
     /// Right mouse-down handler (the strip-level context menu reads it
     /// when it builds its items on the next frame).
     tab_menu_token: Option<TabToken>,
-    /// Focus mode: dim every editor block except the one under the
-    /// caret. Toggled via the palette; applies to all open docs.
-    focus_mode: bool,
-    typewriter_mode: bool,
+    zen_origin: Option<writing_focus::Origin>,
+    typewriter_origin: Option<writing_focus::Origin>,
     /// Back/forward navigation: paths in visit order, `nav_pos` = the
     /// current entry. Recorded on every `open_document` activation and
     /// truncated past `nav_pos` like a browser history.
@@ -286,8 +307,7 @@ pub struct Workspace {
     cal_open: bool,
     /// Month the sidebar calendar is showing (year, month 1-12).
     cal_month: (i32, u32),
-    /// Wikilink hover preview — target + anchor point, rendered as a
-    /// floating card over the workspace (the page preview).
+    /// Shared by tree rows, wikilinks, footnotes and base rows.
     peek: Option<(PeekKind, gpui::Point<gpui::Pixels>)>,
     file_menu: Option<(Entity<PopupMenu>, gpui::Point<gpui::Pixels>)>,
     file_menu_sub: Option<Subscription>,
@@ -642,6 +662,7 @@ pub(crate) enum PaletteCmd {
     BrowseTags,
     Backlinks,
     Outline,
+    WritingFocus,
     ToggleFocus,
     ToggleTypewriter,
     GoBack,
@@ -765,6 +786,7 @@ impl PaletteCmd {
         Self::BrowseTags,
         Self::Backlinks,
         Self::Outline,
+        Self::WritingFocus,
         Self::ToggleFocus,
         Self::ToggleTypewriter,
         Self::GoBack,
@@ -884,6 +906,7 @@ impl PaletteCmd {
             BrowseTags => "browse_tags",
             Backlinks => "open_backlinks",
             Outline => "open_outline",
+            WritingFocus => "writing_focus",
             ToggleFocus => "toggle_focus_mode",
             ToggleTypewriter => "toggle_typewriter_mode",
             GoBack => "navigate_back",
@@ -960,7 +983,7 @@ impl PaletteCmd {
             SplitMode => "Delt visning",
             PreviewMode => "Forhåndsvisning",
             ToggleSidebar => "Veksle sidepanel",
-            ToggleZen => "Veksle fokusmodus",
+            ToggleZen => "Veksle Zen-modus",
             ProjectSearch => "Søk i prosjektet",
             Graph => "Åpne graf",
             LocalGraph => "Åpne lokal graf",
@@ -1008,7 +1031,8 @@ impl PaletteCmd {
             BrowseTags => "Bla gjennom emneknagger",
             Backlinks => "Åpne tilbakekoblinger",
             Outline => "Åpne disposisjon",
-            ToggleFocus => "Veksle fokusmodus",
+            WritingFocus => "Skrivefokus…",
+            ToggleFocus => "Veksle setningsfokus",
             ToggleTypewriter => "Veksle skrivemaskinmodus",
             GoBack => "Gå tilbake",
             GoForward => "Gå frem",
@@ -1441,10 +1465,22 @@ impl PaletteCmd {
                 "Document outline…",
                 &["outline", "headings", "sections", "toc", "jump"],
             ),
+            WritingFocus => (
+                assets::IconName::Frame,
+                "Writing focus…",
+                &[
+                    "dimming",
+                    "strength",
+                    "zen",
+                    "sentence",
+                    "typewriter",
+                    "demping",
+                ],
+            ),
             ToggleFocus => (
                 assets::IconName::Frame,
-                "Toggle focus mode",
-                &["focus", "dim", "paragraph", "distraction", "writing"],
+                "Toggle sentence focus",
+                &["focus mode", "dim", "paragraph", "distraction", "writing"],
             ),
             ToggleTypewriter => (
                 assets::IconName::Frame,
@@ -1620,8 +1656,7 @@ impl Workspace {
         let appearance_sub = window.observe_window_appearance(move |_, cx| {
             let _ = workspace.update(cx, |this, cx| {
                 if this.settings.appearance == Appearance::System {
-                    theme::apply(&this.settings, cx);
-                    crate::apply_ui_settings(&this.settings, cx);
+                    this.window_theme = theme::Snapshot::capture(&this.settings, cx);
                     this.retheme_previews(cx);
                     cx.notify();
                 }
@@ -1630,33 +1665,49 @@ impl Workspace {
         let shared_settings_sub = cx.observe_global_in::<crate::windows::SharedPreferences>(
             window,
             |this, window, cx| {
+                let root = this.vault.read(cx).root.clone();
                 let shared = cx
                     .global::<crate::windows::SharedPreferences>()
                     .settings
-                    .clone();
+                    .clone()
+                    .for_vault(root.as_deref());
+                if window.is_window_active() {
+                    crate::hotkeys::activate(root.as_deref(), cx);
+                }
                 let (settings, changed) = crate::windows::merge_shared_settings(
                     &this.settings_baseline,
                     &shared,
                     &this.settings,
                 );
                 if changed {
-                    this.settings_baseline = shared;
-                    let settings = crate::windows::with_local_settings(settings, &this.settings);
+                    let settings = crate::windows::with_caller_facade(settings, &this.settings);
+                    this.settings_baseline = settings.clone();
                     this.apply_settings_inner(settings, window, cx, false);
+                } else {
+                    // Shortcut-only changes are not part of the projection.
+                    this.settings_view.update(cx, |_, cx| cx.notify());
                 }
             },
         );
+        // Reloading a palette can change its colours without changing its name.
+        // Rebuild each window from its own vault preferences in that case too.
+        let refresh_theme = |this: &mut Self, cx: &mut Context<Self>| {
+            this.window_theme = theme::Snapshot::capture(&this.settings, cx);
+            this.retheme_previews(cx);
+            this.settings_view.update(cx, |_, cx| cx.notify());
+            cx.notify();
+        };
+        let theme_catalog_sub = cx.observe_global::<theme::ThemeCatalog>(refresh_theme);
         let style_catalog_sub =
-            cx.observe_global::<crate::style_snippets::StyleSnippetCatalog>(|this, cx| {
-                theme::apply(&this.settings, cx);
-                crate::apply_ui_settings(&this.settings, cx);
-                this.retheme_previews(cx);
-                this.settings_view.update(cx, |_, cx| cx.notify());
-                cx.notify();
-            });
+            cx.observe_global::<crate::style_snippets::StyleSnippetCatalog>(refresh_theme);
         let window_id_for_activation = window_id;
-        let activation_sub = cx.observe_window_activation(window, move |_, window, cx| {
+        let activation_sub = cx.observe_window_activation(window, move |this, window, cx| {
             crate::windows::activate_window(window_id_for_activation, window, cx);
+            if window.is_window_active() {
+                this.window_theme.install(cx);
+                let root = this.vault.read(cx).root.clone();
+                crate::hotkeys::activate(root.as_deref(), cx);
+            }
         });
         let vault = cx.new(Vault::new);
         let palette_state = cx.new(|cx| CommandState::new(window, cx));
@@ -1699,6 +1750,7 @@ impl Workspace {
                 this.explorer_filter_task = Some(cx.spawn(async move |this, cx| {
                     smol::Timer::after(std::time::Duration::from_millis(120)).await;
                     let _ = this.update(cx, |this, cx| {
+                        this.peek = None;
                         this.vault.update(cx, |vault, cx| {
                             vault.explorer_query = query;
                             vault.filter_tree(cx);
@@ -1725,6 +1777,7 @@ impl Workspace {
             window_id,
             vault,
             search_service: SearchService::new(),
+            note_find: None,
             docs: Vec::new(),
             doc_tokens: Vec::new(),
             layout: EditorLayout::empty(),
@@ -1745,6 +1798,7 @@ impl Workspace {
             palette_state,
             palette_sections: Vec::new(),
             settings_view,
+            settings_sheet: None,
             rename_input,
             cell_input,
             tag_input,
@@ -1755,8 +1809,8 @@ impl Workspace {
             recent: Vec::new(),
             closed_tabs: Vec::new(),
             tab_menu_token: None,
-            focus_mode: settings.focus_mode,
-            typewriter_mode: settings.typewriter_mode,
+            zen_origin: None,
+            typewriter_origin: None,
             nav_stack: Vec::new(),
             nav_pos: 0,
             nav_suppress: false,
@@ -1797,6 +1851,7 @@ impl Workspace {
             titlebar_left_x: Rc::new(std::cell::Cell::new(None)),
             measured_tab_inset: None,
             focus_handle,
+            window_theme: theme::Snapshot::capture(&settings, cx),
             settings_baseline: settings.clone(),
             settings,
             _subscriptions: vec![
@@ -1806,6 +1861,7 @@ impl Workspace {
                 explorer_sub,
                 shared_settings_sub,
                 activation_sub,
+                theme_catalog_sub,
                 style_catalog_sub,
             ],
         };
@@ -1916,6 +1972,10 @@ impl Workspace {
         );
         this.restoring_session = false;
         this.persist_tabs(cx);
+        if window.is_window_active() {
+            let root = this.vault.read(cx).root.clone();
+            crate::hotkeys::activate(root.as_deref(), cx);
+        }
         this.sync_graph_active(cx);
         this.focus_active_pane_after_mount(window, cx);
         this.queue_vault_settings_offer(window, cx);
@@ -1929,6 +1989,8 @@ impl Workspace {
             );
         }
 
+        #[cfg(feature = "perf-probe")]
+        performance::start(&this, window, cx);
         let workspace = cx.entity();
         window.on_window_should_close(cx, move |window, cx| {
             if cx.global::<crate::windows::WindowManager>().quitting {
@@ -1976,6 +2038,27 @@ impl Workspace {
     // ------------------------------------------------------------------
     // Vault plumbing
     // ------------------------------------------------------------------
+
+    fn select_preferences(
+        &mut self,
+        root: Option<&Path>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let app = cx
+            .global::<crate::windows::WindowManager>()
+            .settings
+            .clone();
+        let settings = crate::windows::with_caller_facade(app.for_vault(root), &self.settings);
+        self.settings_baseline = settings.clone();
+        // The outgoing documents are closed. Stage the new values before
+        // applying them so folder and filter changes never rescan the old vault.
+        self.settings.clone_from(&settings);
+        self.apply_settings_inner(settings, window, cx, false);
+        if window.is_window_active() {
+            crate::hotkeys::activate(root, cx);
+        }
+    }
 
     fn open_vault_at(
         &mut self,
@@ -2025,8 +2108,11 @@ impl Workspace {
         self.nav_suppress = false;
         self.move_undo.clear();
         self.inbox_undo.clear();
+        self.select_preferences(Some(&root), window, cx);
         self.explorer_search
             .update(cx, |input, cx| input.set_value("", window, cx));
+        #[cfg(feature = "perf-probe")]
+        let index_start = std::time::Instant::now();
         self.vault.update(cx, |vault, cx| {
             vault.tree_sort = self.settings.tree_sort;
             vault.show_other_files = self.settings.show_other_files;
@@ -2043,6 +2129,10 @@ impl Workspace {
                 cx,
             );
         });
+        #[cfg(feature = "perf-probe")]
+        if std::env::var_os("RISTA_PERF_NOTES").is_some() {
+            performance::metric("index", index_start);
+        }
         self.terminals.clear();
         self.active_terminal = None;
         self.terminal_visible = false;
@@ -2076,6 +2166,7 @@ impl Workspace {
         self.active_terminal = None;
         self.terminal_visible = false;
         self.settings.last_vault = None;
+        self.select_preferences(None, window, cx);
         self.persist_settings(cx);
         cx.notify();
         true
@@ -2461,9 +2552,10 @@ impl Workspace {
         }
         let close = self.tr("Close", "Lukk");
         let scroll_handle = ScrollHandle::new();
+        let language = self.language();
         window.open_dialog(cx, move |dialog, _window, _cx| {
             dialog
-                .title(title.clone())
+                .named_dialog(title.clone(), language)
                 .w(px(560.))
                 .child(
                     v_flex()
@@ -2765,6 +2857,13 @@ impl Workspace {
     }
 
     fn on_vault_event(&mut self, event: &VaultEvent, cx: &mut Context<Self>) {
+        // Removed or recycled tree rows can't send a final hover-out.
+        if matches!(
+            event,
+            VaultEvent::TreeExpansion | VaultEvent::Files { changed: None }
+        ) {
+            self.dismiss_peek(cx);
+        }
         if matches!(event, VaultEvent::TreeExpansion) {
             let vault = self.vault.read(cx);
             if let Some(root) = &vault.root {
@@ -2837,10 +2936,8 @@ impl Workspace {
     // Documents
     // ------------------------------------------------------------------
 
-    /// ⌘F when a `.base` view is rendered (Preview/Split) filters its
-    /// rows — otherwise the action is re-dispatched to the note editor
-    /// so its find bar opens even when the workspace held focus. In
-    /// Source the YAML editor's own binding handles it first.
+    /// Structured views keep their own filters. Markdown always searches
+    /// the document, including when focus is outside an editor.
     fn on_find(&mut self, _: &input::Search, window: &mut Window, cx: &mut Context<Self>) {
         // Graph open → ⌘F is the node filter, not the note find bar.
         if let Some(graph) = self.graph.clone() {
@@ -2862,7 +2959,11 @@ impl Workspace {
             return;
         }
         if self.settings.graph_dock_open {
-            if let Some(graph) = self.graph_dock.clone() {
+            if let Some(graph) = self
+                .graph_dock
+                .clone()
+                .filter(|graph| graph.read(cx).focus_handle(cx).contains_focused(window, cx))
+            {
                 graph.update(cx, |g, cx| g.focus_filter(window, cx));
                 return;
             }
@@ -2877,27 +2978,10 @@ impl Workspace {
                 return;
             }
         }
-        // In Preview the editor is unmounted — forwarding would bounce
-        // the action straight back here, so stop instead.
-        if self.settings.view_mode == ViewMode::Preview {
-            return;
-        }
-        if self.settings.view_mode == ViewMode::Live {
-            self.set_view_mode(ViewMode::Source, window, cx);
-            window.defer(cx, |window, cx| {
-                window.dispatch_action(input::Search.boxed_clone(), cx);
-            });
-            return;
-        }
-        if let Some(doc) = self.active_doc().cloned() {
-            doc.update(cx, |doc, cx| {
-                doc.editor.update(cx, |editor, cx| editor.focus(window, cx))
-            });
-            window.dispatch_action(input::Search.boxed_clone(), cx);
-        }
+        self.open_note_find(window, cx);
     }
 
-    fn active_doc(&self) -> Option<&Entity<Document>> {
+    pub(crate) fn active_doc(&self) -> Option<&Entity<Document>> {
         self.active
             .and_then(|i| self.docs.get(i))
             .map(|d| &d.entity)
@@ -3150,28 +3234,30 @@ impl Workspace {
         }
     }
 
-    /// Preview wikilink hover → anchor the peek card at `pos`. Repeat
-    /// moves over the same link update silently — the card stays
-    /// anchored where the hover started, like the page preview.
-    pub fn peek_at(
+    pub fn peek_at(&mut self, kind: PeekKind, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if update_hover_preview(&mut self.peek, kind, event, cx.has_active_drag()) {
+            cx.notify();
+        }
+    }
+
+    fn dismiss_peek(&mut self, cx: &mut Context<Self>) {
+        if self.peek.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn peek_wikilink(
         &mut self,
-        kind: PeekKind,
-        pos: gpui::Point<gpui::Pixels>,
+        path: PathBuf,
+        event: &MouseMoveEvent,
         cx: &mut Context<Self>,
     ) {
-        match &mut self.peek {
-            Some((k, at)) if *k == kind => *at = pos,
-            _ => {
-                self.peek = Some((kind, pos));
-                cx.notify();
-            }
-        }
+        self.peek_at(PeekKind::Wikilink(path), event, cx);
     }
 
     pub fn hide_peek(&mut self, kind: &PeekKind, cx: &mut Context<Self>) {
         if self.peek.as_ref().is_some_and(|(k, _)| k == kind) {
-            self.peek = None;
-            cx.notify();
+            self.dismiss_peek(cx);
         }
     }
 
@@ -3183,19 +3269,13 @@ impl Workspace {
             Some((PeekKind::Footnote(l, _), _)) if l == label
         );
         if hit {
-            self.peek = None;
-            cx.notify();
+            self.dismiss_peek(cx);
         }
     }
 
     /// Footnote-ref hover → peek card showing the `[^label]:` body
     /// read from the active document.
-    pub fn peek_footnote(
-        &mut self,
-        label: String,
-        pos: gpui::Point<gpui::Pixels>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn peek_footnote(&mut self, label: String, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         let body = self
             .active_doc()
             .map(|doc| doc.read(cx).editor.read(cx).value().to_string())
@@ -3209,7 +3289,7 @@ impl Workspace {
                     .unwrap_or_default()
             })
             .unwrap_or_default();
-        self.peek_at(PeekKind::Footnote(label, body), pos, cx);
+        self.peek_at(PeekKind::Footnote(label, body), event, cx);
     }
 
     pub(crate) fn queue_preview_history_pub(
@@ -3604,10 +3684,7 @@ impl Workspace {
                 )
             })
         });
-        doc.update(cx, |doc, cx| doc.set_focus_mode(self.focus_mode, cx));
-        doc.update(cx, |doc, cx| {
-            doc.set_typewriter_mode(self.typewriter_mode, cx)
-        });
+        doc.update(cx, |doc, cx| doc.set_writing_modes(&self.settings, cx));
         let preview_group = self.layout.focused();
         let replacement = preview
             .then(|| {
@@ -3938,6 +4015,7 @@ impl Workspace {
     /// restore-on-launch list. Also keeps an open graph's active-note
     /// halo in step — this runs after every tab mutation.
     pub(crate) fn persist_tabs(&mut self, cx: &mut Context<Self>) {
+        self.peek = None;
         self.sync_active_facade();
         self.settings.active_folder = self.folder.as_ref().map(|p| p.path.clone());
         self.sync_graph_active(cx);
@@ -4615,7 +4693,7 @@ impl Workspace {
         let language = self.settings.language;
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
-                .title(language.text("New file", "Ny fil"))
+                .named_dialog(language.text("New file", "Ny fil"), language)
                 .child(
                     h_flex()
                         .gap_2()
@@ -4956,7 +5034,10 @@ impl Workspace {
                 );
             }
             dialog
-                .title(language.text("Recent vaults", "Nylig brukte hvelv"))
+                .named_dialog(
+                    language.text("Recent vaults", "Nylig brukte hvelv"),
+                    language,
+                )
                 .w(px(460.))
                 .overlay_closable(true)
                 .child(
@@ -5177,11 +5258,23 @@ impl Workspace {
         input.update(cx, |input, cx| input.set_value("", window, cx));
         let view = cx.entity();
 
+        let language = self.settings.language;
         window.open_dialog(cx, move |dialog, _window, _cx| {
             dialog
-                .title("Append to daily note")
+                .named_dialog(
+                    language.text("Append to daily note", "Legg til i dagsnotat"),
+                    language,
+                )
                 .w(px(400.))
-                .child(div().w_full().child(Input::new(&input).appearance(true)))
+                .child(
+                    div().w_full().child(
+                        Input::new(&input)
+                            .aria_label(
+                                language.text("Text to append", "Tekst som skal legges til"),
+                            )
+                            .appearance(true),
+                    ),
+                )
                 .on_ok({
                     let view = view.clone();
                     let path = path.clone();
@@ -5232,7 +5325,7 @@ impl Workspace {
             let body = body.clone();
             move |dialog, _window, _cx| {
                 dialog
-                    .title(language.text("Go to date", "Gå til dato"))
+                    .named_dialog(language.text("Go to date", "Gå til dato"), language)
                     .w(px(400.))
                     .child(body.clone())
                     .footer(dialog_footer(
@@ -5305,7 +5398,10 @@ impl Workspace {
         });
         window.open_dialog(cx, move |dialog, _window, _cx| {
             dialog
-                .title(language.text("Carry over unfinished tasks", "Overfør uferdige oppgaver"))
+                .named_dialog(
+                    language.text("Carry over unfinished tasks", "Overfør uferdige oppgaver"),
+                    language,
+                )
                 .w(px(520.))
                 .child(body.clone())
                 .footer(dialog_footer(
@@ -5641,7 +5737,7 @@ impl Workspace {
         });
         window.open_dialog(cx, move |dialog, _window, _cx| {
             dialog
-                .title(language.text("Schedule task", "Planlegg oppgave"))
+                .named_dialog(language.text("Schedule task", "Planlegg oppgave"), language)
                 .w(px(400.))
                 .child(dialog_body.clone())
                 .footer(dialog_footer(
@@ -5969,7 +6065,7 @@ impl Workspace {
                 Language::English => format!("Conflict in “{title}”"),
             };
             dialog
-                .title(dialog_title)
+                .named_dialog(dialog_title, language)
                 .w(px(700.))
                 .overlay_closable(true)
                 .child(
@@ -6259,6 +6355,12 @@ impl Workspace {
     /// Inline-formatting wrap — `**`, `*`, `~~`, `==` around the
     /// selection or the word under the caret (palette + ⌘I).
     fn wrap(&mut self, marker: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.view_mode == ViewMode::Live {
+            if let Some(live) = self.active.and_then(|ix| self.docs[ix].live.clone()) {
+                live.update(cx, |live, cx| live.apply_inline_wrap(marker, window, cx));
+                return;
+            }
+        }
         if let Some(doc) = self.active_doc().cloned() {
             doc.update(cx, |doc, cx| doc.toggle_wrap(marker, window, cx));
         }
@@ -6315,9 +6417,18 @@ impl Workspace {
         });
         window.open_dialog(cx, move |dialog, _window, _cx| {
             dialog
-                .title(language.text("Extract to new note", "Trekk ut til nytt notat"))
+                .named_dialog(
+                    language.text("Extract to new note", "Trekk ut til nytt notat"),
+                    language,
+                )
                 .w(px(400.))
-                .child(div().w_full().child(Input::new(&input).appearance(true)))
+                .child(
+                    div().w_full().child(
+                        Input::new(&input)
+                            .aria_label(language.text("New note name", "Navn på nytt notat"))
+                            .appearance(true),
+                    ),
+                )
                 .footer(dialog_footer(
                     language.text("Cancel", "Avbryt"),
                     (
@@ -6403,9 +6514,18 @@ impl Workspace {
         });
         window.open_dialog(cx, move |dialog, _window, _cx| {
             dialog
-                .title(language.text("Extract to new note", "Trekk ut til nytt notat"))
+                .named_dialog(
+                    language.text("Extract to new note", "Trekk ut til nytt notat"),
+                    language,
+                )
                 .w(px(400.))
-                .child(div().w_full().child(Input::new(&input).appearance(true)))
+                .child(
+                    div().w_full().child(
+                        Input::new(&input)
+                            .aria_label(language.text("New note name", "Navn på nytt notat"))
+                            .appearance(true),
+                    ),
+                )
                 .footer(dialog_footer(
                     language.text("Cancel", "Avbryt"),
                     (
@@ -6544,7 +6664,11 @@ impl Workspace {
                 .child(
                     v_flex()
                         .gap_2()
-                        .child(Input::new(&input).appearance(true))
+                        .child(
+                            Input::new(&input)
+                                .aria_label(language.text("Destination note", "Målnotat"))
+                                .appearance(true),
+                        )
                         .child(
                             div()
                                 .text_xs()
@@ -7861,14 +7985,9 @@ impl Workspace {
             .unwrap_or(0);
         let next = (current as isize + delta).rem_euclid(groups.len() as isize) as usize;
         let group = groups[next];
-        self.layout.focus(group);
         self.folder = None;
         self.graph = None;
-        self.active = self
-            .layout
-            .selected(group)
-            .and_then(|token| self.doc_tokens.iter().position(|item| *item == token));
-        self.persist_tabs(cx);
+        self.focus_pane(group, cx);
         self.focus_active_pane_after_mount(window, cx);
     }
 
@@ -7881,52 +8000,16 @@ impl Workspace {
     }
 
     fn on_toggle_sidebar(&mut self, _: &ToggleSidebar, _w: &mut Window, cx: &mut Context<Self>) {
+        self.peek = None;
         self.settings.sidebar_collapsed = !self.settings.sidebar_collapsed;
         self.persist_settings(cx);
         cx.notify();
     }
 
     fn on_toggle_zen(&mut self, _: &ToggleZen, _w: &mut Window, cx: &mut Context<Self>) {
+        self.peek = None;
         self.zen = !self.zen;
-        cx.notify();
-    }
-
-    fn toggle_focus_mode(&mut self, cx: &mut Context<Self>) {
-        self.focus_mode = !self.focus_mode;
-        let on = self.focus_mode;
-        for doc in &self.docs {
-            doc.entity.update(cx, |doc, cx| doc.set_focus_mode(on, cx));
-        }
-        self.settings.focus_mode = on;
-        self.persist_settings(cx);
-        self.note_status(
-            if on {
-                "Focus mode on"
-            } else {
-                "Focus mode off"
-            },
-            cx,
-        );
-        cx.notify();
-    }
-
-    fn toggle_typewriter_mode(&mut self, cx: &mut Context<Self>) {
-        self.typewriter_mode = !self.typewriter_mode;
-        let on = self.typewriter_mode;
-        for doc in &self.docs {
-            doc.entity
-                .update(cx, |doc, cx| doc.set_typewriter_mode(on, cx));
-        }
-        self.settings.typewriter_mode = on;
-        self.persist_settings(cx);
-        self.note_status(
-            if on {
-                "Typewriter mode on"
-            } else {
-                "Typewriter mode off"
-            },
-            cx,
-        );
+        self.zen_changed(_w, cx);
         cx.notify();
     }
 
@@ -8192,7 +8275,7 @@ impl Workspace {
             Appearance::Dark => Appearance::Light,
             _ => Appearance::Dark,
         };
-        theme::apply(&self.settings, cx);
+        self.window_theme = theme::Snapshot::capture(&self.settings, cx);
         self.retheme_previews(cx);
         self.persist_settings(cx);
         cx.notify();
@@ -8375,7 +8458,7 @@ impl Workspace {
                                             .ml_auto()
                                             .text_xs()
                                             .truncate()
-                                            .text_color(theme.muted_foreground.opacity(0.75))
+                                            .text_color(theme.muted_foreground)
                                             .child(folder),
                                     )
                                 }),
@@ -8386,7 +8469,7 @@ impl Workspace {
                                     .pl(px(22.))
                                     .text_xs()
                                     .truncate()
-                                    .text_color(theme.muted_foreground.opacity(0.8))
+                                    .text_color(theme.muted_foreground)
                                     .child(snip),
                             )
                         })
@@ -8432,7 +8515,7 @@ impl Workspace {
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(theme.muted_foreground.opacity(0.75))
+                                    .text_color(theme.muted_foreground)
                                     .child(line_label.clone()),
                             )
                     })
@@ -8674,7 +8757,7 @@ impl Workspace {
                                 window.close_dialog(cx);
                                 view.update(cx, |this, cx| {
                                     this.palette_sections.clear();
-                                    this.refocus(window, cx);
+                                    cx.notify();
                                 });
                             }
                         }),
@@ -8952,8 +9035,11 @@ impl Workspace {
             PaletteCmd::BrowseTags => self.defer_dialog(Self::show_tags, window, cx),
             PaletteCmd::Backlinks => self.defer_dialog(Self::show_backlinks, window, cx),
             PaletteCmd::Outline => self.defer_dialog(Self::show_outline, window, cx),
-            PaletteCmd::ToggleFocus => self.toggle_focus_mode(cx),
-            PaletteCmd::ToggleTypewriter => self.toggle_typewriter_mode(cx),
+            PaletteCmd::WritingFocus => self.on_writing_focus(&WritingFocus, window, cx),
+            PaletteCmd::ToggleFocus => self.on_toggle_focus(&ToggleSentenceFocus, window, cx),
+            PaletteCmd::ToggleTypewriter => {
+                self.on_toggle_typewriter(&ToggleTypewriter, window, cx)
+            }
             PaletteCmd::GoBack => self.nav_back(window, cx),
             PaletteCmd::GoForward => self.nav_forward(window, cx),
             PaletteCmd::FollowLink => self.on_follow_link(&FollowLink, window, cx),
@@ -9085,10 +9171,83 @@ impl Workspace {
     }
 
     fn on_open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
-        let view = self.settings_view.clone();
-        window.open_sheet_at(Placement::Right, cx, move |sheet, _window, _cx| {
-            sheet.title("Settings").size(px(420.)).child(view.clone())
-        });
+        let origin = window
+            .focused(cx)
+            .unwrap_or_else(|| self.focus_handle.clone());
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        self.settings_sheet = Some((focus, origin.downgrade()));
+        cx.notify();
+    }
+
+    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((_, origin)) = self.settings_sheet.take() {
+            if let Some(origin) = origin
+                .upgrade()
+                .filter(|h| self.focus_handle.contains(h, window))
+            {
+                origin.focus(window, cx);
+            } else {
+                self.refocus(window, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    // The component sheet hardcodes an unnamed close button. Use the same
+    // base sheet and focus trap with a localized header and close action.
+    fn render_settings_sheet(
+        &self,
+        focus: FocusHandle,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let title = self.tr("Settings", "Innstillinger");
+        let surface = v_flex()
+            .id("settings-dialog")
+            .role(Role::Dialog)
+            .aria_label(title)
+            .absolute()
+            .occlude()
+            .top(cx.theme().sheet.margin_top)
+            .right_0()
+            .bottom_0()
+            .w(px(420.))
+            .bg(cx.theme().background)
+            .border_l_1()
+            .border_color(cx.theme().border)
+            .shadow_xl()
+            .child(
+                h_flex()
+                    .px_4()
+                    .py_2()
+                    .justify_between()
+                    .child(div().font_semibold().child(title))
+                    .child(
+                        Button::new("close-settings")
+                            .ghost()
+                            .small()
+                            .icon(assets::IconName::Close)
+                            .named_icon(self.tr("Close settings", "Lukk innstillinger"))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.close_settings(window, cx)),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .px_3()
+                    .child(self.settings_view.clone()),
+            );
+        let handle = cx.entity();
+        gpui_kit::base::Sheet::new(cx)
+            .focus_handle(focus)
+            .request_close(move |window, cx| {
+                handle.update(cx, |this, cx| this.close_settings(window, cx))
+            })
+            .overlay(div().size_full().occlude().bg(cx.theme().overlay))
+            .surface(surface)
     }
 
     fn queue_vault_settings_offer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -9173,7 +9332,8 @@ impl Workspace {
                 return;
             }
         };
-        plan.hotkey_baseline = crate::hotkeys::imported_bindings_snapshot(cx, &plan.hotkeys);
+        plan.hotkey_baseline =
+            crate::hotkeys::imported_bindings_snapshot(cx, &plan.root, &plan.hotkeys);
         if first_offer && !plan.has_sources() {
             return;
         }
@@ -9188,9 +9348,24 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let language = self.settings.language;
-        let app_wide = language.text(
-            "Imported preferences and shortcuts apply to the whole app, not only this vault.",
-            "Importerte innstillinger og snarveier gjelder hele appen, ikke bare dette hvelvet.",
+        let scope = format!(
+            "{} {}. {}",
+            language.text(
+                "Preferences and shortcuts apply only to",
+                "Innstillinger og snarveier gjelder bare"
+            ),
+            plan.root.display(),
+            if plan.bookmarks.is_empty() {
+                language.text(
+                    "App defaults stay unchanged.",
+                    "Appens standardvalg beholdes.",
+                )
+            } else {
+                language.text(
+                    "Bookmarks are added to the app-wide list.",
+                    "Bokmerker legges til i appens felles liste.",
+                )
+            }
         );
         let mut rows = Vec::new();
         if plan.preview.is_empty() {
@@ -9205,8 +9380,14 @@ impl Workspace {
         } else {
             for change in &plan.preview {
                 let value = match (change.category, change.value.as_str()) {
+                    (crate::vault_settings_import::ImportCategory::Bookmarks, "1") => {
+                        language.text("1 item", "1 element").into()
+                    }
                     (crate::vault_settings_import::ImportCategory::Bookmarks, count) => {
                         format!("{} {}", count, language.text("items", "elementer"))
+                    }
+                    (crate::vault_settings_import::ImportCategory::Hotkeys, "1") => {
+                        language.text("1 command", "1 kommando").into()
                     }
                     (crate::vault_settings_import::ImportCategory::Hotkeys, count) => {
                         format!("{} {}", count, language.text("commands", "kommandoer"))
@@ -9223,12 +9404,13 @@ impl Workspace {
                     (_, "(none)") => language.text("(none)", "(ingen)").to_string(),
                     (_, value) => value.to_string(),
                 };
-                rows.push(format!(
-                    "{} — {}: {}",
-                    Self::import_category_label(change.category, language),
-                    Self::import_field_label(&change.field, language),
-                    value
-                ));
+                let category = Self::import_category_label(change.category, language);
+                let field = Self::import_field_label(&change.field, language);
+                rows.push(if category == field {
+                    format!("{category} · {value}")
+                } else {
+                    format!("{category} — {field} · {value}")
+                });
             }
         }
         if plan.bookmarks_skipped > 0 {
@@ -9267,7 +9449,7 @@ impl Workspace {
                 if first_offer {
                     window.defer(cx, move |window, cx| {
                         view.update(cx, |this, cx| {
-                            this.persist_vault_import_dismissal(&root, window, cx);
+                            this.persist_vault_import_dismissal(&root, cx);
                             this.refocus(window, cx);
                         });
                     });
@@ -9295,7 +9477,7 @@ impl Workspace {
             dialog
                 .title(title)
                 .w(px(520.))
-                .description(app_wide)
+                .description(scope.clone())
                 .confirm()
                 .child(preview)
                 .footer(
@@ -9385,7 +9567,9 @@ impl Workspace {
             "monthly format" => language.text("Monthly format", "Månedlig format"),
             "quarterly format" => language.text("Quarterly format", "Kvartalsformat"),
             "yearly format" => language.text("Yearly format", "Årlig format"),
-            "attachments directory" => language.text("Attachments folder", "Vedleggsmappe"),
+            "attachmentFolderPath" | "attachments directory" => {
+                language.text("Attachments folder", "Vedleggsmappe")
+            }
             "link format" => language.text("Link format", "Lenkeformat"),
             "bookmarks" => language.text("Bookmarks", "Bokmerker"),
             "ignore filters" => language.text("Ignore filters", "Ignoreringsfiltre"),
@@ -9488,7 +9672,9 @@ impl Workspace {
             );
             return;
         }
-        if crate::hotkeys::imported_bindings_snapshot(cx, &plan.hotkeys) != plan.hotkey_baseline {
+        if crate::hotkeys::imported_bindings_snapshot(cx, &plan.root, &plan.hotkeys)
+            != plan.hotkey_baseline
+        {
             self.show_vault_import_report(
                 language.text(
                     "Shortcuts changed after preview. Nothing was imported; review a new preview.",
@@ -9504,7 +9690,8 @@ impl Workspace {
             .global::<crate::windows::WindowManager>()
             .settings
             .clone();
-        let mut proposed = crate::windows::with_local_settings(latest.clone(), &self.settings);
+        let effective = latest.clone().for_vault(Some(expected_root));
+        let mut proposed = effective.clone();
         if plan.apply_settings(&mut proposed).is_err() {
             self.show_vault_import_report(
                 language.text(
@@ -9517,6 +9704,31 @@ impl Workspace {
             );
             return;
         }
+        let (mut proposed, _) = crate::windows::merge_preferences(
+            &effective,
+            &proposed,
+            &latest,
+            Some(crate::scoped_preferences::Change::Import(expected_root)),
+        );
+        if !plan.hotkeys.is_empty() {
+            let overrides = proposed
+                .vault_preferences
+                .entry(expected_root.to_owned())
+                .or_default();
+            overrides.bindings.extend(plan.hotkeys.clone());
+            if let Err(error) = crate::hotkeys::validate(cx, &overrides.bindings) {
+                self.show_vault_import_report(
+                    language.text(
+                        "Shortcut conflict. Nothing was imported.",
+                        "Snarveiskonflikt. Ingenting ble importert.",
+                    ),
+                    vec![error.message(language)],
+                    window,
+                    cx,
+                );
+                return;
+            }
+        }
         let bookmarks_added = proposed.bookmarks.merge_imported(plan.bookmarks.clone());
         let root_key = expected_root.to_string_lossy().to_string();
         let dismissed_offer_added = if proposed.vault_settings_import_dismissed.contains(&root_key)
@@ -9527,7 +9739,8 @@ impl Workspace {
             true
         };
         let imported_settings_changed = plan.has_settings_changes() || bookmarks_added > 0;
-        let needs_settings_save = imported_settings_changed || dismissed_offer_added;
+        let needs_settings_save =
+            imported_settings_changed || dismissed_offer_added || !plan.hotkeys.is_empty();
         let mut successes: Vec<String> = Vec::new();
         let mut warnings = plan
             .warnings
@@ -9542,10 +9755,8 @@ impl Workspace {
             ));
         }
         if needs_settings_save {
-            match crate::windows::publish_checked(self.window_id, &latest, &proposed, cx) {
-                Ok(saved) => {
-                    self.apply_settings_inner(saved.clone(), window, cx, false);
-                    self.settings_baseline = saved;
+            match crate::windows::save_preferences(proposed, cx) {
+                Ok(()) => {
                     if imported_settings_changed {
                         successes.push(
                             language
@@ -9586,21 +9797,14 @@ impl Workspace {
             }
         }
         if !plan.hotkeys.is_empty() {
-            match crate::hotkeys::apply_imported_bindings(cx, &plan.hotkeys) {
-                Ok(()) => successes.push(
-                    language
-                        .text("Shortcuts were imported.", "Snarveier ble importert.")
-                        .to_string(),
-                ),
-                Err(error) => warnings.push(format!(
-                    "{}: {}",
-                    language.text(
-                        "Shortcuts were not imported",
-                        "Snarveier ble ikke importert"
-                    ),
-                    error.message(language)
-                )),
-            }
+            successes.push(
+                language
+                    .text(
+                        "Vault shortcuts were imported.",
+                        "Snarveier for hvelvet ble importert.",
+                    )
+                    .to_string(),
+            );
         }
         if !plan.unsupported_plugins.is_empty() {
             warnings.push(format!(
@@ -9633,12 +9837,7 @@ impl Workspace {
         );
     }
 
-    fn persist_vault_import_dismissal(
-        &mut self,
-        root: &Path,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn persist_vault_import_dismissal(&mut self, root: &Path, cx: &mut Context<Self>) {
         if self.vault.read(cx).root.as_deref() != Some(root) {
             return;
         }
@@ -9650,13 +9849,10 @@ impl Workspace {
             .global::<crate::windows::WindowManager>()
             .settings
             .clone();
-        let mut proposed = crate::windows::with_local_settings(latest.clone(), &self.settings);
+        let mut proposed = latest;
         proposed.vault_settings_import_dismissed.push(key);
-        match crate::windows::publish_checked(self.window_id, &latest, &proposed, cx) {
-            Ok(saved) => {
-                self.apply_settings_inner(saved.clone(), window, cx, false);
-                self.settings_baseline = saved;
-            }
+        match crate::windows::save_preferences(proposed, cx) {
+            Ok(()) => {}
             Err(error) => self.note_status(
                 format!(
                     "{}: {error}",
@@ -9758,14 +9954,11 @@ impl Workspace {
         let link_format_changed = self.settings.link_format != settings.link_format;
         let ignore_filters_changed =
             self.settings.user_ignore_filters != settings.user_ignore_filters;
-        let focus_mode_changed = self.focus_mode != settings.focus_mode
-            || self.settings.focus_mode != settings.focus_mode;
-        let typewriter_mode_changed = self.typewriter_mode != settings.typewriter_mode
+        let writing_changed = self.settings.focus_mode != settings.focus_mode
+            || self.settings.focus_dimming != settings.focus_dimming
             || self.settings.typewriter_mode != settings.typewriter_mode;
         let language_changed = self.settings.language != settings.language;
         let starred_changed = self.settings.starred != settings.starred;
-        self.focus_mode = settings.focus_mode;
-        self.typewriter_mode = settings.typewriter_mode;
         self.settings = settings.clone();
         if starred_changed {
             self.vault.update(cx, |vault, cx| {
@@ -9812,22 +10005,18 @@ impl Workspace {
                     Some(self.load_folder_page(page.path.clone(), page.scroll.clone(), cx));
             }
         }
-        theme::apply(&settings, cx);
+        self.window_theme = theme::Snapshot::capture(&settings, cx);
         for tab in &self.terminals {
             tab.terminal
                 .update(cx, |terminal, cx| terminal.apply_settings(&settings, cx));
         }
-        crate::apply_ui_settings(&settings, cx);
         for doc in &self.docs {
             doc.entity.update(cx, |doc, cx| {
                 doc.apply_settings(&settings, window, cx);
-                if focus_mode_changed {
-                    doc.set_focus_mode(settings.focus_mode, cx);
-                }
-                if typewriter_mode_changed {
-                    doc.set_typewriter_mode(settings.typewriter_mode, cx);
-                }
             });
+        }
+        if writing_changed {
+            self.apply_writing_modes(window, cx);
         }
         self.retheme_previews(cx);
         // The agent panel is a cached view that reads settings such as the
@@ -9853,7 +10042,14 @@ impl Workspace {
         if self.restoring_session || cx.global::<crate::windows::WindowManager>().restoring {
             return;
         }
-        crate::windows::publish(self.window_id, &self.settings_baseline, &self.settings, cx);
+        let root = self.vault.read(cx).root.clone();
+        crate::windows::publish(
+            self.window_id,
+            root.as_deref(),
+            &self.settings_baseline,
+            &self.settings,
+            cx,
+        );
         self.settings_baseline = self.settings.clone();
     }
 
@@ -9874,11 +10070,21 @@ impl Workspace {
         input.update(cx, |input, cx| input.set_value(name.clone(), window, cx));
         let view = cx.entity();
 
+        let language = self.settings.language;
         window.open_dialog(cx, move |dialog, _window, _cx| {
             dialog
-                .title("Rename / move")
+                .named_dialog(
+                    language.text("Rename / move", "Gi nytt navn / flytt"),
+                    language,
+                )
                 .w(px(400.))
-                .child(div().w_full().child(Input::new(&input).appearance(true)))
+                .child(
+                    div().w_full().child(
+                        Input::new(&input)
+                            .aria_label(language.text("Name or path", "Navn eller sti"))
+                            .appearance(true),
+                    ),
+                )
                 .on_ok({
                     let view = view.clone();
                     let path = path.clone();
@@ -9998,256 +10204,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Rename or move `path` to `new_path`, retargeting inbound links and
-    /// the moved note's own relative links. Returns whether it moved.
-    pub(super) fn move_with_links(
-        &mut self,
-        path: PathBuf,
-        new_path: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if new_path == path || new_path.exists() {
-            return false;
-        }
-        if crate::canvas::rejects_canvas_kind_change(&path, &new_path, path.is_dir()) {
-            self.note_status(
-                self.tr(
-                    "Renaming cannot convert between Canvas and text documents.",
-                    "Et nytt filnavn kan ikke konvertere mellom Canvas- og tekstdokumenter.",
-                ),
-                cx,
-            );
-            return false;
-        }
-        let canvas_rewrites = match self.vault.read(cx).root.clone() {
-            Some(root) if path.starts_with(&root) && new_path.starts_with(&root) => {
-                match self.prepare_canvas_move_rewrites(&path, &new_path, cx) {
-                    Ok(rewrites) => rewrites,
-                    Err(_) => {
-                        self.note_status(
-                            self.tr(
-                                "Cannot rename or move because Canvas references have a conflict.",
-                                "Kan ikke gi nytt navn eller flytte fordi Canvas-referanser har en konflikt.",
-                            ),
-                            cx,
-                        );
-                        return false;
-                    }
-                }
-            }
-            _ => Vec::new(),
-        };
-        if let Some(parent) = new_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        // Collect inbound `[[link]]`/`![[embed]]` targets resolving to the
-        // file *before* it moves — resolution uses the pre-rename index.
-        // Notes retarget by stem, other files (images) by full filename.
-        let link_name = if path.extension().and_then(|e| e.to_str()) == Some("md") {
-            new_path
-                .file_stem()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default()
-        } else {
-            new_path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default()
-        };
-        let mut rewrites: Vec<(PathBuf, crate::vault::TextEdits)> = Vec::new();
-        // When the file changed directories, dir-prefixed and
-        // relative links need the new root-relative path, not a
-        // basename swap.
-        let moved = new_path.parent() != path.parent();
-        if path.is_file() {
-            let vault = self.vault.read(cx);
-            let file_name = new_path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
-            let link_rel = new_path
-                .strip_prefix(vault.root.as_deref().unwrap_or(std::path::Path::new("")))
-                .map(|p| p.to_string_lossy().replace('\\', "/"))
-                .unwrap_or_default();
-            let wiki_rel = link_rel.trim_end_matches(".md").to_string();
-            for note in vault
-                .notes
-                .iter()
-                .filter(|note| !crate::canvas::is_canvas(note))
-            {
-                let link_source = if moved && note == &path {
-                    new_path.as_path()
-                } else {
-                    note.as_path()
-                };
-                let text = match self.docs.iter().find(|d| d.entity.read(cx).path == *note) {
-                    Some(doc) => doc.entity.read(cx).editor.read(cx).value().to_string(),
-                    None => match std::fs::read_to_string(note) {
-                        Ok(text) => text,
-                        Err(_) => continue,
-                    },
-                };
-                let mut edits: Vec<_> = vault
-                    .link_spans_to(&text, note, &path)
-                    .into_iter()
-                    .map(|range| {
-                        (
-                            range.clone(),
-                            if moved {
-                                if crate::vault::is_relative_link_path(&text[range.clone()]) {
-                                    vault
-                                        .root
-                                        .as_deref()
-                                        .and_then(|root| {
-                                            crate::vault::relative_link_path_for(
-                                                root,
-                                                link_source,
-                                                &new_path,
-                                            )
-                                        })
-                                        .map(|relative| {
-                                            crate::vault::retarget_link_path(
-                                                &text[range.clone()],
-                                                &relative,
-                                            )
-                                        })
-                                        .unwrap_or_else(|| {
-                                            crate::vault::retarget_link_full(
-                                                &text[range.clone()],
-                                                &wiki_rel,
-                                            )
-                                        })
-                                } else {
-                                    crate::vault::retarget_link_full(
-                                        &text[range.clone()],
-                                        &wiki_rel,
-                                    )
-                                }
-                            } else {
-                                crate::vault::retarget_link(&text[range], &link_name)
-                            },
-                        )
-                    })
-                    .collect();
-                // Markdown `[label](path)` links too — resolved against
-                // the note's own dir, then the vault root.
-                if let Some(from_dir) = note.parent() {
-                    edits.extend(
-                        vault
-                            .md_link_spans_to(&text, from_dir, &path)
-                            .into_iter()
-                            .map(|range| {
-                                (
-                                    range.clone(),
-                                    if moved {
-                                        if crate::vault::is_relative_link_path(&text[range.clone()])
-                                        {
-                                            vault
-                                                .root
-                                                .as_deref()
-                                                .and_then(|root| {
-                                                    crate::vault::relative_markdown_link_path_for(
-                                                        root,
-                                                        link_source,
-                                                        &new_path,
-                                                    )
-                                                })
-                                                .map(|relative| {
-                                                    crate::vault::retarget_md_link_path(
-                                                        &text[range.clone()],
-                                                        &relative,
-                                                    )
-                                                })
-                                                .unwrap_or_else(|| {
-                                                    crate::vault::retarget_md_link_full(
-                                                        &text[range.clone()],
-                                                        &link_rel,
-                                                    )
-                                                })
-                                        } else {
-                                            crate::vault::retarget_md_link_full(
-                                                &text[range.clone()],
-                                                &link_rel,
-                                            )
-                                        }
-                                    } else {
-                                        crate::vault::retarget_md_link(
-                                            &text[range.clone()],
-                                            &file_name,
-                                        )
-                                    },
-                                )
-                            }),
-                    );
-                }
-                if note == &path {
-                    if let Some(root) = vault.root.as_deref() {
-                        edits.extend(crate::vault::relative_link_edits_for_move(
-                            root, &path, &new_path, &text,
-                        ));
-                    }
-                }
-                let edits = crate::vault::non_overlapping_text_edits(edits);
-                if !edits.is_empty() {
-                    rewrites.push((note.clone(), edits));
-                }
-            }
-        }
-        if std::fs::rename(&path, &new_path).is_ok() {
-            self.repoint_moved_entry(&path, &new_path, cx);
-            let canvas_complete = self.apply_canvas_move_rewrites(canvas_rewrites, window, cx);
-            let mut updated = 0;
-            for (note, edits) in rewrites {
-                updated += edits.len();
-                // The renamed file itself lives at `new_path` now.
-                let target = if note == path { &new_path } else { &note };
-                if let Some(doc) = self.docs.iter().find(|d| d.entity.read(cx).path == *target) {
-                    doc.entity
-                        .update(cx, |doc, cx| doc.apply_text_edits(edits, window, cx));
-                } else if let Ok(mut text) = std::fs::read_to_string(target) {
-                    for (range, rep) in edits.into_iter().rev() {
-                        text.replace_range(range, &rep);
-                    }
-                    let _ = std::fs::write(target, text);
-                }
-            }
-            // A move can leave the source folder(s) empty — remove them,
-            // climbing toward the vault root (never past it).
-            if moved {
-                let root = self.vault.read(cx).root.clone();
-                let mut dir = path.parent();
-                while let Some(d) = dir {
-                    if Some(d) == root.as_deref() || std::fs::remove_dir(d).is_err() {
-                        break;
-                    }
-                    dir = d.parent();
-                }
-            }
-            self.note_status(
-                if !canvas_complete {
-                    self.tr(
-                        "Renamed, but some Canvas references were not updated.",
-                        "Fikk nytt navn, men noen Canvas-referanser ble ikke oppdatert.",
-                    )
-                    .to_string()
-                } else if updated > 0 {
-                    format!(
-                        "Renamed — {updated} link{} updated",
-                        if updated == 1 { "" } else { "s" }
-                    )
-                } else {
-                    "Renamed".to_string()
-                },
-                cx,
-            );
-            self.vault.update(cx, |vault, cx| vault.refresh(cx));
-            self.persist_tabs(cx);
-            return true;
-        }
-        false
-    }
-
     /// Edit `prop` on the active document — the preview's Properties
     /// strip calls through here so the write lands in the open doc.
     pub fn edit_active_property(
@@ -10317,10 +10273,11 @@ impl Workspace {
                 }
             }
         }));
-        let title = format!("Edit {prop}");
+        let title = format!("{} {prop}", self.tr("Edit", "Rediger"));
+        let language = self.language();
         window.open_dialog(cx, move |dialog, _window, _cx| {
             dialog
-                .title(title.clone())
+                .named_dialog(title.clone(), language)
                 .w(px(360.))
                 .child(div().w_full().child(DatePicker::new(&date_state)))
         });
@@ -10339,13 +10296,20 @@ impl Workspace {
         let input = self.cell_input.clone();
         input.update(cx, |input, cx| input.set_value(current, window, cx));
         let view = cx.entity();
-        let title = format!("Edit {prop}");
+        let title = format!("{} {prop}", self.tr("Edit", "Rediger"));
 
+        let language = self.language();
         window.open_dialog(cx, move |dialog, _window, _cx| {
             dialog
-                .title(title.clone())
+                .named_dialog(title.clone(), language)
                 .w(px(400.))
-                .child(div().w_full().child(Input::new(&input).appearance(true)))
+                .child(
+                    div().w_full().child(
+                        Input::new(&input)
+                            .aria_label(title.clone())
+                            .appearance(true),
+                    ),
+                )
                 .on_ok({
                     let view = view.clone();
                     let path = path.clone();
@@ -10391,11 +10355,17 @@ impl Workspace {
         let input = self.tag_input.clone();
         input.update(cx, |input, cx| input.set_value(tag.clone(), window, cx));
         let view = cx.entity();
+        let rename = self.tr("Rename tag", "Gi emneknagg nytt navn");
+        let language = self.language();
         window.open_dialog(cx, move |dialog, _window, _cx| {
             dialog
-                .title(format!("Rename tag #{tag}"))
+                .named_dialog(format!("{rename} #{tag}"), language)
                 .w(px(400.))
-                .child(div().w_full().child(Input::new(&input).appearance(true)))
+                .child(
+                    div()
+                        .w_full()
+                        .child(Input::new(&input).aria_label(rename).appearance(true)),
+                )
                 .on_ok({
                     let view = view.clone();
                     let tag = tag.clone();
@@ -10497,11 +10467,18 @@ impl Workspace {
         input.update(cx, |input, cx| input.set_value(current, window, cx));
         let view = cx.entity();
 
+        let language = self.settings.language;
         window.open_dialog(cx, move |dialog, _window, _cx| {
             dialog
-                .title("Edit cell")
+                .named_dialog(language.text("Edit cell", "Rediger celle"), language)
                 .w(px(400.))
-                .child(div().w_full().child(Input::new(&input).appearance(true)))
+                .child(
+                    div().w_full().child(
+                        Input::new(&input)
+                            .aria_label(language.text("Cell value", "Celleverdi"))
+                            .appearance(true),
+                    ),
+                )
                 .on_ok({
                     let view = view.clone();
                     let doc = doc.clone();
@@ -10564,23 +10541,28 @@ impl Workspace {
         value_input.update(cx, |i, cx| i.set_value("", window, cx));
         let view = cx.entity();
 
+        let language = self.settings.language;
         window.open_dialog(cx, move |dialog, _window, _cx| {
             dialog
-                .title("Add property")
+                .named_dialog(language.text("Add property", "Legg til egenskap"), language)
                 .w(px(400.))
                 .child(
                     v_flex()
                         .w_full()
                         .gap_2()
                         .child(
-                            div()
-                                .w_full()
-                                .child(Input::new(&name_input).appearance(true)),
+                            div().w_full().child(
+                                Input::new(&name_input)
+                                    .aria_label(language.text("Property name", "Navn på egenskap"))
+                                    .appearance(true),
+                            ),
                         )
                         .child(
-                            div()
-                                .w_full()
-                                .child(Input::new(&value_input).appearance(true)),
+                            div().w_full().child(
+                                Input::new(&value_input)
+                                    .aria_label(language.text("Property value", "Egenskapsverdi"))
+                                    .appearance(true),
+                            ),
                         ),
                 )
                 .on_ok({
@@ -10640,16 +10622,41 @@ impl Workspace {
             return;
         }
         let view = cx.entity();
+        let language = self.language();
         window.open_dialog(cx, move |dialog, _window, _cx| {
             let theme = _cx.theme();
             let mut list = v_flex().w_full().py_1();
             for (tix, (label, kind, icon)) in [
-                ("Text", "text", assets::IconName::Type),
-                ("List", "list", assets::IconName::List),
-                ("Number", "number", assets::IconName::Hash),
-                ("Checkbox", "checkbox", assets::IconName::SquareCheck),
-                ("Date", "date", assets::IconName::Calendar),
-                ("Time", "time", assets::IconName::Clock),
+                (
+                    language.text("Text", "Tekst"),
+                    "text",
+                    assets::IconName::Type,
+                ),
+                (
+                    language.text("List", "Liste"),
+                    "list",
+                    assets::IconName::List,
+                ),
+                (
+                    language.text("Number", "Tall"),
+                    "number",
+                    assets::IconName::Hash,
+                ),
+                (
+                    language.text("Checkbox", "Avmerkingsboks"),
+                    "checkbox",
+                    assets::IconName::SquareCheck,
+                ),
+                (
+                    language.text("Date", "Dato"),
+                    "date",
+                    assets::IconName::Calendar,
+                ),
+                (
+                    language.text("Time", "Tid"),
+                    "time",
+                    assets::IconName::Clock,
+                ),
             ]
             .into_iter()
             .enumerate()
@@ -10660,6 +10667,7 @@ impl Workspace {
                 list = list.child(
                     div()
                         .id(("prop-type", tix))
+                        .named_action(label, theme.ring)
                         .w_full()
                         .px_3()
                         .py_1p5()
@@ -10691,7 +10699,13 @@ impl Workspace {
                 );
             }
             dialog
-                .title(format!("{key} — type"))
+                .named_dialog(
+                    format!(
+                        "{} {key}",
+                        language.text("Property type for", "Egenskapstype for")
+                    ),
+                    language,
+                )
                 .w(px(260.))
                 .overlay_closable(true)
                 .child(list)
@@ -10751,53 +10765,7 @@ impl Workspace {
             );
             return;
         }
-        let Some(root) = self.vault.read(cx).root.clone() else {
-            return;
-        };
-        let rewrites = match self.prepare_canvas_move_rewrites(&src, &dest, cx) {
-            Ok(rewrites) => rewrites,
-            Err(_) => {
-                self.note_status(
-                    self.tr(
-                        "Cannot move this path because Canvas references have a conflict.",
-                        "Kan ikke flytte stien fordi Canvas-referanser har en konflikt.",
-                    ),
-                    cx,
-                );
-                return;
-            }
-        };
-        match crate::explorer::move_entry(&root, &src, &dest) {
-            Ok(()) => {
-                self.repoint_moved_entry(&src, &dest, cx);
-                let complete = self.apply_canvas_move_rewrites(rewrites, window, cx);
-                self.move_undo.push((src, dest));
-                self.note_status(
-                    self.tr(
-                        if complete {
-                            "Moved · Undo available in explorer"
-                        } else {
-                            "Moved, but some Canvas references were not updated."
-                        },
-                        if complete {
-                            "Flyttet · Angre er tilgjengelig i filutforskeren"
-                        } else {
-                            "Flyttet, men noen Canvas-referanser ble ikke oppdatert."
-                        },
-                    ),
-                    cx,
-                );
-            }
-            Err(_) => {
-                self.note_status(
-                    self.tr(
-                        "Could not move. Check the destination and permissions.",
-                        "Kunne ikke flytte. Kontroller målmappen og tilganger.",
-                    ),
-                    cx,
-                );
-            }
-        }
+        self.move_with_links(src, dest, window, cx);
         cx.notify();
     }
 
@@ -10832,7 +10800,7 @@ impl Workspace {
         let view = cx.new(|_| history_view::HistoryView::new(doc, root, path, language));
         window.open_dialog(cx, move |dialog, _window, _cx| {
             dialog
-                .title(language.text("Page history", "Sidehistorikk"))
+                .named_dialog(language.text("Page history", "Sidehistorikk"), language)
                 .w(px(560.))
                 .overlay_closable(true)
                 .child(view.clone())
@@ -10953,7 +10921,7 @@ impl Workspace {
                 }
             }
             dialog
-                .title(language.text("Link health", "Lenkehelse"))
+                .named_dialog(language.text("Link health", "Lenkehelse"), language)
                 .w(px(520.))
                 .overlay_closable(true)
                 .child(
@@ -11062,7 +11030,7 @@ impl Workspace {
             return;
         };
         let schema = self.vault.read(cx).property_schema.clone();
-        properties::open_properties(doc, schema, window, cx);
+        properties::open_properties(doc, schema, self.settings.language, window, cx);
     }
 
     /// List every `#tag` and `tags:` entry in the vault; clicking one
@@ -11817,7 +11785,13 @@ impl Workspace {
                     dialog
                         .title(question.clone())
                         .w(px(400.))
-                        .child(div().w_full().child(Input::new(&input).appearance(true)))
+                        .child(
+                            div().w_full().child(
+                                Input::new(&input)
+                                    .aria_label(question.clone())
+                                    .appearance(true),
+                            ),
+                        )
                         .on_ok(move |_, window, cx| {
                             let answer = input.read(cx).value().to_string();
                             window.close_dialog(cx);
@@ -11891,7 +11865,11 @@ impl Workspace {
             dialog
                 .title(title)
                 .w(px(400.))
-                .child(div().w_full().child(Input::new(&input).appearance(true)))
+                .child(
+                    div()
+                        .w_full()
+                        .child(Input::new(&input).aria_label(title).appearance(true)),
+                )
                 .on_ok({
                     let view = view.clone();
                     let template = template.clone();
@@ -12030,6 +12008,22 @@ impl Workspace {
         self.vault.update(cx, |vault, cx| vault.refresh(cx));
     }
 
+    pub(crate) fn hover_live_link(
+        &mut self,
+        path: PathBuf,
+        event: &MouseMoveEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if update_hover_preview(
+            &mut self.peek,
+            PeekKind::Wikilink(path),
+            event,
+            cx.has_active_drag(),
+        ) {
+            cx.notify();
+        }
+    }
+
     /// Public hook used by preview plugins (wikilinks, transclusion
     /// fallback links) and ⌥⏎. the create-on-click: an
     /// unresolved `[[link]]` becomes a new note; `[[note#heading]]`
@@ -12101,6 +12095,9 @@ impl Workspace {
             }
             return;
         }
+        // `|` aliases arrive via ⌥⏎ on the raw `[[inner]]` — the alias
+        // is display text, never part of the target.
+        let target = target.split('|').next().unwrap_or(target);
         let (note, anchor) = match target.split_once('#') {
             Some((n, a)) => {
                 let a = a.trim();
@@ -12108,9 +12105,6 @@ impl Workspace {
             }
             None => (target.trim(), None),
         };
-        // `|` aliases arrive via ⌥⏎ on the raw `[[inner]]` — the alias
-        // is display text, never part of the target.
-        let note = note.split('|').next().unwrap_or(note).trim();
         let source_path = source_path
             .map(Path::to_path_buf)
             .or_else(|| self.active_doc().map(|doc| doc.read(cx).path.clone()));
@@ -12497,6 +12491,7 @@ impl Workspace {
     }
 
     fn render_title_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ui = Metrics::get(cx);
         let theme = cx.theme().colors;
         let vault_open = self.vault.read(cx).is_open();
         let has_workspace = vault_open || !self.docs.is_empty();
@@ -12538,22 +12533,22 @@ impl Workspace {
             .flex_shrink_0()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
-                Button::new("title-nav-back")
-                    .ghost()
-                    .xsmall()
-                    .icon(assets::IconName::ArrowLeft)
-                    .tooltip(self.tr("Back", "Tilbake"))
-                    .disabled(!can_back)
-                    .on_click(cx.listener(|this, _, window, cx| this.nav_back(window, cx))),
+                ui.tool(
+                    "title-nav-back",
+                    assets::IconName::ArrowLeft,
+                    self.tr("Back", "Tilbake"),
+                )
+                .disabled(!can_back)
+                .on_click(cx.listener(|this, _, window, cx| this.nav_back(window, cx))),
             )
             .child(
-                Button::new("title-nav-forward")
-                    .ghost()
-                    .xsmall()
-                    .icon(assets::IconName::ArrowRight)
-                    .tooltip(self.tr("Forward", "Frem"))
-                    .disabled(!can_forward)
-                    .on_click(cx.listener(|this, _, window, cx| this.nav_forward(window, cx))),
+                ui.tool(
+                    "title-nav-forward",
+                    assets::IconName::ArrowRight,
+                    self.tr("Forward", "Frem"),
+                )
+                .disabled(!can_forward)
+                .on_click(cx.listener(|this, _, window, cx| this.nav_forward(window, cx))),
             );
 
         let left_controls = h_flex()
@@ -12574,24 +12569,27 @@ impl Workspace {
                     .gap_1p5()
                     .items_center()
                     .child(
-                        Button::new("toggle-sidebar")
-                            .ghost()
-                            .xsmall()
-                            .tooltip(self.tr("Toggle sidebar", "Vis/skjul sidepanel"))
-                            .icon(if collapsed {
+                        ui.tool(
+                            "toggle-sidebar",
+                            if collapsed {
                                 assets::IconName::PanelLeftOpen
                             } else {
                                 assets::IconName::PanelLeftClose
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.on_toggle_sidebar(&ToggleSidebar, window, cx);
-                            })),
+                            },
+                            self.tr("Toggle sidebar", "Vis/skjul sidepanel"),
+                        )
+                        .toggled(sidebar_visible)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.on_toggle_sidebar(&ToggleSidebar, window, cx);
+                        })),
                     )
                     // When the sidebar is collapsed, keep the vault switcher accessible here.
                     .when(vault_open && !sidebar_visible, |this| {
                         this.child(
                             h_flex()
                                 .id("title-vault-switcher")
+                                .named_action(self.tr("Switch vault", "Bytt hvelv"), theme.ring)
+                                .aria_value(vault_name.clone())
                                 .gap_1p5()
                                 .items_center()
                                 .px_1p5()
@@ -12615,10 +12613,10 @@ impl Workspace {
                                         .items_center()
                                         .justify_center()
                                         .rounded(px(5.))
-                                        .bg(theme.magenta.opacity(0.18))
-                                        .text_size(px(9.))
+                                        .bg(theme.muted)
+                                        .text_size(ui.caption)
                                         .font_semibold()
-                                        .text_color(theme.magenta)
+                                        .text_color(theme.secondary_foreground)
                                         .child(monogram),
                                 )
                                 .child(
@@ -12636,13 +12634,19 @@ impl Workspace {
             .when(has_workspace, |row| row.child(nav_buttons));
 
         let center_tabs = if has_workspace && self.single_editor_group() {
+            // Keep the tabs' intrinsic width out of the native title bar's
+            // minimum width. Only the strip should scroll when tabs overflow.
             div()
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .flex()
-                .items_center()
-                .child(self.render_pill_tab_strip(self.layout.focused(), true, cx))
+                .relative()
+                .overflow_hidden()
+                .child(div().absolute().inset_0().child(self.render_pill_tab_strip(
+                    self.layout.focused(),
+                    true,
+                    cx,
+                )))
                 .into_any_element()
         } else {
             div().flex_1().min_w_0().into_any_element()
@@ -12660,89 +12664,95 @@ impl Workspace {
             .pr_3()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
-                Button::new("title-local-graph")
-                    .ghost()
-                    .xsmall()
-                    .selected(self.settings.graph_dock_open)
-                    .tooltip(self.tr("Toggle local graph", "Vis/skjul lokal graf"))
-                    .icon(assets::IconName::Waypoints)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.on_toggle_local_graph_panel(&ToggleLocalGraphPanel, window, cx);
-                    })),
+                ui.choice(
+                    ui.tool(
+                        "title-local-graph",
+                        assets::IconName::Waypoints,
+                        self.tr("Toggle local graph", "Vis/skjul lokal graf"),
+                    ),
+                    self.settings.graph_dock_open,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.on_toggle_local_graph_panel(&ToggleLocalGraphPanel, window, cx);
+                })),
             )
             .child(
-                Button::new("title-agent-panel")
-                    .ghost()
-                    .xsmall()
-                    .selected(self.settings.agent_open)
-                    .tooltip(self.tr("Toggle agent panel", "Vis/skjul agentpanel"))
-                    .icon(assets::IconName::MessageSquareQuote)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.on_toggle_agent_panel(&ToggleAgentPanel, window, cx);
-                    })),
+                ui.choice(
+                    ui.tool(
+                        "title-agent-panel",
+                        assets::IconName::MessageSquareQuote,
+                        self.tr("Toggle agent panel", "Vis/skjul agentpanel"),
+                    ),
+                    self.settings.agent_open,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.on_toggle_agent_panel(&ToggleAgentPanel, window, cx);
+                })),
             )
             .child(
-                Button::new("toggle-inspector")
-                    .ghost()
-                    .xsmall()
-                    .selected(self.settings.inspector_open)
-                    .tooltip(self.tr("Toggle inspector", "Vis/skjul inspektør"))
-                    .icon(assets::IconName::TableProperties)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.settings.inspector_open = !this.settings.inspector_open;
-                        this.persist_settings(cx);
-                        cx.notify();
-                    })),
+                ui.choice(
+                    ui.tool(
+                        "toggle-inspector",
+                        assets::IconName::TableProperties,
+                        self.tr("Toggle inspector", "Vis/skjul inspektør"),
+                    ),
+                    self.settings.inspector_open,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.settings.inspector_open = !this.settings.inspector_open;
+                    this.persist_settings(cx);
+                    cx.notify();
+                })),
             )
             .child(
-                Button::new("palette")
-                    .ghost()
-                    .xsmall()
-                    .tooltip(search_tip)
-                    .icon(assets::IconName::Search)
+                ui.tool("palette", assets::IconName::Search, search_tip)
                     .label(PALETTE_SHORTCUT)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open_palette(window, cx);
                     })),
             )
             .child(
-                Button::new("workspace-layouts")
-                    .ghost()
-                    .xsmall()
-                    .tooltip(self.tr("Workspace layouts", "Arbeidsområdeoppsett"))
-                    .icon(assets::IconName::LayoutDashboard)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.show_workspace_picker(PaletteCmd::LoadWorkspace, window, cx);
-                    })),
+                ui.tool(
+                    "workspace-layouts",
+                    assets::IconName::LayoutDashboard,
+                    self.tr("Workspace layouts", "Arbeidsområdeoppsett"),
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.show_workspace_picker(PaletteCmd::LoadWorkspace, window, cx);
+                })),
             )
             .child(
-                Button::new("theme")
-                    .ghost()
-                    .xsmall()
-                    .tooltip(self.tr("Toggle appearance", "Bytt utseende"))
-                    .icon(if dark {
+                ui.tool(
+                    "theme",
+                    if dark {
                         assets::IconName::Sun
                     } else {
                         assets::IconName::Moon
-                    })
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.on_toggle_theme(&ToggleTheme, window, cx);
-                    })),
+                    },
+                    self.tr("Toggle appearance", "Bytt utseende"),
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.on_toggle_theme(&ToggleTheme, window, cx);
+                })),
             )
             .child(
-                Button::new("settings")
-                    .ghost()
-                    .xsmall()
-                    .tooltip(self.tr("Settings", "Innstillinger"))
-                    .icon(assets::IconName::Settings)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.on_open_settings(&OpenSettings, window, cx);
-                    })),
+                ui.tool(
+                    "settings",
+                    assets::IconName::Settings,
+                    self.tr("Settings", "Innstillinger"),
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.on_open_settings(&OpenSettings, window, cx);
+                })),
             );
 
         let workspace = cx.entity();
         TitleBar::new()
-            .h(px(38.))
+            .bg(theme.title_bar)
+            .h(ui.header - px(2.))
             .border_0()
             // Linux client-side decorations: the title bar's close button would
             // otherwise remove the window without saving (see prepare_to_close).
@@ -12775,30 +12785,13 @@ impl Workspace {
         v_flex()
             .w_full()
             .child(
-                div()
-                    .id("outline-toggle")
-                    .w_full()
-                    .px_2()
-                    .py_1p5()
-                    .child(
-                        h_flex()
-                            .gap_1p5()
-                            .items_center()
-                            .child(
-                                Icon::new(if self.outline_open {
-                                    assets::IconName::ChevronDown
-                                } else {
-                                    assets::IconName::ChevronRight
-                                })
-                                .size_4()
-                                .text_color(theme.muted_foreground),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(format!("Outline · {}", headings.len())),
-                            ),
+                Metrics::get(cx)
+                    .disclosure(
+                        "outline-toggle",
+                        self.tr("Outline", "Disposisjon"),
+                        headings.len(),
+                        self.outline_open,
+                        cx,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.outline_open = !this.outline_open;
@@ -12853,7 +12846,7 @@ impl Workspace {
                                                 .ghost()
                                                 .xsmall()
                                                 .icon(assets::IconName::ArrowUp)
-                                                .tooltip(up_tip)
+                                                .named_icon(up_tip)
                                                 .on_click(cx.listener(
                                                     move |this, _, window, cx| {
                                                         cx.stop_propagation();
@@ -12874,7 +12867,7 @@ impl Workspace {
                                                 .ghost()
                                                 .xsmall()
                                                 .icon(assets::IconName::ArrowDown)
-                                                .tooltip(down_tip)
+                                                .named_icon(down_tip)
                                                 .on_click(cx.listener(
                                                     move |this, _, window, cx| {
                                                         cx.stop_propagation();
@@ -12944,30 +12937,13 @@ impl Workspace {
         v_flex()
             .w_full()
             .child(
-                div()
-                    .id("backlinks-toggle")
-                    .w_full()
-                    .px_2()
-                    .py_1p5()
-                    .child(
-                        h_flex()
-                            .gap_1p5()
-                            .items_center()
-                            .child(
-                                Icon::new(if self.backlinks_open {
-                                    assets::IconName::ChevronDown
-                                } else {
-                                    assets::IconName::ChevronRight
-                                })
-                                .size_4()
-                                .text_color(theme.muted_foreground),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(format!("Linked mentions · {}", memo.links.len())),
-                            ),
+                Metrics::get(cx)
+                    .disclosure(
+                        "backlinks-toggle",
+                        self.tr("Linked mentions", "Tilbakekoblinger"),
+                        memo.links.len(),
+                        self.backlinks_open,
+                        cx,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.backlinks_open = !this.backlinks_open;
@@ -13034,11 +13010,7 @@ impl Workspace {
                                 let path = path.clone();
                                 move |ev: &gpui::MouseMoveEvent, _window, cx| {
                                     let _ = ws.update(cx, |ws, cx| {
-                                        ws.peek_at(
-                                            crate::app::PeekKind::Note(path.clone()),
-                                            ev.position,
-                                            cx,
-                                        )
+                                        ws.peek_at(crate::app::PeekKind::Note(path.clone()), ev, cx)
                                     });
                                 }
                             })
@@ -13117,7 +13089,7 @@ impl Workspace {
                                         let _ = ws.update(cx, |ws, cx| {
                                             ws.peek_at(
                                                 crate::app::PeekKind::Note(path.clone()),
-                                                ev.position,
+                                                ev,
                                                 cx,
                                             )
                                         });
@@ -13187,31 +13159,13 @@ impl Workspace {
         v_flex()
             .w_full()
             .child(
-                div()
-                    .id("outgoing-toggle")
-                    .w_full()
-                    .px_2()
-                    .py_1p5()
-                    .child(
-                        h_flex()
-                            .gap_1p5()
-                            .items_center()
-                            .child(
-                                Icon::new(if self.outgoing_open {
-                                    assets::IconName::ChevronDown
-                                } else {
-                                    assets::IconName::ChevronRight
-                                })
-                                .size_4()
-                                .text_color(theme.muted_foreground),
-                            )
-                            .child(div().text_xs().text_color(theme.muted_foreground).child(
-                                format!(
-                                    "{} · {}",
-                                    self.tr("Outgoing links", "Utgående lenker"),
-                                    links.len() + unresolved.len()
-                                ),
-                            )),
+                Metrics::get(cx)
+                    .disclosure(
+                        "outgoing-toggle",
+                        self.tr("Outgoing links", "Utgående lenker"),
+                        links.len() + unresolved.len(),
+                        self.outgoing_open,
+                        cx,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.outgoing_open = !this.outgoing_open;
@@ -13264,11 +13218,7 @@ impl Workspace {
                                 let path = path.clone();
                                 move |ev: &gpui::MouseMoveEvent, _window, cx| {
                                     let _ = ws.update(cx, |ws, cx| {
-                                        ws.peek_at(
-                                            crate::app::PeekKind::Note(path.clone()),
-                                            ev.position,
-                                            cx,
-                                        )
+                                        ws.peek_at(crate::app::PeekKind::Note(path.clone()), ev, cx)
                                     });
                                 }
                             })
@@ -13359,7 +13309,26 @@ impl Workspace {
             .filter(|p| p.parent() == Some(daily_root.as_path()))
             .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
             .collect();
-        let month_name = first.format("%B %Y").to_string();
+        let month_name = match self.language() {
+            Language::English => first.format("%B %Y").to_string(),
+            Language::Norwegian => {
+                let months = [
+                    "januar",
+                    "februar",
+                    "mars",
+                    "april",
+                    "mai",
+                    "juni",
+                    "juli",
+                    "august",
+                    "september",
+                    "oktober",
+                    "november",
+                    "desember",
+                ];
+                format!("{} {year}", months[first.month0() as usize])
+            }
+        };
         let is_current_month = year == today.year() && month == today.month();
 
         let day_cell = |idx: usize, date: NaiveDate| {
@@ -13375,6 +13344,9 @@ impl Workspace {
             };
             div()
                 .id(("cal-day", idx))
+                .role(Role::Button)
+                .aria_label(format!("{} {stamp}", self.tr("Daily note", "Dagsnotat")))
+                .aria_selected(is_active_note)
                 .flex_1()
                 .h(px(26.))
                 .flex()
@@ -13391,7 +13363,7 @@ impl Workspace {
                 } else if in_month {
                     theme.sidebar_foreground
                 } else {
-                    theme.muted_foreground.opacity(0.35)
+                    theme.muted_foreground
                 })
                 .when(is_today || is_active_note, |d| {
                     d.font_semibold()
@@ -13424,6 +13396,8 @@ impl Workspace {
                 .is_some_and(|p| p.exists());
             div()
                 .id(("cal-week", row))
+                .role(Role::Button)
+                .aria_label(format!("{} {start}", self.tr("Weekly note", "Ukesnotat")))
                 .w(px(22.))
                 .h(px(26.))
                 .flex_shrink_0()
@@ -13436,7 +13410,7 @@ impl Workspace {
                 .text_color(if has_note {
                     theme.info
                 } else {
-                    theme.muted_foreground.opacity(0.45)
+                    theme.muted_foreground
                 })
                 .hover(|s| s.bg(theme.muted.opacity(0.45)))
                 .child(crate::bases::format_moment(
@@ -13462,6 +13436,15 @@ impl Workspace {
         let nav = |icon: assets::IconName, delta: i32| {
             div()
                 .id(("cal-nav", (delta + 1) as usize))
+                .named_action(
+                    if delta < 0 {
+                        self.tr("Previous month", "Forrige måned")
+                    } else {
+                        self.tr("Next month", "Neste måned")
+                    },
+                    theme.ring,
+                )
+                .min_w(px(24.))
                 .w(px(20.))
                 .h(px(20.))
                 .flex()
@@ -13505,6 +13488,9 @@ impl Workspace {
                     .child(
                         div()
                             .id("cal-toggle")
+                            .named_action(self.tr("Calendar", "Kalender"), theme.ring)
+                            .aria_value(month_name.clone())
+                            .aria_expanded(self.cal_open)
                             .px_1()
                             .py_0p5()
                             .rounded(px(4.))
@@ -13548,6 +13534,11 @@ impl Workspace {
                                 row.child(
                                     div()
                                         .id("cal-reset-month")
+                                        .named_action(
+                                            self.tr("Show current month", "Vis inneværende måned"),
+                                            theme.ring,
+                                        )
+                                        .min_w(px(24.))
                                         .w(px(20.))
                                         .h(px(20.))
                                         .flex()
@@ -13571,6 +13562,11 @@ impl Workspace {
                             .child(
                                 div()
                                     .id("cal-open-today")
+                                    .named_action(
+                                        self.tr("Open today’s note", "Åpne dagens notat"),
+                                        theme.ring,
+                                    )
+                                    .min_w(px(24.))
                                     .w(px(20.))
                                     .h(px(20.))
                                     .flex()
@@ -13592,11 +13588,13 @@ impl Workspace {
                     ),
             )
             .when(self.cal_open, |this| {
-                let days = if sunday_first {
-                    ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]
-                } else {
-                    ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
+                let mut days = match self.language() {
+                    Language::English => ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"],
+                    Language::Norwegian => ["Ma", "Ti", "On", "To", "Fr", "Lø", "Sø"],
                 };
+                if sunday_first {
+                    days.rotate_right(1);
+                }
                 let head = h_flex()
                     .w_full()
                     .pb_1()
@@ -13608,8 +13606,8 @@ impl Workspace {
                             .flex()
                             .justify_center()
                             .text_size(px(10.))
-                            .text_color(theme.muted_foreground.opacity(0.55))
-                            .child("WN"),
+                            .text_color(theme.muted_foreground)
+                            .child(self.tr("WN", "Uke")),
                     )
                     .children(days.iter().map(|d| {
                         div()
@@ -13618,7 +13616,7 @@ impl Workspace {
                             .justify_center()
                             .text_size(px(10.))
                             .font_medium()
-                            .text_color(theme.muted_foreground.opacity(0.7))
+                            .text_color(theme.muted_foreground)
                             .child((*d).to_string())
                             .into_any_element()
                     }));
@@ -13642,30 +13640,13 @@ impl Workspace {
         v_flex()
             .w_full()
             .child(
-                div()
-                    .id("tasks-toggle")
-                    .w_full()
-                    .px_2()
-                    .py_1p5()
-                    .child(
-                        h_flex()
-                            .gap_1p5()
-                            .items_center()
-                            .child(
-                                Icon::new(if self.tasks_open {
-                                    assets::IconName::ChevronDown
-                                } else {
-                                    assets::IconName::ChevronRight
-                                })
-                                .size_4()
-                                .text_color(theme.muted_foreground),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(format!("Tasks · {}", tasks.len())),
-                            ),
+                Metrics::get(cx)
+                    .disclosure(
+                        "tasks-toggle",
+                        self.tr("Tasks", "Oppgaver"),
+                        tasks.len(),
+                        self.tasks_open,
+                        cx,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.tasks_open = !this.tasks_open;
@@ -13786,30 +13767,13 @@ impl Workspace {
         v_flex()
             .w_full()
             .child(
-                div()
-                    .id("tags-toggle")
-                    .w_full()
-                    .px_2()
-                    .py_1p5()
-                    .child(
-                        h_flex()
-                            .gap_1p5()
-                            .items_center()
-                            .child(
-                                Icon::new(if self.tags_open {
-                                    assets::IconName::ChevronDown
-                                } else {
-                                    assets::IconName::ChevronRight
-                                })
-                                .size_4()
-                                .text_color(theme.muted_foreground),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(format!("Tags · {}", tags.len())),
-                            ),
+                Metrics::get(cx)
+                    .disclosure(
+                        "tags-toggle",
+                        self.tr("Tags", "Emneknagger"),
+                        tags.len(),
+                        self.tags_open,
+                        cx,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.tags_open = !this.tags_open;
@@ -14112,6 +14076,7 @@ impl Workspace {
     }
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let ui = Metrics::get(cx);
         let theme = cx.theme().colors;
         let view = cx.entity();
         let (tree_state, vault_root, filter_active) = {
@@ -14130,6 +14095,10 @@ impl Workspace {
             .unwrap_or_else(|| "Rísta".to_string());
         let monogram = vault_monogram(&vault_name);
         let inbox_count = self.inbox_count(cx);
+        // Six fixed actions share the rail, even at the minimum sidebar width.
+        let rail_tool = |id: &'static str, icon, label: &'static str| {
+            ui.tool(id, icon, label).min_w(px(24.)).flex_1()
+        };
         let home_active = self
             .folder
             .as_ref()
@@ -14142,15 +14111,7 @@ impl Workspace {
             .size_full()
             // ── Vault Identity Header (aligned flush with sidebar sections; drop zone for vault root) ──
             .child(
-                h_flex()
-                    .w_full()
-                    .h(px(38.))
-                    .flex_shrink_0()
-                    .items_center()
-                    .justify_between()
-                    .px_3()
-                    .pt_1()
-                    .gap_2()
+                ui.header()
                     .drag_over::<PathBuf>(|style, _, _, cx| {
                         style.bg(cx.theme().accent.opacity(0.2))
                     })
@@ -14182,7 +14143,7 @@ impl Workspace {
                     })
                     .child(
                         h_flex()
-                            .id("sidebar-vault-switcher")
+                            .id("sidebar-vault-switcher").named_action(self.tr("Switch vault", "Bytt hvelv"), theme.ring).aria_value(vault_name.clone())
                             .flex_1()
                             .min_w_0()
                             .gap_2()
@@ -14209,12 +14170,12 @@ impl Workspace {
                                     .items_center()
                                     .justify_center()
                                     .rounded(px(6.))
-                                    .bg(theme.magenta.opacity(0.18))
+                                    .bg(theme.muted)
                                     .border_1()
-                                    .border_color(theme.magenta.opacity(0.32))
-                                    .text_size(px(10.))
+                                    .border_color(theme.border)
+                                    .text_size(ui.caption)
                                     .font_semibold()
-                                    .text_color(theme.magenta)
+                                    .text_color(theme.secondary_foreground)
                                     .child(monogram),
                             )
                             .child(
@@ -14235,11 +14196,7 @@ impl Workspace {
                             ),
                     )
                     .child(
-                        Button::new("sidebar-quick-search")
-                            .ghost()
-                            .xsmall()
-                            .icon(assets::IconName::Search)
-                            .tooltip(self.tr("Quick open (⌘K)", "Hurtigåpning (⌘K)"))
+                        ui.tool("sidebar-quick-search", assets::IconName::Search, self.tr("Quick open (⌘K)", "Hurtigåpning (⌘K)"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_palette(window, cx);
                             })),
@@ -14254,24 +14211,14 @@ impl Workspace {
                     .child(
                         h_flex()
                             .w_full()
-                            .px_3()
-                            .pt_1()
-                            .pb_1()
+                            .min_h(ui.row)
+                            .flex_shrink_0()
+                            .px(ui.inset)
                             .items_center()
                             .justify_between()
+                            .child(ui.section(self.tr("Workspace", "Arbeidsområde"), cx))
                             .child(
-                                div()
-                                    .text_xs()
-                                    .font_medium()
-                                    .text_color(theme.muted_foreground.opacity(0.8))
-                                    .child(self.tr("Workspace", "Arbeidsområde")),
-                            )
-                            .child(
-                                Button::new("sidebar-workspace-more")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(assets::IconName::Ellipsis)
-                                    .tooltip(self.tr("Workspace layouts", "Arbeidsområdeoppsett"))
+                                ui.tool("sidebar-workspace-more", assets::IconName::Ellipsis, self.tr("Workspace layouts", "Arbeidsområdeoppsett"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.show_workspace_picker(
                                             PaletteCmd::LoadWorkspace,
@@ -14284,17 +14231,12 @@ impl Workspace {
                     .child(
                         h_flex()
                             .w_full()
-                            .px_2p5()
+                            .px(ui.gap)
                             .pb_1()
-                            .gap_1()
+                            .justify_between()
                             .items_center()
                             .child(
-                                Button::new("vault-home")
-                                    .ghost()
-                                    .xsmall()
-                                    .selected(home_active)
-                                    .icon(assets::IconName::House)
-                                    .tooltip(self.tr("Home dashboard", "Hjem-oversikt"))
+                                ui.choice(rail_tool("vault-home", assets::IconName::House, self.tr("Home dashboard", "Hjem-oversikt")), home_active, cx)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         if let Some(root) = this.vault.read(cx).root.clone() {
                                             this.open_folder_page(root, window, cx);
@@ -14302,32 +14244,19 @@ impl Workspace {
                                     })),
                             )
                             .child(
-                                Button::new("workspace-daily-note")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(assets::IconName::CalendarDays)
-                                    .tooltip(self.tr("Today's daily note", "Dagens notat"))
+                                rail_tool("workspace-daily-note", assets::IconName::CalendarDays, self.tr("Today's daily note", "Dagens notat"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.on_open_daily(&OpenDailyNote, window, cx);
                                     })),
                             )
                             .child(
-                                Button::new("workspace-inbox")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(assets::IconName::Inbox)
-                                    .when(inbox_count > 0, |btn| btn.label(inbox_count.to_string()))
-                                    .tooltip(self.tr("Inbox", "Innboks"))
+                                rail_tool("workspace-inbox", assets::IconName::Inbox, self.tr("Inbox", "Innboks")).when(inbox_count > 0, |btn| btn.label(inbox_count.to_string()))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.on_open_inbox(&OpenInbox, window, cx);
                                     })),
                             )
                             .child(
-                                Button::new("workspace-tasks")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(assets::IconName::ListTodo)
-                                    .tooltip(self.tr("Tasks", "Oppgaver"))
+                                rail_tool("workspace-tasks", assets::IconName::ListTodo, self.tr("Tasks", "Oppgaver"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.settings.inspector_open = true;
                                         this.tasks_open = true;
@@ -14337,22 +14266,13 @@ impl Workspace {
                                     })),
                             )
                             .child(
-                                Button::new("workspace-graph")
-                                    .ghost()
-                                    .xsmall()
-                                    .selected(self.graph.is_some())
-                                    .icon(assets::IconName::Waypoints)
-                                    .tooltip(self.tr("Graph view", "Grafvisning"))
+                                ui.choice(rail_tool("workspace-graph", assets::IconName::Waypoints, self.tr("Graph view", "Grafvisning")), self.graph.is_some(), cx)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.on_open_graph(&OpenGraph, window, cx);
                                     })),
                             )
                             .child(
-                                Button::new("workspace-capture")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(assets::IconName::SquarePen)
-                                    .tooltip(self.tr("Quick capture", "Hurtignotat"))
+                                rail_tool("workspace-capture", assets::IconName::SquarePen, self.tr("Quick capture", "Hurtignotat"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.on_quick_capture(&QuickCapture, window, cx);
                                     })),
@@ -14365,30 +14285,18 @@ impl Workspace {
             .child(
                 h_flex()
                     .w_full()
+                    .min_h(ui.row)
                     .flex_shrink_0()
-                    .px_3()
-                    .pt_2()
-                    .pb_1()
+                    .px(ui.inset)
                     .items_center()
                     .justify_between()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_medium()
-                            .text_color(theme.muted_foreground.opacity(0.8))
-                            .child(self.tr("Notes", "Notater")),
-                    )
+                    .child(ui.section(self.tr("Notes", "Notater"), cx))
                     .child(
                         h_flex()
                             .gap_0p5()
                             .items_center()
                             .child(
-                                Button::new("notes-filter-toggle")
-                                    .ghost()
-                                    .xsmall()
-                                    .selected(show_controls)
-                                    .icon(assets::IconName::Search)
-                                    .tooltip(self.tr("Filter files", "Filtrer filer"))
+                                ui.choice(ui.tool("notes-filter-toggle", assets::IconName::Search, self.tr("Filter files", "Filtrer filer")), show_controls, cx)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.explorer_search_open = !this.explorer_search_open;
                                         if this.explorer_search_open {
@@ -14399,21 +14307,13 @@ impl Workspace {
                                     })),
                             )
                             .child(
-                                Button::new("new-file")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(assets::IconName::Plus)
-                                    .tooltip(self.tr("New note", "Nytt notat"))
+                                ui.tool("new-file", assets::IconName::Plus, self.tr("New note", "Nytt notat"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.on_new_file(&NewFile, window, cx);
                                     })),
                             )
                             .child(
-                                Button::new("notes-more-menu")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(assets::IconName::Ellipsis)
-                                    .tooltip(self.tr("Notes actions", "Notathandlinger"))
+                                ui.tool("notes-more-menu", assets::IconName::Ellipsis, self.tr("Notes actions", "Notathandlinger"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.show_notes_menu(window, cx);
                                     })),
@@ -14474,7 +14374,7 @@ impl Workspace {
                                         let folder_icon_color = if depth == 0 {
                                             folder_accent_color(item.label.as_ref(), theme)
                                         } else {
-                                            theme.muted_foreground.opacity(0.8)
+                                            theme.muted_foreground
                                         };
                                         let file_icon: Option<(assets::IconName, Hsla)> = if is_folder
                                         {
@@ -14502,26 +14402,48 @@ impl Workspace {
                                                 )),
                                                 _ if depth == 0 => Some((
                                                     assets::IconName::FileText,
-                                                    theme.muted_foreground.opacity(0.65),
+                                                    theme.muted_foreground,
                                                 )),
                                                 _ => None,
                                             }
                                         };
                                         let row = ListItem::new(ix)
+                                            .when(is_file, |row| row.role(Role::Button)
+                                                .accessibility_label(format!("{} {}", this.tr("Open", "Åpne"), display_label)))
+                                            .when(entry.is_folder(), |row| {
+                                                let action = if entry.is_expanded() {
+                                                    this.tr("Collapse", "Slå sammen")
+                                                } else {
+                                                    this.tr("Expand", "Utvid")
+                                                };
+                                                let tree = this.vault.read(cx).tree.clone();
+                                                row.role(Role::Button).aria_expanded(entry.is_expanded())
+                                                    .accessibility_label(format!("{action} {display_label}"))
+                                                    // GPUI normally clicks the center of a control,
+                                                    // which here would open the folder page instead.
+                                                    .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+                                                        tree.update(cx, |tree, cx| {
+                                                            tree.set_selected_index(Some(ix), cx);
+                                                            tree.focus(window, cx);
+                                                        });
+                                                        window.dispatch_action(Box::new(gpui_kit::base::actions::Confirm { secondary: false }), cx);
+                                                    })
+                                            })
+                                            .when(entry_state.is_selected(), |row| row
+                                                .aria_active_descendant()
+                                                .border_l_2().border_color(theme.ring))
                                             .w_full()
-                                            .h(px(25.))
+                                            .h(ui.row)
                                             .rounded(px(6.))
                                             .py_0()
                                             .px_2()
-                                            .text_size(px(12.))
-                                            .text_color(if is_active {
+                                            .text_size(ui.label)
+                                            .text_color(if is_active || is_folder {
                                                 theme.foreground
-                                            } else if is_folder {
-                                                theme.foreground.opacity(0.88)
                                             } else {
                                                 theme.sidebar_foreground
                                             })
-                                            .when(is_active, |el| el.font_medium())
+                                            .when(is_active, |el| el.font_semibold())
                                             .selected(entry_state.is_selected() || is_active)
                                             .secondary_selected(entry_state.is_right_clicked())
                                             .disabled(entry.is_disabled())
@@ -14578,7 +14500,7 @@ impl Workspace {
                                                                 .items_center()
                                                                 .child(
                                                                     Icon::new(icon)
-                                                                        .size_3p5()
+                                                                        .with_size(ui.icon)
                                                                         .text_color(tint),
                                                                 ),
                                                         )
@@ -14594,6 +14516,8 @@ impl Workspace {
                                                                 let drag_label =
                                                                     display_label.clone();
                                                                 label
+                                                                    .role(Role::Button)
+                                                                    .aria_label(format!("{} {}", this.tr("Open folder", "Åpne mappe"), display_label))
                                                                     .cursor_pointer()
                                                                     .on_drag(
                                                                         path.clone(),
@@ -14642,10 +14566,9 @@ impl Workspace {
                                                             div()
                                                                 .pl_1()
                                                                 .flex_shrink_0()
-                                                                .text_size(px(11.))
+                                                                .text_size(ui.caption)
                                                                 .text_color(
-                                                                    theme.muted_foreground
-                                                                        .opacity(0.6),
+                                                                    theme.muted_foreground,
                                                                 )
                                                                 .child(count.to_string()),
                                                         )
@@ -14697,7 +14620,7 @@ impl Workspace {
                                                                 crate::app::PeekKind::Note(
                                                                     path.clone(),
                                                                 ),
-                                                                ev.position,
+                                                                ev,
                                                                 cx,
                                                             )
                                                         });
@@ -14807,6 +14730,7 @@ impl Workspace {
     }
 
     fn render_preview(&self, doc: &Entity<Document>, cx: &mut Context<Self>) -> impl IntoElement {
+        let ui = Metrics::get(cx);
         let view = cx.entity();
         let undo_doc = doc.clone();
         let redo_doc = doc.clone();
@@ -14868,6 +14792,13 @@ impl Workspace {
         let toc_doc = doc.clone();
         let preview_group = self.layout.focused();
         v_flex()
+            .id("note-preview")
+            .role(Role::Document)
+            .aria_label(format!(
+                "{} · {}",
+                self.tr("Preview", "Forhåndsvisning"),
+                doc.read(cx).file_name()
+            ))
             .track_focus(&doc.read(cx).preview_focus)
             .key_context("RistaPreview")
             .on_mouse_down(
@@ -14914,7 +14845,7 @@ impl Workspace {
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(theme.muted_foreground.opacity(0.75))
+                                    .text_color(theme.muted_foreground)
                                     .child(self.tr("+ Add property", "+ Legg til egenskap")),
                             )
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -14981,55 +14912,9 @@ impl Workspace {
                             .py_4(),
                     )
                     .when(show_toc_rail, |container| {
-                        let ticks =
-                            headings
-                                .iter()
-                                .take(24)
-                                .enumerate()
-                                .map(|(ix, (line, level, _))| {
-                                    let line = *line;
-                                    let tick_w = match *level {
-                                        1 => px(14.),
-                                        2 => px(10.),
-                                        _ => px(6.),
-                                    };
-                                    let tick_color = if ix == 0 {
-                                        theme.red.opacity(0.75)
-                                    } else {
-                                        theme.muted_foreground.opacity(0.32)
-                                    };
-                                    let doc = toc_doc.clone();
-                                    div()
-                                        .id(("preview-toc-tick", ix))
-                                        .w(px(18.))
-                                        .h(px(8.))
-                                        .flex()
-                                        .items_center()
-                                        .justify_end()
-                                        .cursor_pointer()
-                                        .on_click(move |_, window, cx| {
-                                            doc.update(cx, |doc, cx| {
-                                                doc.jump_to_line(line, window, cx)
-                                            });
-                                        })
-                                        .child(
-                                            div()
-                                                .w(tick_w)
-                                                .h(px(1.5))
-                                                .rounded_full()
-                                                .bg(tick_color)
-                                                .hover(|s| s.bg(theme.foreground)),
-                                        )
-                                });
-                        container.child(
-                            v_flex()
-                                .absolute()
-                                .right_3()
-                                .top(px(72.))
-                                .gap(px(1.))
-                                .items_end()
-                                .children(ticks),
-                        )
+                        container.child(ui.outline_rail(&headings, cx, move |line, window, cx| {
+                            toc_doc.update(cx, |doc, cx| doc.jump_to_line(line, window, cx));
+                        }))
                     }),
             )
             .when(!mentions.is_empty(), |this| {
@@ -15093,7 +14978,16 @@ impl Workspace {
                             .when_some(sizes.map(|sizes| px(sizes[0])), |panel, size| {
                                 panel.size(size)
                             })
-                            .child(div().size_full().min_w_0().min_h_0().child(first)),
+                            .child(
+                                div()
+                                    .size_full()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .when(*axis == Axis::Horizontal, |el| el.border_r_1())
+                                    .when(*axis == Axis::Vertical, |el| el.border_b_1())
+                                    .border_color(cx.theme().border)
+                                    .child(first),
+                            ),
                     )
                     .child(
                         resizable_panel()
@@ -15121,7 +15015,7 @@ impl Workspace {
     fn render_group_tab_bar(&self, group: GroupId, cx: &mut Context<Self>) -> AnyElement {
         h_flex()
             .w_full()
-            .h(px(36.))
+            .h(Metrics::get(cx).header)
             .flex_shrink_0()
             .px_2()
             .pt_1()
@@ -15136,6 +15030,7 @@ impl Workspace {
         floating_in_title_bar: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let ui = Metrics::get(cx);
         let theme = cx.theme();
         let tokens = self.layout.group_tokens(group);
         let selected = self.layout.selected(group);
@@ -15222,54 +15117,49 @@ impl Workspace {
                     .map(|c| c.opacity(0.65))
                     .unwrap_or(theme.muted_foreground.opacity(0.75))
             };
-            let (tab_bg, tab_border, hover_bg) = if floating_in_title_bar {
-                if is_selected {
-                    (theme.group_box, theme.border.opacity(0.72), theme.group_box)
-                } else {
-                    (
-                        theme
-                            .group_box
-                            .opacity(if theme.is_dark() { 0.45 } else { 0.65 }),
-                        theme.border.opacity(0.38),
-                        theme.group_box.opacity(0.85),
-                    )
-                }
-            } else if is_selected {
-                (
-                    theme.background.opacity(0.8),
-                    theme.border.opacity(0.65),
-                    theme.background.opacity(0.85),
-                )
+            let tab_bg = if is_selected {
+                theme.tab_active
             } else {
-                (theme.group_box, theme.group_box, theme.muted.opacity(0.45))
+                theme.tab
             };
             h_flex()
                 .id(("pane-tab", token.value()))
-                .h(px(27.))
+                .named_action(
+                    tab_label(&title, dirty, pinned, preview, self.settings.language),
+                    theme.ring,
+                )
+                .role(Role::Tab)
+                .aria_selected(is_selected)
+                .h(ui.row)
                 .max_w(px(210.))
                 .min_w(px(72.))
                 .flex_shrink_0()
                 .items_center()
-                .gap_1p5()
+                .gap(ui.gap / 2.)
                 .pl_2p5()
                 .pr_1p5()
-                .rounded(px(7.))
+                .rounded(theme.radius)
                 .bg(tab_bg)
-                .border_1()
-                .border_color(tab_border)
-                .text_xs()
+                .border_b_2()
+                .border_color(tab_bg.opacity(0.))
+                .text_size(ui.label)
                 .text_color(if is_selected {
                     theme.tab_active_foreground
                 } else {
                     theme.muted_foreground
                 })
-                .when(is_selected, |el| el.font_medium())
+                .when(is_selected, |el| {
+                    el.font_semibold().border_color(theme.ring)
+                })
                 .when(preview, |el| el.italic())
                 .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg).text_color(theme.foreground))
+                .hover({
+                    let colors = theme.colors;
+                    move |s| s.bg(colors.muted).text_color(colors.foreground)
+                })
                 .child(
                     Icon::new(icon)
-                        .size_3p5()
+                        .with_size(ui.icon)
                         .flex_shrink_0()
                         .text_color(icon_color),
                 )
@@ -15292,24 +15182,23 @@ impl Workspace {
                         .child(
                             Icon::new(assets::IconName::Pin)
                                 .size_3()
-                                .text_color(theme.muted_foreground.opacity(0.8)),
+                                .text_color(theme.muted_foreground),
                         )
                         .into_any_element()
                 } else {
                     div()
                         .id(("pane-close-tab", token.value()))
-                        .w(px(18.))
-                        .h(px(18.))
+                        .named_action(
+                            format!("{} {title}", self.tr("Close tab", "Lukk fane")),
+                            theme.ring,
+                        )
+                        .size(ui.target)
                         .flex()
                         .flex_shrink_0()
                         .items_center()
                         .justify_center()
                         .rounded(px(4.))
-                        .text_color(theme.muted_foreground.opacity(if is_selected {
-                            0.8
-                        } else {
-                            0.45
-                        }))
+                        .text_color(theme.muted_foreground)
                         .hover(|s| s.bg(theme.muted).text_color(theme.foreground))
                         .child(Icon::new(assets::IconName::Close).size_3())
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -15370,8 +15259,8 @@ impl Workspace {
 
         let new_tab_btn = div()
             .id(("pane-new-tab", group.value()))
-            .w(px(24.))
-            .h(px(24.))
+            .named_action(self.tr("New note", "Nytt notat"), theme.ring)
+            .size(ui.target)
             .flex()
             .flex_shrink_0()
             .items_center()
@@ -15380,7 +15269,7 @@ impl Workspace {
             .cursor_pointer()
             .text_color(theme.muted_foreground)
             .hover(|s| s.bg(theme.muted.opacity(0.6)).text_color(theme.foreground))
-            .child(Icon::new(assets::IconName::Plus).size_3p5())
+            .child(Icon::new(assets::IconName::Plus).with_size(ui.icon))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.layout.focus(group);
@@ -15389,10 +15278,12 @@ impl Workspace {
 
         h_flex()
             .id(("pane-tab-strip", group.value()))
+            .role(Role::TabList)
+            .aria_label(self.tr("Open notes", "Åpne notater"))
             .w_full()
             .h_full()
             .when(!floating_in_title_bar, |row| row.px_2())
-            .gap_1p5()
+            .gap(ui.gap / 2.)
             .items_center()
             .overflow_x_scroll()
             .children(tab_pills)
@@ -15609,6 +15500,18 @@ impl Workspace {
         let group_view = cx.entity();
         v_flex()
             .id(("editor-group", group.value()))
+            .role(Role::Group)
+            .aria_label(self.tr("Editor pane", "Redigeringsfelt"))
+            .aria_selected(group == self.layout.focused())
+            .when(!self.single_editor_group(), |pane| {
+                // Reserve the rule in both panes so switching focus never moves the page.
+                pane.border_t_2()
+                    .border_color(if group == self.layout.focused() {
+                        cx.theme().ring
+                    } else {
+                        cx.theme().group_box
+                    })
+            })
             .overflow_hidden()
             .capture_any_mouse_down({
                 let group_view = group_view.clone();
@@ -15909,6 +15812,14 @@ impl Workspace {
                 )
                 .into_any_element(),
         };
+        let content = match self.render_note_find(doc, cx) {
+            Some(bar) => v_flex()
+                .size_full()
+                .child(bar)
+                .child(div().flex_1().min_h_0().child(content))
+                .into_any_element(),
+            None => content,
+        };
         let content = match self.render_document_header(Some((group, mode)), doc, cx) {
             Some(header) => v_flex()
                 .size_full()
@@ -16032,7 +15943,7 @@ impl Workspace {
                     .ghost()
                     .small()
                     .icon(assets::IconName::Copy)
-                    .tooltip(self.tr("Copy text", "Kopier tekst"))
+                    .named_icon(self.tr("Copy text", "Kopier tekst"))
                     .on_click(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
                     }),
@@ -16130,6 +16041,7 @@ impl Workspace {
         doc: &Entity<Document>,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
+        let ui = Metrics::get(cx);
         let theme = cx.theme().colors;
         let (path, classes, style, mentions_count) = {
             let doc = doc.read(cx);
@@ -16145,12 +16057,13 @@ impl Workspace {
         let view = cx.entity();
 
         let mut crumbs = h_flex()
+            .id("document-path")
             .flex_1()
-            .min_w_0()
+            .min_w(px(140.))
             .gap_1()
             .items_center()
-            .overflow_hidden()
-            .text_xs()
+            .overflow_x_scroll()
+            .text_size(ui.label)
             .text_color(theme.muted_foreground);
 
         if let Some(root) = self.vault.read(cx).root.clone() {
@@ -16163,28 +16076,9 @@ impl Workspace {
                         .map(|s| s.to_string_lossy().to_string())
                         .unwrap_or_else(|| name.to_string());
                     if segs.is_empty() {
-                        let root_target = root.clone();
                         crumbs = crumbs
-                            .child(
-                                div()
-                                    .id("crumb-vault")
-                                    .cursor_pointer()
-                                    .hover(|s| s.text_color(theme.foreground))
-                                    .child(
-                                        root.file_name()
-                                            .unwrap_or_default()
-                                            .to_string_lossy()
-                                            .to_string(),
-                                    )
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.open_folder_page(root_target.clone(), window, cx);
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .text_color(theme.muted_foreground.opacity(0.55))
-                                    .child("›"),
-                            );
+                            .child(self.folder_crumb(0, root, cx))
+                            .child(div().text_color(theme.muted_foreground).child("›"));
                     } else {
                         let mut acc = String::new();
                         for (ix, seg) in segs.iter().enumerate() {
@@ -16193,46 +16087,27 @@ impl Workspace {
                             }
                             acc.push_str(seg);
                             let target = root.join(&acc);
-                            let siblings = target.clone();
-                            let is_last_folder = ix + 1 == segs.len();
                             crumbs = crumbs
-                                .child(
-                                    div()
-                                        .id(SharedString::from(format!("crumb-{ix}")))
-                                        .cursor_pointer()
-                                        .hover(|s| s.text_color(theme.foreground))
-                                        .child(seg.to_string())
-                                        .on_click({
-                                            let view = view.clone();
-                                            move |_, window, cx| {
-                                                view.update(cx, |this, cx| {
-                                                    this.open_folder_page(
-                                                        target.clone(),
-                                                        window,
-                                                        cx,
-                                                    )
-                                                });
-                                            }
-                                        }),
-                                )
-                                .when(is_last_folder, |row| {
-                                    row.child(self.sibling_button(ix + 1, siblings, cx))
-                                })
-                                .child(
-                                    div()
-                                        .text_color(theme.muted_foreground.opacity(0.55))
-                                        .child("›"),
-                                );
+                                .child(self.folder_crumb(ix + 1, target, cx))
+                                .child(div().text_color(theme.muted_foreground).child("›"));
                         }
                     }
                     crumbs = crumbs.child(
                         div()
                             .id("crumb-name")
+                            .named_action(
+                                format!("{} {stem}", self.tr("Rename", "Gi nytt navn til")),
+                                theme.ring,
+                            )
+                            .min_w(ui.target)
+                            .min_h(ui.target)
+                            .flex()
+                            .items_center()
                             .truncate()
                             .cursor_pointer()
-                            .text_color(theme.foreground.opacity(0.85))
-                            .hover(|s| s.text_color(theme.info))
-                            .child(stem)
+                            .text_color(theme.foreground)
+                            .hover(|s| s.underline())
+                            .child(div().truncate().child(stem))
                             .on_click({
                                 let view = view.clone();
                                 move |_, window, cx| {
@@ -16250,12 +16125,7 @@ impl Workspace {
                 .or_else(|| path.file_name())
                 .map(|s| s.to_string_lossy().to_string())
                 .unwrap_or_default();
-            crumbs = crumbs.child(
-                div()
-                    .truncate()
-                    .text_color(theme.foreground.opacity(0.85))
-                    .child(name),
-            );
+            crumbs = crumbs.child(div().truncate().text_color(theme.foreground).child(name));
         }
 
         let action_pill = pane.map(|(group, mode)| {
@@ -16264,26 +16134,21 @@ impl Workspace {
                             active: bool,
                             icon: assets::IconName,
                             tip: &'static str| {
-                Button::new((id, group.value()))
-                    .ghost()
-                    .xsmall()
-                    .selected(active)
-                    .icon(icon)
-                    .tooltip(tip)
+                ui.choice(ui.tool((id, group.value()), icon, tip), active, cx)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.set_pane_view_mode(group, target, window, cx);
                     }))
             };
             h_flex()
-                .flex_shrink_0()
-                .h(px(28.))
+                .flex_wrap()
+                .min_h(ui.row)
                 .px_1()
                 .gap_0p5()
                 .items_center()
-                .rounded(px(7.))
-                .bg(theme.background.opacity(0.7))
+                .rounded(cx.theme().radius)
+                .bg(theme.group_box)
                 .border_1()
-                .border_color(theme.border.opacity(0.7))
+                .border_color(theme.border)
                 .child(mode_btn(
                     "doc-mode-live",
                     PaneMode::Live,
@@ -16320,60 +16185,68 @@ impl Workspace {
                         .bg(theme.border.opacity(0.55)),
                 )
                 .child(
-                    Button::new(("doc-backlinks", group.value()))
-                        .ghost()
-                        .xsmall()
-                        .icon(assets::IconName::Link2)
-                        .when(mentions_count > 0, |btn| {
-                            btn.label(mentions_count.to_string())
-                        })
-                        .tooltip(self.tr("Linked mentions", "Tilkoblede omtaler"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.settings.inspector_open = true;
-                            this.backlinks_open = true;
-                            this.settings.panes.backlinks = true;
-                            this.persist_settings(cx);
-                            cx.notify();
-                        })),
+                    ui.tool(
+                        ("doc-backlinks", group.value()),
+                        assets::IconName::Link2,
+                        format!(
+                            "{} ({mentions_count})",
+                            self.tr("Linked mentions", "Tilkoblede omtaler")
+                        ),
+                    )
+                    .when(mentions_count > 0, |btn| {
+                        btn.label(mentions_count.to_string())
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.settings.inspector_open = true;
+                        this.backlinks_open = true;
+                        this.settings.panes.backlinks = true;
+                        this.persist_settings(cx);
+                        cx.notify();
+                    })),
                 )
                 .child(
-                    Button::new(("doc-width", group.value()))
-                        .ghost()
-                        .xsmall()
-                        .selected(!self.settings.readable_width)
-                        .icon(if self.settings.readable_width {
-                            assets::IconName::Maximize2
-                        } else {
-                            assets::IconName::Minimize2
-                        })
-                        .tooltip(self.tr("Toggle readable width", "Bytt lesebredde"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.settings.readable_width = !this.settings.readable_width;
-                            this.persist_settings(cx);
-                            cx.notify();
-                        })),
+                    ui.choice(
+                        ui.tool(
+                            ("doc-width", group.value()),
+                            if self.settings.readable_width {
+                                assets::IconName::Maximize2
+                            } else {
+                                assets::IconName::Minimize2
+                            },
+                            self.tr("Toggle readable width", "Bytt lesebredde"),
+                        ),
+                        !self.settings.readable_width,
+                        cx,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.settings.readable_width = !this.settings.readable_width;
+                        this.persist_settings(cx);
+                        cx.notify();
+                    })),
                 )
                 .child(
-                    Button::new(("doc-properties", group.value()))
-                        .ghost()
-                        .xsmall()
-                        .icon(assets::IconName::SlidersHorizontal)
-                        .tooltip(self.tr("Edit properties", "Rediger egenskaper"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.show_properties(window, cx);
-                        })),
+                    ui.tool(
+                        ("doc-properties", group.value()),
+                        assets::IconName::SlidersHorizontal,
+                        self.tr("Edit properties", "Rediger egenskaper"),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.show_properties(window, cx);
+                    })),
                 )
         });
 
         Some(
             h_flex()
                 .w_full()
+                .min_h(ui.header)
+                .flex_wrap()
                 .flex_shrink_0()
-                .h(px(40.))
                 .px_6()
                 .when(!split, |el| page.column(el))
                 .pt_2()
-                .gap_3()
+                .gap_x(ui.gap)
+                .gap_y(px(4.))
                 .items_center()
                 .justify_between()
                 .child(crumbs)
@@ -16590,6 +16463,7 @@ impl Workspace {
                 let spell_doc = doc.clone();
                 let metrics = self.settings.note_metrics(&note_style.typography);
                 let editor = Editor::new(&doc.read(cx).editor)
+                    .aria_label(format!("{} · {}", language.text("Markdown source", "Markdown-kilde"), doc.read(cx).file_name()))
                     .h_full()
                     .appearance(false)
                     .when_some(
@@ -16741,7 +16615,7 @@ impl Workspace {
                                 .ghost()
                                 .xsmall()
                                 .label("B")
-                                .tooltip(language.text("Bold", "Fet"))
+                                .named_icon(language.text("Bold", "Fet"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.wrap("**", window, cx);
                                 })),
@@ -16751,7 +16625,7 @@ impl Workspace {
                                 .ghost()
                                 .xsmall()
                                 .label("I")
-                                .tooltip(language.text("Italic", "Kursiv"))
+                                .named_icon(language.text("Italic", "Kursiv"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.wrap("*", window, cx);
                                 })),
@@ -16761,7 +16635,7 @@ impl Workspace {
                                 .ghost()
                                 .xsmall()
                                 .label("S")
-                                .tooltip(language.text("Strikethrough", "Gjennomstreking"))
+                                .named_icon(language.text("Strikethrough", "Gjennomstreking"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.wrap("~~", window, cx);
                                 })),
@@ -16771,7 +16645,7 @@ impl Workspace {
                                 .ghost()
                                 .xsmall()
                                 .icon(assets::IconName::Code)
-                                .tooltip(language.text("Inline code", "Kode"))
+                                .named_icon(language.text("Inline code", "Kode"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.wrap("`", window, cx);
                                 })),
@@ -16781,7 +16655,7 @@ impl Workspace {
                                 .ghost()
                                 .xsmall()
                                 .icon(assets::IconName::Highlighter)
-                                .tooltip(language.text("Highlight", "Utheving"))
+                                .named_icon(language.text("Highlight", "Utheving"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.wrap("==", window, cx);
                                 })),
@@ -16791,7 +16665,7 @@ impl Workspace {
                                 .ghost()
                                 .xsmall()
                                 .icon(assets::IconName::Link2)
-                                .tooltip(language.text("Wikilink", "Wikilenke"))
+                                .named_icon(language.text("Wikilink", "Wikilenke"))
                                 .on_click(move |_, window, cx| {
                                     fmt_doc_link.update(cx, |doc, cx| {
                                         doc.editor.update(cx, |ed, cx| {
@@ -16809,7 +16683,7 @@ impl Workspace {
                                 .ghost()
                                 .xsmall()
                                 .icon(assets::IconName::Heading2)
-                                .tooltip(language.text("Heading 2", "Overskrift 2"))
+                                .named_icon(language.text("Heading 2", "Overskrift 2"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.heading_toggle(2, cx, window);
                                 })),
@@ -17129,12 +17003,19 @@ impl Workspace {
     }
 
     fn render_empty_editor(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let ui = Metrics::get(cx);
         let vault_open = self.vault.read(cx).is_open();
         let message = if vault_open {
             if cfg!(target_os = "macos") {
-                "Open a note — ⌘K to search."
+                self.tr(
+                    "Open a note — ⌘K to search.",
+                    "Åpne et notat — ⌘K for å søke.",
+                )
             } else {
-                "Open a note — Ctrl+K to search."
+                self.tr(
+                    "Open a note — Ctrl+K to search.",
+                    "Åpne et notat — Ctrl+K for å søke.",
+                )
             }
         } else {
             ""
@@ -17142,7 +17023,8 @@ impl Workspace {
         v_flex().size_full().items_center().justify_center().child(
             v_flex()
                 .items_center()
-                .gap_3()
+                .px(ui.margin)
+                .gap(ui.inset)
                 .child(
                     Icon::new(assets::IconName::BookOpen)
                         .size_8()
@@ -17154,13 +17036,15 @@ impl Workspace {
                             div()
                                 .text_sm()
                                 .text_color(cx.theme().muted_foreground)
-                                .child("A quiet place for words."),
+                                .child(
+                                    self.tr("A quiet place for words.", "Et stille sted for ord."),
+                                ),
                         )
                         .child(
                             Button::new("open-file")
                                 .primary()
                                 .icon(assets::IconName::FileText)
-                                .label("Open file…")
+                                .label(self.tr("Open file…", "Åpne fil…"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.on_open_file(&OpenFile, window, cx);
                                 })),
@@ -17169,16 +17053,19 @@ impl Workspace {
                             Button::new("open-folder")
                                 .ghost()
                                 .icon(assets::IconName::FolderOpen)
-                                .label("Open folder…")
+                                .label(self.tr("Open folder…", "Åpne mappe…"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.on_open_folder(&OpenFolder, window, cx);
                                 })),
                         )
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(ui.label)
                                 .text_color(cx.theme().muted_foreground)
-                                .child("Every file stays a file — Markdown on disk, nothing else."),
+                                .child(self.tr(
+                                    "Markdown files on your disk.",
+                                    "Markdown-filer på disken din.",
+                                )),
                         )
                 })
                 .when(vault_open, |this| {
@@ -17228,6 +17115,7 @@ impl Workspace {
     }
 
     fn render_status_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ui = Metrics::get(cx);
         let doc = self.active_doc();
         // Boards, images and folder pages have no caret, words or view mode.
         let text_doc = self.folder.is_none()
@@ -17260,28 +17148,34 @@ impl Workspace {
             })
             .unwrap_or_default();
         let compact =
-            window.viewport_size().width < px(960.) && (self.status_note.is_some() || conflict);
+            window.viewport_size().width < px(960.) || self.status_note.is_some() || conflict;
 
         let mode_label = match self.settings.view_mode {
             ViewMode::Live => self.tr("Live", "Direkte"),
-            ViewMode::Source => "Source",
-            ViewMode::Split => "Split",
-            ViewMode::Preview => "Preview",
+            ViewMode::Source => self.tr("Source", "Kilde"),
+            ViewMode::Split => self.tr("Split", "Delt"),
+            ViewMode::Preview => self.tr("Preview", "Forhåndsvisning"),
+        };
+
+        let panel_button = |id: &'static str, icon, label: &'static str| {
+            ui.tool(id, icon, label)
+                .when(!compact, |button| button.label(label))
         };
 
         StatusBar::new()
-            .px_4()
-            .py_1p5()
+            .px(ui.inset)
+            .min_h(ui.row)
+            .py(px(2.))
             .flex_shrink_0()
             .left(
                 h_flex()
-                    .gap_3()
+                    .gap(if compact { px(6.) } else { ui.inset })
                     .items_center()
                     .children(
                         doc.and_then(|doc| doc.read(cx).vim_status(self.settings.language))
                             .map(|status| {
                                 div()
-                                    .text_xs()
+                                    .text_size(ui.caption)
                                     .flex_shrink_0()
                                     .max_w(px(220.))
                                     .overflow_hidden()
@@ -17292,7 +17186,9 @@ impl Workspace {
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(ui.caption)
+                            .min_w_0()
+                            .truncate()
                             .text_color(if conflict {
                                 cx.theme().danger
                             } else {
@@ -17312,42 +17208,59 @@ impl Workspace {
                     )
                     .children(self.status_note.as_ref().map(|note| {
                         div()
-                            .text_xs()
+                            .text_size(ui.caption)
                             .text_color(cx.theme().warning)
                             .child(note.clone())
                     })),
             )
             .right(
                 h_flex()
-                    .gap_3()
+                    .gap(if compact { px(6.) } else { ui.inset })
                     .items_center()
                     .when_some(cursor.filter(|_| text_doc), |this, (line, col)| {
                         this.child(
                             div()
-                                .text_xs()
+                                .text_size(ui.caption)
                                 .text_color(cx.theme().muted_foreground)
-                                .child(format!("Ln {line}, Col {col}")),
+                                .child(format!(
+                                    "{} {line}, {} {col}",
+                                    self.tr("Ln", "Linje"),
+                                    self.tr("Col", "Kol.")
+                                )),
                         )
                     })
                     .when_some(selected, |this, n| {
                         this.child(
                             div()
-                                .text_xs()
+                                .text_size(ui.caption)
                                 .text_color(cx.theme().muted_foreground)
-                                .child(format!("({n} selected)")),
+                                .child(format!("({n} {})", self.tr("selected", "valgt"))),
                         )
                     })
                     .when(text_doc, |this| {
                         this.child(
                             div()
-                                .text_xs()
+                                .text_size(ui.caption)
                                 .text_color(cx.theme().muted_foreground)
-                                .child(format!("{} words", words)),
+                                .child(format!(
+                                    "{words} {}",
+                                    self.tr(if words == 1 { "word" } else { "words" }, "ord")
+                                )),
                         )
                         .child(
                             div()
                                 .id("status-mode-cycle")
-                                .text_xs()
+                                .named_action(
+                                    self.tr("Change view", "Bytt visning"),
+                                    cx.theme().ring,
+                                )
+                                .aria_value(mode_label)
+                                .min_w(ui.target)
+                                .min_h(ui.target)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(ui.caption)
                                 .cursor_pointer()
                                 .text_color(cx.theme().muted_foreground)
                                 .hover(|s| s.text_color(cx.theme().foreground))
@@ -17367,21 +17280,26 @@ impl Workspace {
                         self.settings.view_mode == ViewMode::Split && text_doc,
                         |bar| {
                             bar.child(
-                                Button::new("preview-follow-source")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(assets::IconName::Link)
-                                    .selected(self.settings.preview_follows_source)
-                                    .tooltip(self.tr(
-                                        "Preview follows source scrolling",
-                                        "Forhåndsvisning følger rulling i kilden",
-                                    ))
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                ui.choice(
+                                    ui.tool(
+                                        "preview-follow-source",
+                                        assets::IconName::Link,
+                                        self.tr(
+                                            "Preview follows source scrolling",
+                                            "Forhåndsvisning følger rulling i kilden",
+                                        ),
+                                    ),
+                                    self.settings.preview_follows_source,
+                                    cx,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
                                         this.settings.preview_follows_source =
                                             !this.settings.preview_follows_source;
                                         this.persist_settings(cx);
                                         cx.notify();
-                                    })),
+                                    },
+                                )),
                             )
                         },
                     )
@@ -17392,6 +17310,7 @@ impl Workspace {
                                 Button::new("link-diagnostics")
                                     .ghost()
                                     .xsmall()
+                                    .min_h(ui.target)
                                     .icon(assets::IconName::TriangleAlert)
                                     .label(format!(
                                         "{} {}",
@@ -17410,59 +17329,56 @@ impl Workspace {
                         },
                     )
                     .child(
-                        Button::new("workspace-local-graph")
-                            .ghost()
-                            .xsmall()
-                            .icon(assets::IconName::Waypoints)
-                            .when(!compact, |button| {
-                                button.label(self.tr("Local graph", "Lokal graf"))
-                            })
-                            .accessibility_label(self.tr("Local graph", "Lokal graf"))
-                            .tooltip(self.tr("Local graph", "Lokal graf"))
-                            .selected(self.settings.graph_dock_open)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.on_toggle_local_graph_panel(&ToggleLocalGraphPanel, window, cx)
-                            })),
+                        ui.choice(
+                            panel_button(
+                                "workspace-local-graph",
+                                assets::IconName::Waypoints,
+                                self.tr("Local graph", "Lokal graf"),
+                            ),
+                            self.settings.graph_dock_open,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.on_toggle_local_graph_panel(&ToggleLocalGraphPanel, window, cx)
+                        })),
                     )
                     .child(
-                        Button::new("workspace-agent")
-                            .ghost()
-                            .xsmall()
-                            .icon(assets::IconName::MessageSquareQuote)
-                            .when(!compact, |button| button.label(self.tr("Agent", "Agent")))
-                            .accessibility_label(self.tr("Agent", "Agent"))
-                            .tooltip(self.tr("Agent", "Agent"))
-                            .selected(self.settings.agent_open)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.on_toggle_agent_panel(&ToggleAgentPanel, window, cx)
-                            })),
+                        ui.choice(
+                            panel_button(
+                                "workspace-agent",
+                                assets::IconName::MessageSquareQuote,
+                                self.tr("Agent", "Agent"),
+                            ),
+                            self.settings.agent_open,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.on_toggle_agent_panel(&ToggleAgentPanel, window, cx)
+                        })),
                     )
                     .child(
-                        Button::new("workspace-tools")
-                            .ghost()
-                            .xsmall()
-                            .icon(assets::IconName::Blocks)
-                            .when(!compact, |button| button.label(self.tr("Tools", "Verktøy")))
-                            .accessibility_label(self.tr("Tools", "Verktøy"))
-                            .tooltip(self.tr("Tools", "Verktøy"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.on_open_tools(&OpenTools, window, cx)
-                            })),
+                        panel_button(
+                            "workspace-tools",
+                            assets::IconName::Blocks,
+                            self.tr("Tools", "Verktøy"),
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.on_open_tools(&OpenTools, window, cx)
+                        })),
                     )
                     .child(
-                        Button::new("workspace-terminal")
-                            .ghost()
-                            .xsmall()
-                            .icon(assets::IconName::Terminal)
-                            .when(!compact, |button| {
-                                button.label(self.tr("Terminal", "Terminal"))
-                            })
-                            .accessibility_label(self.tr("Terminal", "Terminal"))
-                            .tooltip(self.tr("Terminal", "Terminal"))
-                            .selected(self.terminal_visible)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.on_toggle_terminal(&ToggleTerminal, window, cx)
-                            })),
+                        ui.choice(
+                            panel_button(
+                                "workspace-terminal",
+                                assets::IconName::Terminal,
+                                self.tr("Terminal", "Terminal"),
+                            ),
+                            self.terminal_visible,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.on_toggle_terminal(&ToggleTerminal, window, cx)
+                        })),
                     ),
             )
     }
@@ -17474,6 +17390,11 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Follow GPUI's hover suppression even if the target disappeared.
+        // Escape and typing stay with the focused editor.
+        if window.last_input_was_keyboard() || cx.has_active_drag() {
+            self.peek = None;
+        }
         if self.settings.graph_dock_open && self.graph_dock.is_none() {
             self.ensure_graph_dock(window, cx);
         }
@@ -17523,6 +17444,8 @@ impl Render for Workspace {
                 });
             }
         }
+
+        self.sync_note_find(window, cx);
 
         // Key events can draw before on_next_frame runs. Mount with focus and
         // the destination selection already set so the first input is not lost.
@@ -17617,6 +17540,7 @@ impl Render for Workspace {
         }
         let has_workspace = vault_open || !self.docs.is_empty();
         let sidebar_visible = vault_open && !self.settings.sidebar_collapsed && !self.zen;
+        let gutter = Metrics::get(cx).gap / 2.;
         let dock_visible = !self.zen
             && (self.settings.graph_dock_open
                 || self.settings.agent_open
@@ -17643,6 +17567,9 @@ impl Render for Workspace {
             .bg(background)
             .key_context("Rista")
             .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::on_focus_files))
+            .on_action(cx.listener(Self::on_open_tree_entry))
+            .on_action(cx.listener(|this, _: &FocusEditor, window, cx| this.refocus(window, cx)))
             .on_action(cx.listener(Self::on_new_file))
             .on_action(cx.listener(Self::on_new_canvas))
             .on_action(cx.listener(Self::on_new_folder))
@@ -17704,6 +17631,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_follow_link))
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_toggle_zen))
+            .on_action(cx.listener(Self::on_toggle_focus))
+            .on_action(cx.listener(Self::on_toggle_typewriter))
+            .on_action(cx.listener(Self::on_writing_focus))
             .on_action(cx.listener(Self::on_view_live))
             .on_action(cx.listener(Self::on_view_source))
             .on_action(cx.listener(Self::on_view_split))
@@ -17738,7 +17668,8 @@ impl Render for Workspace {
         let root = root.on_action(cx.listener(Self::on_install_cli));
         #[cfg(not(target_os = "macos"))]
         let root = root.on_action(cx.listener(Self::on_about));
-        root.on_action(cx.listener(Self::on_check_for_updates))
+        let workspace = root
+            .on_action(cx.listener(Self::on_check_for_updates))
             .when(!self.zen || self.hotkey_warning.is_some(), |this| {
                 this.child(self.render_title_bar(window, cx))
             })
@@ -17758,7 +17689,7 @@ impl Render for Workspace {
             .child(div().flex_1().min_h_0().px_1().child(if !has_workspace {
                 div()
                     .size_full()
-                    .p_1()
+                    .p(gutter)
                     .child(
                         div()
                             .size_full()
@@ -17797,7 +17728,7 @@ impl Render for Workspace {
                                 .size(px(sidebar_width))
                                 .size_range(px(200.)..px(420.))
                                 .child(
-                                    div().size_full().p_1().child(
+                                    div().size_full().p(gutter).child(
                                         div()
                                             .size_full()
                                             .bg(cx.theme().sidebar)
@@ -17813,7 +17744,7 @@ impl Render for Workspace {
                             canvas_panels("editor-terminal", Axis::Vertical)
                                 .child(
                                     resizable_panel().child(
-                                        div().size_full().p_1().child(
+                                        div().size_full().p(gutter).child(
                                             v_flex()
                                                 .size_full()
                                                 .bg(cx.theme().group_box)
@@ -17907,7 +17838,7 @@ impl Render for Workspace {
                                             .child(
                                                 div()
                                                     .size_full()
-                                                    .p_1()
+                                                    .p(gutter)
                                                     .child(self.render_terminal_panel(cx)),
                                             ),
                                     )
@@ -17943,7 +17874,7 @@ impl Render for Workspace {
                                                     )
                                                     .size_range(px(150.)..Pixels::MAX)
                                                     .child(
-                                                        div().size_full().p_1().child(
+                                                        div().size_full().p(gutter).child(
                                                             self.render_graph_dock_panel(cx),
                                                         ),
                                                     ),
@@ -17961,7 +17892,7 @@ impl Render for Workspace {
                                                     )
                                                     .size_range(px(220.)..Pixels::MAX)
                                                     .child(
-                                                        div().size_full().p_1().child(
+                                                        div().size_full().p(gutter).child(
                                                             div()
                                                                 .size_full()
                                                                 .bg(cx.theme().group_box)
@@ -17990,7 +17921,7 @@ impl Render for Workspace {
                                                     )
                                                     .size_range(px(170.)..Pixels::MAX)
                                                     .child(
-                                                        div().size_full().p_1().child(
+                                                        div().size_full().p(gutter).child(
                                                             div()
                                                                 .size_full()
                                                                 .bg(cx.theme().group_box)
@@ -18088,8 +18019,10 @@ impl Render for Workspace {
             .when(!self.zen && has_workspace, |this| {
                 this.child(self.render_status_bar(window, cx))
             })
-            .when_some(self.peek.clone(), |this, (kind, pos)| {
-                this.child(self.render_peek_card(&kind, pos, window, cx))
+            .when_some(self.peek.as_ref(), |this, (kind, pos)| {
+                this.capture_any_mouse_down(cx.listener(|this, _, _, cx| this.dismiss_peek(cx)))
+                    .on_scroll_wheel(cx.listener(|this, _, _, cx| this.dismiss_peek(cx)))
+                    .child(self.render_peek_card(kind, *pos, window, cx))
             })
             .when_some(self.file_menu.clone(), |this, (menu, pos)| {
                 this.child(
@@ -18101,6 +18034,12 @@ impl Render for Workspace {
                     )
                     .with_priority(gpui_kit::base::POPUP_PRIORITY),
                 )
+            });
+        div()
+            .size_full()
+            .child(workspace)
+            .when_some(self.settings_sheet.as_ref(), |root, (focus, _)| {
+                root.child(self.render_settings_sheet(focus.clone(), cx))
             })
     }
 }
@@ -18125,7 +18064,7 @@ impl Workspace {
                     .filter(|l| !l.is_empty())
                     .collect(),
             ),
-            PeekKind::Note(path) => {
+            PeekKind::Note(path) | PeekKind::Wikilink(path) => {
                 let title = path
                     .file_stem()
                     .map(|s| s.to_string_lossy().to_string())
@@ -18638,12 +18577,38 @@ struct DraggedTab(TabToken);
 #[derive(Clone)]
 struct DraggedBookmark(u64);
 
-/// What a hover-peek card shows: a note excerpt, or arbitrary text
-/// (footnote definitions carry their resolved body inline).
+/// A row can report hover-out after a wikilink to the same note has
+/// opened its own card. Keep their identities distinct when dismissing.
 #[derive(Clone, PartialEq)]
 pub enum PeekKind {
     Note(PathBuf),
+    Wikilink(PathBuf),
     Footnote(String, String),
+}
+
+/// Returns whether the visible card changed. Moving within the same target
+/// updates its position without requesting another render or note read.
+fn update_hover_preview(
+    peek: &mut Option<(PeekKind, gpui::Point<gpui::Pixels>)>,
+    kind: PeekKind,
+    event: &MouseMoveEvent,
+    dragging: bool,
+) -> bool {
+    // GPUI delivers mouse moves during drags but suppresses hover callbacks.
+    // Also cover the press before a drag passes the movement threshold.
+    if event.pressed_button.is_some() || dragging {
+        return peek.take().is_some();
+    }
+    match peek {
+        Some((k, at)) if *k == kind => {
+            *at = event.position;
+            false
+        }
+        _ => {
+            *peek = Some((kind, event.position));
+            true
+        }
+    }
 }
 
 impl Render for TreeDragPreview {
@@ -18809,8 +18774,81 @@ mod standalone_fs_check_tests {
 }
 
 #[cfg(test)]
+mod hover_preview_tests {
+    use super::{update_hover_preview, MouseButton, MouseMoveEvent, PeekKind};
+
+    #[test]
+    fn pressing_or_dragging_clears_the_card_until_a_fresh_hover() {
+        let note = PeekKind::Note("Projects.md".into());
+        let hover = MouseMoveEvent::default();
+        let pressed = MouseMoveEvent {
+            pressed_button: Some(MouseButton::Left),
+            ..Default::default()
+        };
+        for (event, dragging) in [(&pressed, false), (&hover, true)] {
+            let mut peek = None;
+            assert!(update_hover_preview(&mut peek, note.clone(), &hover, false));
+            assert!(update_hover_preview(
+                &mut peek,
+                note.clone(),
+                event,
+                dragging
+            ));
+            assert!(peek.is_none());
+            assert!(!update_hover_preview(
+                &mut peek,
+                note.clone(),
+                event,
+                dragging
+            ));
+            assert!(peek.is_none());
+            assert!(update_hover_preview(&mut peek, note.clone(), &hover, false));
+            assert!(peek.is_some());
+        }
+    }
+
+    #[test]
+    fn rapid_hovers_replace_the_target_without_repainting_each_move() {
+        let mut peek = None;
+        let hover = MouseMoveEvent::default();
+        for target in [
+            PeekKind::Note("Alpha.md".into()),
+            PeekKind::Note("Projects.md".into()),
+            PeekKind::Wikilink("Projects.md".into()),
+            PeekKind::Note("Projects.md".into()),
+        ] {
+            let mut over = || update_hover_preview(&mut peek, target.clone(), &hover, false);
+            assert!(over());
+            assert!(!over());
+            assert!(matches!(&peek, Some((kind, _)) if kind == &target));
+        }
+    }
+}
+
+#[cfg(test)]
 mod preview_tab_tests {
-    use super::preview_tab_is_replaceable;
+    use super::{preview_tab_is_replaceable, tab_label, Language};
+
+    #[test]
+    fn tab_names_keep_disambiguation_and_localize_only_present_states() {
+        let title = "Ås · Fjord";
+        assert_eq!(
+            tab_label(title, false, false, false, Language::English),
+            title
+        );
+        assert_eq!(
+            tab_label(title, true, true, false, Language::English),
+            "Ås · Fjord, unsaved, pinned"
+        );
+        assert_eq!(
+            tab_label(title, false, false, true, Language::Norwegian),
+            "Ås · Fjord, forhåndsvisning"
+        );
+        assert_eq!(
+            tab_label(title, true, true, false, Language::Norwegian),
+            "Ås · Fjord, ulagret, festet"
+        );
+    }
 
     #[test]
     fn only_clean_unconflicted_unpinned_preview_tabs_are_replaceable() {
