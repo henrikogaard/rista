@@ -1,5 +1,6 @@
 //! Only embed intentional raster references inside the note's vault (or standalone folder).
-use super::{escape, ExportError, Format, Renderer};
+use super::{escape, AssetKind, ExportError, Format, Renderer, Review};
+use crate::publish::Asset;
 use base64::Engine as _;
 use image::{ImageDecoder, ImageFormat, ImageReader};
 use std::{
@@ -88,10 +89,14 @@ impl<'a> Assets<'a> {
         &mut self,
         target: &str,
         wiki: bool,
+        review: Option<&Review<'_>>,
     ) -> Result<Option<(Vec<u8>, f32, f32)>, ExportError> {
         let Some(path) = self.resolve(target, wiki) else {
             return Ok(None);
         };
+        if review.is_some_and(|review| !review.allows_image(&path)) {
+            return Ok(None);
+        }
         let mut bytes = Vec::new();
         let Ok(file) = std::fs::File::open(path) else {
             return Ok(None);
@@ -157,7 +162,11 @@ impl Renderer<'_> {
             None
         };
         let alt = if size.is_some() { label } else { alt };
-        let Some((png, mut w, mut h)) = self.assets.load(target, wiki)? else {
+        let Some((png, mut w, mut h)) = self.assets.load(target, wiki, self.review.as_ref())?
+        else {
+            if let Some(review) = &mut self.review {
+                return Ok(review.omitted_embed(self.style.language));
+            }
             let omitted = self
                 .style
                 .language
@@ -174,7 +183,7 @@ impl Renderer<'_> {
             w *= scale;
             h *= scale;
         }
-        self.picture(&png, alt, w, h, false)
+        self.picture(&png, alt, w, h, AssetKind::Image)
     }
 
     pub(super) fn math(&mut self, latex: &str, inline: bool) -> Result<String, ExportError> {
@@ -187,7 +196,13 @@ impl Renderer<'_> {
         ) else {
             return Ok(format!("<code>{}</code>", escape(latex)));
         };
-        self.picture(math.image.bytes(), latex, math.width, math.height, true)
+        self.picture(
+            math.image.bytes(),
+            latex,
+            math.width,
+            math.height,
+            AssetKind::Math,
+        )
     }
 
     pub(super) fn picture(
@@ -196,7 +211,7 @@ impl Renderer<'_> {
         alt: &str,
         width: f32,
         height: f32,
-        math: bool,
+        kind: AssetKind,
     ) -> Result<String, ExportError> {
         self.bytes += bytes.len();
         if self.bytes > 64 * 1024 * 1024 {
@@ -229,7 +244,29 @@ impl Renderer<'_> {
                 base64::engine::general_purpose::STANDARD.encode(bytes)
             )
         };
-        let class = if math { r#" class="math""# } else { "" };
+        let alt = if let Some(review) = &mut self.review {
+            // Diagram source can contain comments, local paths and hidden links.
+            let label = match kind {
+                AssetKind::Diagram => self.style.language.text("Diagram", "Diagram"),
+                AssetKind::Image if alt.is_empty() || alt.contains(['/', '\\']) => {
+                    self.style.language.text("Image", "Bilde")
+                }
+                _ => alt,
+            };
+            review.page.assets.push(Asset {
+                label: label.to_owned(),
+                bytes: bytes.len(),
+                kind,
+            });
+            label
+        } else {
+            alt
+        };
+        let class = if kind == AssetKind::Math {
+            r#" class="math""#
+        } else {
+            ""
+        };
         Ok(format!(
             r#"<img{class} alt="{}" width="{w}" height="{h}" src="{src}"/>"#,
             escape(alt)

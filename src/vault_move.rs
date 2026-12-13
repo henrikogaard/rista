@@ -239,7 +239,7 @@ impl Index {
         }
     }
 
-    fn resolve(&self, root: &Path, note: &Path, raw: &str, wiki: bool) -> &[PathBuf] {
+    pub(crate) fn resolve(&self, root: &Path, note: &Path, raw: &str, wiki: bool) -> &[PathBuf] {
         // Absolute covers identify one indexed file. Never fall back to a basename.
         if Path::new(raw).is_absolute() {
             return Path::new(raw)
@@ -731,7 +731,10 @@ fn image_properties(
 
 // Only accept openers in a text node, never code, math, or a URL. The label
 // can include emphasis and other nodes before the closing brackets.
-fn wiki_ranges(text: &str, openers: Range<usize>) -> impl Iterator<Item = Range<usize>> + '_ {
+pub(crate) fn wiki_ranges(
+    text: &str,
+    openers: Range<usize>,
+) -> impl Iterator<Item = Range<usize>> + '_ {
     text[openers.clone()]
         .match_indices("[[")
         .filter_map(move |(offset, _)| {

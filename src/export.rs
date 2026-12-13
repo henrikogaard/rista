@@ -4,6 +4,7 @@ mod docx;
 
 use crate::{
     mermaid::DiagramTheme,
+    publish::{AssetKind, Review},
     settings::Language,
     style_snippets::{ResolvedStyle, Typography},
 };
@@ -130,6 +131,28 @@ pub struct Style {
 }
 
 impl Style {
+    /// Use palette tokens, with no note-specific snippets or system font names.
+    pub(crate) fn publication(language: Language, dark: bool, cx: &App) -> Self {
+        let mut theme = cx.theme().clone();
+        let config = if dark {
+            theme.dark_theme.clone()
+        } else {
+            theme.light_theme.clone()
+        };
+        theme.apply_config(&config);
+        Self {
+            typography: Typography::default(),
+            diagram: DiagramTheme::from_theme(&theme, dark),
+            language,
+            size: 16.,
+            foreground: theme.foreground,
+            background: theme.background,
+            muted: theme.muted,
+            border: theme.border,
+            accent: theme.link,
+        }
+    }
+
     pub fn new(
         settings: &crate::settings::Settings,
         note: &ResolvedStyle,
@@ -177,7 +200,7 @@ impl Style {
     }
 }
 
-fn escape(value: &str) -> String {
+pub(crate) fn escape(value: &str) -> String {
     value
         .replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -262,6 +285,18 @@ pub fn prepare(
     style: &Style,
     options: Options,
 ) -> Result<Output, ExportError> {
+    prepare_inner(text, path, root, files, style, options, None)
+}
+
+pub(crate) fn prepare_inner<'a>(
+    text: &str,
+    path: &'a Path,
+    root: Option<&'a Path>,
+    files: &'a [PathBuf],
+    style: &'a Style,
+    options: Options,
+    mut review: Option<Review<'a>>,
+) -> Result<Output, ExportError> {
     if !options.valid() {
         return Err(ExportError::Invalid);
     }
@@ -270,13 +305,24 @@ pub fn prepare(
     }
     let text = text.trim_start_matches('\u{feff}');
     let start = crate::properties::frontmatter_span(text).map_or(0, |span| span.end);
+    if review.is_some() && start == 0 && text.lines().next().is_some_and(|l| l.trim() == "---") {
+        // Never interpret an unfinished private metadata block as public prose.
+        return Err(ExportError::Invalid);
+    }
     let text = visible_text(&text[start..]);
     let mut parser = markdown::ParseOptions::gfm();
     parser.constructs.frontmatter = start == 0;
     parser.constructs.math_flow = true;
     parser.constructs.math_text = true;
-    let ast = markdown::to_mdast(&text, &parser).map_err(|_| ExportError::Invalid)?;
+    let mut ast = markdown::to_mdast(&text, &parser).map_err(|_| ExportError::Invalid)?;
+    if let Some(review) = &mut review {
+        if text.contains("[[") {
+            let masked = review.mask_wiki(&text, &ast)?;
+            ast = markdown::to_mdast(&masked, &parser).map_err(|_| ExportError::Invalid)?;
+        }
+    }
     let mut renderer = Renderer {
+        review,
         assets: assets::Assets::new(path, root, files),
         options,
         media: Vec::new(),
@@ -290,12 +336,14 @@ pub fn prepare(
     if options.format == Format::Docx {
         return docx::document(&body, renderer.media, style, options).map(Output::File);
     }
-    let title = escape(
-        path.file_stem()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .as_ref(),
-    );
+    let title = if let Some(review) = renderer.review {
+        if review.page.title.is_empty() {
+            review.page.title = style.language.text("Note", "Notat").into();
+        }
+        escape(&review.page.title)
+    } else {
+        escape(&path.file_stem().unwrap_or_default().to_string_lossy())
+    };
     let t = &style.typography;
     let font = |value: Option<&str>| {
         value
@@ -313,7 +361,7 @@ pub fn prepare(
         r#"<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>{title}</title><style>
-:root{{color-scheme:light}}*{{box-sizing:border-box}}
+:root{{color-scheme:{scheme}}}*{{box-sizing:border-box}}
 html,body{{margin:0;padding:0;background:{background};color:{foreground};-webkit-print-color-adjust:exact}}
 body{{font-family:{font}system-ui,sans-serif;font-size:{size}px;line-height:{leading};letter-spacing:{tracking}px;overflow-wrap:anywhere}}
 @media screen{{body{{max-width:48rem;margin:2rem auto;padding:0 1rem}}}}
@@ -326,6 +374,11 @@ th,td{{display:block;flex:1;min-width:0;border:1px solid {border};padding:.4em;t
 img{{max-width:100%;height:auto;break-inside:avoid;page-break-inside:avoid}}.math{{vertical-align:middle}}.display-math{{text-align:center;margin:1em 0;break-inside:avoid}}
 a{{color:{accent};text-decoration:underline}}hr{{border:0;border-top:1px solid {border}}}li{{margin:{list_gap}px 0}}li>p:first-child{{margin:0}}
 </style></head><body>{body}</body></html>"#,
+        scheme = if style.background.l < 0.5 {
+            "dark"
+        } else {
+            "light"
+        },
         background = css_color(style.background),
         foreground = css_color(style.foreground),
         font = font(t.body_font.as_deref()),
@@ -349,6 +402,7 @@ a{{color:{accent};text-decoration:underline}}hr{{border:0;border-top:1px solid {
 }
 
 struct Renderer<'a> {
+    review: Option<Review<'a>>,
     assets: assets::Assets<'a>,
     media: Vec<Vec<u8>>,
     options: Options,
@@ -405,14 +459,27 @@ impl Renderer<'_> {
                             &v.value,
                             diagram.width,
                             diagram.height,
-                            false,
+                            AssetKind::Diagram,
                         );
+                    }
+                }
+                if let Some(review) = &mut self.review {
+                    if v.lang.as_deref().is_some_and(|lang| {
+                        matches!(
+                            lang.to_ascii_lowercase().as_str(),
+                            "mermaid" | "query" | "dataview" | "dataviewjs" | "base" | "tasks"
+                        )
+                    }) {
+                        return Ok(review.omitted_embed(self.style.language));
                     }
                 }
                 wrap("pre", wrap("code", escape(&v.value)))
             }
             Node::Html(v) if v.value.trim_start().starts_with("<!--") => String::new(),
-            Node::Html(v) => escape(&v.value),
+            Node::Html(v) => match &mut self.review {
+                Some(review) => review.omitted_embed(self.style.language),
+                None => escape(&v.value),
+            },
             Node::Yaml(_) | Node::Toml(_) | Node::Definition(_) => String::new(),
             Node::Heading(v) => {
                 let body = self.children(node, depth)?;
@@ -490,14 +557,14 @@ impl Renderer<'_> {
                     .unwrap_or_default();
                 self.image(&url, &v.alt, false)?
             }
-            Node::Link(v) => Self::link(&v.url, self.children(node, depth)?),
+            Node::Link(v) => self.markdown_link(&v.url, node, depth)?,
             Node::LinkReference(v) => {
                 let url = self
                     .definitions
                     .get(&v.identifier)
                     .cloned()
                     .unwrap_or_default();
-                Self::link(&url, self.children(node, depth)?)
+                self.markdown_link(&url, node, depth)?
             }
             Node::Math(v) => format!(
                 "<div class=\"display-math\">{}</div>",
@@ -510,9 +577,10 @@ impl Renderer<'_> {
 
     fn heading_id(&mut self, body: &str) -> String {
         // Link targets and embed paths are private even in a heading's fragment ID.
-        let base = if body.contains(['<', '&']) {
+        let plain;
+        let text = if body.contains(['<', '&']) {
             let xml = format!("<h>{body}</h>");
-            let text = resvg::usvg::roxmltree::Document::parse(&xml)
+            plain = resvg::usvg::roxmltree::Document::parse(&xml)
                 .map(|doc| {
                     doc.descendants()
                         .filter(|n| n.is_text())
@@ -520,10 +588,16 @@ impl Renderer<'_> {
                         .collect::<String>()
                 })
                 .unwrap_or_default();
-            anchor(&text)
+            plain.as_str()
         } else {
-            anchor(body)
+            body
         };
+        if let Some(review) = &mut self.review {
+            if review.page.title.is_empty() {
+                review.page.title = text.trim().to_owned();
+            }
+        }
+        let base = anchor(text);
         let base = if base.is_empty() {
             "section".to_owned()
         } else {
@@ -536,7 +610,33 @@ impl Renderer<'_> {
             id = format!("{base}-{index}");
         }
         self.anchors.insert(id.clone(), 0);
+        if let Some(review) = &mut self.review {
+            review.page.anchors.push(id.clone());
+        }
         id
+    }
+
+    fn omitted_link(&self) -> String {
+        format!(
+            "<em>[{}]</em>",
+            self.style.language.text("Link omitted", "Lenke utelatt")
+        )
+    }
+
+    fn markdown_link(
+        &mut self,
+        url: &str,
+        node: &Node,
+        depth: usize,
+    ) -> Result<String, ExportError> {
+        if let Some(review) = &mut self.review {
+            let Some(href) = review.link(url, false) else {
+                return Ok(self.omitted_link());
+            };
+            let body = self.children(node, depth)?;
+            return Ok(format!("<a href=\"{}\">{body}</a>", escape(&href)));
+        }
+        Ok(Self::link(url, self.children(node, depth)?))
     }
 
     fn link(url: &str, body: String) -> String {
@@ -559,6 +659,11 @@ impl Renderer<'_> {
             let Some((inner, next)) = after.split_once("]]") else {
                 break;
             };
+            let original = self.review.as_ref().and_then(|review| {
+                let index = inner.strip_prefix("rista-")?.parse::<usize>().ok()?;
+                review.wiki.get(index).cloned()
+            });
+            let inner = original.as_deref().unwrap_or(inner);
             let (target, suffix) = inner.split_once('|').unwrap_or((inner, ""));
             let target = target.trim();
             if let Some(before) = before.strip_suffix('!') {
@@ -571,10 +676,27 @@ impl Renderer<'_> {
                 } else {
                     suffix.trim()
                 };
-                out.push_str(&Self::link(
-                    if target.starts_with('#') { target } else { "" },
-                    escape(label),
-                ));
+                if let Some(review) = &mut self.review {
+                    if let Some(href) = review.link(target, true) {
+                        let label = if suffix.is_empty() {
+                            label.rsplit('/').next().unwrap_or(label)
+                        } else {
+                            label
+                        };
+                        out.push_str(&format!(
+                            "<a href=\"{}\">{}</a>",
+                            escape(&href),
+                            escape(label)
+                        ));
+                    } else {
+                        out.push_str(&self.omitted_link());
+                    }
+                } else {
+                    out.push_str(&Self::link(
+                        if target.starts_with('#') { target } else { "" },
+                        escape(label),
+                    ));
+                }
             }
             rest = next;
         }
@@ -583,7 +705,7 @@ impl Renderer<'_> {
     }
 }
 
-fn anchor(text: &str) -> String {
+pub(crate) fn anchor(text: &str) -> String {
     text.to_lowercase()
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -643,7 +765,7 @@ fn visible_text(text: &str) -> std::borrow::Cow<'_, str> {
 mod reference;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     fn html(
         text: &str,
@@ -659,7 +781,7 @@ mod tests {
         Ok(html)
     }
 
-    pub(super) fn style() -> Style {
+    pub(crate) fn style() -> Style {
         Style {
             typography: Typography::default(),
             diagram: DiagramTheme::from_theme(&Default::default(), false),
