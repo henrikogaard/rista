@@ -43,6 +43,8 @@ Like `append`, an omitted text argument or `-` reads standard input; empty
 text is rejected. The command prints the new note's path, which suits Raycast
 script commands or a macOS Shortcuts **Run Shell Script** action. In the app,
 **Quick capture** (`⌘⇧I`) writes the same kind of note.
+For a system-wide shortcut and the native macOS Share menu, see
+[Desktop Capture](desktop-capture.md).
 
 `search` prints matching filesystem paths using the vault's existing search
 behavior, which may include non-Markdown files. `links` prints resolved local

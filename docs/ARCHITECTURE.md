@@ -1,6 +1,6 @@
 # Architecture
 
-Rísta v0.1.0 is a Rust 2021 single-binary desktop application built with GPUI through `gpui-kit` 0.7. The runtime is a native workspace and editor; the pre-GPUI renderer architecture is retained only in the [archive](archive/pre-gpui/README.md).
+Rísta is a Rust 2021 desktop application built with GPUI through `gpui-kit` 0.7. The macOS package also contains an optional [Desktop Capture](desktop-capture.md) helper and Share extension. The pre-GPUI renderer architecture is retained only in the [archive](archive/pre-gpui/README.md).
 
 ## Runtime map
 
@@ -23,6 +23,7 @@ Rísta v0.1.0 is a Rust 2021 single-binary desktop application built with GPUI t
 | `src/emoji.rs` | Emoji support. |
 | `src/decorations.rs` | Editor decorations. |
 | `src/settings.rs` | Persisted settings and runtime theme, source, split, and preview preferences. |
+| `macos/capture/`, `src/cli/desktop.rs` | The sandboxed Share extension passes one draft to the native panel. Only Save invokes the bundled executable with `--desktop-capture` and bounded JSON on stdin. The existing CLI lock and socket coordinate with open editors. |
 
 On macOS, settings are stored at `~/Library/Application Support/no.ogard.rista/settings.json`.
 
