@@ -11,7 +11,8 @@ struct CaptureView: View {
         NavigationStack {
             Form {
                 Section("Destination") {
-                    Text(workspace.session.vault?.location ?? workspace.session.vault?.name ?? "Choose a vault first")
+                    Text(workspace.session.vault?.name ?? "Choose a vault first")
+                    if let location = workspace.session.vault?.location { Text(location).font(.caption) }
                     Text(capture.path ?? capture.proposedPath).font(.callout.monospaced())
                     if let target = capture.vault, target != workspace.session.vault?.id {
                         Text("Reopen the original vault to finish this capture.")
@@ -35,10 +36,10 @@ struct CaptureView: View {
                                     var reserved = capture
                                     try await files.reserve(&reserved, ledger: .captures)
                                     capture = reserved
-                                } else {
+                                } else if let path = capture.path {
                                     try await files.deliver(capture)
                                     try Ledger.captures.remove(capture)
-                                    workspace.open(capture.path!)
+                                    workspace.open(path)
                                     dismiss()
                                     await workspace.refresh()
                                 }
@@ -103,6 +104,8 @@ struct CreateNote: View {
 struct RecoveryView: View {
     let workspace: Workspace
     @Environment(\.dismiss) private var dismiss
+    @State private var discard: Draft?
+    @State private var failure: String?
 
     var body: some View {
         NavigationStack {
@@ -117,10 +120,26 @@ struct RecoveryView: View {
                             dismiss()
                         }
                     } else { Text("Select the original vault to resume editing.") }
+                    Button("Discard local draft…", role: .destructive) { discard = draft }
+                    if let failure { Text(failure) }
                 }
             }
             .navigationTitle("Local recovery")
             .toolbar { Button("Done") { dismiss() } }
+            .confirmationDialog("Discard this local draft?", isPresented: Binding(
+                get: { discard != nil }, set: { if !$0 { discard = nil } }), presenting: discard) { draft in
+                Button("Discard draft", role: .destructive) {
+                    do {
+                        try Ledger.local.remove(draft)
+                        if workspace.session.drafts[draft.path] == draft.id {
+                            workspace.session.drafts[draft.path] = nil
+                            workspace.remember()
+                        }
+                        workspace.recoveries()
+                        if workspace.drafts.isEmpty { dismiss() }
+                    } catch { failure = error.localizedDescription }
+                }
+            } message: { draft in Text("Only the recovery copy of \(draft.path) will be removed.") }
         }
     }
 }
@@ -135,9 +154,9 @@ struct ImportView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("App") { rows(preview.app) }
+                Section("App") { rows(preview.app, current: workspace.preferences.app) }
                 Section("Vault overrides") {
-                    rows(preview.vault)
+                    rows(preview.vault, current: workspace.options)
                     if let vault = workspace.session.vault {
                         Toggle("Apply to \(vault.name)", isOn: $useVault)
                         Text(vault.location ?? "On this device").font(.caption)
@@ -164,8 +183,10 @@ struct ImportView: View {
         }
     }
 
-    @ViewBuilder private func rows(_ options: ReadingOptions) -> some View {
-        LabeledContent("Appearance", value: options.appearance ?? "Unchanged")
-        LabeledContent("Editor size", value: options.size.map { "\($0) pt" } ?? "Unchanged")
+    @ViewBuilder private func rows(_ options: ReadingOptions, current: ReadingOptions) -> some View {
+        let appearance = current.appearance ?? "system"
+        let size = current.size ?? 16
+        LabeledContent("Appearance", value: options.appearance.map { "\(appearance) → \($0)" } ?? "Unchanged")
+        LabeledContent("Editor size", value: options.size.map { "\(size) → \($0) pt" } ?? "Unchanged")
     }
 }

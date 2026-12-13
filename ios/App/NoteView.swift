@@ -30,7 +30,7 @@ struct NoteView: View {
                     } else { Button("Retry") { Task { await load() } } }
                 }.padding()
             }
-            if let recoveryFailure { Text(recoveryFailure).foregroundStyle(.red).padding() }
+            if let recoveryFailure { Label(recoveryFailure, systemImage: "exclamationmark.triangle").padding() }
             if let draft {
                 switch mode {
                 case .write:
@@ -45,6 +45,7 @@ struct NoteView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color("Paper"))
         .disabled(busy)
+        .navigationBarBackButtonHidden(busy)
         .navigationTitle((path as NSString).lastPathComponent)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -157,17 +158,23 @@ struct NoteView: View {
         guard !busy else { return }
         do {
             if draft == nil, let id = workspace.session.drafts[path] {
-                let local = try Ledger.local.load(Draft.self, id: id)
-                guard local.vault == files.vault.id, local.path == path else { throw VaultError.conflict }
-                draft = local
-                draft?.caret = workspace.session.carets[path] ?? local.caret
+                do {
+                    let local = try Ledger.local.load(Draft.self, id: id)
+                    guard local.vault == files.vault.id, local.path == path else { throw VaultError.conflict }
+                    draft = local
+                    draft?.caret = workspace.session.carets[path] ?? local.caret
+                } catch CocoaError.fileReadNoSuchFile {
+                    // The app may have stopped after removing a committed draft.
+                    workspace.session.drafts[path] = nil
+                    workspace.remember()
+                }
             }
             let fresh = try await files.open(path)
             guard !busy else { return }
             failure = nil
             external = nil
-            if let draft, draft.dirty {
-                if draft.baseline != fresh.baseline && !fresh.baseline.elementsEqual(draft.text.utf8) {
+            if let draft, draft.dirty, !fresh.baseline.elementsEqual(draft.text.utf8) {
+                if draft.baseline != fresh.baseline || draft.fileID != fresh.fileID {
                     external = fresh
                     failure = VaultError.conflict.localizedDescription
                 }

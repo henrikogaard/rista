@@ -24,12 +24,13 @@ struct Vault: Codable, Identifiable {
     init(folder: URL, local: Bool = false, previous: Vault? = nil) throws {
         let scoped = folder.startAccessingSecurityScopedResource()
         defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
-        identity = try Self.directoryID(folder)
+        identity = try Self.resourceID(folder, type: .typeDirectory)
         name = folder.lastPathComponent
         location = local ? nil : folder.standardizedFileURL.path
         bookmark = local ? nil : try folder.bookmarkData(options: .minimalBookmark)
-        id = previous?.identity == identity && previous?.location == location
-            ? previous!.id : UUID()
+        if let previous, previous.identity == identity, previous.location == location {
+            id = previous.id
+        } else { id = UUID() }
     }
 
     static func create(_ name: String) throws -> Vault {
@@ -39,9 +40,9 @@ struct Vault: Codable, Identifiable {
         return try Vault(folder: folder, local: true)
     }
 
-    private static func directoryID(_ url: URL) throws -> String {
+    static func resourceID(_ url: URL, type: FileAttributeType) throws -> String {
         let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-        guard url.isFileURL, attributes[.type] as? FileAttributeType == .typeDirectory,
+        guard url.isFileURL, attributes[.type] as? FileAttributeType == type,
               let device = attributes[.systemNumber], let node = attributes[.systemFileNumber]
         else { throw VaultError.unavailable }
         return "\(device)-\(node)"
@@ -58,17 +59,19 @@ struct Vault: Codable, Identifiable {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         guard !stale, location == nil || url.standardizedFileURL.path == location,
-              try Self.directoryID(url) == identity else { throw VaultError.unavailable }
+              try Self.resourceID(url, type: .typeDirectory) == identity else { throw VaultError.unavailable }
         return try body(url)
     }
 
     static func target(_ path: String, in root: URL, parents: Bool = false) throws -> URL {
         var url = root
         let parts = path.components(separatedBy: "/")
-        for (index, part) in parts.enumerated() {
+        for part in parts {
             guard !part.isEmpty, !part.hasPrefix("."), !part.contains("\\"),
                   !part.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
             else { throw VaultError.unsafePath }
+        }
+        for (index, part) in parts.enumerated() {
             url.appendPathComponent(part)
             let directory = index < parts.count - 1
             do {
@@ -85,6 +88,7 @@ struct Vault: Codable, Identifiable {
 }
 
 struct Listing {
+    let id = UUID()
     var paths = [String]()
     var unavailable = [String]()
     var notes: [String] { paths.filter(Markdown.isNote) }
@@ -149,24 +153,30 @@ actor VaultFiles {
     static let noteLimit = 2 * 1024 * 1024
 
     static func read(_ url: URL, limit: Int = noteLimit) throws -> Data {
+        let status = try url.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey])
+        guard status.ubiquitousItemDownloadingStatus != .notDownloaded else { throw VaultError.unavailable }
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         let size = try handle.seekToEnd()
         guard size <= limit else { throw VaultError.unsupported }
         try handle.seek(toOffset: 0)
-        let bytes = try handle.readToEnd() ?? Data()
+        let bytes = try handle.read(upToCount: limit + 1) ?? Data()
         guard bytes.count == size else { throw VaultError.unavailable }
         return bytes
     }
 
     func open(_ path: String) throws -> Draft {
-        let bytes = try coordinated(path, writing: false) { try Self.read($0) }
-        guard Markdown.isNote(path), let text = String(data: bytes, encoding: .utf8), !text.contains("\0")
-        else { throw VaultError.unsupported }
-        return Draft(vault: vault.id, path: path, baseline: bytes, text: text)
+        try coordinated(path, writing: false) { url in
+            let identity = try Vault.resourceID(url, type: .typeRegular)
+            let bytes = try Self.read(url)
+            guard Markdown.isNote(path), let text = String(data: bytes, encoding: .utf8), !text.contains("\0"),
+                  bytes.elementsEqual(text.utf8) else { throw VaultError.unsupported }
+            return Draft(vault: vault.id, path: path, baseline: bytes, text: text, fileID: identity)
+        }
     }
 
     func create(_ path: String, data: Data) throws {
+        if Markdown.isNote(path), data.count > Self.noteLimit { throw VaultError.unsupported }
         try coordinated(path, writing: true, parents: true) { url in
             guard !FileManager.default.fileExists(atPath: url.path) else { throw VaultError.occupied }
             try data.write(to: url, options: .withoutOverwriting)
@@ -180,11 +190,13 @@ actor VaultFiles {
         return try coordinated(draft.path, writing: true) { url in
             let disk = try Self.read(url)
             if disk != bytes {
-                guard disk == draft.baseline else { throw VaultError.conflict }
+                guard disk == draft.baseline, try Vault.resourceID(url, type: .typeRegular) == draft.fileID
+                else { throw VaultError.conflict }
                 try bytes.write(to: url, options: .atomic)
             }
             var saved = draft
             saved.baseline = bytes
+            saved.fileID = try Vault.resourceID(url, type: .typeRegular)
             return saved
         }
     }

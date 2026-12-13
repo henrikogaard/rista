@@ -8,8 +8,13 @@ struct Session: Codable, Identifiable {
     var carets = [String: Int]()
     var drafts = [String: UUID]()
     var inbox = false
-    var reviewed = Set<String>()
+    var reviews = [UUID: Set<String>]()
     var query = ""
+
+    var reviewed: Set<String> {
+        get { vault.flatMap { reviews[$0.id] } ?? [] }
+        set { if let vault { reviews[vault.id] = newValue } }
+    }
 }
 
 enum Panel: Identifiable {
@@ -67,7 +72,9 @@ final class Workspace {
     func select(_ vault: Vault) async throws {
         let candidate = VaultFiles(vault)
         let contents = try await candidate.list()
-        if vault.id != session.vault?.id { session = Session(id: session.id) }
+        if vault.id != session.vault?.id {
+            session = Session(id: session.id, reviews: session.reviews)
+        }
         session.vault = vault
         files = candidate
         listing = contents
