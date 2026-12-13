@@ -1313,12 +1313,28 @@ pub(crate) fn execute_write(
             let destination = note_path(&root, name, true)?;
             validate_markdown_destination(&destination)?;
             validate_destination(&root, &destination, false)?;
-            let text = match template {
-                Some(template) => {
-                    let template_path =
-                        configured_template_path(&root, &settings.templates_dir, template, false)?;
-                    let template_text = read_bounded_note(&template_path)?;
-                    expand_cli_template(&root, &destination, &template_text, now)?
+            let folder = destination
+                .parent()
+                .and_then(|dir| dir.strip_prefix(&root).ok())
+                .and_then(Path::to_str)
+                .unwrap_or_default()
+                .replace('\\', "/");
+            let source = match template {
+                Some(template) => Some(configured_template_path(
+                    &root,
+                    &settings.templates_dir,
+                    template,
+                    false,
+                )?),
+                None => settings
+                    .folder_templates
+                    .get(&folder)
+                    .map(|file| configured_template_path(&root, "", file, false))
+                    .transpose()?,
+            };
+            let text = match source {
+                Some(path) => {
+                    expand_cli_template(&root, &destination, &read_bounded_note(&path)?, now)?
                 }
                 None => String::new(),
             };
@@ -1338,12 +1354,20 @@ pub(crate) fn execute_write(
                 return Ok(destination);
             }
             validate_destination(&root, &destination, false)?;
-            let template_path =
-                configured_template_path(&root, &settings.templates_dir, "daily.md", true)?;
-            let template_text = match fs::symlink_metadata(&template_path) {
-                Ok(_) => read_bounded_note(&template_path)?,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-                Err(error) => return Err(io_error(error)),
+            let template_text = match settings.period_templates.get("daily") {
+                Some(file) if file.is_empty() => "# {{title}}\n\n".to_string(),
+                Some(file) => {
+                    read_bounded_note(&configured_template_path(&root, "", file, false)?)?
+                }
+                None => {
+                    let path =
+                        configured_template_path(&root, &settings.templates_dir, "daily.md", true)?;
+                    match fs::symlink_metadata(&path) {
+                        Ok(_) => read_bounded_note(&path)?,
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+                        Err(error) => return Err(io_error(error)),
+                    }
+                }
             };
             let text = expand_cli_template(&root, &destination, &template_text, now)?;
             create_parent_directories(&root, &destination)?;
@@ -1679,9 +1703,15 @@ fn expand_cli_template(
     context.include = included
         .as_ref()
         .map(|include| include as &dyn Fn(&str) -> Option<String>);
-    crate::templater::expand_bounded(source, &context, MAX_NOTE_BYTES)
-        .map(|expanded| expanded.text)
-        .map_err(|()| size_error())
+    let expanded = crate::templater::expand_bounded(source, &context, MAX_NOTE_BYTES)
+        .map_err(|()| size_error())?;
+    if expanded.include_error.is_some() {
+        return Err(CliError::new(
+            "Check the template for missing or recursive includes",
+            "Sjekk malen for manglende eller rekursive inkluderinger",
+        ));
+    }
+    Ok(expanded.text)
 }
 
 fn include_reference_name(reference: &str) -> &str {
@@ -2347,6 +2377,58 @@ mod tests {
             root.canonicalize().unwrap().join("Journal/2026/03/04.md")
         );
         assert_eq!(fs::read_to_string(path).unwrap(), "04 — 2026-03-04");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cli_respects_saved_rules_and_explicit_templates_only_once() {
+        let root = temp_dir();
+        fs::create_dir_all(root.join("templates")).unwrap();
+        fs::write(root.join("templates/daily.md"), "default").unwrap();
+        fs::write(root.join("templates/plan.md"), "custom {{title}}").unwrap();
+        fs::write(
+            root.join("templates/loop.md"),
+            "<% tp.file.include('loop') %>",
+        )
+        .unwrap();
+        let mut settings = Settings::default();
+        settings.daily_dir = "Journal".into();
+        settings
+            .folder_templates
+            .insert("Journal".into(), "templates/plan.md".into());
+        settings
+            .period_templates
+            .insert("daily".into(), String::new());
+        let now = chrono::NaiveDate::from_ymd_opt(2026, 3, 4)
+            .unwrap()
+            .and_hms_opt(12, 0, 0)
+            .unwrap();
+        let run = |cmd: &Command, settings: &Settings, now| {
+            execute_write(cmd, settings, now, &mut io::empty())
+        };
+        let daily = Command::Daily {
+            vault: root.clone(),
+        };
+        let new = |title: &str, template| Command::New {
+            vault: root.clone(),
+            name: format!("Journal/{title}").into(),
+            template,
+        };
+        let path = run(&daily, &settings, now).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "# 2026-03-04\n\n");
+        settings
+            .period_templates
+            .insert("daily".into(), "templates/plan.md".into());
+        assert_eq!(run(&daily, &settings, now).unwrap(), path);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "# 2026-03-04\n\n");
+        let tomorrow = run(&daily, &settings, now + chrono::Duration::days(1)).unwrap();
+        assert_eq!(fs::read_to_string(tomorrow).unwrap(), "custom 2026-03-05");
+        let plain = run(&new("Plan", None), &settings, now).unwrap();
+        assert_eq!(fs::read_to_string(plain).unwrap(), "custom Plan");
+        let other = run(&new("Other", Some("daily".into())), &settings, now).unwrap();
+        assert_eq!(fs::read_to_string(other).unwrap(), "default");
+        assert!(run(&new("Cycle", Some("loop".into())), &settings, now).is_err());
+        assert!(!root.join("Journal/Cycle.md").exists());
         fs::remove_dir_all(root).unwrap();
     }
 
