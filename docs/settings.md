@@ -29,8 +29,9 @@ such as a new shortcut or attachment folder, in place. Closing Settings
 with Escape or the close button keeps your choices and returns focus to
 the workspace.
 
-Most preferences apply across windows. View mode applies to the active
-pane. **Files and attachments** and **Daily notes and templates** use
+View mode applies to the active pane. When a control shows a scope,
+it tells you where the change applies.
+**Files and attachments** and **Daily notes and templates** use
 paths relative to each vault. Leave a note folder empty to use the vault
 root. Press Return or leave a text field to save a valid entry.
 

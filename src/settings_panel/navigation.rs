@@ -45,8 +45,8 @@ pub(super) fn search_prompt(language: Language) -> &'static str {
 
 fn scope_hint(language: Language) -> &'static str {
     language.text(
-        "Settings save immediately across windows. View mode applies to this pane. Folders are relative to the vault.",
-        "Endringer lagres straks for alle vinduer. Visningen gjelder denne ruten. Mappestier starter i roten av hvelvet.",
+        "Changes save immediately. View mode applies to this pane. Folder paths start at the vault root.",
+        "Endringer lagres straks. Visningen gjelder denne ruten. Mappestier starter i roten av hvelvet.",
     )
 }
 
