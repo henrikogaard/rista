@@ -32,6 +32,9 @@ impl Default for WindowGeometry {
 pub struct WindowSession {
     pub id: u64,
     pub geometry: Option<WindowGeometry>,
+    #[serde(deserialize_with = "crate::panel_layout::read_layout")]
+    pub panel_layout: crate::panel_layout::PanelLayout,
+    pub properties_visibility: Option<PropertiesVisibility>,
     pub sidebar_width: Option<f32>,
     pub dock_width: Option<f32>,
     pub dock_heights: std::collections::BTreeMap<String, f32>,
@@ -55,6 +58,8 @@ impl WindowSession {
         Self {
             id,
             geometry: None,
+            panel_layout: settings.panel_layout.clone(),
+            properties_visibility: Some(settings.properties_visibility),
             sidebar_width: settings
                 .sidebar_width
                 .filter(|width| valid_sidebar_width(*width)),
@@ -116,8 +121,8 @@ pub enum ViewMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum PropertiesVisibility {
-    #[default]
     Expanded,
+    #[default]
     Collapsed,
     Hidden,
 }
@@ -157,6 +162,9 @@ pub struct Settings {
     #[serde(default)]
     pub(crate) vault_preferences:
         std::collections::BTreeMap<PathBuf, crate::scoped_preferences::Overrides>,
+    #[serde(deserialize_with = "crate::panel_layout::read_layout")]
+    pub panel_layout: crate::panel_layout::PanelLayout,
+    pub vault_panels: std::collections::BTreeMap<PathBuf, crate::panel_layout::VaultPanels>,
     pub terminal_shell: String,
     pub terminal_font: String,
     pub terminal_font_size: f32,
@@ -434,7 +442,7 @@ impl Settings {
 }
 
 /// Expanded/collapsed state of the optional sidebar sections.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SidebarPanes {
     #[serde(default = "default_true")]
@@ -471,6 +479,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             vault_preferences: Default::default(),
+            panel_layout: Default::default(),
+            vault_panels: Default::default(),
             terminal_shell: String::new(),
             terminal_font: if cfg!(target_os = "macos") {
                 "Menlo"
@@ -761,7 +771,7 @@ mod tests {
         );
         assert_eq!(
             settings.properties_visibility,
-            PropertiesVisibility::Expanded
+            PropertiesVisibility::Collapsed
         );
         assert_eq!(settings.spellcheck_enabled, cfg!(target_os = "macos"));
         assert!(settings.spellcheck_languages.is_empty());

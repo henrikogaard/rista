@@ -43,6 +43,7 @@ mod math;
 mod mermaid;
 mod note_composer;
 mod note_icons;
+mod panel_layout;
 mod pdf;
 mod pdf_backend;
 mod pdf_export;
