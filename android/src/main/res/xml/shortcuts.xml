@@ -1,0 +1,14 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="capture" android:shortcutShortLabel="@string/capture" android:icon="@drawable/mark">
+        <intent android:action="no.ogard.rista.capture" android:targetPackage="no.ogard.rista"
+            android:targetClass="no.ogard.rista.MainActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="today" android:shortcutShortLabel="@string/today" android:icon="@drawable/mark">
+        <intent android:action="no.ogard.rista.today" android:targetPackage="no.ogard.rista"
+            android:targetClass="no.ogard.rista.MainActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="inbox" android:shortcutShortLabel="@string/inbox" android:icon="@drawable/mark">
+        <intent android:action="no.ogard.rista.inbox" android:targetPackage="no.ogard.rista"
+            android:targetClass="no.ogard.rista.MainActivity" />
+    </shortcut>
+</shortcuts>
