@@ -12761,8 +12761,12 @@ impl Workspace {
                                     } else {
                                         theme.muted_foreground
                                     })
-                                    .when(selected, |row| row.font_semibold().child("▸ "))
-                                    .child(text)
+                                    .when(selected, |row| row.font_semibold())
+                                    .child(if selected {
+                                        format!("▸ {text}")
+                                    } else {
+                                        text
+                                    })
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         cx.stop_propagation();
                                         this.jump_section(line, window, cx);
