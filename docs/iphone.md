@@ -149,9 +149,13 @@ Repeat these checks on representative physical hardware.
 
 ### Evidence and limits
 
-At `477b8a4`, static Swift checks passed for the app and the first ten
-[focused tests](../ios/Tests/VaultTests.swift) targeting arm64 iOS 17 simulator on macOS 27.2.1, Xcode 27.2 (27B52).
-The extensions and project metadata passed static checks at `08ba7f8` and
-were unchanged at `477b8a4`. These checks did not build or launch the app.
-Simulator and hardware results, signing, rendered accessibility, timing and
-the desktop round trip still require isolated verification.
+On 13 December 2026, Xcode 27.2 on Apple Silicon macOS 27.0.1 built
+`e687a42` and ran all 11 [vault tests](../ios/Tests/VaultTests.swift)
+on an iPhone 17e simulator. All passed. The tests cover interrupted
+capture, conflicting saves, draft recovery, unavailable files, search and
+attachments. Rendered checks with a synthetic vault covered both appearances
+and confirmed that restoring a note left the first line visible.
+
+The physical walkthrough above still requires a provisioned iPhone. Check
+Share, Shortcuts, the widget, Dynamic Type, VoiceOver, interaction latency
+and a real Files provider round trip with the desktop app.
