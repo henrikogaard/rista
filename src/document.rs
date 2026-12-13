@@ -2465,21 +2465,25 @@ impl Document {
             let mut at = 0;
             while let Some(mid) = line[at..].find("](") {
                 let mid = at + mid;
-                let Some(close) = line[mid + 2..].find(')') else {
-                    break;
+                let Some((target, _, used)) = crate::preview::split_link_dest(&line[mid + 2..])
+                else {
+                    at = mid + 2;
+                    continue;
                 };
-                let close = mid + 2 + close;
+                let close = mid + 2 + used - 1;
                 let Some(open) = line[..mid].rfind('[') else {
                     break;
                 };
                 if open <= rel && rel <= close {
-                    let target = line[mid + 2..close].trim_start_matches('<');
-                    let target = target.trim_end_matches('>').trim_start_matches("./");
                     return Some(
                         if target.starts_with("http://") || target.starts_with("https://") {
                             LinkTarget::Url(target.to_string())
                         } else {
-                            LinkTarget::Note(target.to_string())
+                            LinkTarget::Note(markdown_note_target(
+                                self.vault_root.as_deref(),
+                                &self.path,
+                                target,
+                            ))
                         },
                     );
                 }
@@ -4256,6 +4260,31 @@ fn normalize_vim_key(keystroke: &Keystroke) -> Option<VimKey> {
     }
 }
 
+/// Turn a local Markdown destination into the same vault target as Preview.
+fn markdown_note_target(root: Option<&Path>, source: &Path, raw: &str) -> String {
+    let (path, fragment) = raw
+        .split_once('#')
+        .map_or((raw, None), |(path, fragment)| (path, Some(fragment)));
+    let mut target = root
+        .and_then(|root| {
+            let file = crate::vault::markdown_target(Some(root), source.parent()?, path)?;
+            Some(
+                file.strip_prefix(root)
+                    .ok()?
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+            )
+        })
+        .unwrap_or_else(|| {
+            crate::vault::percent_decode(path.split('?').next().unwrap_or_default())
+        });
+    if let Some(fragment) = fragment {
+        target.push('#');
+        target.push_str(&crate::vault::percent_decode(fragment));
+    }
+    target
+}
+
 /// What `link_at_cursor` resolved — a vault note or an external URL.
 pub enum LinkTarget {
     /// `[[target]]` / `![[target]]` / `[label](path.md)` — still the
@@ -5046,6 +5075,25 @@ mod tests {
             std::process::id(),
             NEXT_PATH.fetch_add(1, Ordering::Relaxed)
         ))
+    }
+
+    #[test]
+    fn vault_move_source_follows_escaped_and_relative_markdown_targets() {
+        let root = test_path();
+        let note = root.join("Folder/map.md");
+        std::fs::create_dir_all(note.parent().unwrap()).unwrap();
+        std::fs::create_dir(root.join("Journal")).unwrap();
+        std::fs::write(root.join("Journal/Skagen lighthouse.md"), "").unwrap();
+        for path in [
+            "Journal/Skagen%20lighthouse.md?x=1#North%20sea",
+            "../Journal/Skagen%20lighthouse.md#North%20sea",
+        ] {
+            assert_eq!(
+                super::markdown_note_target(Some(&root), &note, path),
+                "Journal/Skagen lighthouse.md#North sea"
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

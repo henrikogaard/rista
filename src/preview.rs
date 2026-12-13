@@ -1101,7 +1101,7 @@ fn file_url(path: &Path) -> String {
 /// Split the `(...)` destination of a `[label](…)` link/image into
 /// (raw target, tail like ` "title"`, bytes consumed through `)`).
 /// Handles `<>`-wrapped targets and quoted titles.
-fn split_link_dest(s: &str) -> Option<(&str, &str, usize)> {
+pub(crate) fn split_link_dest(s: &str) -> Option<(&str, &str, usize)> {
     let lead = s.len() - s.trim_start().len();
     let s = &s[lead..];
     if let Some(a) = s.strip_prefix('<') {
@@ -1190,7 +1190,7 @@ fn rewrite_link_dest<'a>(
         Some((t, a)) => (t, Some(percent_decode(a))),
         None => (raw, None),
     };
-    let decoded = percent_decode(target);
+    let decoded = percent_decode(target.split('?').next()?);
     // `[x](#heading)` — same-document heading link.
     if target.is_empty() {
         let anchor = anchor.as_deref().filter(|a| !a.is_empty())?;
@@ -1203,7 +1203,8 @@ fn rewrite_link_dest<'a>(
         .unwrap_or_default()
         .to_ascii_lowercase();
     let is_note = ext == "md" || ext == "base" || !decoded.contains('.');
-    let joined = normalize_path(&doc_dir.join(&decoded));
+    let joined = crate::vault::markdown_target(vault_root, doc_dir, raw)
+        .unwrap_or_else(|| normalize_path(&doc_dir.join(&decoded)));
     let rel = vault_root.and_then(|r| vault_rel(&joined, r));
     if image {
         if is_note {

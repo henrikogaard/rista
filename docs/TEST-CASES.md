@@ -32,6 +32,8 @@ This is a manual regression checklist for native Rísta. Items are deliberately 
 - [ ] Check headings, local images, cover/banner content, callouts, wiki links, note transclusion, and base embeds in preview.
 - [ ] Check representative supported math notation; do not treat this as full TeX coverage.
 - [ ] Check vault indexing and wikilink aliases after file create, rename, delete, and recreate operations.
+- [ ] Link to `Reference/Skagen lighthouse.md` from another note with `[[Reference/Skagen lighthouse]]` and `[map](Reference/Skagen%20lighthouse.md)`. Drag the file to Journal. Check the saved paths, inspector and CLI, reopen the note, follow both links, then use **Undo last move** and compare the original bytes. Repeat with **Rename / move**, a nested folder containing a Canvas and an attachment, and Inbox **Move to…** and **Undo**.
+- [ ] Try an ambiguous bare link, a dirty referring tab in another window, and a disk edit before Undo. Confirm the operation stops without overwriting edits.
 - [ ] Check `.base` query/formula results in table, cards, gallery, kanban, board, and calendar views.
 - [ ] Mutate a `.base` source row that is not selected in the current view; confirm derived views, relations, and rollups refresh correctly.
 - [ ] Re-run preview and `.base` regression after changing a note's frontmatter properties.
