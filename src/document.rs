@@ -190,7 +190,7 @@ pub struct Document {
     pub conflict: bool,
     pub(crate) file_state: Option<FileState>,
     pub(crate) draft_failed: bool,
-    checkpoint_revision: Option<u64>,
+    checkpoint: Option<PathBuf>,
     disk_bytes: Option<Vec<u8>>,
     /// Stamp (mtime, size) of the bytes last seen on disk — lets
     /// `check_external` skip the full read when nothing changed.
@@ -480,7 +480,7 @@ impl Document {
             conflict: false,
             file_state: None,
             draft_failed: false,
-            checkpoint_revision: None,
+            checkpoint: None,
             disk_bytes,
             disk_stamp,
             reloading: false,
@@ -827,7 +827,7 @@ impl Document {
         self.is_canvas = crate::canvas::is_canvas(&path);
         *self.completion_path.borrow_mut() = path.clone();
         self.path = path;
-        self.checkpoint_revision = None;
+        self.checkpoint = None;
         self.disk_stamp = None;
     }
 
@@ -1669,7 +1669,7 @@ impl Document {
         path: &Path,
         local: &str,
         disk: &str,
-        keep_local: bool,
+        choice: external_file::Choice,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> io::Result<()> {
@@ -1682,7 +1682,11 @@ impl Document {
             self.check_external(window, cx);
             return Err(FileState::Conflict.error());
         }
-        if keep_local {
+        if let external_file::Choice::Both(suffix) = choice {
+            let copy = external_file::keep_both(path, suffix, local.as_bytes())?;
+            self.set_path(copy);
+            self.mark_composer_written(local.as_bytes().to_vec(), cx);
+        } else if choice == external_file::Choice::Local {
             if let Some(root) = &self.vault_root {
                 history::snapshot_before_write_checked(
                     root,
@@ -1700,17 +1704,6 @@ impl Document {
             self.disk_stamp = None;
             self.load_observed(disk.to_owned(), window, cx);
         }
-        Ok(())
-    }
-
-    pub(crate) fn keep_both(&mut self, suffix: &str, cx: &mut Context<Self>) -> io::Result<()> {
-        if self.is_read_only() || self.is_untitled() {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        let text = self.composer_source(cx);
-        let copy = external_file::keep_both(&self.path, suffix, text.as_bytes())?;
-        self.set_path(copy);
-        self.mark_composer_written(text.into_bytes(), cx);
         Ok(())
     }
 
@@ -1753,24 +1746,20 @@ impl Document {
             self.block_save(state, cx);
             return Err(state.error());
         }
-        // During publication a crash can leave a local draft, never a half-written note.
-        // Lack of a local profile must not prevent an ordinary filesystem save.
-        let staging = external_file::checkpoint(&self.path, &text).ok();
-        let result = (|| {
-            if let Some(root) = self.vault_root.as_ref().filter(|_| snapshot_history) {
-                history::snapshot_before_write_checked(
-                    root,
-                    &self.path,
-                    baseline,
-                    text.as_bytes(),
-                )?;
-            }
-            guarded_write(&self.path, baseline, text.as_bytes())
-        })();
-        if let Err(error) = result {
-            if staging.is_some() {
-                self.checkpoint_revision = Some(self.revision);
-            }
+        let result =
+            external_file::publish(&crate::settings::config_dir(), &self.path, &text, || {
+                if let Some(root) = self.vault_root.as_ref().filter(|_| snapshot_history) {
+                    history::snapshot_before_write_checked(
+                        root,
+                        &self.path,
+                        baseline,
+                        text.as_bytes(),
+                    )?;
+                }
+                guarded_write(&self.path, baseline, text.as_bytes())
+            });
+        if let Err((error, draft)) = result {
+            self.checkpoint = draft;
             let state = match external_file::read(&self.path) {
                 Ok(disk) if disk.as_bytes() != baseline => FileState::Conflict,
                 Ok(_) => FileState::Unavailable,
@@ -1778,9 +1767,6 @@ impl Document {
             };
             self.block_save(state, cx);
             return Err(error);
-        }
-        if let Some(path) = staging {
-            let _ = std::fs::remove_file(path);
         }
         self.mark_composer_written(text.into_bytes(), cx);
         Ok(())
@@ -1913,19 +1899,27 @@ impl Document {
         self.conflict = false;
         self.file_state = None;
         self.draft_failed = false;
-        self.checkpoint_revision = None;
+        self.checkpoint = None;
     }
 
     pub(crate) fn preserve_draft(&mut self, cx: &mut Context<Self>) -> io::Result<()> {
-        if self.is_read_only() || self.checkpoint_revision == Some(self.revision) {
+        if self.is_read_only() {
             return Ok(());
         }
         let text = self.composer_source(cx);
+        // A local draft may have been moved or modified since the last pause.
+        // Check the actual bytes before allowing a reload or history restore.
+        if self
+            .checkpoint
+            .as_deref()
+            .is_some_and(|path| external_file::read(path).as_deref() == Ok(text.as_str()))
+        {
+            return Ok(());
+        }
         let result = external_file::checkpoint(&self.path, &text);
         self.draft_failed = result.is_err();
         cx.notify();
-        result?;
-        self.checkpoint_revision = Some(self.revision);
+        self.checkpoint = Some(result?);
         Ok(())
     }
 

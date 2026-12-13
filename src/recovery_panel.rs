@@ -1,6 +1,6 @@
 //! Recovery actions are bound to the document in the pane, including in split windows.
 use super::*;
-use crate::external_file::{self, State};
+use crate::external_file::{self, Choice, State};
 
 impl Workspace {
     pub(super) fn pending_download(&mut self, path: &Path, cx: &mut Context<Self>) -> bool {
@@ -156,78 +156,99 @@ impl Workspace {
             self.tr("Compare changes", "Sammenlign endringer")
         );
         let workspace = cx.entity();
+        let versions = Rc::new((path, local, disk));
         self.refocus(window, cx);
         window.open_dialog(cx, move |dialog, window, cx| {
             let mut actions = h_flex().w_full().flex_wrap().justify_end().gap_2();
-            for (overwrite, label) in [
-                (false, lang.text("Use disk version", "Bruk diskversjon")),
-                (true, lang.text("Overwrite disk", "Overskriv diskversjonen")),
-            ] {
+            for (index, (choice, label)) in [
+                (Choice::Disk, lang.text("Use disk version", "Bruk diskversjon")),
+                (Choice::Local, lang.text("Overwrite disk", "Overskriv diskversjonen")),
+                (Choice::Both(lang.text("local", "lokal")), lang.text("Keep both", "Behold begge")),
+            ].into_iter().enumerate() {
                 let view = workspace.clone();
                 let target = doc.clone();
-                let (local, disk, path) = (local.clone(), disk.clone(), path.clone());
-                actions = actions.child(Button::new(("resolve", usize::from(overwrite)))
-                    .small().when(overwrite, |b| b.danger()).label(label)
-                    .on_click(move |_, window, cx| {
-                        window.close_dialog(cx);
-                        view.update(cx, |this, cx| {
-                            if !this.docs.iter().any(|open| open.entity == target) {return;}
-                            let result = target.update(cx, |doc, cx| {
-                                doc.resolve_comparison(&path, &local, &disk, overwrite, window, cx)
-                            });
-                            let msg = if result.is_err() {
-                                lang.text("Could not resolve safely. Check the file and compare again.", "Kunne ikke løse konflikten trygt. Kontroller filen og sammenlign på nytt.")
-                            } else if overwrite {
-                                lang.text("Local version saved", "Lokal versjon lagret")
-                            } else {
-                                lang.text("Disk version loaded. Your draft is in history.", "Diskversjonen er lastet inn. Utkastet ligger i historikken.")
-                            };
-                            this.note_status(msg, cx);
-                        });
-                    }));
-            }
-            let view = workspace.clone();
-            let target = doc.clone();
-            let original = path.clone();
-            let shown = local.clone();
-            let close = workspace.clone();
-            dialog.named_dialog(title.clone(), lang)
-                .w(px(680.).min(window.viewport_size().width - px(32.)))
-                .child(v_flex().w_full().gap_2()
-                    .child(div().text_sm().child(format!("−{} {}   +{} {}", diff.removed, lang.text("on disk", "på disk"), diff.added, lang.text("local", "lokalt"))))
-                    .child(div().id("conflict-diff-scroll").w_full().max_h(px(320.).min(window.viewport_size().height * 0.4))
-                        .overflow_y_scroll().p_2().rounded(cx.theme().radius).bg(cx.theme().muted)
-                        .when(diff.patch.is_empty(), |d| d.child(lang.text("Only line endings differ.", "Bare linjeskiftene er ulike.")))
-                        .child(history_view::render_patch(&diff.patch, cx)))
-                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child(lang.text(
-                        "Keep both saves your edits in a new file beside the original. The disk version stays in place.",
-                        "Behold begge lagrer endringene i en ny fil ved siden av originalen. Diskversjonen blir liggende.")))
-                    .child(actions.child(Button::new("keep-both").small().primary()
-                        .label(lang.text("Keep both", "Behold begge"))
+                let versions = versions.clone();
+                actions = actions.child(
+                    Button::new(("resolve", index))
+                        .small()
+                        .when(choice == Choice::Local, |b| b.danger())
+                        .when(matches!(choice, Choice::Both(_)), |b| b.primary())
+                        .label(label)
                         .on_click(move |_, window, cx| {
                             window.close_dialog(cx);
                             view.update(cx, |this, cx| {
-                                if !this.docs.iter().any(|open| open.entity == target) || target.read(cx).path != original
-                                    || target.read(cx).composer_source(cx) != shown
-                                    || target.update(cx, |doc, cx| doc.keep_both(lang.text("local", "lokal"), cx)).is_err() {
-                                    this.note_status(lang.text("Could not keep both. Try Save copy.", "Kunne ikke beholde begge. Prøv Lagre kopi."), cx);
+                                if !this.docs.iter().any(|open| open.entity == target) {
                                     return;
                                 }
-                                let new_path = target.read(cx).path.clone();
-                                if target.read(cx).vault_root.is_some() {
-                                    this.vault.update(cx, |vault, cx| vault.refresh(cx));
+                                let (path, local, disk) = versions.as_ref();
+                                let result = target.update(cx, |doc, cx| {
+                                    doc.resolve_comparison(path, local, disk, choice, window, cx)
+                                });
+                                if result.is_err() {
+                                    this.note_status(lang.text(
+                                        "Could not resolve safely. Compare again or save a copy.",
+                                        "Kunne ikke løse konflikten trygt. Sammenlign på nytt eller lagre en kopi.",
+                                    ), cx);
+                                    return;
                                 }
-                                this.record_nav(&new_path);
-                                this.persist_tabs(cx);
-                                this.note_status(format!("{} · {}", lang.text("Saved", "Lagret"), target.read(cx).file_name()), cx);
+                                if matches!(choice, Choice::Both(_)) {
+                                    let new_path = target.read(cx).path.clone();
+                                    if target.read(cx).vault_root.is_some() {
+                                        this.vault.update(cx, |vault, cx| vault.refresh(cx));
+                                    }
+                                    this.record_nav(&new_path);
+                                    this.persist_tabs(cx);
+                                }
+                                let message = if choice == Choice::Disk {
+                                    lang.text(
+                                        "Disk version loaded. Your draft is in history.",
+                                        "Diskversjonen er lastet inn. Utkastet ligger i historikken.",
+                                    ).to_owned()
+                                } else {
+                                    format!("{} · {}", lang.text("Saved", "Lagret"), target.read(cx).file_name())
+                                };
+                                this.note_status(message, cx);
                             });
-                        }))))
-                .on_close(move |_, window, cx| close.update(cx, |this, cx| this.focus_active_pane_after_mount(window, cx)))
+                        }),
+                );
+            }
+            let close = workspace.clone();
+            let counts = format!("−{} {}   +{} {}", diff.removed, lang.text("on disk", "på disk"),
+                diff.added, lang.text("local", "lokalt"));
+            let changes = div()
+                .id("conflict-diff-scroll")
+                .w_full()
+                .max_h(px(320.).min(window.viewport_size().height * 0.4))
+                .overflow_y_scroll()
+                .p_2()
+                .rounded(cx.theme().radius)
+                .bg(cx.theme().muted)
+                .when(diff.patch.is_empty(), |d| {
+                    d.child(lang.text("Only line endings differ.", "Bare linjeskiftene er ulike."))
+                })
+                .child(history_view::render_patch(&diff.patch, cx));
+            let explanation = lang.text(
+                "Keep both saves your edits in a new file beside the original. The disk version stays in place.",
+                "Behold begge lagrer endringene i en ny fil ved siden av originalen. Diskversjonen blir liggende.",
+            );
+            dialog
+                .named_dialog(title.clone(), lang)
+                .w(px(680.).min(window.viewport_size().width - px(32.)))
+                .child(
+                    v_flex()
+                        .w_full()
+                        .gap_2()
+                        .child(div().text_sm().child(counts))
+                        .child(changes)
+                        .child(div().text_xs().text_color(cx.theme().muted_foreground).child(explanation))
+                        .child(actions),
+                )
+                .on_close(move |_, window, cx| {
+                    close.update(cx, |this, cx| this.focus_active_pane_after_mount(window, cx))
+                })
         });
     }
-}
 
-impl Workspace {
     pub(super) fn follow_external_moves(
         &mut self,
         moves: &[crate::vault::ExternalMove],

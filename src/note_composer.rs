@@ -273,10 +273,7 @@ pub(crate) fn guarded_write(
             }
         }
         None => {
-            let temp = write_temporary(path, after)?;
-            let install = fs::hard_link(&temp, path);
-            let _ = fs::remove_file(&temp);
-            install.map_err(|error| {
+            crate::cli::write_new_file(path, after).map_err(|error| {
                 if error.kind() == io::ErrorKind::AlreadyExists {
                     ComposeError::DestinationExists
                 } else {

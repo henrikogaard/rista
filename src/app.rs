@@ -15031,18 +15031,21 @@ impl Workspace {
                 });
             return self.with_recovery(doc, content, cx);
         }
+        if doc.read(cx).is_read_only() && doc.read(cx).file_state.is_some() {
+            // Avoid starting an image decode or PDF fetch on a provider placeholder.
+            let name = div().p_4().text_sm().child(doc.read(cx).file_name());
+            return self.with_recovery(doc, name.into_any_element(), cx);
+        }
         if let Some(pdf) = doc.read(cx).pdf.clone() {
-            return self.with_recovery(doc, div().size_full().child(pdf).into_any_element(), cx);
+            return div().size_full().child(pdf).into_any_element();
         }
         // Image files render the picture itself, not a
         // text editor over binary bytes.
         if doc.read(cx).is_image {
-            let content = self.render_image_view(doc, cx).into_any_element();
-            return self.with_recovery(doc, content, cx);
+            return self.render_image_view(doc, cx).into_any_element();
         }
         if doc.read(cx).file_preview.is_some() {
-            let content = self.render_file_preview(doc, cx);
-            return self.with_recovery(doc, content, cx);
+            return self.render_file_preview(doc, cx);
         }
 
         // `.base` files render their live view in Live/Preview/Split; Source

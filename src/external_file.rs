@@ -95,6 +95,13 @@ pub(crate) fn read(path: &Path) -> Result<String, State> {
     fs::read_to_string(path).map_err(|_| state(path).unwrap_or(State::Unavailable))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Choice {
+    Local,
+    Disk,
+    Both(&'static str),
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Reconcile {
     Saved,
@@ -193,6 +200,24 @@ fn checkpoint_in(profile: &Path, path: &Path, text: &str) -> io::Result<PathBuf>
     Err(io::ErrorKind::AlreadyExists.into())
 }
 
+/// Keep the draft on error or interruption. A missing profile must not
+/// prevent an ordinary filesystem save.
+pub(crate) fn publish(
+    profile: &Path,
+    path: &Path,
+    text: &str,
+    write: impl FnOnce() -> io::Result<()>,
+) -> Result<(), (io::Error, Option<PathBuf>)> {
+    let draft = checkpoint_in(profile, path, text).ok();
+    if let Err(err) = write() {
+        return Err((err, draft));
+    }
+    if let Some(draft) = draft {
+        let _ = fs::remove_file(draft);
+    }
+    Ok(())
+}
+
 fn drafts_in(profile: &Path, path: &Path) -> Vec<(u64, PathBuf)> {
     let Ok(dir) = bucket(profile, path) else {
         return vec![];
@@ -265,6 +290,8 @@ mod tests {
         assert_eq!(state(&path), Some(State::Pending));
         assert!(crate::document::Document::load_initial(&marker).is_err());
         assert!(crate::cli::write_new_file(&path, b"edit").is_err());
+        assert!(crate::note_composer::guarded_write(&path, None, b"edit").is_err());
+        assert_eq!(fs::read(&marker).unwrap(), b"provider metadata");
         assert!(!path.exists());
         fs::write(&path, b"").unwrap();
         assert_eq!(read(&path).unwrap(), "");
@@ -297,14 +324,24 @@ mod tests {
         let drafts = dir.0.join("profile");
         fs::write(&path, "base").unwrap();
         let local = "---\ntitle: Å\n---\n![[photo.png]]\n";
-        let checkpoint = checkpoint_in(&drafts, &path, local).unwrap();
+        let (err, checkpoint) = publish(&drafts, &path, local, || {
+            assert_eq!(drafts_in(&drafts, &path).len(), 1);
+            Err(io::ErrorKind::Interrupted.into())
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+        let checkpoint = checkpoint.unwrap();
         let other = checkpoint_in(&drafts, &path, "other window").unwrap();
         assert_ne!(checkpoint, other);
         // An interruption after staging leaves the original and a recoverable draft.
         assert_eq!(fs::read_to_string(&path).unwrap(), "base");
         assert_eq!(drafts_in(&drafts, &path).len(), 2);
         assert!(drafts_in(&drafts, &dir.0.join("other/Plan.md")).is_empty());
-        crate::document::guarded_write(&path, b"base", b"peer").unwrap();
+        publish(&drafts, &path, "peer", || {
+            crate::document::guarded_write(&path, b"base", b"peer")
+        })
+        .unwrap();
+        assert_eq!(drafts_in(&drafts, &path).len(), 2);
         assert!(crate::document::guarded_write(&path, b"base", local.as_bytes()).is_err());
         fs::write(&path, "late").unwrap();
         assert!(crate::document::guarded_write(&path, b"peer", local.as_bytes()).is_err());

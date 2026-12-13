@@ -102,9 +102,12 @@ HOME="$run/home" CFFIXED_USER_HOME="$run/home" TMPDIR="$run/tmp/" \
    Run `printf '\377' > "$note"` and check **File unavailable**. Then run
    `printf 'PEER\n' > "$note"`. Compare, replace it again with
    `printf 'LATE\n' > "$note"`, and choose **Overwrite disk** in the stale
-   dialog. Verify `printf 'LATE\n' | cmp - "$note"`. Compare again, choose
-   **Keep both**, and confirm the sibling contains the original plus LOCAL.
-   Open the original, inspect **Page history** and restore the local draft.
+   dialog. Verify `printf 'LATE\n' | cmp - "$note"`. Compare again, run
+   `printf 'LAST\n' > "$note"`, and choose **Keep both**. Check that no
+   sibling appeared and `printf 'LAST\n' | cmp - "$note"` succeeds. Compare
+   once more, choose **Keep both**, and confirm the sibling contains the
+   original plus LOCAL. Open the original, inspect **Page history**, restore
+   the local draft and save it before updating links.
    Confirm the other copy and SVG bytes stay intact.
 3. Run `mv "$vault/Logbook/Route.md" "$vault/Voyage.md"`. Choose
    **Update links**. Follow the wiki and Markdown links, inspect backlinks
