@@ -1,0 +1,16 @@
+<resources>
+    <!-- Graphite Night -->
+    <color name="paper">#161618</color>
+    <color name="panel">#1e1e20</color>
+    <color name="ink">#ededf0</color>
+    <color name="subtle">#a1a1a6</color>
+    <color name="line">#38383a</color>
+    <color name="accent">#0a84ff</color>
+    <bool name="light">false</bool>
+    <style name="Rista" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/paper</item>
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:statusBarColor">@color/paper</item>
+        <item name="android:navigationBarColor">@color/paper</item>
+    </style>
+</resources>
