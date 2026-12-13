@@ -83,6 +83,8 @@ mod performance;
 mod preset_picker;
 #[path = "prose_review.rs"]
 mod prose_review;
+#[path = "publish_ui.rs"]
+mod publish_ui;
 #[path = "replace.rs"]
 mod replace;
 #[path = "saved_workspaces.rs"]
@@ -720,6 +722,7 @@ pub(crate) enum PaletteCmd {
     ExportHtml,
     ExportPdf,
     ExportDocx,
+    PublishNote,
     Settings,
     WritingTypography,
     AssessVault,
@@ -858,6 +861,7 @@ impl PaletteCmd {
         Self::ExportHtml,
         Self::ExportPdf,
         Self::ExportDocx,
+        Self::PublishNote,
         Self::ToggleTheme,
         Self::Settings,
         Self::WritingTypography,
@@ -993,6 +997,7 @@ impl PaletteCmd {
             ExportHtml => "export_html",
             ExportPdf => "export_pdf",
             ExportDocx => "export_docx",
+            PublishNote => "publish_note",
             ToggleTheme => "toggle_theme",
             Settings => "open_settings",
             WritingTypography => "writing_typography",
@@ -1133,6 +1138,7 @@ impl PaletteCmd {
             ExportHtml => "Eksporter notat som HTML…",
             ExportDocx => "Eksporter notat som DOCX…",
             ExportPdf => "Eksporter notat som PDF…",
+            PublishNote => "Publiser notat lokalt…",
             ToggleTheme => "Veksle tema",
             Settings => "Innstillinger",
             WritingTypography => "Skrift og sideoppsett…",
@@ -1804,6 +1810,13 @@ impl PaletteCmd {
                 assets::IconName::FileText,
                 "Export note as PDF…",
                 &["export", "pdf", "print", "share", "save"],
+            ),
+            PublishNote => (
+                assets::IconName::FileText,
+                "Publish note locally…",
+                &[
+                    "publish", "update", "remove", "share", "html", "publiser", "oppdater", "fjern",
+                ],
             ),
             WritingTypography => (
                 assets::IconName::Type,
@@ -9333,6 +9346,7 @@ impl Workspace {
             PaletteCmd::ExportHtml => self.export_note(crate::export::Format::Html, window, cx),
             PaletteCmd::ExportDocx => self.export_note(crate::export::Format::Docx, window, cx),
             PaletteCmd::ExportPdf => self.export_note(crate::export::Format::Pdf, window, cx),
+            PaletteCmd::PublishNote => self.publish_note(window, cx),
             PaletteCmd::WritingTypography => self.defer_dialog(
                 |_, window, cx| crate::typography::open(cx.entity().downgrade(), window, cx),
                 window,

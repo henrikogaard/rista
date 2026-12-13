@@ -61,6 +61,20 @@ from "SECRET"
     assert!(page.html.contains("<title>Sea &amp; sky</title>"));
     assert!(page.html.contains("href=\"https://example.org/\""));
     assert_eq!(page.html.matches("data:image/png;base64,").count(), 1);
+    use base64::Engine as _;
+    let encoded = page
+        .html
+        .split_once("data:image/png;base64,")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let png = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .unwrap();
+    assert_eq!(png.len(), page.assets[0].bytes);
+    assert!(!png.windows(10).any(|part| part == b"SECRET GPS"));
     for secret in [
         "secret",
         "private",
@@ -101,6 +115,28 @@ fn publish_maps_only_unambiguous_included_links_and_tracks_anchors() {
         ["blue.html#siste-år", "blue.html#siste-år", "#åpent-hav"]
     );
     assert_eq!(page.omitted_links, 1);
+    assert_eq!(page.omitted_targets, ["Blå"]);
     assert_eq!(page.html.matches(r#"href="blue.html#siste-år""#).count(), 2);
     assert!(!page.html.contains("/vault"));
+}
+
+#[test]
+fn publish_rejects_device_paths_in_visible_text_and_code() {
+    for text in [
+        "Draft at /Users/Writer/Documents/Private.md",
+        "file:///home/writer/private.md",
+        "# /vault/private.md",
+        r"See C:\Users\writer\private.md",
+    ] {
+        let err = render(
+            text,
+            Path::new("/vault/story.md"),
+            None,
+            &[],
+            &style(),
+            &HashMap::new(),
+        )
+        .err();
+        assert_eq!(err, Some(ExportError::PrivatePath), "{text}");
+    }
 }

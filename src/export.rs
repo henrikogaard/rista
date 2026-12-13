@@ -80,6 +80,7 @@ impl Options {
 pub enum ExportError {
     TooLarge,
     Invalid,
+    PrivatePath,
     Exists,
     Unsupported,
     Render,
@@ -96,6 +97,10 @@ impl ExportError {
             Self::Invalid => language.text(
                 "The note could not be prepared for export.",
                 "Notatet kunne ikke klargjøres for eksport.",
+            ),
+            Self::PrivatePath => language.text(
+                "A local path is visible in the text or code. Remove it and reopen the preview.",
+                "En lokal sti er synlig i teksten eller koden. Fjern den og åpne forhåndsvisningen på nytt.",
             ),
             Self::Exists => language.text(
                 "File already exists. Export again with a new name.",
@@ -336,6 +341,7 @@ pub(crate) fn prepare_inner<'a>(
     if options.format == Format::Docx {
         return docx::document(&body, renderer.media, style, options).map(Output::File);
     }
+    let publication = renderer.review.is_some();
     let title = if let Some(review) = renderer.review {
         if review.page.title.is_empty() {
             review.page.title = style.language.text("Note", "Notat").into();
@@ -374,7 +380,7 @@ th,td{{display:block;flex:1;min-width:0;border:1px solid {border};padding:.4em;t
 img{{max-width:100%;height:auto;break-inside:avoid;page-break-inside:avoid}}.math{{vertical-align:middle}}.display-math{{text-align:center;margin:1em 0;break-inside:avoid}}
 a{{color:{accent};text-decoration:underline}}hr{{border:0;border-top:1px solid {border}}}li{{margin:{list_gap}px 0}}li>p:first-child{{margin:0}}
 </style></head><body>{body}</body></html>"#,
-        scheme = if style.background.l < 0.5 {
+        scheme = if publication && style.background.l < 0.5 {
             "dark"
         } else {
             "light"
@@ -446,6 +452,9 @@ impl Renderer<'_> {
     fn node(&mut self, node: &Node, depth: usize) -> Result<String, ExportError> {
         if depth > 128 {
             return Err(ExportError::TooLarge);
+        }
+        if let Some(review) = &self.review {
+            review.check_literal(node)?;
         }
         let wrap = |tag: &str, body: String| format!("<{tag}>{body}</{tag}>");
         Ok(match node {
@@ -630,7 +639,7 @@ impl Renderer<'_> {
         depth: usize,
     ) -> Result<String, ExportError> {
         if let Some(review) = &mut self.review {
-            let Some(href) = review.link(url, false) else {
+            let Some(href) = review.link(url, false)? else {
                 return Ok(self.omitted_link());
             };
             let body = self.children(node, depth)?;
@@ -677,7 +686,7 @@ impl Renderer<'_> {
                     suffix.trim()
                 };
                 if let Some(review) = &mut self.review {
-                    if let Some(href) = review.link(target, true) {
+                    if let Some(href) = review.link(target, true)? {
                         let label = if suffix.is_empty() {
                             label.rsplit('/').next().unwrap_or(label)
                         } else {
