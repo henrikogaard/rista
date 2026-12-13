@@ -5063,8 +5063,12 @@ impl Workspace {
     fn period_path(&self, period: Period, date: NaiveDate, cx: &App) -> Option<PathBuf> {
         let root = self.vault.read(cx).root.clone()?;
         let (dir, format) = self.settings.period(period);
-        let name = crate::settings::period_filename(date,format);
-        let relative = if dir.is_empty() { name } else { format!("{dir}/{name}") };
+        let name = crate::settings::period_filename(date, format);
+        let relative = if dir.is_empty() {
+            name
+        } else {
+            format!("{dir}/{name}")
+        };
         crate::vault_settings_import::checked_vault_path(&root, &relative)
     }
 
@@ -11647,7 +11651,11 @@ impl Workspace {
                     dialog
                         .title(question.clone())
                         .w(px(400.))
-                        .child(Input::new(&input).aria_label(question.clone()).appearance(true))
+                        .child(
+                            Input::new(&input)
+                                .aria_label(question.clone())
+                                .appearance(true),
+                        )
                         .on_ok(move |_, window, cx| {
                             let answer = input.read(cx).value().to_string();
                             window.close_dialog(cx);

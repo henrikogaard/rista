@@ -249,7 +249,12 @@ impl Expansion {
     fn render(&mut self, text: &str, ctx: &TemplateCtx) -> Result<(), ()> {
         let mut from = 0;
         // Included prompts use their own defaults, never an outer answer.
-        let mut answers = if self.stack.is_empty() { ctx.answers } else { &[] }.iter();
+        let mut answers = if self.stack.is_empty() {
+            ctx.answers
+        } else {
+            &[]
+        }
+        .iter();
         let start = self.result.text.len();
         for tag in tags(text) {
             self.append(&text[from..tag.start])?;

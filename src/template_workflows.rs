@@ -72,13 +72,13 @@ impl Rule {
             }
             let mut literal = false;
             let mut variable = false;
-            for (index,c) in self.name.char_indices() {
+            for (index, c) in self.name.char_indices() {
                 match c {
                     '[' if !literal => literal = true,
                     ']' if literal => literal = false,
                     '[' | ']' => return None,
                     _ if !literal => {
-                        variable |= ["YY","M","D","ddd","GGGG","gggg","W","w","Q"]
+                        variable |= ["YY", "M", "D", "ddd", "GGGG", "gggg", "W", "w", "Q"]
                             .iter()
                             .any(|&token| self.name[index..].starts_with(token));
                     }
@@ -425,7 +425,15 @@ mod tests {
         let root = vault("recovery");
         let settings = Settings::default();
         let mut rule = Rule::current(&settings, Some(Period::Week), "");
-        for name in ["", "Y", "YYYY-[W", "%G", "[literal]", "../YYYY", "YYYY/../DD"] {
+        for name in [
+            "",
+            "Y",
+            "YYYY-[W",
+            "%G",
+            "[literal]",
+            "../YYYY",
+            "YYYY/../DD",
+        ] {
             rule.name = name.into();
             assert!(rule.destination(&root, now().date()).is_none());
         }
@@ -436,8 +444,14 @@ mod tests {
             Err(Problem::Source)
         ));
         let path = root.join("templates/test.md");
-        fs::File::create(&path).unwrap().set_len(MAX_EXPANSION_BYTES as u64 + 1).unwrap();
-        assert!(matches!(prepare(&root, &settings, &rule), Err(Problem::TooLarge)));
+        fs::File::create(&path)
+            .unwrap()
+            .set_len(MAX_EXPANSION_BYTES as u64 + 1)
+            .unwrap();
+        assert!(matches!(
+            prepare(&root, &settings, &rule),
+            Err(Problem::TooLarge)
+        ));
         assert!(crate::app::template_snippet(&root, &path, "Title", now()).is_none());
         for text in [
             "<% tp.file.include('Missing') %>",

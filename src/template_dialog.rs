@@ -95,14 +95,17 @@ impl Workspace {
         );
         let workspace = cx.entity().downgrade();
         let selection = match self.settings.view_mode {
-            ViewMode::Live => self.active
+            ViewMode::Live => self
+                .active
                 .and_then(|index| self.docs.get(index)?.live.as_ref())
                 .and_then(|live| live.read(cx).selected_block_text(cx)),
-            ViewMode::Source | ViewMode::Split => self.active_doc()
+            ViewMode::Source | ViewMode::Split => self
+                .active_doc()
                 .and_then(|doc| doc.read(cx).selected_text(cx))
                 .map(|(s, _)| s),
             ViewMode::Preview => None,
-        }.unwrap_or_default();
+        }
+        .unwrap_or_default();
         let settings = self.settings.clone();
         let initial = TemplateRule::current(&settings, None, &initial);
         let name = cx.new(|cx| InputState::new(window, cx).default_value(initial.name.clone()));
@@ -156,8 +159,17 @@ impl Workspace {
         });
     }
 
-    fn template_picker(root: &Path, settings: &Settings, rule: &TemplateRule, window: &mut Window, cx: &mut App) -> Picker {
-        let mut choices = vec![settings.language.text("No template","Ingen mal").to_string()];
+    fn template_picker(
+        root: &Path,
+        settings: &Settings,
+        rule: &TemplateRule,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Picker {
+        let mut choices = vec![settings
+            .language
+            .text("No template", "Ingen mal")
+            .to_string()];
         if let Some(period) = rule.period {
             choices.push(default_label(settings.language, period));
         }
@@ -179,16 +191,24 @@ impl Workspace {
 }
 
 fn default_label(lang: Language, period: Period) -> String {
-    format!("{} · {}.md", lang.text("Default", "Standard"), period.name())
+    format!(
+        "{} · {}.md",
+        lang.text("Default", "Standard"),
+        period.name()
+    )
 }
 
 impl Form {
     fn load(&mut self, rule: &TemplateRule, window: &mut Window, cx: &mut Context<Self>) {
         self.period = rule.period;
         self.error = None;
-        self.folder.update(cx, |input, cx| input.set_value(rule.folder.clone(), window, cx));
-        self.name.update(cx, |input, cx| input.set_value(rule.name.clone(), window, cx));
-        self.source = Workspace::template_picker(&self.root,&self.settings,rule,window,cx);
+        self.folder.update(cx, |input, cx| {
+            input.set_value(rule.folder.clone(), window, cx)
+        });
+        self.name.update(cx, |input, cx| {
+            input.set_value(rule.name.clone(), window, cx)
+        });
+        self.source = Workspace::template_picker(&self.root, &self.settings, rule, window, cx);
         cx.notify();
     }
 
@@ -204,7 +224,10 @@ impl Form {
             .and_then(|label| {
                 if label == self.settings.language.text("No template", "Ingen mal") {
                     Some(String::new())
-                } else if self.period.is_some_and(|p| label == default_label(self.settings.language, p)) {
+                } else if self
+                    .period
+                    .is_some_and(|p| label == default_label(self.settings.language, p))
+                {
                     None
                 } else {
                     Some(label)
@@ -335,9 +358,12 @@ impl Render for Form {
             let rule = &review.rule;
             let current = TemplateRule::current(&self.settings, rule.period, &rule.folder);
             let label = |value: &TemplateRule| match value.template.as_deref() {
-                Some("") => lang.text("No template","Ingen mal").to_owned(),
+                Some("") => lang.text("No template", "Ingen mal").to_owned(),
                 Some(path) => path.to_string(),
-                None => value.period.map(|p| default_label(lang,p)).unwrap_or_default(),
+                None => value
+                    .period
+                    .map(|p| default_label(lang, p))
+                    .unwrap_or_default(),
             };
             let summary = if current.template == rule.template {
                 label(rule)
@@ -356,7 +382,11 @@ impl Render for Form {
                 )
             };
             content = content
-                .child(div().font_semibold().child(vault_rel(&self.root, &review.path)))
+                .child(
+                    div()
+                        .font_semibold()
+                        .child(vault_rel(&self.root, &review.path)),
+                )
                 .child(div().text_xs().text_color(muted).child(summary))
                 .child(
                     Textarea::new(&review.markdown)
@@ -378,7 +408,8 @@ impl Render for Form {
                 })
                 .when(review.collision, |col| {
                     col.child(
-                        div().text_color(cx.theme().danger)
+                        div()
+                            .text_color(cx.theme().danger)
                             .child(TemplateProblem::Collision.message(lang)),
                     )
                 })
@@ -423,7 +454,10 @@ impl Render for Form {
                 "" | "." => lang.text("the vault root", "roten av hvelvet"),
                 dir => dir,
             };
-            let no_template = self.source.read(cx).selected_value()
+            let no_template = self
+                .source
+                .read(cx)
+                .selected_value()
                 .is_some_and(|label| label == lang.text("No template", "Ingen mal"));
             content = content
                 .child(

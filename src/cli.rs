@@ -2380,10 +2380,18 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(path).unwrap(), "04 — 2026-03-04");
         settings.daily_format = "DD.MM.YYYY".into();
-        let daily = Command::Daily { vault: root.clone() };
+        let daily = Command::Daily {
+            vault: root.clone(),
+        };
         let expected = root.canonicalize().unwrap().join("Journal/04.03.2026.md");
-        assert_eq!(write_destination(&daily,&settings,now).unwrap().1,expected);
-        assert_eq!(execute_write(&daily,&settings,now,&mut io::empty()).unwrap(),expected);
+        assert_eq!(
+            write_destination(&daily, &settings, now).unwrap().1,
+            expected
+        );
+        assert_eq!(
+            execute_write(&daily, &settings, now, &mut io::empty()).unwrap(),
+            expected
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
