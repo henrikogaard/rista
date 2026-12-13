@@ -59,6 +59,9 @@ enum TabletLink {
         // Delimiters in a filename are literal. Encode them separately from a
         // heading suffix so #, ? and duplicate root names cannot redirect a link.
         var markup = Markdown.attachmentLink(target, from: source)
+        if ["svg", "avif", "bmp"].contains((target as NSString).pathExtension.lowercased()) {
+            markup = "!" + markup
+        }
         if let heading {
             let escaped = heading.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? heading
             markup = String(markup.dropLast()) + "#" + escaped + ")"

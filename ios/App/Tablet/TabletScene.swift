@@ -23,7 +23,9 @@ extension Session {
 
 @MainActor @Observable
 final class TabletControls {
+    static let windows = NSHashTable<Workspace>.weakObjects()
     var navigation = UUID()
+    var heading: String?
     var focus: Focus?
     var reopened = [String: UUID]()
     var inspection: Draft?
@@ -36,9 +38,26 @@ final class TabletControls {
 
 extension Workspace {
     func openTab(_ path: String, beside: Bool = false) {
+        tablet.heading = nil
         session.layout.open(path, beside: beside)
         tablet.navigation = UUID()
         remember()
+    }
+
+    func follow(_ link: Markdown.Link, to path: String) {
+        open(path)
+        guard session.isTablet, Markdown.isNote(path), let marker = link.path.firstIndex(of: "#") else { return }
+        let title = String(link.path[link.path.index(after: marker)...])
+        if !title.isEmpty { tablet.heading = link.wiki ? title : title.removingPercentEncoding }
+    }
+
+    func validateDiscard(_ draft: Draft) throws {
+        let activeElsewhere = TabletControls.windows.allObjects.contains {
+            $0 !== self && $0.session.drafts[draft.path] == draft.id
+        }
+        guard !activeElsewhere else { throw VaultError.conflict }
+        let latest = try Ledger.local.load(Draft.self, id: draft.id)
+        guard latest.text.utf8.elementsEqual(draft.text.utf8) else { throw VaultError.conflict }
     }
 
     func focusEditor(_ path: String, at offset: Int? = nil) {

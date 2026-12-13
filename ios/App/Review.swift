@@ -135,9 +135,11 @@ struct RecoveryView: View {
                 get: { discard != nil }, set: { if !$0 { discard = nil } }), presenting: discard) { draft in
                 Button("Discard draft", role: .destructive) {
                     do {
+                        if workspace.session.isTablet { try workspace.validateDiscard(draft) }
                         try Ledger.local.remove(draft)
                         if workspace.session.drafts[draft.path] == draft.id {
                             workspace.session.drafts[draft.path] = nil
+                            if workspace.session.isTablet { workspace.tablet.reopened[draft.path] = UUID() }
                             workspace.remember()
                         }
                         workspace.recoveries()

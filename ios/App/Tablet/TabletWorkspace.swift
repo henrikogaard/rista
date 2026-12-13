@@ -61,7 +61,12 @@ struct TabletWorkspace: View {
             }
         }
         .navigationSplitViewStyle(.balanced)
-        .onChange(of: workspace.tablet.navigation) { compact = .detail }
+        .onAppear { TabletControls.windows.add(workspace) }
+        .onChange(of: workspace.session.drafts) { workspace.recoveries() }
+        .onChange(of: workspace.tablet.navigation) {
+            compact = .detail
+            if layout.secondary != nil { columns = .detailOnly }
+        }
         .onChange(of: layout.selected, initial: true) { _, path in
             compact = path == nil ? .sidebar : .detail
             if path == nil { columns = .all }
@@ -120,17 +125,19 @@ private struct TabletTabs: View {
 
     var body: some View {
         let layout = workspace.session.layout
+        let names = Dictionary(grouping: layout.tabs) { ($0 as NSString).lastPathComponent }
         ScrollViewReader { proxy in
             ScrollView(.horizontal) {
                 HStack(spacing: 0) {
                     ForEach(layout.tabs, id: \.self) { path in
                         let selected = layout.selected == path
+                        let name = (path as NSString).lastPathComponent
                         Button { workspace.openTab(path) } label: {
                             HStack(spacing: 5) {
                                 if workspace.session.drafts[path] != nil {
                                     Image(systemName: "circle.fill").font(.caption2).accessibilityHidden(true)
                                 }
-                                Text((path as NSString).lastPathComponent).lineLimit(1)
+                                Text(names[name]?.count == 1 ? name : path).lineLimit(1)
                                     .fontWeight(selected ? .semibold : .regular)
                             }
                             .padding(.horizontal, 12)

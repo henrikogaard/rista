@@ -18,6 +18,11 @@ struct TabletSelection {
     }
 
     func apply(to view: UITextView, changed: Bool) {
+        if view.isFirstResponder, workspace.session.layout.selected != path {
+            DispatchQueue.main.async { [weak view] in
+                if workspace.session.layout.selected != path { view?.resignFirstResponder() }
+            }
+        }
         let focus = workspace.tablet.focus
         let requested = focus?.path == path && workspace.session.layout.selected == path
         if (changed || requested), let range = workspace.session.layout.selections[path],

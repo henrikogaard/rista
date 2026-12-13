@@ -3,6 +3,7 @@ import SwiftUI
 struct TabletInspector: View {
     let workspace: Workspace
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var indexedText: String?
     @State private var headings = [Markdown.Heading]()
     @State private var links = [Markdown.Link]()
     @State private var tasks = [Markdown.Checkbox]()
@@ -42,12 +43,13 @@ struct TabletInspector: View {
                     Section("Links") {
                         ForEach(links, id: \.self) { link in
                             if let target = link.resolve(from: draft.path, paths: workspace.listing.paths) {
-                                Button(target) { workspace.open(target) }
+                                Button(link.path) { workspace.follow(link, to: target) }
                                     .modifier(TabletRow(workspace: workspace, path: target))
                             } else { Text(link.path).foregroundStyle(.secondary) }
                         }
                     }
                 }
+                .disabled(indexedText != draft.text)
                 .scrollContentBackground(.hidden)
                 .task(id: draft.text) {
                     let text = draft.text
@@ -57,6 +59,7 @@ struct TabletInspector: View {
                     }.value
                     guard !Task.isCancelled else { return }
                     (headings, links, tasks) = snapshot
+                    indexedText = text
                 }
                 .id(draft.path)
             } else { ProgressView() }

@@ -7,6 +7,7 @@ final class TabletTests: XCTestCase {
         layout.open("Sound.md", beside: true)
         layout.selections["Ferry.md"] = NSRange(location: 4, length: 2)
         layout.inspector = true
+        layout.modes["Sound.md"] = "links"
         layout.open("Ferry.md")
         XCTAssertEqual(layout.visible(split: false), ["Ferry.md"])
         XCTAssertEqual(layout.visible(split: true), ["Ferry.md", "Sound.md"])
@@ -25,6 +26,7 @@ final class TabletTests: XCTestCase {
         XCTAssertNil(restored.selections["Ferry.md"])
         restored.close("Sound.md")
         XCTAssertTrue(restored.visible(split: true).isEmpty)
+        XCTAssertTrue(restored.modes.isEmpty)
     }
 
     func testNextPaneAndTabNeverShowTwoEditorsForOneDraft() {
@@ -63,6 +65,9 @@ final class TabletTests: XCTestCase {
             XCTAssertEqual(Markdown.links(link).first?.resolve(from: source, paths: paths), target, link)
         }
         XCTAssertEqual(try TabletLink.make(to: "Ferry.md", from: source, paths: paths), "[[Ferry]]")
+        let svg = "Log/coast.svg"
+        XCTAssertEqual(try TabletLink.make(to: svg, from: source, paths: paths + [svg]),
+                       "![coast.svg](../Log/coast.svg)")
         let link = try TabletLink.make(to: "B/Río.md", from: source, paths: paths, heading: "Tide")
         XCTAssertEqual(link, "[[B/Río#Tide]]")
         XCTAssertEqual(Markdown.links(link).first?.resolve(from: source, paths: paths), "B/Río.md")
@@ -109,6 +114,26 @@ final class TabletTests: XCTestCase {
         let listing = try await files.list()
         XCTAssertEqual(Set(listing.paths), [path, "Log/Ferry.md", "Log/Ferry 1.md", "attachments/Map #2.png"])
         XCTAssertEqual(try Data(contentsOf: folder.appending(path: "Log/Ferry.md")), item.bytes)
+    }
+
+    func testInspectorScalingOnLocalMarkdown() {
+        let clock = ContinuousClock()
+        for count in [50, 500] {
+            let text = (1...count).map { "## Entry \($0) 🎧\n- [ ] [[Ferry \($0)]]\n" }.joined()
+            let start = clock.now
+            let headings = Markdown.outline(text)
+            let outline = clock.now
+            let links = Markdown.links(text)
+            let tasks = Markdown.tasks(text)
+            let end = clock.now
+            XCTAssertEqual(headings.count, count)
+            XCTAssertEqual(links.count, count)
+            XCTAssertEqual(tasks.count, count)
+            let report = "Sections \(count), outline \(outline - start), full inspector \(end - start)"
+            let evidence = XCTAttachment(string: report)
+            evidence.lifetime = .keepAlways
+            add(evidence)
+        }
     }
 
     func testSeparateWindowsRecoverBothEditsAndRefuseStaleSave() async throws {

@@ -5,7 +5,7 @@ struct NoteView: View {
     let files: VaultFiles
     let path: String
 
-    enum Mode { case write, tasks, links }
+    enum Mode: String { case write, tasks, links }
     @Environment(\.scenePhase) private var phase
     @State private var draft: Draft?
     @State private var mode = Mode.write
@@ -126,8 +126,8 @@ struct NoteView: View {
             if links.isEmpty { Text("No links in this note.") }
             ForEach(links, id: \.self) { link in
                 if let target = link.resolve(from: path, paths: workspace.listing.paths) {
-                    Button(target, systemImage: Markdown.isNote(target) ? "doc.text" : "paperclip") {
-                        workspace.open(target)
+                    Button(workspace.session.isTablet ? link.path : target, systemImage: Markdown.isNote(target) ? "doc.text" : "paperclip") {
+                        workspace.follow(link, to: target)
                     }
                 } else {
                     LabeledContent(link.path, value: String(localized: "Unresolved or external"))
@@ -139,6 +139,9 @@ struct NoteView: View {
     private func setCaret(_ offset: Int) {
         draft?.caret = offset
         workspace.session.carets[path] = offset
+        if workspace.session.isTablet, workspace.session.layout.selections[path]?.location != offset {
+            workspace.session.layout.selections[path] = NSRange(location: offset, length: 0)
+        }
     }
 
     private func edit(_ text: String) {
@@ -199,6 +202,7 @@ struct NoteView: View {
 
     private func clearRecovery() throws {
         if let draft, workspace.session.drafts[path] == draft.id {
+            if workspace.session.isTablet { try workspace.validateDiscard(draft) }
             try Ledger.local.remove(draft)
             workspace.session.drafts[path] = nil
             workspace.remember()

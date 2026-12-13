@@ -9,6 +9,7 @@ struct TabletLayout: Codable, Equatable {
     private(set) var selected: String?
     var inspector = false
     var selections = [String: NSRange]()
+    var modes = [String: String]()
 
     func visible(split: Bool) -> [String] {
         (split ? [primary, secondary] : [selected]).compactMap { $0 }
@@ -43,6 +44,7 @@ struct TabletLayout: Codable, Equatable {
         guard let index = tabs.firstIndex(of: path) else { return }
         tabs.remove(at: index)
         selections[path] = nil
+        modes[path] = nil
         if primary == path {
             primary = secondary ?? (tabs.indices.contains(index) ? tabs[index] : tabs.last)
             secondary = nil

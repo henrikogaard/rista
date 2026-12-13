@@ -40,6 +40,7 @@ struct LibraryView: View {
             }
             if !workspace.drafts.isEmpty {
                 Button("Recover drafts (\(workspace.drafts.count))", systemImage: "clock.arrow.circlepath") {
+                    if workspace.session.isTablet { workspace.recoveries() }
                     workspace.panel = .recovery
                 }
             }

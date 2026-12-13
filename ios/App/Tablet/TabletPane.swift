@@ -32,7 +32,7 @@ struct TabletPane: ViewModifier {
             .overlay {
                 if targeted { Rectangle().stroke(.tint, lineWidth: 2).allowsHitTesting(false) }
             }
-            .onDrop(of: [TabletReference.type, UTType.data.identifier], isTargeted: $targeted) { items in
+            .onDrop(of: [TabletReference.type, .data], isTargeted: $targeted) { items in
                 guard items.count == 1, let provider = items.first, let draft else { return false }
                 insert(into: draft) { try await TabletDrop.read(provider, vault: files.vault) }
                 return true
@@ -43,7 +43,12 @@ struct TabletPane: ViewModifier {
                     if let draft { insert(into: draft, load: load) }
                 }
             }
-            .onAppear { mounted = true }
+            .onAppear {
+                mounted = true
+                if let saved = workspace.session.layout.modes[path], workspace.tablet.focus?.path != path {
+                    mode = NoteView.Mode(rawValue: saved) ?? .write
+                }
+            }
             .onDisappear { mounted = false }
             .onChange(of: workspace.tablet.focus?.id) {
                 if workspace.tablet.focus?.path == path { mode = .write }
@@ -51,10 +56,20 @@ struct TabletPane: ViewModifier {
             .onChange(of: active && workspace.session.layout.inspector, initial: true) { _, inspect in
                 if inspect { workspace.tablet.inspection = draft }
             }
+            .onChange(of: mode) { workspace.session.layout.modes[path] = mode.rawValue }
+            .onChange(of: workspace.tablet.heading, initial: true) { followHeading() }
             .onChange(of: draft?.text) {
+                followHeading()
                 if active && workspace.session.layout.inspector { workspace.tablet.inspection = draft }
             }
         } else { content }
+    }
+
+    private func followHeading() {
+        guard active, let title = workspace.tablet.heading, let draft else { return }
+        workspace.tablet.heading = nil
+        let matches = Markdown.outline(draft.text).filter { $0.title == title }
+        if matches.count == 1, let first = matches.first { workspace.focusEditor(path, at: first.id) }
     }
 
     private func bar(_ draft: Draft) -> some View {
@@ -69,7 +84,10 @@ struct TabletPane: ViewModifier {
             .accessibilityLabel(path)
             .accessibilityAddTraits(active ? .isSelected : [])
             Menu {
-                Picker("Note tools", selection: $mode) {
+                Picker("Note tools", selection: Binding(get: { mode }, set: {
+                    TabletSelection(workspace: workspace, path: path).activate()
+                    mode = $0
+                })) {
                     Label("Write", systemImage: "pencil").tag(NoteView.Mode.write)
                     Label("Tasks", systemImage: "checklist").tag(NoteView.Mode.tasks)
                     Label("Links", systemImage: "link").tag(NoteView.Mode.links)
@@ -93,7 +111,6 @@ struct TabletPane: ViewModifier {
         }
         .labelStyle(.iconOnly)
         .padding(.horizontal, 8)
-        .onChange(of: mode) { TabletSelection(workspace: workspace, path: path).activate() }
     }
 
     private func insert(into original: Draft, load: @escaping () async throws -> TabletDrop) {
@@ -125,12 +142,12 @@ struct TabletPane: ViewModifier {
 }
 
 extension TabletReference {
-    static let type = "no.ogard.rista.vault-reference"
+    static let type = UTType(exportedAs: "no.ogard.rista.vault-reference", conformingTo: .data)
 
     static func provider(_ vault: Vault, _ path: String, heading: String? = nil) -> NSItemProvider {
         let item = NSItemProvider()
         let reference = Result { try capture(in: vault, path: path, heading: heading) }
-        item.registerDataRepresentation(forTypeIdentifier: Self.type, visibility: .ownProcess) { complete in
+        item.registerDataRepresentation(forTypeIdentifier: Self.type.identifier, visibility: .ownProcess) { complete in
             do { complete(try JSONEncoder().encode(reference.get()), nil) }
             catch { complete(nil, error) }
             return nil
@@ -142,8 +159,8 @@ extension TabletReference {
 extension TabletDrop {
     static func read(_ provider: NSItemProvider, vault: Vault) async throws -> Self {
         try await withCheckedThrowingContinuation { continuation in
-            if provider.hasItemConformingToTypeIdentifier(TabletReference.type) {
-                provider.loadDataRepresentation(forTypeIdentifier: TabletReference.type) { data, error in
+            if provider.hasItemConformingToTypeIdentifier(TabletReference.type.identifier) {
+                provider.loadDataRepresentation(forTypeIdentifier: TabletReference.type.identifier) { data, error in
                     continuation.resume(with: Result {
                         guard let data else { throw error ?? VaultError.unavailable }
                         return .reference(try JSONDecoder().decode(TabletReference.self, from: data))
