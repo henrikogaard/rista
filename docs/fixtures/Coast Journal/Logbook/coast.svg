@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="450" viewBox="0 0 1440 450">
+  <title>Evening ferry passing a lighthouse on the outer islands</title>
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#597e9c"/><stop offset=".43" stop-color="#95b4bf"/>
+      <stop offset=".78" stop-color="#f1c398"/><stop offset="1" stop-color="#ffdda8"/>
+    </linearGradient>
+    <linearGradient id="sea" x2="0" y2="1">
+      <stop stop-color="#95b5b2"/><stop offset="1" stop-color="#1c425d"/>
+    </linearGradient>
+    <path id="pine" d="M0 0l-7 26 4-2-8 19 5-3-9 17 13-3v8h4v-8l12 3-8-16 5 2-8-20 4 3z"/>
+    <g id="stand">
+      <use href="#pine" transform="translate(0 16) scale(.75)"/>
+      <use href="#pine" x="15"/><use href="#pine" transform="translate(30 10) scale(.85)"/>
+      <use href="#pine" transform="translate(42 25) scale(.6)"/>
+    </g>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h1440v273H0z"/>
+  <circle fill="#ffe3a0" cx="817" cy="207" r="54"/>
+  <path fill="#ffe3bb" opacity=".55" d="M531 186l79-3 64 3-42 1zm140 9 50-4 57 2-21 2zm145-35 100-6 79 5-87-1zm30 22 97 4-38 1zM290 153l94-9 48 5 64 1 52 4z"/>
+  <path fill="#8c9fa1" d="M0 203l195-27 156 20 95 3 96 28 82 4 31 8 80 6 105 4 128-32 84-6 144-37 145 27 99-29v99H0z"/>
+  <path fill="#5f8393" d="M0 205l132-22 117 15 91 22 177 21 64 16 75 4 117 4 63-10 74 2 97-20 106-5 73-14 254-18v74H0z"/>
+  <path fill="url(#sea)" d="M0 266h1440v184H0z"/>
+  <path fill="#f8d79e" d="M744 266h121l-25 3 52 1-84 2-63-2 29-1zm-45 10 95-2 88 2-56 2-32-1zm60 6 93-1 18 3-81-1zm-36 5h94l13 2h-77zm72 5 77-1-34 3zm-64 6 75-1 48 4-73-1zm46 10 71-3-18 4zm-15 9 39-3 30 3zm48 8 38 1-56 2zm-40 10 53-2-21 4z"/>
+  <path fill="#355e73" d="M0 163l75 32 97 10 52 20 79 14 28 11 86 3 70 15 42 4-91 3H0z"/>
+  <g fill="#24495a">
+    <use href="#stand" transform="translate(1370 152) scale(1.3)"/>
+    <use href="#stand" transform="translate(1300 197) scale(.82)"/>
+    <use href="#stand" transform="translate(1265 210) scale(.75)"/>
+    <path d="M1440 215l-108 20-49 3-87 22-87 3-69 13 263 1 137-4z"/>
+  </g>
+  <g fill="#224452">
+    <path d="M1061 226h72v25h-72z"/>
+    <path fill="#bb5944" d="M1054 229l18-15h45l20 15z"/>
+    <path fill="#fff0c9" d="M1070 233h5v7h-5zm11 0h5v7h-5zm30 0h5v7h-5z"/>
+    <path d="M1030 165h28l9 83h-47z" fill="#ffedcd"/>
+    <path d="M1047 165h11l9 83h-16z" fill="#bbaf9a"/>
+    <path d="M1027 186h33l2 17h-37z" fill="#bd5139"/>
+    <path d="M1024 163h40v6h-40zm8-19h24v19h-24zm10-17h3v11h-3zm-5 87h5v10h-5zm1-41h4v7h-4z"/>
+    <path fill="#ffe09b" d="M1035 147h8v13h-8zm11 0h7v13h-7z"/>
+    <path fill="#a64634" d="M1027 145l17-12 17 12z"/>
+    <path stroke="#224452" fill="none" stroke-width="2" d="M1026 164v-9h36v9"/>
+  </g>
+  <path fill="#183747" d="M1440 241l-110 24-73-13-61 6-28-12-33 1-26-10-58-4-28 3-45 14-18 14-26 3-37 16 112 2 51 6 116-1 181 20 83-16z"/>
+  <path fill="#366172" d="M965 264l39-17 35-2-18 7zm-25 11 50-5-31 8zm148-27 49 11 34 4-44 2z"/>
+  <g fill="#163744">
+    <use href="#stand" transform="translate(16 95) scale(2.85)"/>
+    <use href="#stand" transform="translate(128 181) scale(1.55)"/>
+    <use href="#stand" transform="translate(197 219) scale(1.15)"/>
+    <use href="#stand" transform="translate(255 250) scale(.65)"/>
+    <path d="M0 225l69 17 62-3 53 31 68 5 40 17 55 10 29 12 56 6-77 5H0z"/>
+    <path d="M514 284h73l-10 8h-53zm14-14h41v14h-41zm10-9h19v9h-19zm10-10h2v12h-2z"/>
+  </g>
+  <path fill="#ffe4ab" d="M532 274h31v4h-31zm9-10h12v4h-12z"/>
+  <path fill="#d4dfce" d="M404 295l123-4 48 2-102 2zm30 7 97-6-20 3zm132 3 71-3 71 3zm38 10 125-3-70 5zm-146 13 96-4-20 3zm448-36 123 2-75 2zm-35 17 153-3-54 4zm61 12 158 1-74 3z"/>
+  <path fill="#102c3b" d="M0 280l92 22 86 13 58 21 74 9 60 17 173 37 58 51H0zm1440-11-60 1-110 41-99 8-47 18-56 1-58 24-155 35-70 53h655z"/>
+  <path stroke="#233f50" stroke-width="3" fill="none" stroke-linecap="round" d="M491 178q9-2 15 6 5-9 13-10m26 25q6-2 10 3 4-7 10-7m49-34q5-1 10 4 2-5 7-6"/>
+</svg>
