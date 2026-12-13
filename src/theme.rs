@@ -487,6 +487,76 @@ fn selected_theme(catalog: &ThemeCatalog, name: &str, mode: ThemeMode) -> std::r
         .clone()
 }
 
+// GPUI's component theme is an app global. Prepare each root before the
+// component plugin reads font size or builds overlays. Changing mode here
+// would refresh every window recursively, so swap cached snapshots only.
+struct WindowTheme;
+#[derive(Clone)]
+pub(crate) struct Snapshot(std::rc::Rc<Theme>);
+impl Global for Snapshot {}
+
+impl Snapshot {
+    pub(crate) fn capture(settings: &crate::settings::Settings, cx: &mut App) -> Self {
+        apply(settings, cx);
+        crate::apply_ui_settings(settings, cx);
+        let snapshot = Self(std::rc::Rc::new(Theme::global(cx).clone()));
+        cx.set_global(snapshot.clone());
+        snapshot
+    }
+
+    pub(crate) fn install(&self, cx: &mut App) {
+        if cx
+            .try_global::<Self>()
+            .is_some_and(|other| std::rc::Rc::ptr_eq(&self.0, &other.0))
+        {
+            return;
+        }
+        *Theme::global_mut(cx) = self.0.as_ref().clone();
+        Theme::sync_base(cx);
+        cx.set_global(self.clone());
+    }
+}
+
+pub(crate) fn register_window_theme(cx: &mut App) {
+    gpui_kit::base::Root::register_plugin(cx, |_, _| WindowTheme);
+}
+
+impl gpui_kit::base::RootPlugin for WindowTheme {
+    fn prepare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = cx
+            .global::<crate::windows::WindowManager>()
+            .records
+            .iter()
+            .find(|record| record.window.window_id() == window.window_handle().window_id())
+            .and_then(|record| record.workspace.upgrade())
+        else {
+            return;
+        };
+        let snapshot = workspace.read(cx).window_theme.clone();
+        snapshot.install(cx);
+        if !window.is_window_active() {
+            // A background repaint must not change the palette read by the
+            // next keyboard or document event in the foreground window.
+            cx.defer(|cx| {
+                if let Some(active) = cx
+                    .global::<crate::windows::WindowManager>()
+                    .active()
+                    .and_then(|record| record.workspace.upgrade())
+                {
+                    let snapshot = active.read(cx).window_theme.clone();
+                    snapshot.install(cx);
+                }
+            });
+        }
+    }
+}
+
+impl Render for WindowTheme {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
 pub fn apply(settings: &crate::settings::Settings, cx: &mut App) {
     let catalog = cx.global::<ThemeCatalog>();
     let dark = selected_theme(catalog, &settings.dark_theme, ThemeMode::Dark);

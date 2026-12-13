@@ -688,6 +688,16 @@ impl SettingsView {
         cx.notify();
     }
 
+    fn shortcut_root(&self, cx: &App) -> Option<std::path::PathBuf> {
+        self.workspace
+            .upgrade()?
+            .read(cx)
+            .vault_entity()
+            .read(cx)
+            .root
+            .clone()
+    }
+
     fn apply_hotkey_result(&mut self, result: Result<(), HotkeyNotice>, cx: &mut Context<Self>) {
         self.hotkey_notice = result.err();
         self.sync_hotkey_warning(cx);
@@ -757,7 +767,8 @@ impl SettingsView {
             return;
         }
         let shortcut = event.keystroke.unparse();
-        let result = hotkeys::set_binding(&mut *cx, &id, Some(shortcut));
+        let root = self.shortcut_root(cx);
+        let result = hotkeys::set_binding(cx, root.as_deref(), &id, Some(shortcut));
         self.recording = None;
         self.apply_hotkey_result(result, cx);
     }
@@ -834,7 +845,8 @@ impl SettingsView {
                                     .small()
                                     .ghost()
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        let result = hotkeys::reset_all(&mut *cx);
+                                        let root = this.shortcut_root(cx);
+                                        let result = hotkeys::reset_all(cx, root.as_deref());
                                         this.apply_hotkey_result(result, cx);
                                     })),
                             )
@@ -844,7 +856,8 @@ impl SettingsView {
                                     .small()
                                     .ghost()
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        hotkeys::reload(&mut *cx);
+                                        hotkeys::reload(cx);
+                                        hotkeys::activate(this.shortcut_root(cx).as_deref(), cx);
                                         this.hotkey_notice = None;
                                         this.sync_hotkey_warning(cx);
                                         cx.notify();
@@ -883,9 +896,23 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> gpui_kit::Div {
         let id = spec.id.to_string();
-        let current = hotkeys::shortcut(cx, spec.id);
+        let root = self.shortcut_root(cx);
+        let current = hotkeys::shortcut_for(cx, root.as_deref(), spec.id);
+        let source = if hotkeys::scoped_binding(cx, root.as_deref(), spec.id).is_some() {
+            language.text("Vault", "Hvelv")
+        } else {
+            language.text("App", "App")
+        };
         let current_label = Self::shortcut_label(current.as_deref(), unbound);
-        let default_label = Self::shortcut_label(spec.default, unbound);
+        let inherited = hotkeys::shortcut_for(cx, None, spec.id);
+        let default_label = Self::shortcut_label(
+            if root.is_some() {
+                inherited.as_deref()
+            } else {
+                spec.default
+            },
+            unbound,
+        );
         let recording = self.recording.as_deref() == Some(spec.id);
         let record_text = if recording {
             language.text("Press a shortcut…", "Trykk en snarvei…")
@@ -916,7 +943,7 @@ impl SettingsView {
                         div()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child(language.text("Current", "Nåværende")),
+                            .child(source),
                     )
                     .child(current_label)
                     .child(
@@ -924,7 +951,7 @@ impl SettingsView {
                             .ml_2()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child(language.text("Default", "Standard")),
+                            .child(language.text("After reset", "Etter tilbakestilling")),
                     )
                     .child(default_label),
             )
@@ -958,7 +985,9 @@ impl SettingsView {
                             .small()
                             .ghost()
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                let result = hotkeys::set_binding(&mut *cx, &unbind_id, None);
+                                let root = this.shortcut_root(cx);
+                                let result =
+                                    hotkeys::set_binding(cx, root.as_deref(), &unbind_id, None);
                                 this.apply_hotkey_result(result, cx);
                             })),
                     )
@@ -973,7 +1002,8 @@ impl SettingsView {
                             .small()
                             .ghost()
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                let result = hotkeys::reset_command(&mut *cx, &reset_id);
+                                let root = this.shortcut_root(cx);
+                                let result = hotkeys::reset_command(cx, root.as_deref(), &reset_id);
                                 this.apply_hotkey_result(result, cx);
                             })),
                     ),
@@ -1306,8 +1336,8 @@ impl Render for SettingsView {
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
                             .child(settings.language.text(
-                                "Global switches apply to all notes; cssclasses can select a valid snippet for one note independently.",
-                                "Globale brytere gjelder alle notater; cssclasses kan velge et gyldig utdrag for ett notat uavhengig.",
+                                "These switches follow the current scope. A note can also select a snippet through cssclasses.",
+                                "Bryterne gjelder valgt område. Et notat kan også velge et stilutdrag med cssclasses.",
                             )),
                     )
                     .children(
@@ -1436,6 +1466,7 @@ impl Render for SettingsView {
                                 );
                             })),
                     ))
+                    .child(crate::scoped_preferences::button(self.workspace.clone(), settings.language, cx))
                     .child(Self::row(
                         cx,
                         note_size,

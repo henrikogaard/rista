@@ -50,6 +50,7 @@ mod preview;
 mod properties;
 mod query_embed;
 mod schedule_tasks;
+mod scoped_preferences;
 mod search;
 pub mod search_query;
 pub mod search_service;
@@ -308,6 +309,7 @@ fn main() {
     });
     app.on_reopen(|cx| open_paths(Vec::new(), cx));
     app.run(move |cx| {
+        theme::register_window_theme(cx);
         gpui_kit::init(cx);
         pdf::init(cx);
         theme::install_themes(cx);

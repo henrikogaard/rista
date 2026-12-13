@@ -154,6 +154,9 @@ pub enum LinkFormat {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    #[serde(default)]
+    pub(crate) vault_preferences:
+        std::collections::BTreeMap<PathBuf, crate::scoped_preferences::Overrides>,
     pub terminal_shell: String,
     pub terminal_font: String,
     pub terminal_font_size: f32,
@@ -464,6 +467,7 @@ impl Default for SidebarPanes {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            vault_preferences: Default::default(),
             terminal_shell: String::new(),
             terminal_font: if cfg!(target_os = "macos") {
                 "Menlo"
