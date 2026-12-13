@@ -48,14 +48,14 @@ impl<'a> TemplateCtx<'a> {
 }
 
 /// An expanded template.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Default, PartialEq)]
 pub struct Expanded {
     pub text: String,
     /// Byte offset of the first `{{cursor}}` / `tp.file.cursor()`.
     pub cursor: Option<usize>,
-    /// `<% … %>` commands left as written (unsupported or scripts).
+    /// Variables, commands and scripts left as written.
     pub unsupported: usize,
-    pub overflowed: bool,
+    pub include_error: Option<IncludeError>,
 }
 
 /// A question a template asks before it expands.
@@ -74,13 +74,10 @@ pub enum Prompt {
 /// The prompts `text` asks, in the order `expand` consumes answers.
 pub fn prompts(text: &str) -> Vec<Prompt> {
     let mut out = Vec::new();
-    for tag in tags(text) {
-        let Some(call) = parse_call(tag.code) else {
-            continue;
-        };
+    for call in calls(text) {
         match (call.module.as_str(), call.name.as_str()) {
             ("system", "prompt") => out.push(Prompt::Text {
-                question: arg_str(&call.args, 0).unwrap_or_else(|| "Value".into()),
+                question: arg_str(&call.args, 0).unwrap_or_default(),
                 default: arg_str(&call.args, 1).unwrap_or_default(),
             }),
             ("system", "suggester") => {
@@ -102,233 +99,222 @@ pub fn prompts(text: &str) -> Vec<Prompt> {
 }
 
 pub fn requires_interactive_context(text: &str) -> bool {
-    tags(text).into_iter().any(|tag| {
-        !tag.script
-            && parse_call(tag.code).is_some_and(|call| {
-                call.is_call
-                    && matches!(
-                        (call.module.as_str(), call.name.as_str()),
-                        ("system", "clipboard")
-                            | ("system", "prompt")
-                            | ("system", "suggester")
-                            | ("file", "selection")
-                    )
-            })
+    calls(text).any(|call| {
+        call.is_call
+            && matches!(
+                (call.module.as_str(), call.name.as_str()),
+                ("system", "clipboard")
+                    | ("system", "prompt")
+                    | ("system", "suggester")
+                    | ("file", "selection")
+            )
     })
 }
 
 pub fn include_references(text: &str) -> Vec<String> {
-    tags(text)
-        .into_iter()
-        .filter(|tag| !tag.script)
-        .filter_map(|tag| parse_call(tag.code))
+    calls(text)
         .filter(|call| call.is_call && call.module == "file" && call.name == "include")
         .filter_map(|call| arg_str(&call.args, 0))
         .collect()
 }
 
-/// Fill in a template — see the module docs for what's supported.
+/// Static compatibility check for import previews. Never resolves a file or reads user data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Diagnostic {
+    Script,
+    Unsupported,
+    Malformed,
+}
+
+pub fn diagnostics(source: &str) -> Vec<Diagnostic> {
+    tags(source)
+        .filter_map(|tag| tag.expression.err())
+        .collect()
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum IncludeError {
+    Missing(String),
+    Recursive(String),
+}
+
+enum Expression<'a> {
+    Title,
+    Date(&'a str),
+    Cursor,
+    Call(Call),
+}
+
+struct Tag<'a> {
+    start: usize,
+    end: usize,
+    expression: Result<Expression<'a>, Diagnostic>,
+    trim_before: bool,
+    trim_after: bool,
+}
+
+// Scan each source once. In particular, a script or an unterminated tag owns
+// its entire span, even if it contains another variable or prompt.
+fn tags(text: &str) -> impl Iterator<Item = Tag<'_>> {
+    let mut from = 0;
+    std::iter::from_fn(move || {
+        let start = from
+            + text.as_bytes()[from..]
+                .windows(2)
+                .position(|s| s == b"{{" || s == b"<%")?;
+        let curly = text[start..].starts_with("{{");
+        let rest = &text[start + 2..];
+        let close = rest.find(if curly { "}}" } else { "%>" });
+        let end = close.map_or(text.len(), |i| start + i + 4);
+        from = end;
+        let code = &rest[..close.unwrap_or(rest.len())];
+        let expression = if close.is_none() {
+            Err(Diagnostic::Malformed)
+        } else if curly {
+            let (name, format) = code
+                .split_once(':')
+                .map_or((code, None), |(n, f)| (n, Some(f.trim())));
+            match (name.trim().to_ascii_lowercase().as_str(), format) {
+                ("title", None) => Ok(Expression::Title),
+                ("date" | "time", Some("")) => Err(Diagnostic::Malformed),
+                ("date", f) => Ok(Expression::Date(f.unwrap_or("YYYY-MM-DD"))),
+                ("time", f) => Ok(Expression::Date(f.unwrap_or("HH:mm"))),
+                ("cursor", None) => Ok(Expression::Cursor),
+                _ => Err(Diagnostic::Unsupported),
+            }
+        } else {
+            let command = code.trim_matches(['-', '_']).trim();
+            if command.starts_with('*') {
+                Err(Diagnostic::Script)
+            } else {
+                parse_call(command)
+                    .ok_or(Diagnostic::Unsupported)
+                    .and_then(|call| {
+                        call.check()?;
+                        Ok(Expression::Call(call))
+                    })
+            }
+        };
+        Some(Tag {
+            start,
+            end,
+            trim_before: expression.is_ok() && !curly && code.starts_with(['-', '_']),
+            trim_after: expression.is_ok() && !curly && code.ends_with(['-', '_']),
+            expression,
+        })
+    })
+}
+
+fn calls(source: &str) -> impl Iterator<Item = Call> + '_ {
+    tags(source).filter_map(|tag| match tag.expression {
+        Ok(Expression::Call(call)) => Some(call),
+        _ => None,
+    })
+}
+
+#[cfg(test)]
 pub fn expand(text: &str, ctx: &TemplateCtx) -> Expanded {
     expand_bounded(text, ctx, usize::MAX).expect("unbounded template expansion")
 }
 
 pub fn expand_bounded(text: &str, ctx: &TemplateCtx, limit: usize) -> Result<Expanded, ()> {
-    expand_depth(text, ctx, 0, limit)
+    let mut expansion = Expansion {
+        limit,
+        stack: Vec::new(),
+        remaining: 64,
+        result: Expanded::default(),
+    };
+    expansion.render(text, ctx)?;
+    Ok(expansion.result)
 }
 
-fn expand_depth(text: &str, ctx: &TemplateCtx, depth: usize, limit: usize) -> Result<Expanded, ()> {
-    let mut out = String::with_capacity(text.len().min(limit));
-    macro_rules! append {
-        ($value:expr) => {{
-            let value = $value;
-            if out.len().saturating_add(value.len()) > limit {
-                return Err(());
-            }
-            out.push_str(value);
-        }};
+// Share one cursor, warning list, size limit and include budget across the tree.
+// Only template sources enter render. Values and prompt answers are plain text.
+struct Expansion {
+    limit: usize,
+    stack: Vec<String>,
+    remaining: usize,
+    result: Expanded,
+}
+
+impl Expansion {
+    fn append(&mut self, value: &str) -> Result<(), ()> {
+        if self.result.text.len().saturating_add(value.len()) > self.limit {
+            return Err(());
+        }
+        self.result.text.push_str(value);
+        Ok(())
     }
-    let mut cursor = None;
-    let mut unsupported = 0;
-    let mut answers = ctx.answers.iter();
-    let mut rest = text;
-    loop {
-        let curly = rest.find("{{");
-        let angle = rest.find("<%");
-        let at = match (curly, angle) {
-            (Some(c), Some(a)) => c.min(a),
-            (Some(c), None) => c,
-            (None, Some(a)) => a,
-            (None, None) => break,
-        };
-        append!(&rest[..at]);
-        let here = &rest[at..];
-        if let Some(after) = here.strip_prefix("{{") {
-            let Some(close) = after.find("}}") else {
-                append!(here);
-                rest = "";
-                break;
-            };
-            let inner = after[..close].trim();
-            let (name, format) = match inner.split_once(':') {
-                Some((name, format)) => (name.trim(), Some(format.trim())),
-                None => (inner, None),
-            };
-            match (name.to_ascii_lowercase().as_str(), format) {
-                ("title", None) => append!(ctx.title),
-                ("date", f) => append!(&fmt(ctx.now, f.unwrap_or("YYYY-MM-DD"))),
-                ("time", f) => append!(&fmt(ctx.now, f.unwrap_or("HH:mm"))),
-                ("cursor", None) => {
-                    cursor.get_or_insert(out.len());
-                }
-                _ => append!(&here[..close + 4]),
-            }
-            rest = &here[close + 4..];
-            continue;
-        }
-        // `<% … %>`
-        let Some(tag) = tags(here).into_iter().next().filter(|t| t.start == 0) else {
-            append!("<%");
-            rest = &here[2..];
-            continue;
-        };
-        if tag.trim_before {
-            while out.ends_with([' ', '\t']) {
-                out.pop();
-            }
-            if out.ends_with('\n') {
-                out.pop();
-            }
-        }
-        let value = if tag.script {
-            None
+
+    fn render(&mut self, text: &str, ctx: &TemplateCtx) -> Result<(), ()> {
+        let mut from = 0;
+        // Included prompts use their own defaults, never an outer answer.
+        let mut answers = if self.stack.is_empty() {
+            ctx.answers
         } else {
-            parse_call(tag.code).and_then(|call| eval(&call, ctx, &mut answers, depth, limit))
-        };
-        match value {
-            Some(Value::Cursor) => {
-                cursor.get_or_insert(out.len());
+            &[]
+        }
+        .iter();
+        let start = self.result.text.len();
+        for tag in tags(text) {
+            self.append(&text[from..tag.start])?;
+            let value = match tag.expression {
+                Ok(Expression::Title) => Some(Value::Text(ctx.title.into())),
+                Ok(Expression::Date(pattern)) => Some(Value::Text(fmt(ctx.now, pattern))),
+                Ok(Expression::Cursor) => Some(Value::Cursor),
+                Ok(Expression::Call(call)) => eval(&call, ctx, &mut answers),
+                Err(_) => None,
+            };
+            from = tag.end;
+            if tag.trim_before && value.is_some() {
+                let out = &mut self.result.text;
+                let trimmed = out[start..].trim_end_matches([' ', '\t']);
+                let len = trimmed.strip_suffix('\n').unwrap_or(trimmed).len();
+                out.truncate(start + len);
+                self.result.cursor = self.result.cursor.map(|at| at.min(out.len()));
             }
-            Some(Value::Text(text)) => append!(&text),
-            Some(Value::Overflow) => return Err(()),
-            None => {
-                unsupported += 1;
-                append!(&here[..tag.end]);
+            if tag.trim_after && value.is_some() {
+                let rest = text[from..].trim_start_matches([' ', '\t']);
+                from = text.len() - rest.strip_prefix('\n').unwrap_or(rest).len();
+            }
+            match value {
+                Some(Value::Cursor) => {
+                    self.result.cursor.get_or_insert(self.result.text.len());
+                }
+                Some(Value::Text(s)) => self.append(&s)?,
+                Some(Value::Include(name)) => {
+                    let error = if self.stack.len() >= 5
+                        || self.stack.contains(&name)
+                        || self.remaining == 0
+                    {
+                        IncludeError::Recursive(name)
+                    } else {
+                        // A failed lookup can also traverse the whole vault.
+                        self.remaining -= 1;
+                        if let Some(source) = ctx.include.and_then(|include| include(&name)) {
+                            self.stack.push(name);
+                            self.render(&source, ctx)?;
+                            self.stack.pop();
+                            continue;
+                        }
+                        IncludeError::Missing(name)
+                    };
+                    self.result.include_error.get_or_insert(error);
+                    self.result.unsupported += 1;
+                    self.append(&text[tag.start..tag.end])?;
+                }
+                None => {
+                    self.result.unsupported += 1;
+                    self.append(&text[tag.start..tag.end])?;
+                }
             }
         }
-        rest = &here[tag.end..];
-        if tag.trim_after {
-            rest = rest.trim_start_matches([' ', '\t']);
-            rest = rest.strip_prefix('\n').unwrap_or(rest);
-        }
+        self.append(&text[from..])
     }
-    append!(rest);
-    Ok(Expanded {
-        text: out,
-        cursor,
-        unsupported,
-        overflowed: false,
-    })
 }
 
 fn fmt(dt: NaiveDateTime, format: &str) -> String {
     crate::bases::format_moment(dt, format)
-}
-
-// ------------------------------------------------------------------
-// Tags and calls
-// ------------------------------------------------------------------
-
-struct Tag<'a> {
-    start: usize,
-    end: usize,
-    code: &'a str,
-    script: bool,
-    trim_before: bool,
-    trim_after: bool,
-}
-
-/// Static compatibility only. Do not expand dates, includes, prompts or scripts.
-pub(crate) fn compatible_syntax(text: &str) -> Option<bool> {
-    let mut found = false;
-    for part in text.split("{{").skip(1) {
-        let Some((inner, _)) = part.split_once("}}") else {
-            continue;
-        };
-        let name = inner.trim().to_ascii_lowercase();
-        if matches!(name.as_str(), "title" | "cursor" | "date" | "time")
-            || name.starts_with("date:")
-            || name.starts_with("time:")
-        {
-            found = true;
-        } else {
-            return Some(false);
-        }
-    }
-    let commands = tags(text);
-    if commands.len() != text.matches("<%").count() {
-        return Some(false);
-    }
-    for tag in commands {
-        let Some(call) = parse_call(tag.code) else {
-            return Some(false);
-        };
-        if tag.script
-            || !matches!(
-                (call.module.as_str(), call.name.as_str(), call.is_call),
-                (
-                    "date",
-                    "now" | "today" | "tomorrow" | "yesterday" | "weekday",
-                    true
-                ) | (
-                    "file",
-                    "cursor"
-                        | "creation_date"
-                        | "last_modified_date"
-                        | "folder"
-                        | "path"
-                        | "selection"
-                        | "include",
-                    true
-                ) | ("system", "clipboard" | "prompt" | "suggester", true)
-                    | ("file", "title", false)
-                    | ("frontmatter", _, false)
-            )
-        {
-            return Some(false);
-        }
-        found = true;
-    }
-    found.then_some(true)
-}
-
-/// `<% … %>` tags in `text`, with Templater's `-` whitespace control
-/// and `*` script marker.
-fn tags(text: &str) -> Vec<Tag<'_>> {
-    let mut out = Vec::new();
-    let mut from = 0;
-    while let Some(open) = text[from..].find("<%") {
-        let start = from + open;
-        let Some(close) = text[start + 2..].find("%>") else {
-            break;
-        };
-        let end = start + 2 + close + 2;
-        let mut code = &text[start + 2..end - 2];
-        let script = code.starts_with('*');
-        let trim_before = code.starts_with(['-', '_']);
-        code = code.trim_start_matches(['*', '-', '_']);
-        let trim_after = code.ends_with(['-', '_']);
-        code = code.trim_end_matches(['-', '_']).trim();
-        out.push(Tag {
-            start,
-            end,
-            code,
-            script,
-            trim_before,
-            trim_after,
-        });
-        from = end;
-    }
-    out
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -345,9 +331,32 @@ enum Arg {
 struct Call {
     module: String,
     name: String,
-    /// `None` for a property read (`tp.file.title`).
     args: Vec<Arg>,
     is_call: bool,
+}
+
+impl Call {
+    // Keep the import scan, prompt collection and rendering on the same subset.
+    fn check(&self) -> Result<(), Diagnostic> {
+        let args = self.args.as_slice();
+        let valid = match (self.module.as_str(), self.name.as_str(), self.is_call) {
+            ("file", "title", false) => true,
+            ("frontmatter", key, false) => !key.is_empty(),
+            ("file", "include", true) => matches!(args, [Arg::Str(_) | Arg::Prop(..)]),
+            ("file", "folder" | "path", true) => matches!(args, [] | [Arg::Bool(_)]),
+            ("file", "cursor", true) => matches!(args, [] | [Arg::Num(_)]),
+            ("file", "selection", true) | ("system", "clipboard", true) => args.is_empty(),
+            ("file", "creation_date" | "last_modified_date", true) => args.len() <= 1,
+            ("system", "prompt", true) => args.len() <= 4,
+            ("system", "suggester", true) => {
+                matches!(args.first(), Some(Arg::List(v)) if !v.is_empty())
+            }
+            ("date", "now" | "today" | "tomorrow" | "yesterday", true) => args.len() <= 4,
+            ("date", "weekday", true) => matches!(args.get(1), Some(Arg::Num(_))),
+            _ => return Err(Diagnostic::Unsupported),
+        };
+        valid.then_some(()).ok_or(Diagnostic::Malformed)
+    }
 }
 
 /// `tp.module.name(args…)`, `tp.module.name`, or `tp.frontmatter["key"]`.
@@ -415,7 +424,7 @@ impl Parser<'_> {
     }
     fn ws(&mut self) {
         while self.peek().is_some_and(char::is_whitespace) {
-            self.i += 1;
+            self.i += self.peek().unwrap().len_utf8();
         }
     }
     fn done(&mut self) -> bool {
@@ -457,13 +466,15 @@ impl Parser<'_> {
                         self.i += 1;
                         return Some(Arg::List(items));
                     }
-                    let Arg::Str(item) = self.arg()? else {
+                    if !matches!(self.peek()?, '"' | '\'' | '`') {
                         return None;
-                    };
-                    items.push(item);
+                    }
+                    items.push(self.string()?);
                     self.ws();
                     if self.peek() == Some(',') {
                         self.i += 1;
+                    } else if self.peek() != Some(']') {
+                        return None;
                     }
                 }
             }
@@ -515,15 +526,13 @@ fn arg_list(args: &[Arg], ix: usize) -> Vec<String> {
 enum Value {
     Text(String),
     Cursor,
-    Overflow,
+    Include(String),
 }
 
 fn eval<'a>(
     call: &Call,
     ctx: &TemplateCtx,
     answers: &mut impl Iterator<Item = &'a String>,
-    depth: usize,
-    limit: usize,
 ) -> Option<Value> {
     // Arguments that are property reads (`tp.file.title`) resolve first.
     let args: Vec<Arg> = call
@@ -538,30 +547,33 @@ fn eval<'a>(
     let format = |ix: usize, default: &str| arg_str(&args, ix).unwrap_or_else(|| default.into());
     let date = |offset_days: i64| {
         let base = reference_date(&args, ctx.now);
-        base + chrono::Duration::days(offset_days)
+        base.checked_add_signed(chrono::Duration::days(offset_days))
     };
     match (call.module.as_str(), call.name.as_str(), call.is_call) {
         ("date", "now", true) => {
             let base = reference_date(&args, ctx.now);
             let shifted = match args.get(1) {
-                Some(Arg::Num(days)) => Some(base + chrono::Duration::days(*days as i64)),
+                Some(Arg::Num(days)) => {
+                    base.checked_add_signed(chrono::Duration::try_days(*days as i64)?)
+                }
                 Some(Arg::Str(iso)) => shift_iso(base, iso),
                 _ => Some(base),
             }?;
             text(fmt(shifted, &format(0, "YYYY-MM-DD")))
         }
         ("date", "today", true) => text(fmt(ctx.now, &format(0, "YYYY-MM-DD"))),
-        ("date", "tomorrow", true) => text(fmt(date(1), &format(0, "YYYY-MM-DD"))),
-        ("date", "yesterday", true) => text(fmt(date(-1), &format(0, "YYYY-MM-DD"))),
+        ("date", "tomorrow", true) => text(fmt(date(1)?, &format(0, "YYYY-MM-DD"))),
+        ("date", "yesterday", true) => text(fmt(date(-1)?, &format(0, "YYYY-MM-DD"))),
         ("date", "weekday", true) => {
             let Some(Arg::Num(day)) = args.get(1) else {
                 return None;
             };
             let base = reference_date(&args, ctx.now);
-            let monday =
-                base - chrono::Duration::days(base.weekday().num_days_from_monday() as i64);
+            let monday = base.checked_sub_signed(chrono::Duration::days(
+                base.weekday().num_days_from_monday() as i64,
+            ))?;
             text(fmt(
-                monday + chrono::Duration::days(*day as i64),
+                monday.checked_add_signed(chrono::Duration::try_days(*day as i64)?)?,
                 &format(0, "YYYY-MM-DD"),
             ))
         }
@@ -595,18 +607,11 @@ fn eval<'a>(
         }
         ("file", "selection", true) => text(ctx.selection.to_string()),
         ("file", "include", true) => {
-            if depth > 4 {
-                return None;
-            }
             let link = arg_str(&args, 0)?;
             let name = link.trim().trim_start_matches("[[").trim_end_matches("]]");
-            let included = (ctx.include?)(name)?;
-            Some(match expand_depth(&included, ctx, depth + 1, limit) {
-                Ok(expanded) => Value::Text(expanded.text),
-                Err(()) => Value::Overflow,
-            })
+            Some(Value::Include(name.to_owned()))
         }
-        ("system", "clipboard", true) => text(ctx.clipboard.unwrap_or_default().to_string()),
+        ("system", "clipboard", true) => text(ctx.clipboard?.to_string()),
         ("system", "prompt", true) => {
             let default = arg_str(&args, 1).unwrap_or_default();
             text(answers.next().cloned().unwrap_or(default))
@@ -651,10 +656,10 @@ fn shift_iso(base: NaiveDateTime, iso: &str) -> Option<NaiveDateTime> {
             .find(|c: char| !(c.is_ascii_digit() || c == '-'))
             .unwrap_or(rest.len());
         let n: i64 = rest[..num_len].parse().ok()?;
-        let n = n * sign;
+        let n = n.checked_mul(sign)?;
         let unit = rest[num_len..].chars().next()?;
         let months = |m: i64| {
-            let step = chrono::Months::new(m.unsigned_abs() as u32);
+            let step = chrono::Months::new(m.unsigned_abs().try_into().ok()?);
             if m >= 0 {
                 out.checked_add_months(step)
             } else {
@@ -662,10 +667,10 @@ fn shift_iso(base: NaiveDateTime, iso: &str) -> Option<NaiveDateTime> {
             }
         };
         out = match unit {
-            'D' => out + chrono::Duration::days(n),
-            'W' => out + chrono::Duration::weeks(n),
+            'D' => out.checked_add_signed(chrono::Duration::try_days(n)?)?,
+            'W' => out.checked_add_signed(chrono::Duration::try_weeks(n)?)?,
             'M' => months(n)?,
-            'Y' => months(n * 12)?,
+            'Y' => months(n.checked_mul(12)?)?,
             _ => return None,
         };
         rest = &rest[num_len + 1..];
@@ -858,6 +863,112 @@ mod tests {
         );
         assert_eq!(out.unsupported, 3);
         assert_eq!(run("{{weather}} {{date").text, "{{weather}} {{date");
+    }
+
+    #[test]
+    fn static_diagnostics_and_expansion_agree_on_inert_syntax() {
+        let source = "{{title}}<% tp.system.prompt('Name') %><%* tR += '{{date}}' %><% tp.web.foo() %>{{unknown}}<% tp.file.include() %>{{title";
+        assert_eq!(
+            diagnostics(source),
+            [
+                Diagnostic::Script,
+                Diagnostic::Unsupported,
+                Diagnostic::Unsupported,
+                Diagnostic::Malformed,
+                Diagnostic::Malformed
+            ]
+        );
+        assert_eq!(run(source).unsupported, 5);
+        assert!(diagnostics("<% tp.file.include('[[Note]]') %> {{time:HH:mm}}").is_empty());
+        assert_eq!(
+            run("<% tp.date.now('YYYY', 1, 'ø2026-01-01', 'øYYYY-MM-DD') %>").text,
+            "2026"
+        );
+    }
+
+    #[test]
+    fn includes_stop_at_cycles_and_report_the_missing_name() {
+        let loop_tag = "<% tp.file.include('Loop') %>";
+        let include = |name: &str| (name == "Loop").then(|| format!("x{loop_tag}"));
+        let ctx = TemplateCtx {
+            include: Some(&include),
+            ..TemplateCtx::new("Title", now())
+        };
+        let out = expand(loop_tag, &ctx);
+        assert_eq!(out.text, format!("x{loop_tag}"));
+        assert_eq!(
+            out.include_error,
+            Some(IncludeError::Recursive("Loop".into()))
+        );
+        assert_eq!(
+            expand("<% tp.file.include('[[Absent]]') %>", &ctx).include_error,
+            Some(IncludeError::Missing("Absent".into()))
+        );
+    }
+
+    #[test]
+    fn script_tags_never_ask_questions_or_change_their_contents() {
+        let script = "<%* tp.system.prompt('Secret?') %>";
+        assert!(prompts(script).is_empty());
+        for text in [script, "<%-* tp.file.title %>", "<%* broken {{title}}"] {
+            assert_eq!(run(text).text, text);
+        }
+    }
+
+    #[test]
+    fn nested_includes_report_unsupported_tags_and_preserve_the_first_cursor() {
+        let include = |name: &str| match name {
+            "First" => Some("ø<% tp.file.include('Second') %>".to_owned()),
+            "Second" => Some("{{cursor}}<%* tp.file.title %>".to_owned()),
+            _ => None,
+        };
+        let ctx = TemplateCtx {
+            include: Some(&include),
+            ..TemplateCtx::new("Title", now())
+        };
+        let out = expand("A<% tp.file.include('First') %>", &ctx);
+        assert_eq!(out.cursor, Some("Aø".len()));
+        assert_eq!(out.unsupported, 1);
+        assert_eq!(out.text, "Aø<%* tp.file.title %>");
+    }
+
+    #[test]
+    fn includes_use_prompt_defaults_and_leave_outer_answers_literal() {
+        let include = |_: &str| Some("<% tp.system.prompt('Nested', 'default') %>".into());
+        let ctx = TemplateCtx {
+            include: Some(&include),
+            answers: &["{{title}}".into()],
+            ..TemplateCtx::new("Title", now())
+        };
+        let source = "<% tp.file.include('First') %> | <% tp.system.prompt('Outer') %>";
+        assert_eq!(prompts(source).len(), 1);
+        assert_eq!(expand(source, &ctx).text, "default | {{title}}");
+    }
+
+    #[test]
+    fn failed_include_lookups_also_count_towards_the_limit() {
+        let calls = std::cell::Cell::new(0);
+        let missing = |_: &str| {
+            calls.set(calls.get() + 1);
+            None
+        };
+        let ctx = TemplateCtx {
+            include: Some(&missing),
+            ..TemplateCtx::new("Title", now())
+        };
+        let source = "<% tp.file.include('Missing') %>".repeat(65);
+        assert!(expand(&source, &ctx).include_error.is_some());
+        assert_eq!(calls.get(), 64);
+    }
+
+    #[test]
+    fn invalid_date_offsets_are_preserved_without_overflow() {
+        for tag in [
+            "<% tp.date.now('YY', 1e30) %>",
+            "<% tp.date.now('YY', 'P99999999999999999Y') %>",
+        ] {
+            assert_eq!(run(tag).text, tag);
+        }
     }
 
     #[test]

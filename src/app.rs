@@ -86,6 +86,11 @@ mod toolbars;
 use toolbars::shortcut_tip;
 #[path = "sections.rs"]
 mod sections;
+#[path = "template_dialog.rs"]
+mod template_dialog;
+#[path = "template_workflows.rs"]
+mod template_workflows;
+use template_workflows::{Problem as TemplateProblem, Rule as TemplateRule};
 #[path = "tools_panel.rs"]
 mod tools_panel;
 #[path = "welcome.rs"]
@@ -435,15 +440,6 @@ impl Focusable for Workspace {
     }
 }
 
-/// What a template-picker click does.
-#[derive(Clone)]
-enum TemplatePick {
-    Insert(Entity<Document>),
-    NewNote,
-    /// Set the template new notes in this folder start from.
-    Folder(PathBuf),
-}
-
 /// A template to expand for the note at `path`. `frontmatter` is the
 /// text `tp.frontmatter` reads (the template itself when `None`).
 struct TemplateJob {
@@ -616,6 +612,7 @@ pub(crate) enum PaletteCmd {
     PrevPeriodic,
     NextPeriodic,
     NewFromTemplate,
+    TemplateWorkflows,
     AppendDaily,
     CarryOverTasks,
     ScheduleTask,
@@ -731,6 +728,7 @@ impl PaletteCmd {
         Self::NewCanvas,
         Self::NewUniqueNote,
         Self::NewFromTemplate,
+        Self::TemplateWorkflows,
         Self::NewBase,
         Self::DailyNote,
         Self::WeeklyNote,
@@ -858,6 +856,7 @@ impl PaletteCmd {
             NewCanvas => "new_canvas",
             NewUniqueNote => "new_unique_note",
             NewFromTemplate => "new_from_template",
+            TemplateWorkflows => "template_workflows",
             NewBase => "new_base",
             DailyNote => "open_daily_note",
             WeeklyNote => "open_weekly_note",
@@ -990,6 +989,7 @@ impl PaletteCmd {
             NewCanvas => "Nytt lerret",
             NewUniqueNote => "Nytt unikt notat",
             NewFromTemplate => "Nytt notat fra mal",
+            TemplateWorkflows => "Forhåndsvis maler og regler…",
             NewBase => "Ny base",
             DailyNote => "Åpne dagsnotat",
             WeeklyNote => "Åpne ukenotat",
@@ -1228,6 +1228,13 @@ impl PaletteCmd {
                 assets::IconName::ChevronRight,
                 "Next daily/periodic note",
                 &["next", "tomorrow", "week", "month", "periodic"],
+            ),
+            TemplateWorkflows => (
+                assets::IconName::LayoutTemplate,
+                "Preview templates and rules…",
+                &[
+                    "template", "workflow", "folder", "periodic", "defaults", "mal", "regler",
+                ],
             ),
             NewFromTemplate => (
                 assets::IconName::LayoutTemplate,
@@ -2504,7 +2511,7 @@ impl Workspace {
                         let path = path.clone();
                         window.on_next_frame(move |window, cx| {
                             view.update(cx, |this, cx| {
-                                this.show_template_picker(TemplatePick::Folder(path), window, cx);
+                                this.show_template_workflows(Some(path), window, cx);
                             });
                         });
                     }
@@ -5091,7 +5098,7 @@ impl Workspace {
             &format!("{stamp}.md"),
         );
         let template = root.join(&self.settings.templates_dir).join("unique.md");
-        self.create_note(path, Some(template), now, window, cx);
+        self.create_note(path, template.exists().then_some(template), now, window, cx);
     }
 
     /// Palette "New base" — a starter `.base` at the vault root,
@@ -5321,12 +5328,13 @@ impl Workspace {
 
     fn period_relative(&self, period: Period, date: NaiveDate) -> Option<String> {
         let (dir, format) = self.settings.period(period);
-        let name = crate::bases::format_moment(date.and_hms_opt(0, 0, 0)?, format);
-        Some(if dir.is_empty() {
-            format!("{name}.md")
+        let name = crate::settings::period_filename(date, format);
+        let relative = if dir.is_empty() {
+            name
         } else {
-            format!("{dir}/{name}.md")
-        })
+            format!("{dir}/{name}")
+        };
+        Some(relative)
     }
 
     /// The period and a date of the note at `path`, when it is a
@@ -5379,69 +5387,24 @@ impl Workspace {
         self.open_daily_at(chrono::Local::now().date_naive(), window, cx);
     }
 
-    /// Initial content for a daily note created without asking —
-    /// `<templates_dir>/<template>` with prompts left at their defaults,
-    /// else a plain heading.
+    /// Non-interactive variant used by capture and scheduling.
     fn template_seed(
         &self,
         path: &Path,
         period: Period,
         date: chrono::NaiveDateTime,
         cx: &App,
-    ) -> Result<String, ()> {
-        let heading = || {
-            Ok(format!(
-                "# {}\n\n",
-                path.file_stem().unwrap_or_default().to_string_lossy()
-            ))
-        };
-        let Some(template_path) = self.vault.read(cx).root.as_ref().and_then(|root| {
-            let selected = self.settings.period_templates.get(period.name());
-            let template_path = match selected {
-                Some(selected) if selected.is_empty() => None,
-                Some(selected) => crate::vault_settings_import::checked_vault_path(root, selected),
-                None => {
-                    let folder = self.settings.templates_dir.trim_matches('/');
-                    let filename = format!("{}.md", period.name());
-                    let relative = if folder.is_empty() {
-                        filename
-                    } else {
-                        format!("{folder}/{filename}")
-                    };
-                    crate::vault_settings_import::checked_vault_path(root, &relative)
-                }
-            };
-            template_path
-        }) else {
-            return heading();
-        };
-        let Ok(mut file) = std::fs::File::open(template_path) else {
-            return heading();
-        };
-        let mut bytes = Vec::new();
-        if std::io::Read::take(&mut file, crate::templater::MAX_EXPANSION_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)
-            .is_err()
-            || bytes.len() > crate::templater::MAX_EXPANSION_BYTES
-        {
-            return Err(());
-        }
-        let Ok(template) = String::from_utf8(bytes) else {
-            return heading();
-        };
-        let job = TemplateJob {
-            template,
-            path: path.to_path_buf(),
-            now: date,
-            frontmatter: None,
-            selection: String::new(),
-        };
-        let expanded = self.expand_template_for(&job, &[], cx);
-        if expanded.overflowed {
-            Err(())
-        } else {
-            Ok(expanded.text)
-        }
+    ) -> Result<String, TemplateProblem> {
+        let root = self
+            .vault
+            .read(cx)
+            .root
+            .as_deref()
+            .ok_or(TemplateProblem::Destination)?;
+        let template =
+            TemplateRule::current(&self.settings, Some(period), "").source(root, &self.settings)?;
+        let job = TemplateJob::for_note(root, path.to_owned(), template.as_deref(), date, true)?;
+        Ok(job.expand(root, &[], None)?.text)
     }
 
     pub(crate) fn open_daily_at(
@@ -5472,22 +5435,18 @@ impl Workspace {
             return;
         }
         let when = date.and_time(chrono::Local::now().time());
-        let template = self.vault.read(cx).root.clone().and_then(|root| {
-            match self.settings.period_templates.get(period.name()) {
-                Some(template) if template.is_empty() => None,
-                Some(template) => crate::vault_settings_import::checked_vault_path(&root, template),
-                None => {
-                    let folder = self.settings.templates_dir.trim_matches('/');
-                    let filename = format!("{}.md", period.name());
-                    let relative = if folder.is_empty() {
-                        filename
-                    } else {
-                        format!("{folder}/{filename}")
-                    };
-                    crate::vault_settings_import::checked_vault_path(&root, &relative)
-                }
+        let Some(root) = self.vault.read(cx).root.as_ref() else {
+            return;
+        };
+        let template = match TemplateRule::current(&self.settings, Some(period), "")
+            .source(root, &self.settings)
+        {
+            Ok(template) => template,
+            Err(problem) => {
+                self.note_status(problem.message(self.settings.language), cx);
+                return;
             }
-        });
+        };
         self.create_note(path, template, when, window, cx);
     }
 
@@ -6025,30 +5984,16 @@ impl Workspace {
             cx,
         ) {
             Ok(seed) => seed,
-            Err(()) => {
-                self.note_status(
-                    self.tr(
-                        "Template output exceeded the size limit; the note was not created.",
-                        "Malutdata overskred størrelsesgrensen; notatet ble ikke opprettet.",
-                    ),
-                    cx,
-                );
+            Err(problem) => {
+                self.note_status(problem.message(self.settings.language), cx);
                 return false;
             }
         };
-        if path
-            .parent()
-            .is_some_and(|dir| std::fs::create_dir_all(dir).is_err())
-            || std::fs::write(path, seed).is_err()
-        {
-            self.note_status(
-                if period == Period::Day {
-                    "Could not create daily note"
-                } else {
-                    "Could not create periodic note"
-                },
-                cx,
-            );
+        let Some(root) = self.vault.read(cx).root.as_ref() else {
+            return false;
+        };
+        if let Err(problem) = template_workflows::write(root, path, &seed) {
+            self.note_status(problem.message(self.settings.language), cx);
             return false;
         }
         true
@@ -9023,7 +8968,7 @@ impl Workspace {
             PaletteCmd::YearlyNote => self.open_period_today(Period::Year, window, cx),
             PaletteCmd::PrevPeriodic => self.open_adjacent_period(-1, window, cx),
             PaletteCmd::NextPeriodic => self.open_adjacent_period(1, window, cx),
-            PaletteCmd::NewFromTemplate => {
+            PaletteCmd::NewFromTemplate | PaletteCmd::TemplateWorkflows => {
                 self.defer_dialog(Self::show_new_from_template, window, cx)
             }
             PaletteCmd::QuickCapture => self.defer_dialog(Self::show_quick_capture, window, cx),
@@ -11304,181 +11249,106 @@ impl Workspace {
         cx.notify();
     }
 
-    /// List `templates/**/*.md`; clicking one inserts it at the cursor
-    /// with `{{date}}`/`{{time}}`/`{{title}}`/`{{cursor}}` expansion.
-    fn show_templates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.active_doc().cloned() {
-            Some(doc) => self.show_template_picker(TemplatePick::Insert(doc), window, cx),
-            None => self.note_status("Open a note first", cx),
-        }
-    }
-
-    /// Palette "New note from template…" — pick a template, then name
-    /// the note.
     fn show_new_from_template(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_template_picker(TemplatePick::NewNote, window, cx);
+        self.show_template_workflows(None, window, cx);
     }
 
-    /// The template list; `pick` says what a click does.
-    fn show_template_picker(
-        &mut self,
-        pick: TemplatePick,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(root) = self.vault.read(cx).root.clone() else {
-            self.note_status("Open a folder first", cx);
+    /// Insertion only changes the editor. Creation and rules use the preview.
+    fn show_templates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(doc) = self.active_doc().cloned() else {
+            self.note_status(self.tr("Open a note first", "Åpne et notat først"), cx);
             return;
         };
+        let Some(root) = self.vault.read(cx).root.clone() else {
+            self.note_status(self.tr("Open a folder first", "Åpne en mappe først"), cx);
+            return;
+        };
+        let language = self.settings.language;
         let files = template_files(&root, &self.settings.templates_dir);
         let view = cx.entity();
-        let title = match &pick {
-            TemplatePick::Insert(_) => "Insert template",
-            TemplatePick::NewNote => "New note from template",
-            TemplatePick::Folder(_) => "Template for new notes in this folder",
-        };
-        window.open_dialog(cx, move |dialog, _window, cx| {
-            let theme = cx.theme();
+        window.open_dialog(cx, move |dialog, _, _| {
             let mut list = v_flex().w_full().py_1();
-            let row = |id: (&'static str, usize), label: String, file: Option<PathBuf>| {
-                let (view, pick) = (view.clone(), pick.clone());
-                div()
-                    .id(id)
-                    .w_full()
-                    .px_3()
-                    .py_1p5()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme.muted))
-                    .child(div().text_sm().text_color(theme.foreground).child(label))
-                    .on_click(move |_, window, cx| {
-                        window.close_dialog(cx);
-                        let (view, pick, file) = (view.clone(), pick.clone(), file.clone());
-                        window.defer(cx, move |window, cx| {
-                            view.update(cx, |this, cx| {
-                                this.on_template_picked(pick, file, window, cx)
-                            });
-                        });
-                    })
-            };
-            if matches!(pick, TemplatePick::Folder(_)) {
-                list = list.child(row(("template-none", 0), "No template".into(), None));
-            }
             if files.is_empty() {
-                list = list.child(
-                    div()
-                        .px_3()
-                        .py_2()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child("No templates — drop .md files into templates/."),
-                );
+                list = list.child(language.text(
+                    "Add Markdown files to the templates folder.",
+                    "Legg Markdown-filer i malmappen.",
+                ));
             }
             for (ix, file) in files.iter().enumerate() {
-                let name = file
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                list = list.child(row(("template-row", ix), name, Some(file.clone())));
+                let (view, doc, file) = (view.clone(), doc.clone(), file.clone());
+                list = list.child(
+                    Button::new(("template-row", ix))
+                        .ghost()
+                        .label(vault_rel(&root, &file))
+                        .on_click(move |_, window, cx| {
+                            window.close_dialog(cx);
+                            let (view, doc, file) = (view.clone(), doc.clone(), file.clone());
+                            window.defer(cx, move |window, cx| {
+                                view.update(cx, |this, cx| {
+                                    this.insert_template(doc, &file, window, cx)
+                                });
+                            });
+                        }),
+                );
             }
             dialog
-                .title(title)
+                .title(language.text("Insert template", "Sett inn mal"))
                 .w(px(440.))
-                .overlay_closable(true)
-                .child(
-                    gpui_kit::component::scroll::ScrollableElement::overflow_y_scrollbar(
-                        list.max_h(px(360.)),
-                    ),
-                )
+                .child(list.max_h(px(360.)).overflow_y_scrollbar())
         });
     }
 
-    /// A template-picker click: insert it, name a new note, or set (or,
-    /// with `None`, clear) the folder's template for new notes.
-    fn on_template_picked(
+    fn insert_template(
         &mut self,
-        pick: TemplatePick,
-        file: Option<PathBuf>,
+        doc: Entity<Document>,
+        file: &Path,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match (pick, file) {
-            (TemplatePick::Insert(doc), Some(file)) => {
-                let Ok(template) = std::fs::read_to_string(&file) else {
-                    return;
-                };
-                let (path, text, selection) = {
-                    let doc = doc.read(cx);
-                    let selection = doc.selected_text(cx).map(|(s, _)| s).unwrap_or_default();
-                    (
-                        doc.path.clone(),
-                        doc.editor.read(cx).value().to_string(),
-                        selection,
-                    )
-                };
-                let now = chrono::Local::now().naive_local();
-                let job = TemplateJob {
-                    template,
-                    path,
-                    now,
-                    frontmatter: Some(text),
-                    selection,
-                };
-                self.fill_template(
-                    job,
-                    move |this, expanded, window, cx| {
-                        doc.update(cx, |doc, cx| {
-                            doc.insert_template(&expanded.text, expanded.cursor, window, cx)
-                        });
-                        this.warn_unsupported(&expanded, cx);
-                    },
-                    window,
-                    cx,
-                );
+        let Some(root) = self.vault.read(cx).root.as_deref() else {
+            return;
+        };
+        let template = match template_workflows::read_template(root, file) {
+            Ok(text) => text,
+            Err(problem) => {
+                self.note_status(problem.message(self.settings.language), cx);
+                return;
             }
-            (TemplatePick::NewNote, Some(file)) => self.prompt_note_from_template(file, window, cx),
-            (TemplatePick::Folder(dir), file) => {
-                let Some(root) = self.vault.read(cx).root.clone() else {
-                    return;
-                };
-                let key = vault_rel(&root, &dir);
-                let label = if key.is_empty() {
-                    "the vault root".to_string()
-                } else {
-                    key.clone()
-                };
-                match file {
-                    Some(file) => {
-                        let name = file
-                            .file_stem()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .to_string();
-                        self.settings
-                            .folder_templates
-                            .insert(key, vault_rel(&root, &file));
-                        self.note_status(format!("New notes in {label} start from “{name}”"), cx);
-                    }
-                    None => {
-                        self.settings.folder_templates.remove(&key);
-                        self.note_status(format!("New notes in {label} start empty"), cx);
-                    }
-                }
-                self.persist_settings(cx);
-            }
-            _ => {}
-        }
+        };
+        let job = TemplateJob {
+            template,
+            path: doc.read(cx).path.clone(),
+            now: chrono::Local::now().naive_local(),
+            frontmatter: Some(doc.read(cx).editor.read(cx).value().to_string()),
+            selection: doc
+                .read(cx)
+                .selected_text(cx)
+                .map(|(s, _)| s)
+                .unwrap_or_default(),
+        };
+        self.fill_template(
+            job,
+            move |this, expanded, window, cx| {
+                doc.update(cx, |doc, cx| {
+                    doc.insert_template(&expanded.text, expanded.cursor, window, cx)
+                });
+                this.warn_unsupported(&expanded, cx);
+            },
+            window,
+            cx,
+        );
     }
 
     /// The template new notes in `dir` start from, if one is set.
     fn folder_template(&self, dir: &Path, cx: &App) -> Option<PathBuf> {
         let root = self.vault.read(cx).root.clone()?;
         let template = self.settings.folder_templates.get(&vault_rel(&root, dir))?;
-        Some(root.join(template)).filter(|p| p.is_file())
+        Some(root.join(template))
     }
 
     /// Create the note at `path` from `template` and open it — the
     /// template's prompts are asked first and `{{cursor}}` places the
-    /// caret. A missing template gives a `# Title` heading.
+    /// caret. A disabled template gives a `# Title` heading.
     fn create_note(
         &mut self,
         path: PathBuf,
@@ -11487,69 +11357,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(template) = template else {
-            let title = path
-                .file_stem()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_string();
-            let heading = crate::templater::Expanded {
-                text: format!("# {title}\n\n"),
-                cursor: None,
-                unsupported: 0,
-                overflowed: false,
-            };
-            self.write_new_note(path, heading, window, cx);
+        let Some(root) = self.vault.read(cx).root.as_deref() else {
             return;
         };
-        let Ok(mut file) = std::fs::File::open(template) else {
-            let title = path
-                .file_stem()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_string();
-            self.write_new_note(
-                path,
-                crate::templater::Expanded {
-                    text: format!("# {title}\n\n"),
-                    cursor: None,
-                    unsupported: 0,
-                    overflowed: false,
-                },
-                window,
-                cx,
-            );
-            return;
-        };
-        let mut bytes = Vec::new();
-        let bounded =
-            std::io::Read::take(&mut file, crate::templater::MAX_EXPANSION_BYTES as u64 + 1)
-                .read_to_end(&mut bytes)
-                .is_ok()
-                && bytes.len() <= crate::templater::MAX_EXPANSION_BYTES;
-        let Ok(text) = String::from_utf8(bytes) else {
-            self.note_status(
-                self.tr("Could not read the template.", "Kunne ikke lese malen."),
-                cx,
-            );
-            return;
-        };
-        if !bounded {
-            self.note_status(
-                self.tr(
-                    "Template output exceeded the size limit; the note was not created.",
-                    "Malutdata overskred størrelsesgrensen; notatet ble ikke opprettet.",
-                ),
-                cx,
-            );
-            return;
-        }
-        let job = TemplateJob {
-            template: text,
-            path: path.clone(),
-            now,
-            frontmatter: None,
-            selection: String::new(),
+        let job = match TemplateJob::for_note(root, path.clone(), template.as_deref(), now, true) {
+            Ok(job) => job,
+            Err(problem) => {
+                self.note_status(problem.message(self.settings.language), cx);
+                return;
+            }
         };
         self.fill_template(
             job,
@@ -11566,17 +11382,23 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if path
-            .parent()
-            .is_some_and(|dir| std::fs::create_dir_all(dir).is_err())
-            || create_note_file(&path, expanded.text.as_bytes()).is_err()
-        {
-            self.note_status(
-                self.tr("Could not create the note.", "Kunne ikke opprette notatet."),
-                cx,
-            );
+        let Some(root) = self.vault.read(cx).root.as_deref() else {
+            return;
+        };
+        if let Err(problem) = template_workflows::write(root, &path, &expanded.text) {
+            self.note_status(problem.message(self.settings.language), cx);
             return;
         }
+        self.open_template_result(path, &expanded, window, cx);
+    }
+
+    fn open_template_result(
+        &mut self,
+        path: PathBuf,
+        expanded: &crate::templater::Expanded,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.vault.update(cx, |vault, cx| vault.refresh(cx));
         self.open_document(path.clone(), window, cx);
         if let (Some(at), Some(doc)) = (expanded.cursor, self.active_doc().cloned()) {
@@ -11587,20 +11409,10 @@ impl Workspace {
                 });
             }
         }
-        self.warn_unsupported(&expanded, cx);
+        self.warn_unsupported(expanded, cx);
     }
 
     fn warn_unsupported(&mut self, expanded: &crate::templater::Expanded, cx: &mut Context<Self>) {
-        if expanded.overflowed {
-            self.note_status(
-                self.tr(
-                    "Template output exceeded the 4 MiB limit; the template was not applied.",
-                    "Malutdata overskred grensen på 4 MiB; malen ble ikke brukt.",
-                ),
-                cx,
-            );
-            return;
-        }
         if expanded.unsupported > 0 {
             self.note_status(
                 format!(
@@ -11627,75 +11439,28 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(root) = self.vault.read(cx).root.clone() else {
+            return;
+        };
         let prompts = crate::templater::prompts(&job.template);
         let done: PromptsDone = Rc::new(RefCell::new(Some(Box::new(
-            move |this: &mut Self,
-                  answers: Vec<String>,
-                  window: &mut Window,
-                  cx: &mut Context<Self>| {
-                let expanded = this.expand_template_for(&job, &answers, cx);
-                if expanded.overflowed {
-                    this.warn_unsupported(&expanded, cx);
+            move |this, answers, window, cx| {
+                if this.vault.read(cx).root.as_ref() != Some(&root) {
                     return;
                 }
-                then(this, expanded, window, cx);
+                // Clipboard access belongs only to an explicit insert.
+                let clipboard = job
+                    .frontmatter
+                    .is_some()
+                    .then(|| cx.read_from_clipboard().and_then(|c| c.text()))
+                    .flatten();
+                match job.expand(&root, &answers, clipboard.as_deref()) {
+                    Ok(expanded) => then(this, expanded, window, cx),
+                    Err(problem) => this.note_status(problem.message(this.settings.language), cx),
+                }
             },
         ))));
         self.ask_prompts(prompts.into(), Vec::new(), done, window, cx);
-    }
-
-    fn expand_template_for(
-        &self,
-        job: &TemplateJob,
-        answers: &[String],
-        cx: &App,
-    ) -> crate::templater::Expanded {
-        let TemplateJob {
-            template,
-            path,
-            now,
-            frontmatter,
-            selection,
-        } = job;
-        let root = self.vault.read(cx).root.clone().unwrap_or_default();
-        let title = path
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_string();
-        let rel = vault_rel(&root, path);
-        let abs = path.to_string_lossy().to_string();
-        let clipboard = cx.read_from_clipboard().and_then(|c| c.text());
-        let canonical_root = root.canonicalize().ok();
-        let include = |name: &str| {
-            let root = canonical_root.as_ref()?;
-            let path = find_vault_markdown(root, name)?;
-            let file = std::fs::File::open(path).ok()?;
-            let mut file = file.take(crate::templater::MAX_EXPANSION_BYTES as u64 + 1);
-            let mut bytes = Vec::new();
-            file.read_to_end(&mut bytes).ok()?;
-            if bytes.len() > crate::templater::MAX_EXPANSION_BYTES {
-                return None;
-            }
-            String::from_utf8(bytes).ok()
-        };
-        let ctx = crate::templater::TemplateCtx {
-            rel_path: &rel,
-            abs_path: &abs,
-            frontmatter: frontmatter.as_deref().unwrap_or(template),
-            clipboard: clipboard.as_deref(),
-            selection,
-            include: Some(&include),
-            answers,
-            ..crate::templater::TemplateCtx::new(&title, *now)
-        };
-        crate::templater::expand_bounded(template, &ctx, crate::templater::MAX_EXPANSION_BYTES)
-            .unwrap_or(crate::templater::Expanded {
-                text: String::new(),
-                cursor: None,
-                unsupported: 0,
-                overflowed: true,
-            })
     }
 
     /// Ask template prompts one dialog at a time; `done` runs with the
@@ -11729,6 +11494,11 @@ impl Workspace {
         };
         match prompt {
             crate::templater::Prompt::Text { question, default } => {
+                let question = if question.is_empty() {
+                    self.tr("Value", "Verdi").to_owned()
+                } else {
+                    question
+                };
                 let input = self.cell_input.clone();
                 input.update(cx, |input, cx| input.set_value(default, window, cx));
                 window.open_dialog(cx, move |dialog, _window, _cx| {
@@ -11760,26 +11530,16 @@ impl Workspace {
                 values,
                 placeholder,
             } => {
-                window.open_dialog(cx, move |dialog, _window, cx| {
-                    let theme = cx.theme();
+                let fallback = self.tr("Choose", "Velg");
+                window.open_dialog(cx, move |dialog, _, _| {
                     let mut list = v_flex().w_full().py_1();
                     for (ix, label) in labels.iter().enumerate() {
                         let value = values.get(ix).cloned().unwrap_or_else(|| label.clone());
                         let next = next.clone();
                         list = list.child(
-                            div()
-                                .id(("template-choice", ix))
-                                .w_full()
-                                .px_3()
-                                .py_1p5()
-                                .cursor_pointer()
-                                .hover(|s| s.bg(theme.muted))
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(theme.foreground)
-                                        .child(label.clone()),
-                                )
+                            Button::new(("template-choice", ix))
+                                .ghost()
+                                .label(label.clone())
                                 .on_click(move |_, window, cx| {
                                     window.close_dialog(cx);
                                     next(value.clone(), window, cx);
@@ -11787,7 +11547,7 @@ impl Workspace {
                         );
                     }
                     let title = if placeholder.is_empty() {
-                        "Choose"
+                        fallback
                     } else {
                         placeholder.as_str()
                     };
@@ -11795,73 +11555,10 @@ impl Workspace {
                         .title(title.to_string())
                         .w(px(400.))
                         .overlay_closable(true)
-                        .child(list)
+                        .child(list.max_h(px(360.)).overflow_y_scrollbar())
                 });
             }
         }
-    }
-
-    /// Ask for the new note's name, then create it from `template`.
-    fn prompt_note_from_template(
-        &mut self,
-        template: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let input = self.cell_input.clone();
-        input.update(cx, |input, cx| input.set_value("Untitled", window, cx));
-        let view = cx.entity();
-        let title = self.tr("Name the new note", "Gi det nye notatet et navn");
-        window.open_dialog(cx, move |dialog, _window, _cx| {
-            dialog
-                .title(title)
-                .w(px(400.))
-                .child(
-                    div()
-                        .w_full()
-                        .child(Input::new(&input).aria_label(title).appearance(true)),
-                )
-                .on_ok({
-                    let view = view.clone();
-                    let template = template.clone();
-                    move |_, window, cx| {
-                        let name = view.read(cx).cell_input.read(cx).value().to_string();
-                        window.close_dialog(cx);
-                        let (view, template) = (view.clone(), template.clone());
-                        window.defer(cx, move |window, cx| {
-                            view.update(cx, |this, cx| {
-                                this.create_note_from_template(&template, &name, window, cx);
-                            });
-                        });
-                        false
-                    }
-                })
-        });
-        let input = self.cell_input.clone();
-        window.on_next_frame(move |window, cx| {
-            input.update(cx, |input, cx| input.focus(window, cx));
-        });
-    }
-
-    /// `<vault>/<name>.md` from `template` (see `create_note`).
-    fn create_note_from_template(
-        &mut self,
-        template: &Path,
-        name: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(root) = self.vault.read(cx).root.clone() else {
-            return;
-        };
-        let name = name.trim().trim_end_matches(".md").trim();
-        if name.is_empty() || name.contains(['/', '\\']) {
-            self.note_status("Give the note a name without slashes", cx);
-            return;
-        }
-        let path = free_path(&root, &format!("{name}.md"));
-        let now = chrono::Local::now().naive_local();
-        self.create_note(path, Some(template.to_path_buf()), now, window, cx);
     }
 
     /// List vault trash entries; clicking one restores it to its
@@ -17951,19 +17648,44 @@ fn copy_into(dir: &Path, src: &Path) -> Option<PathBuf> {
     Some(dest)
 }
 
+/// Slash suggestions are generated as the user types. Apply the same limits
+/// as the dialog, without asking questions or resolving includes on each key.
+pub(crate) fn template_snippet(
+    root: &Path,
+    path: &Path,
+    title: &str,
+    now: chrono::NaiveDateTime,
+) -> Option<String> {
+    use crate::templater::{expand_bounded, TemplateCtx, MAX_EXPANSION_BYTES};
+    let text = template_workflows::read_template(root, path).ok()?;
+    let ctx = TemplateCtx::new(title, now);
+    Some(expand_bounded(&text, &ctx, MAX_EXPANSION_BYTES).ok()?.text)
+}
+
 /// `<templates_dir>/**/*.md` under the vault root, sorted for a stable dialog list.
 pub(crate) fn template_files(root: &std::path::Path, templates_dir: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    let mut stack = vec![root.join(templates_dir)];
+    let folder = if templates_dir.is_empty() || templates_dir == "." {
+        root.to_owned()
+    } else if let Some(dir) = crate::vault_settings_import::checked_vault_path(root, templates_dir)
+    {
+        dir
+    } else {
+        return out;
+    };
+    let mut stack = vec![folder];
     while let Some(dir) = stack.pop() {
         let Ok(read) = std::fs::read_dir(&dir) else {
             continue;
         };
         for entry in read.flatten() {
             let path = entry.path();
-            if path.is_dir() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() && !entry.file_name().to_string_lossy().starts_with('.') {
                 stack.push(path);
-            } else if path.extension().is_some_and(|e| e == "md") {
+            } else if kind.is_file() && crate::cli::is_markdown(&path) {
                 out.push(path);
             }
         }

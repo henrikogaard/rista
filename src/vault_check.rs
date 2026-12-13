@@ -89,7 +89,8 @@ impl Report {
             }
             Node::Text(Text { value, .. }) | Node::Yaml(Yaml { value, .. }) => {
                 if value.contains("{{") || value.contains("<%") {
-                    if let Some(supported) = crate::templater::compatible_syntax(value) {
+                    {
+                        let supported = crate::templater::diagnostics(value).is_empty();
                         self.record(
                             if supported {
                                 Kind::Template

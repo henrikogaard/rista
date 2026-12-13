@@ -271,6 +271,8 @@ pub struct Settings {
     pub yearly_dir: String,
     #[serde(default = "default_yearly_format")]
     pub yearly_format: String,
+    /// A period uses its conventional file unless the entry overrides it.
+    /// An empty value explicitly disables the conventional template.
     #[serde(default)]
     pub period_templates: std::collections::BTreeMap<String, String>,
     /// Folder templates: vault-relative folder (`""` = root) → template
@@ -414,6 +416,13 @@ pub const DEFAULT_NOTE_SIZE: f32 = 14.;
 pub(crate) struct NoteMetrics {
     pub size: f32,
     pub line_height: f32,
+}
+
+/// Period filenames use the start of the chosen date in every entry point.
+/// A dot inside a Moment pattern is literal, not a file extension.
+pub(crate) fn period_filename(date: chrono::NaiveDate, format: &str) -> String {
+    let name = crate::bases::format_moment(date.and_time(chrono::NaiveTime::MIN), format);
+    format!("{name}.md")
 }
 
 impl Settings {

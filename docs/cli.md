@@ -25,11 +25,11 @@ newline. If its text argument is omitted or is `-`, it reads standard input.
 Input larger than 2 MiB is rejected rather than truncated. `new`, `daily`, and
 `append` only target `.md` or `.markdown` notes; `.md` is added when the name
 has no extension. Creating a note never overwrites an existing path. `daily`
-uses the vault's configured daily folder and date format, with an optional
-`daily.md` template in the configured templates folder. `new --template`
-resolves the template inside that configured folder. Templates requiring
-interactive prompts, clipboard, or selection context are not supported by the
-CLI.
+uses the configured daily folder, date format and [template rule](template-workflows.md).
+An explicit daily rule takes precedence over `daily.md`. Without a template,
+a new daily note starts with a title. `new` uses the exact folder rule unless
+`--template` selects a file in the templates folder. The CLI rejects templates
+requiring interactive prompts, clipboard, or selection context.
 
 `inbox` creates one new note per capture in `Inbox/` at the vault root,
 creating the folder on first use. The note is named

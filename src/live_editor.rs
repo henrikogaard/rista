@@ -1108,6 +1108,18 @@ impl LiveView {
         self.refresh_block_decorations(cx);
     }
 
+    /// Live edits use a separate editor for the active block. The source
+    /// editor's selection can still describe a previous edit or pane.
+    pub(crate) fn selected_block_text(&self, cx: &App) -> Option<String> {
+        self.active_range.as_ref()?;
+        let editor = self.block_editor.read(cx);
+        let range = editor.selected_range();
+        if range.is_empty() {
+            return None;
+        }
+        editor.value().as_ref().get(range).map(str::to_owned)
+    }
+
     pub fn focus_block_for_line(
         &mut self,
         line: usize,
@@ -1894,10 +1906,10 @@ impl LiveView {
         language: crate::settings::Language,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let sel = self.block_editor.read(cx).selected_range();
-        if self.find_reveal.is_some() || sel.is_empty() || self.active_range.is_none() {
+        if self.find_reveal.is_some() {
             return None;
         }
+        let selected_text = self.selected_block_text(cx)?;
         let developer_tools = self
             .workspace
             .upgrade()
@@ -2029,10 +2041,12 @@ impl LiveView {
                             .label(language.text("Ask Agent", "Spør agent"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if let Some(ws) = this.workspace.upgrade() {
-                                    let text =
-                                        this.block_editor.read(cx).selected_text().to_string();
                                     ws.update(cx, |ws, cx| {
-                                        ws.ask_agent_about_selection(text, window, cx);
+                                        ws.ask_agent_about_selection(
+                                            selected_text.clone(),
+                                            window,
+                                            cx,
+                                        );
                                     });
                                 }
                             })),
