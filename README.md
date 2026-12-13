@@ -152,6 +152,7 @@ the look and feel of the Mac.
 - **Create theme…** exports the active palette as JSON; edit it, reload, done.
   See [custom palettes](DESIGN.md#custom-palettes).
 - Adjustable fonts and sizes for the editor, interface, and terminal.
+- [Writing goals and statistics · Skrivemål og statistikk](docs/writing-goals.md)
 - [Customize toolbars and the status bar](docs/settings.md#customize-the-toolbars-and-status-bar)
   per window. Turn off **Show developer tools** to hide Agent, Terminal
   and Tools while you write.

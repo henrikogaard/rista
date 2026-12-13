@@ -48,6 +48,10 @@ Each window remembers its own choices, including when you save a workspace.
 - **Reset toolbars and status bar** restores the original pins and order.
   It leaves **Show developer tools** as you set it.
 
+Use **Zen** beside a [writing figure](writing-goals.md) to show or hide it
+in Zen mode independently of its status bar pin. Open **Writing goals**
+from the command palette to set targets.
+
 Turn off **Show developer tools** for a writing window. This hides Agent,
 Terminal, Tools and the command-line installer, including their menu and
 selection actions. Their shortcuts no longer open those tools in this

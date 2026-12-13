@@ -16,6 +16,7 @@ This index covers the native Rust/GPUI application shipped as Rísta v0.1.0. The
 - [Command-line interface](cli.md) — local commands, URL actions, and installation.
 - [Keyboard and VoiceOver](accessibility.md) — writing, navigation, focus, and macOS test evidence.
 - [JSON Canvas](canvas.md) — native boards, supported controls, preservation, and current limitations.
+- [Writing goals and statistics](writing-goals.md) — local document and session targets, selections and Zen mode. Includes Norwegian.
 - [Settings](settings.md) — search preferences and shortcuts, preview changes and restore defaults.
 - [Folder pages](folder-pages.md) — portable dashboard metadata, layouts, pins, and filters.
 - [Workspace design](workspace-design.md) — density, controls and the light and dark visual reference.
