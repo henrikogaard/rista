@@ -575,7 +575,7 @@ pub fn create_custom(
     };
     let catalog = cx.global::<ThemeCatalog>();
     let selected = selected_theme(catalog, name, mode);
-    let mut theme = selected.as_ref().clone();
+    let mut variant = catalog.sources[selected.name.as_ref()].clone();
     std::fs::create_dir_all(themes_dir())?;
     for index in 1..10000 {
         let path = themes_dir().join(format!("custom-{index}.json"));
@@ -592,13 +592,9 @@ pub fn create_custom(
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(err) => return Err(err.into()),
         };
-        theme.name = name.into();
-        theme.is_default = false;
-        let set = ThemeSet {
-            name: "Custom".into(),
-            themes: vec![theme],
-            ..Default::default()
-        };
+        variant["name"] = name.into();
+        variant["is_default"] = false.into();
+        let set = serde_json::json!({"name": "Custom", "themes": [variant]});
         file.write_all(serde_json::to_string_pretty(&set)?.as_bytes())?;
         return Ok(path);
     }

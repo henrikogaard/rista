@@ -83,3 +83,39 @@ fn contrast_uses_composited_srgb() {
     assert_eq!(pair::contrast(black.opacity(0.), white), 1.);
     assert!((pair::contrast(black.opacity(0.5), white) - 3.977).abs() < 0.01);
 }
+
+#[test]
+fn exported_pair_loads_in_a_clean_directory_without_overwriting_an_existing_file() {
+    let root = std::env::temp_dir().join(format!(
+        "rista-pair-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&root).unwrap();
+    let file = root.join("coast.json");
+    let mut pair = graphite();
+    pair::set(
+        &mut pair.0[0],
+        "rista.tag",
+        Hsla::parse_hex("#229999").unwrap(),
+    );
+    pair::set(
+        &mut pair.0[1],
+        "syntax.string",
+        Hsla::parse_hex("#dd7199").unwrap(),
+    );
+    let pack = pair.pack("Coast").unwrap();
+    pair::write_new(&file, &pack).unwrap();
+    assert!(pair::write_new(&file, &graphite().pack("Another").unwrap()).is_err());
+    let data = std::fs::read_to_string(&file).unwrap();
+    let (import, name) = graphite().with_import(&data).unwrap();
+    let clean = root.join("themes");
+    pair::install(&clean, &import.pack(&name).unwrap()).unwrap();
+    let installed = std::fs::read_to_string(clean.join("palette-1.json")).unwrap();
+    assert_eq!(data, installed);
+    assert_eq!(theme::parse_custom(&installed).unwrap().themes.len(), 2);
+    std::fs::remove_dir_all(root).unwrap();
+}

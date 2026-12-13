@@ -1160,8 +1160,8 @@ impl Render for SettingsView {
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
                             .child(settings.language.text(
-                                "Create a copy of the active palette, edit its JSON colours, then reload and select it above.",
-                                "Lag en kopi av den aktive paletten, rediger JSON-fargene, last inn på nytt og velg den over.",
+                                "For a custom palette, edit the JSON copy, reload themes and choose it in Appearance.",
+                                "Rediger JSON-kopien, last inn temaer på nytt og velg den nye paletten i Utseende.",
                             )),
                     )
                     .when(self.theme_write_failed, |view| {
