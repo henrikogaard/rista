@@ -86,6 +86,8 @@ use toolbars::shortcut_tip;
 mod sections;
 #[path = "tools_panel.rs"]
 mod tools_panel;
+#[path = "welcome.rs"]
+mod welcome;
 #[path = "writing_focus.rs"]
 mod writing_focus;
 
@@ -2163,23 +2165,43 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if let Err(err) = self.save_all(cx) {
-            self.note_status(format!("Could not switch folders: {err}"), cx);
-            return false;
-        }
-        self.agent_panel
-            .update(cx, |panel, cx| panel.vault_changed(cx));
         let root = match root.canonicalize() {
             Ok(root) if root.is_dir() => root,
             Ok(_) => {
-                self.note_status("That path is not a folder", cx);
+                self.note_status(
+                    self.tr("That path is not a folder.", "Stien er ikke en mappe."),
+                    cx,
+                );
                 return false;
             }
-            Err(err) => {
-                self.note_status(format!("Could not open folder: {err}"), cx);
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                self.note_status(
+                    self.tr(
+                        "Folder missing. Choose Open vault to locate it.",
+                        "Finner ikke mappen. Velg Åpne hvelv for å finne den.",
+                    ),
+                    cx,
+                );
+                return false;
+            }
+            Err(_) => {
+                self.note_status(
+                    self.tr("Cannot access this folder.", "Får ikke tilgang til mappen."),
+                    cx,
+                );
                 return false;
             }
         };
+        if self.save_all(cx).is_err() {
+            self.note_status(
+                self.tr(
+                    "Save your changes before switching vaults.",
+                    "Lagre endringene før du bytter hvelv.",
+                ),
+                cx,
+            );
+            return false;
+        }
         if !self.docs.iter().any(|open| {
             open.entity
                 .read(cx)
@@ -2196,6 +2218,8 @@ impl Workspace {
                 return false;
             }
         }
+        self.agent_panel
+            .update(cx, |panel, cx| panel.vault_changed(cx));
         self.close_all_docs(window, cx);
         self.clear_file_menu();
         self.graph = None;
@@ -3115,7 +3139,9 @@ impl Workspace {
     }
 
     pub(crate) fn active_document_path(&self, cx: &App) -> Option<PathBuf> {
-        self.active_doc().map(|doc| doc.read(cx).path.clone())
+        self.active_doc()
+            .filter(|doc| !doc.read(cx).is_untitled())
+            .map(|doc| doc.read(cx).path.clone())
     }
 
     pub(crate) fn prepare_tab_window_move(
@@ -3531,7 +3557,8 @@ impl Workspace {
                             .iter()
                             .filter_map(|doc| {
                                 let doc = doc.entity.read(cx);
-                                doc.vault_root.is_none().then(|| doc.path.clone())
+                                (doc.vault_root.is_none() && !doc.is_untitled())
+                                    .then(|| doc.path.clone())
                             })
                             .collect();
                         observed.retain(|path, _| standalone_paths.contains(path));
@@ -3641,6 +3668,17 @@ impl Workspace {
         self.recent.insert(0, path.clone());
         self.recent.truncate(12);
         self.record_nav(&path);
+        self.attach_document(initial, preview, window, cx);
+    }
+
+    fn attach_document(
+        &mut self,
+        initial: crate::document::InitialDocument,
+        preview: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let path = initial.path.clone();
         let vault_root = self
             .vault
             .read(cx)
@@ -3649,6 +3687,8 @@ impl Workspace {
             .filter(|root| path.starts_with(root));
         let resolver: ImageResolver = if vault_root.is_some() {
             self.vault.read(cx).image_resolver()
+        } else if path.as_os_str().is_empty() {
+            Rc::new(|_| None)
         } else {
             let parent = path.parent().map(Path::to_path_buf).unwrap_or_default();
             std::rc::Rc::new(move |reference| {
@@ -3889,7 +3929,7 @@ impl Workspace {
         self.graph = None;
         self.persist_tabs(cx);
         self.reveal_active_file(cx);
-        if is_standalone {
+        if is_standalone && !doc.read(cx).is_untitled() {
             self.start_standalone_fs_check(cx);
         }
         // Keep actions dispatchable until the new editor has mounted.
@@ -4093,10 +4133,7 @@ impl Workspace {
 
     /// Point an open graph's halo at the currently active doc.
     fn sync_graph_active(&mut self, cx: &mut Context<Self>) {
-        let path = self
-            .active
-            .and_then(|i| self.docs.get(i))
-            .map(|d| d.entity.read(cx).path.clone());
+        let path = self.active_document_path(cx);
         if let Some(graph) = self.graph.clone() {
             // Cached view — notify so the active-note halo moves.
             graph.update(cx, |g, cx| {
@@ -4158,13 +4195,13 @@ impl Workspace {
                     .iter()
                     .position(|candidate| *candidate == token)
                     .and_then(|ix| self.docs.get(ix))
+                    .filter(|doc| !doc.entity.read(cx).is_untitled())
                     .map(|doc| doc.entity.read(cx).path.display().to_string())
             })
             .collect();
         self.settings.active_tab = self
-            .active
-            .and_then(|i| self.docs.get(i))
-            .map(|d| d.entity.read(cx).path.display().to_string());
+            .active_document_path(cx)
+            .map(|path| path.display().to_string());
         self.settings.editor_session = Some(self.layout.snapshot());
         if self.restoring_session {
             return;
@@ -4266,6 +4303,16 @@ impl Workspace {
             return;
         };
         let path = doc.entity.read(cx).path.display().to_string();
+        if path.is_empty() {
+            self.note_status(
+                self.tr(
+                    "Save the note before pinning it.",
+                    "Lagre notatet før du fester det.",
+                ),
+                cx,
+            );
+            return;
+        }
         if let Some(ix) = self.settings.pinned_tabs.iter().position(|p| *p == path) {
             self.settings.pinned_tabs.remove(ix);
             self.note_status("Tab unpinned", cx);
@@ -4421,7 +4468,14 @@ impl Workspace {
                 self.tr("Discard unsaved changes to", "Forkast ulagrede endringer i"),
                 title
             );
-            let description = self.tr("Saving failed or the file changed on disk. Cancel to keep your edits.", "Lagring mislyktes eller filen ble endret på disken. Avbryt for å beholde endringene dine.");
+            let description = if target.read(cx).is_untitled() {
+                self.tr(
+                    "This note has no file yet. Cancel to keep writing or save it.",
+                    "Notatet er ikke lagret ennå. Avbryt for å skrive videre eller lagre det.",
+                )
+            } else {
+                self.tr("Saving failed or the file changed on disk. Cancel to keep your edits.", "Lagring mislyktes eller filen ble endret på disken. Avbryt for å beholde endringene dine.")
+            };
             let discard = self.tr("Close without saving", "Lukk uten å lagre");
             window.open_alert_dialog(cx, move |dialog, _window, _cx| {
                 let target = target.clone();
@@ -4513,7 +4567,9 @@ impl Workspace {
         if let Some(token) = token {
             self.layout.close(token);
         }
-        self.closed_tabs.push(path);
+        if !path.as_os_str().is_empty() {
+            self.closed_tabs.push(path);
+        }
         if let Some(active) = self.active {
             if active >= self.docs.len() {
                 self.active = self.docs.len().checked_sub(1);
@@ -4827,7 +4883,16 @@ impl Workspace {
 
     fn on_new_file(&mut self, _: &NewFile, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.vault.read(cx).root.clone() else {
-            self.on_open_folder(&OpenFolder, window, cx);
+            self.peek = None;
+            if self.settings.view_mode == ViewMode::Preview {
+                self.layout.set_mode(self.layout.focused(), PaneMode::Live);
+            }
+            self.attach_document(
+                crate::document::InitialDocument::default(),
+                false,
+                window,
+                cx,
+            );
             return;
         };
         let view = cx.entity().downgrade();
@@ -5036,7 +5101,7 @@ impl Workspace {
     ) {
         let mut name = "Untitled.md".to_string();
         let mut n = 1;
-        while dir.join(&name).exists() {
+        while dir.join(&name).symlink_metadata().is_ok() {
             n += 1;
             name = format!("Untitled {}.md", n);
         }
@@ -5056,9 +5121,14 @@ impl Workspace {
             }
             body.push_str("---\n\n");
         }
-        if std::fs::write(&path, body.as_bytes()).is_ok() {
+        if create_note_file(&path, body.as_bytes()).is_ok() {
             self.vault.update(cx, |vault, cx| vault.refresh(cx));
             self.open_document(path, window, cx);
+        } else {
+            self.note_status(
+                self.tr("Could not create the note.", "Kunne ikke opprette notatet."),
+                cx,
+            );
         }
     }
 
@@ -5077,8 +5147,9 @@ impl Workspace {
         cx.notify();
     }
 
-    fn on_new_folder(&mut self, _: &NewFolder, _window: &mut Window, cx: &mut Context<Self>) {
+    fn on_new_folder(&mut self, _: &NewFolder, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.vault.read(cx).root.clone() else {
+            self.prompt_new_vault(false, window, cx);
             return;
         };
         let mut name = "New folder".to_string();
@@ -5097,7 +5168,7 @@ impl Workspace {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Open a folder as a vault".into()),
+            prompt: Some(self.tr("Open vault", "Åpne hvelv").into()),
         });
         cx.spawn_in(window, async move |view, window| {
             if let Ok(Ok(Some(paths))) = receiver.await {
@@ -5995,8 +6066,12 @@ impl Workspace {
         self.close_vault(window, cx);
     }
 
-    fn on_save(&mut self, _: &SaveFile, _window: &mut Window, cx: &mut Context<Self>) {
+    fn on_save(&mut self, _: &SaveFile, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(doc) = self.active_doc().cloned() {
+            if doc.read(cx).is_untitled() {
+                self.on_save_as(&SaveFileAs, window, cx);
+                return;
+            }
             if doc.read(cx).is_read_only() {
                 self.note_status(
                     self.tr(
@@ -6041,13 +6116,17 @@ impl Workspace {
             .path
             .parent()
             .map(|p| p.to_path_buf())
-            .unwrap_or_default();
+            .unwrap_or_else(welcome::default_directory);
+        let first_save = doc.read(cx).is_untitled();
         let name = doc.read(cx).file_name();
         let receiver = cx.prompt_for_new_path(&dir, Some(&name));
         cx.spawn_in(window, async move |view, window| {
             if let Ok(Ok(Some(path))) = receiver.await {
                 let _ = window.update(|_window, cx| {
                     view.update(cx, |this, cx| {
+                        if !this.docs.iter().any(|tab| tab.entity == doc) || first_save != doc.read(cx).is_untitled() {
+                            return;
+                        }
                         let source_path = doc.read(cx).path.clone();
                         if crate::canvas::rejects_canvas_kind_change(
                             &source_path,
@@ -6064,11 +6143,24 @@ impl Workspace {
                             return;
                         }
                         match doc.update(cx, |doc, cx| doc.save_as(path, cx)) {
+                            Err(err) if first_save => {
+                                let message = match err.kind() {
+                                    std::io::ErrorKind::AlreadyExists => this.tr("Name already in use. Choose a new name.", "Navnet er i bruk. Velg et nytt navn."),
+                                    std::io::ErrorKind::InvalidInput => this.tr("Choose a new .md or .markdown file.", "Velg en ny .md- eller .markdown-fil."),
+                                    _ => this.tr("Could not save. Try another folder.", "Kunne ikke lagre. Prøv en annen mappe."),
+                                };
+                                this.note_status(message, cx);
+                            }
                             Err(err) => {
                                 this.note_status(format!("{}: {err}", this.tr("Could not save", "Kunne ikke lagre")), cx);
                             }
                             Ok(()) => {
                                 let saved_path = doc.read(cx).path.clone();
+                                if first_save {
+                                    this.record_nav(&saved_path);
+                                    this.recent.insert(0, saved_path.clone());
+                                    this.recent.truncate(12);
+                                }
                                 let root = this
                                     .vault
                                     .read(cx)
@@ -9081,7 +9173,7 @@ impl Workspace {
             PaletteCmd::FollowLink => self.on_follow_link(&FollowLink, window, cx),
             PaletteCmd::ReopenTab => self.on_reopen_tab(&ReopenTab, window, cx),
             PaletteCmd::ToggleStar => {
-                let path = self.active_doc().map(|d| d.read(cx).path.clone());
+                let path = self.active_document_path(cx);
                 match path {
                     Some(path) => self.toggle_star(path, cx),
                     None => self.note_status("No note open", cx),
@@ -9420,6 +9512,12 @@ impl Workspace {
             }
         );
         let mut rows = Vec::new();
+        if first_offer {
+            rows.push(language.text(
+                "Preview only. Cancel to skip. Retry with “Import vault settings…” in the command palette.",
+                "Bare forhåndsvisning. Avbryt for å hoppe over. Prøv igjen med «Importer hvelvinnstillinger…» i kommandopaletten.",
+            ).to_string());
+        }
         if plan.preview.is_empty() {
             rows.push(
                 language
@@ -11612,9 +11710,12 @@ impl Workspace {
         if path
             .parent()
             .is_some_and(|dir| std::fs::create_dir_all(dir).is_err())
-            || std::fs::write(&path, &expanded.text).is_err()
+            || create_note_file(&path, expanded.text.as_bytes()).is_err()
         {
-            self.note_status("Could not create the note", cx);
+            self.note_status(
+                self.tr("Could not create the note.", "Kunne ikke opprette notatet."),
+                cx,
+            );
             return;
         }
         self.vault.update(cx, |vault, cx| vault.refresh(cx));
@@ -12288,7 +12389,7 @@ impl Workspace {
             .parent()
             .map(|p| std::fs::create_dir_all(p).is_ok())
             .unwrap_or(false)
-            && std::fs::write(&path, b"").is_ok();
+            && create_note_file(&path, b"").is_ok();
         if !ok {
             self.note_status(format!("Couldn't create “{}”", target), cx);
             return;
@@ -16879,83 +16980,6 @@ impl Workspace {
         )
     }
 
-    fn render_empty_editor(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let ui = Metrics::get(cx);
-        let vault_open = self.vault.read(cx).is_open();
-        let message = if vault_open {
-            if cfg!(target_os = "macos") {
-                self.tr(
-                    "Open a note — ⌘K to search.",
-                    "Åpne et notat — ⌘K for å søke.",
-                )
-            } else {
-                self.tr(
-                    "Open a note — Ctrl+K to search.",
-                    "Åpne et notat — Ctrl+K for å søke.",
-                )
-            }
-        } else {
-            ""
-        };
-        v_flex().size_full().items_center().justify_center().child(
-            v_flex()
-                .items_center()
-                .px(ui.margin)
-                .gap(ui.inset)
-                .child(
-                    Icon::new(assets::IconName::BookOpen)
-                        .size_8()
-                        .text_color(cx.theme().muted_foreground),
-                )
-                .when(!vault_open, |this| {
-                    this.child(div().text_lg().font_semibold().child("Rísta"))
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(
-                                    self.tr("A quiet place for words.", "Et stille sted for ord."),
-                                ),
-                        )
-                        .child(
-                            Button::new("open-file")
-                                .primary()
-                                .icon(assets::IconName::FileText)
-                                .label(self.tr("Open file…", "Åpne fil…"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.on_open_file(&OpenFile, window, cx);
-                                })),
-                        )
-                        .child(
-                            Button::new("open-folder")
-                                .ghost()
-                                .icon(assets::IconName::FolderOpen)
-                                .label(self.tr("Open folder…", "Åpne mappe…"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.on_open_folder(&OpenFolder, window, cx);
-                                })),
-                        )
-                        .child(
-                            div()
-                                .text_size(ui.label)
-                                .text_color(cx.theme().muted_foreground)
-                                .child(self.tr(
-                                    "Markdown files on your disk.",
-                                    "Markdown-filer på disken din.",
-                                )),
-                        )
-                })
-                .when(vault_open, |this| {
-                    this.child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(message),
-                    )
-                }),
-        )
-    }
-
     fn content_tab(label: String, icon: assets::IconName) -> Tab {
         Tab::new().aria_label(label.clone()).child(
             h_flex()
@@ -17908,6 +17932,13 @@ pub(crate) fn is_base(path: &std::path::Path) -> bool {
         .unwrap_or(false)
 }
 
+/// A name picked before a template prompt or a directory refresh may
+/// already be occupied by the time the note is ready to write.
+fn create_note_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    std::fs::File::create_new(path)?.write_all(bytes)
+}
+
 /// `dir/name`, or `dir/<stem> N.<ext>` for the first free `N` —
 /// imports never overwrite.
 fn free_path(dir: &Path, name: &str) -> PathBuf {
@@ -18466,6 +18497,17 @@ mod import_tests {
                 Err(error) => panic!("could not create test directory: {error}"),
             }
         }
+    }
+
+    #[test]
+    fn creating_a_vault_note_cannot_replace_a_newly_occupied_name() {
+        let dir = unique_temp_dir("note");
+        let path = dir.join("Untitled.md");
+        super::create_note_file(&path, b"---\ntags: [keep]\n---\n").unwrap();
+        let error = super::create_note_file(&path, b"different").unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&path).unwrap(), b"---\ntags: [keep]\n---\n");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

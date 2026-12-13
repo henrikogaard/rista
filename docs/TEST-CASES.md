@@ -14,6 +14,13 @@ as needed for the affected features.
 - [ ] Record fixture file bytes before each save test so comparisons are exact, not visual-only.
 - [ ] Change appearance and switch between Live, Source, Split and Preview. Restart and confirm the theme and pane mode persist without modifying unrelated note files.
 
+## First launch
+
+- [ ] In English and Norwegian, check the welcome actions and accessible labels in both appearances. Use Tab and the keyboard to activate them. Reassign New file and clear Open file, then compare the hints with actual dispatch.
+- [ ] Choose New note and type immediately. Wait past autosave, cancel Save, try an existing name and an unwritable destination, then save to a fresh name and reopen. Check the original file and the saved bytes. A vault switch or quit must keep unsaved text open.
+- [ ] Cancel each picker, then create a blank vault and a separate example vault. Confirm the sample opens Start here, has a daily note, linked pages and properties, and shows the Logbook folder dashboard. Check a missing recent folder and reopen a valid one.
+- [ ] Open a vault with compatible Obsidian settings. Cancel the preview, compare the original settings and notes, then retry from the command palette. Verify that only explicit confirmation applies preferences.
+
 ## Editing, saving, and document lifecycle
 
 - [ ] Edit a standalone document and a vault document, save, and compare exact bytes with the expected output.

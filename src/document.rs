@@ -158,6 +158,8 @@ pub enum DocumentEvent {
 impl EventEmitter<DocumentEvent> for Document {}
 
 pub struct Document {
+    /// Empty only for an in-memory note before its first successful save.
+    /// Never use a suggested filename as a filesystem identity.
     pub path: PathBuf,
     pub(crate) is_canvas: bool,
     /// The note's title, shared with its `/` completions so template
@@ -260,8 +262,9 @@ pub struct Document {
     vim_insert_keystroke_pending: bool,
 }
 
+#[derive(Default)]
 pub(crate) struct InitialDocument {
-    path: PathBuf,
+    pub(crate) path: PathBuf,
     content: String,
     disk_bytes: Option<Vec<u8>>,
     mtime: Option<SystemTime>,
@@ -376,7 +379,15 @@ impl Document {
 
         let is_canvas = crate::canvas::is_canvas(&path);
         let completions_vault = vault.clone();
-        let completion_title = Rc::new(std::cell::RefCell::new(note_title(&path)));
+        let title = if path.as_os_str().is_empty() {
+            settings
+                .language
+                .text("Untitled", "Uten tittel")
+                .to_string()
+        } else {
+            note_title(&path)
+        };
+        let completion_title = Rc::new(std::cell::RefCell::new(title));
         let completions_title = completion_title.clone();
         let completion_path = Rc::new(std::cell::RefCell::new(path.clone()));
         let completions_path = completion_path.clone();
@@ -786,7 +797,11 @@ impl Document {
     }
 
     pub fn title(&self) -> String {
-        note_title(&self.path)
+        self.completion_title.borrow().clone()
+    }
+
+    pub(crate) fn is_untitled(&self) -> bool {
+        self.path.as_os_str().is_empty()
     }
 
     /// Point the document at a renamed/moved/saved-as file.
@@ -798,6 +813,9 @@ impl Document {
     }
 
     pub fn file_name(&self) -> String {
+        if self.is_untitled() {
+            return format!("{}.md", self.title());
+        }
         self.path
             .file_name()
             .and_then(|s| s.to_str())
@@ -867,14 +885,16 @@ impl Document {
         }));
 
         // Autosave — quiet, after the pause.
-        self.save_task = Some(cx.spawn(async move |this: WeakEntity<Document>, cx| {
-            smol::Timer::after(std::time::Duration::from_millis(800)).await;
-            let _ = this.update(&mut *cx, |this, cx| {
-                if this.revision == revision && this.dirty && !this.conflict {
-                    let _ = this.save(cx);
-                }
-            });
-        }));
+        self.save_task = (!self.is_untitled()).then(|| {
+            cx.spawn(async move |this: WeakEntity<Document>, cx| {
+                smol::Timer::after(std::time::Duration::from_millis(800)).await;
+                let _ = this.update(&mut *cx, |this, cx| {
+                    if this.revision == revision && this.dirty && !this.conflict {
+                        let _ = this.save(cx);
+                    }
+                });
+            })
+        });
         self.complete_composer_history_action(window, cx);
         cx.notify();
     }
@@ -1731,6 +1751,16 @@ impl Document {
     }
 
     pub fn flush_and_save(&mut self, cx: &mut Context<Self>) -> io::Result<()> {
+        if self.is_untitled() {
+            return if self.editor.read(cx).text().len() == 0 {
+                Ok(())
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Choose a location for the new note first",
+                ))
+            };
+        }
         if !self.is_read_only()
             && !self.dirty
             && self
@@ -1763,12 +1793,17 @@ impl Document {
                 "Save As cannot convert between Canvas and text documents",
             ));
         }
-        if same_existing_path(&self.path, &path) {
-            return self.save(cx);
-        }
-        let path = canonical_save_path(&path)?;
         let text = self.editor.read(cx).value();
-        std::fs::write(&path, text.as_bytes())?;
+        let path = if self.is_untitled() {
+            save_new_note(path, text.as_bytes())?
+        } else {
+            if same_existing_path(&self.path, &path) {
+                return self.save(cx);
+            }
+            let path = canonical_save_path(&path)?;
+            std::fs::write(&path, text.as_bytes())?;
+            path
+        };
         self.set_path(path);
         self.disk_bytes = Some(text.as_bytes().to_vec());
         self.mtime = std::fs::metadata(&self.path)
@@ -2474,6 +2509,9 @@ impl Document {
 
     /// Called when the watcher noticed a filesystem change under this path.
     pub fn check_external(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_untitled() {
+            return;
+        }
         if let Some(pdf) = &self.pdf {
             pdf.update(cx, |pdf, cx| {
                 pdf.set_path(self.path.clone(), cx);
@@ -4775,10 +4813,27 @@ fn same_existing_path(source: &Path, target: &Path) -> bool {
             .is_some_and(|(source, target)| source == target)
 }
 
+fn save_new_note(mut path: PathBuf, bytes: &[u8]) -> io::Result<PathBuf> {
+    if path.extension().is_none() {
+        path.set_extension("md");
+    }
+    if !path.is_absolute() || !crate::cli::is_markdown(&path) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    // Resolve only the parent. The last component must be created exclusively.
+    let path = canonical_parent_and_name(&path)?;
+    crate::cli::write_new_file(&path, bytes)?;
+    Ok(path)
+}
+
 fn canonical_save_path(path: &Path) -> io::Result<PathBuf> {
     if path.exists() {
         return path.canonicalize();
     }
+    canonical_parent_and_name(path)
+}
+
+fn canonical_parent_and_name(path: &Path) -> io::Result<PathBuf> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -5026,6 +5081,52 @@ mod tests {
             );
         }
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn first_save_preserves_bytes_and_allows_retry_without_replacing_a_file() {
+        let dir = test_path();
+        std::fs::create_dir(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let existing = dir.join("Existing.md");
+        let original = b"---\nstatus: done\n---\n\n# Keep\n";
+        std::fs::write(&existing, original).unwrap();
+        let draft = "---\ntitle: Æøå\n---\n\n[[Existing]]".as_bytes();
+        let save = |name: &str| super::save_new_note(dir.join(name), draft);
+        assert_eq!(
+            save("Existing").unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert!(save("Existing.md/Child.md").is_err());
+        assert!(save("Missing/Note.md").is_err());
+        assert!(save("Not a note.base").is_err());
+        assert!(super::save_new_note("relative.md".into(), draft).is_err());
+        assert_eq!(std::fs::read(&existing).unwrap(), original);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let path = save("Draft").unwrap();
+        assert_eq!(path, dir.join("Draft.md"));
+        let reopened = super::Document::load_initial(&path).unwrap();
+        assert_eq!(reopened.content.as_bytes(), draft);
+        assert_eq!(reopened.disk_bytes.as_deref(), Some(draft));
+        assert_eq!(save("Other.MARKDOWN").unwrap(), dir.join("Other.MARKDOWN"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn first_save_never_follows_an_existing_or_dangling_file_symlink() {
+        let dir = test_path();
+        std::fs::create_dir(&dir).unwrap();
+        let link = dir.join("Draft.md");
+        let target = dir.join("Original.md");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(super::save_new_note(link.clone(), b"draft").is_err());
+        assert!(!target.exists());
+        std::fs::write(&target, b"original").unwrap();
+        assert!(super::save_new_note(link.clone(), b"draft").is_err());
+        assert!(link.is_symlink());
+        assert_eq!(std::fs::read(&target).unwrap(), b"original");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

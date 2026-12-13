@@ -1141,6 +1141,8 @@ impl LiveView {
             self.select_document(sel.start, sel.end, window, cx);
         } else if self.active_range.is_some() {
             self.block_editor.update(cx, |ed, cx| ed.focus(window, cx));
+        } else if self.doc.read(cx).editor.read(cx).text().len() == 0 {
+            self.activate_empty_line(0, window, cx);
         } else {
             self.focus_handle.focus(window, cx);
         }
@@ -2493,7 +2495,7 @@ impl Render for LiveView {
             .pb_8();
 
         // ── Inline Editable Title (when the note doesn't already start with a matching H1) ──
-        if show_inline_title {
+        if show_inline_title && !self.doc.read(cx).is_untitled() {
             let title = layout::BlockFont::new(
                 &BlockKind::Heading(1),
                 body_font_size,

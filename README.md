@@ -27,12 +27,21 @@ The native app is written in Rust with GPUI.
 
 ## Start writing
 
-1. Choose **Open file…** (`⌘O`) for a single document or **Open folder…**
-   (`⌘⇧O`) to use a folder as a vault. You can also open Markdown files from Finder.
-2. Choose a note in the sidebar or press `⌘N` to create one. **Live** is the
-   default on a fresh install. Click a paragraph to edit it and press `⌘S` to save.
-3. Type `[[` to link another note in the vault. Use `⌘P` to jump to a page,
-   `⌘⇧F` to [search the vault](docs/advanced-search.md) or `⌘K` to find a command.
+- Choose **New note** (`⌘N`) and start typing. Press `⌘S` to choose a new
+  filename. Rísta adds `.md` if you omit the extension. Until you save, the
+  note lives only in this window. Cancel the picker to keep writing. After
+  the first save, autosave and session restore work as usual.
+- Choose **Create vault…** (`⌘⇧N`) to make a new folder, **Open vault…**
+  (`⌘⇧O`) to use an existing folder or select a recent vault. In a vault,
+  `⌘N` offers a note or canvas and `⌘⇧N` makes a subfolder. If Rísta finds
+  compatible Obsidian settings, [preview or skip the import](docs/vault-settings-import.md).
+- Choose **Open file…** (`⌘O`) for one document. You can also open Markdown
+  files from Finder.
+
+The shortcuts here are macOS defaults. The welcome screen shows your current
+assignments. **Live** is the default on a fresh install.
+In a vault, type `[[` to link another note. Use `⌘P` to jump to a page,
+`⌘⇧F` to [search the vault](docs/advanced-search.md) or `⌘K` to find a command.
 
 | Mode | macOS | Use it to |
 | --- | --- | --- |
@@ -41,8 +50,9 @@ The native app is written in Rust with GPUI.
 | Split | `⌘3` | Write in Source beside a rendered preview of the same note. |
 | Preview | `⌘4` | Read the rendered page and follow links. |
 
-Try the [Coast Journal fixture](docs/fixtures/Coast%20Journal) in a disposable
-folder. Open **Logbook → The last ferry**, then press `⌘2` to see how the cover,
+Choose **Create example vault…** on the welcome screen to put a copy of
+[Coast Journal](docs/fixtures/Coast%20Journal) in a new folder. Open
+**Logbook → The last ferry**, then press `⌘2` to see how the cover,
 links and tasks are written. Press `⌘1` to return to Live.
 
 ## Why Rísta
@@ -247,7 +257,8 @@ replaced by browsing.
   Settings to style multiple notes, or add its filename without `.json` to a note's
   `cssclasses`. The class names travel with the note. Copy the matching
   snippet to each Mac that should use it.
-- Vault history and dashboard settings stay with the folder. A
+- Vault history and shared dashboard defaults stay with the folder.
+  Personal dashboard choices stay on this Mac. A
   [vault settings import](docs/vault-settings-import.md) previews compatible
   preferences and shows which settings will change before you confirm.
 - Choose independent light and dark palettes: Graphite (default), Slate, Fjord,
@@ -339,7 +350,7 @@ action stays available from its button or menu.
 | Schedule task | `⌘⇧M` |
 | Settings | `⌘,` |
 
-These are the defaults. Check **Settings → Hotkeys** for the bindings on
+These are the defaults. Check **Settings → Keyboard shortcuts** for the bindings on
 your Mac. The [shortcut registry](src/hotkeys.rs) defines the commands.
 
 ## Build from source

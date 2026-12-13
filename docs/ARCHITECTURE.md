@@ -44,19 +44,19 @@ The [release history](../CHANGELOG.md) records the introduction of Live in
    Source edits that buffer directly. Split pairs Source with a synchronized
    rendering of the same buffer. Preview displays the rendered page. Splitting
    the workspace into two independent groups is a separate layout operation.
-3. The document tracks the bytes last observed on disk. An edit schedules
-   preview updates and a debounced save after 800 ms. Explicit save and
+3. For a saved file the document tracks the last bytes read or written.
+   Edits schedule preview updates and a save after 800 ms. Explicit save and
    lifecycle flushes use the [conflict guard](#save-and-conflict-behavior).
-   In the 0.4.0 release, `LiveHistory` kept its own block snapshots. Check
-   the current editor code when investigating Undo across modes.
+   Live and Source share an [undo history](#live-editing) for edits to the
+   same document.
 
 ## Persistence boundaries
 
 | Scope | Storage and examples |
 | --- | --- |
-| App | On macOS, `~/Library/Application Support/no.ogard.rista/` contains `settings.json`, `keymap.json`, `themes/` and `snippets/`. This directory holds app defaults for appearance, language and shortcuts. See [import scope](vault-settings-import.md#scope). |
+| App | On macOS, `~/Library/Application Support/no.ogard.rista/` contains `settings.json`, `keymap.json`, `themes/` and `snippets/`. Language applies across vaults. Each vault can override the app defaults for appearance and shortcuts. See [import scope](vault-settings-import.md#scope). |
 | Window and pane | Window sessions in `settings.json` retain vault, tabs, active folder, sidebar and inspector. The editor layout records pane groups and modes. See `LOCAL_FIELDS` in [windows.rs](../src/windows.rs). |
-| Vault | Markdown, attachments, `.base` and `.canvas` files stay in the selected folder. Vault history and trash use `.rista/`. Folder dashboard preferences live in the introduction's frontmatter. |
+| Vault | Markdown, attachments, `.base` and `.canvas` files stay in the selected folder. Vault history and trash use `.rista/`. The introduction’s frontmatter supplies shared dashboard defaults. Personal dashboard choices stay in `Settings.homes` on this device. |
 | Note | Properties, links and `cssclasses` travel with the Markdown. The matching snippet files belong to the app configuration. [Snippet resolution](style-snippets.md) applies enabled global snippets before note classes. |
 
 ## Files and workspace lifecycle
@@ -89,6 +89,15 @@ execution requires explicit confirmation and is not sandboxed. See
 [folder pages](folder-pages.md) and [extensions](extensions.md) for schemas and limits.
 
 ## Save and conflict behavior
+
+Without a vault, **New note** opens an ordinary document with an empty path
+and no disk baseline. It stays out of file polling, autosave and session
+restore until a successful first save. Both Save and Save As write the bytes
+to a temporary file beside the destination, then use a hard link to create
+the final name without replacing an existing file. Cancellation or failure,
+including on a volume without hard links, leaves the editor intact.
+The [welcome view](../src/welcome.rs) creates blank and example vaults only
+in new directories and routes them through the normal vault opener.
 
 Documents keep a byte baseline for the last observed on-disk content. Before writing, save compares current bytes with that baseline and rejects an external edit or deletion, including a same-length edit. Dirty-document lifecycle flushes abort when a save fails.
 

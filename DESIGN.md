@@ -122,7 +122,8 @@ fallback such as Menlo.
 ## Components
 
 - **Window** — the tab strip shares the title bar with navigation and
-  workspace actions. The open vault's name sits at the top of the sidebar.
+  workspace actions, including the command palette. The open vault's name
+  sits at the top of the sidebar.
 - **Note** — put the breadcrumb and view controls above the page. Keep Live,
   Source, Split and Preview in that order. A selected view needs a visible
   shape and a name in the accessibility tree. Split shows the same document
@@ -145,7 +146,8 @@ fallback such as Menlo.
 - **Dialogs** — `open_dialog` for palette/search; `open_alert_dialog` for
   destructive confirms; `open_sheet_at(Placement::Right)` for settings.
 - **Status bar** — use a quiet row for the path, position, selection, word
-  count and view mode. Keep graph, agent, tools and terminal actions grouped.
+  count and reading time. Keep warnings visible. Group optional actions in
+  **More status bar actions** when the window is narrow.
 - **Terminal** — independent rounded canvas below the editor, matching its
   surface and gutters. The resize grip appears only on hover or drag.
 - **Zen mode** — hides everything but editor+preview.
