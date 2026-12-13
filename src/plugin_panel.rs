@@ -4,6 +4,17 @@ use super::*;
 use crate::extensions::v2::{self, Access, Action, Capability, Choices, Installed};
 use gpui_kit::component::checkbox::Checkbox;
 
+pub(super) fn describe_command(command: &v2::Command, lang: Language) -> String {
+    let description = match &command.action {
+        Action::Insert(text) => {
+            format!("{} “{}”", lang.text("Insert", "Sett inn"), text.text(lang))
+        }
+        Action::Message(text) => format!("{} “{}”", lang.text("Show", "Vis"), text.text(lang)),
+        Action::Panel(id) => format!("{} {id}", lang.text("Open panel", "Åpne panel")),
+    };
+    format!("{} · {description}", command.name.text(lang))
+}
+
 struct Target {
     root: PathBuf,
     item: Installed,
@@ -407,22 +418,7 @@ impl Render for PluginForm {
                         .child(lang.text("Commands", "Kommandoer")),
                 );
                 for command in &plugin.commands {
-                    let description = match &command.action {
-                        Action::Insert(text) => {
-                            format!("{} “{}”", lang.text("Insert", "Sett inn"), text.text(lang))
-                        }
-                        Action::Message(text) => {
-                            format!("{} “{}”", lang.text("Show", "Vis"), text.text(lang))
-                        }
-                        Action::Panel(id) => {
-                            format!("{} {id}", lang.text("Open panel", "Åpne panel"))
-                        }
-                    };
-                    body = body.child(
-                        div()
-                            .text_xs()
-                            .child(format!("{} · {description}", command.name.text(lang))),
-                    );
+                    body = body.child(div().text_xs().child(describe_command(command, lang)));
                 }
             }
         }

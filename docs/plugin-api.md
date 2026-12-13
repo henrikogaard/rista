@@ -7,6 +7,9 @@ the command palette. Opening a vault, reloading or enabling a plugin performs
 no action on a note. V2 has no scripts, startup hooks, executables, network
 requests, clipboard access or API for reading notes.
 
+For offline distribution, see the [local plugin directory](plugin-directory.md).
+It requires numeric `major.minor.patch` release labels for comparing updates.
+
 ## Try a command
 
 Save this as `.rista/plugins/prompt.json` inside a test vault. Create the
@@ -102,6 +105,9 @@ Inserted Markdown behaves like typed Markdown, including links and embeds.
   for the example, compatibility, lifecycle and validation tests.
 
 # Utvidelser med API v2
+
+Bruk [utvidelseskatalogen](plugin-directory.md#lokal-utvidelseskatalog)
+for å dele utgivelser og sammenligne versjoner uten nett.
 
 Lagre [eksempelet](#try-a-command) som `.rista/plugins/prompt.json` i et
 testhvelv. Opprett mappene ved behov. Legg filen i mappen fra **Verktøy →

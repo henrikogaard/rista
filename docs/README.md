@@ -42,6 +42,7 @@ records what shipped in each release, including the four modes in 0.4.0.
 - [Template workflows / Maler og regler](template-workflows.md) — preview a note and manage folder or periodic rules.
 - [Vault settings import](vault-settings-import.md) — read-only preview and explicit import of compatible vault preferences.
 - [Extensions and terminal](extensions.md) — JSON API v1, local tool launchers, and process permissions.
+- [Plugin directory / Utvidelseskatalog](plugin-directory.md) — compare local API v2 releases, review permissions, update and recover offline.
 - [Release checklist](RELEASE-CHECKLIST.md) — per-candidate release checks; items are intentionally not marked complete.
 - [Performance checks](performance.md) — synthetic vaults, native editor measurements and regression limits.
 - [Test cases](TEST-CASES.md) — manual regression checklist; items are intentionally not marked complete.

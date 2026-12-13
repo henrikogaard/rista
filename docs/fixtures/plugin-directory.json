@@ -1,0 +1,97 @@
+[
+  {
+    "author": "Coast Journal",
+    "purpose": { "en": "Suggest a detail to listen for while writing.", "nb": "Foreslå en lyd å lytte etter mens du skriver." },
+    "platforms": ["macos", "linux", "windows"],
+    "source": "Coast Journal · harbour-prompt/1.0.0",
+    "release": { "en": "First release with one writing prompt.", "nb": "Første utgave med én skriveoppgave." },
+    "available": true,
+    "plugin": {
+      "api_version": 2,
+      "id": "harbour-prompt",
+      "version": "1.0.0",
+      "name": { "en": "Harbour prompt", "nb": "Havneoppgave" },
+      "permissions": ["message"],
+      "commands": [
+        {
+          "id": "prompt",
+          "name": { "en": "Listen to the harbour", "nb": "Lytt til havna" },
+          "action": { "message": { "en": "What can you hear across the water?", "nb": "Hva hører du på den andre siden av vannet?" } }
+        }
+      ]
+    }
+  },
+  {
+    "author": "Coast Journal",
+    "purpose": { "en": "Suggest a sound and insert a heading for field notes.", "nb": "Foreslå en lyd og sett inn en overskrift for feltnotater." },
+    "platforms": ["macos", "linux", "windows"],
+    "source": "Coast Journal · harbour-prompt/1.1.0",
+    "release": { "en": "Adds an optional command to insert a heading.", "nb": "Legger til en valgfri kommando som setter inn en overskrift." },
+    "available": true,
+    "plugin": {
+      "api_version": 2,
+      "id": "harbour-prompt",
+      "version": "1.1.0",
+      "name": { "en": "Harbour prompt", "nb": "Havneoppgave" },
+      "permissions": ["message", "insert"],
+      "commands": [
+        {
+          "id": "prompt",
+          "name": { "en": "Listen to the harbour", "nb": "Lytt til havna" },
+          "action": { "message": { "en": "What can you hear across the water?", "nb": "Hva hører du på den andre siden av vannet?" } }
+        },
+        {
+          "id": "heading",
+          "name": { "en": "Insert a harbour heading", "nb": "Sett inn en havneoverskrift" },
+          "action": { "insert": { "en": "## Harbour sounds", "nb": "## Lyder fra havna" } }
+        }
+      ]
+    }
+  },
+  {
+    "author": "Island Notebook",
+    "purpose": { "en": "Show a list of seabirds.", "nb": "Vis en liste over sjøfugler." },
+    "platforms": ["macos", "linux", "windows"],
+    "source": "Island Notebook · birds/1.0.0",
+    "release": { "en": "Package omitted from this copy.", "nb": "Pakken mangler i denne kopien." },
+    "available": false,
+    "plugin": {
+      "api_version": 2,
+      "id": "birds",
+      "version": "1.0.0",
+      "name": { "en": "Seabirds", "nb": "Sjøfugler" },
+      "permissions": ["panel"]
+    }
+  },
+  {
+    "author": "Island Notebook",
+    "purpose": { "en": "Display a tide table.", "nb": "Vis en tidevannstabell." },
+    "platforms": ["macos", "linux", "windows"],
+    "source": "Island Notebook · tides/2.0.0",
+    "release": { "en": "Requires a future plugin API.", "nb": "Krever en fremtidig utvidelses-API." },
+    "available": true,
+    "plugin": {
+      "api_version": 99,
+      "id": "tides",
+      "version": "2.0.0",
+      "name": { "en": "Tide table", "nb": "Tidevann" },
+      "permissions": ["panel"]
+    }
+  },
+  {
+    "author": "Island Notebook",
+    "purpose": { "en": "Show a weather prompt.", "nb": "Vis en oppgave om været." },
+    "platforms": ["macos", "linux", "windows"],
+    "source": "Island Notebook · breeze/1.0.0",
+    "release": { "en": "Invalid example with no commands.", "nb": "Ugyldig eksempel uten kommandoer." },
+    "available": true,
+    "plugin": {
+      "api_version": 2,
+      "id": "breeze",
+      "version": "1.0.0",
+      "name": { "en": "Breeze", "nb": "Bris" },
+      "permissions": ["message"],
+      "commands": []
+    }
+  }
+]
