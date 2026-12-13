@@ -105,6 +105,16 @@ impl Workspace {
                     .child(Button::new("plugins-reload").ghost().small().icon(assets::IconName::RefreshCw)
                         .label(language.text("Reload", "Last på nytt"))
                         .on_click({ let view = view.clone(); let context = context.clone(); move |_, window, cx| { window.close_dialog(cx); view.update(cx, |this, cx| this.open_tools_for(context.clone(), window, cx)); }})));
+            let browse = language.text("Plugin directory…", "Utvidelseskatalog…");
+            content = content.child(h_flex().gap_2()
+                .child(Button::new("plugin-directory").small().label(browse).accessibility_label(browse)
+                    .on_click({ let view = view.clone(); move |_, window, cx| {
+                        window.close_dialog(cx);
+                        view.update(cx, |this, cx| this.open_plugin_directory(window, cx));
+                    }}))
+                .child(div().flex_1().min_w_0().text_xs().text_color(cx.theme().muted_foreground)
+                    .child(language.text("Browse a local catalog or restore a previous version.",
+                        "Bla i en lokal katalog eller gjenopprett en tidligere versjon."))));
             if let Some(context) = &context {
                 content = content.child(div().text_xs().text_color(cx.theme().muted_foreground).child(context.display().to_string()));
             }

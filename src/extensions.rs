@@ -4,6 +4,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+pub mod directory;
 pub mod v2;
 
 const API_VERSION: u32 = 1;
@@ -820,10 +821,10 @@ mod tests {
 
     static NEXT_TEMP_DIR: AtomicU64 = AtomicU64::new(0);
 
-    struct TempDir(PathBuf);
+    pub(super) struct TempDir(PathBuf);
 
     impl TempDir {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             let path = std::env::temp_dir().join(format!(
                 "rista-extension-tests-{}-{}",
                 std::process::id(),
@@ -833,7 +834,7 @@ mod tests {
             Self(path)
         }
 
-        fn path(&self) -> &Path {
+        pub(super) fn path(&self) -> &Path {
             &self.0
         }
     }

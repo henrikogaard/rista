@@ -79,6 +79,8 @@ mod panel_navigation;
 #[cfg(feature = "perf-probe")]
 #[path = "performance.rs"]
 mod performance;
+#[path = "plugin_directory.rs"]
+mod plugin_directory;
 #[path = "plugin_panel.rs"]
 mod plugin_panel;
 #[path = "preset_picker.rs"]
