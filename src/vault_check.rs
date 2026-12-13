@@ -1,6 +1,6 @@
 //! Optional, read-only compatibility inventory. No execution, network, or writes.
 use crate::{bases, canvas::CanvasDocument, file_preview, properties, vault};
-use markdown::mdast::Node;
+use markdown::mdast::{Node, Text, Yaml};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::Read;
@@ -86,9 +86,9 @@ impl Report {
             {
                 self.record(Kind::Plugin, path, "Dataview")
             }
-            Node::Text(text) => {
-                if text.value.contains("{{") || text.value.contains("<%") {
-                    if let Some(supported) = crate::templater::compatible_syntax(&text.value) {
+            Node::Text(Text { value, .. }) | Node::Yaml(Yaml { value, .. }) => {
+                if value.contains("{{") || value.contains("<%") {
+                    if let Some(supported) = crate::templater::compatible_syntax(value) {
                         self.record(
                             if supported {
                                 Kind::Template
@@ -96,7 +96,7 @@ impl Report {
                                 Kind::Script
                             },
                             path,
-                            if text.value.contains("<%") {
+                            if value.contains("<%") {
                                 "Templater"
                             } else {
                                 "{{…}}"
@@ -117,6 +117,7 @@ impl Report {
 #[derive(Default)]
 struct Index {
     paths: HashSet<String>,
+    wiki_paths: HashSet<String>,
     names: HashMap<String, usize>,
 }
 
@@ -131,7 +132,7 @@ impl Index {
                 .or_default() += 1;
         }
         if matches!(file_preview::extension(path).as_str(), "md" | "markdown") {
-            self.paths
+            self.wiki_paths
                 .insert(path.with_extension("").to_string_lossy().to_lowercase());
             if let Some(name) = path.file_stem() {
                 *self
@@ -177,7 +178,8 @@ impl Index {
                     _ => return false,
                 }
             }
-            self.paths.contains(&rel.to_string_lossy().to_lowercase())
+            let key = rel.to_string_lossy().to_lowercase();
+            self.paths.contains(&key) || (wiki && self.wiki_paths.contains(&key))
         };
         if !wiki || key.starts_with("./") || key.starts_with("../") {
             if exists(&source.parent().unwrap_or(Path::new("")).join(&key)) {
@@ -411,6 +413,35 @@ mod tests {
             assert_eq!(fs::read(root.join(name)).unwrap(), text.as_bytes())
         }
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn template_expressions_in_frontmatter_are_checked_once() {
+        let mut options = markdown::ParseOptions::gfm();
+        options.constructs.frontmatter = true;
+        for (tag, kind) in [
+            ("<% tp.user.created() %>", Kind::Script),
+            ("<% tp.file.title %>", Kind::Template),
+        ] {
+            let source = format!("---\ncreated: {tag}\n---\n# Note\n");
+            let node = markdown::to_mdast(&source, &options).unwrap();
+            let mut report = Report::default();
+            report.inspect_node(Path::new("Daily.md"), &node);
+            assert_eq!(report.groups.get(&kind).map(|g| g.count), Some(1));
+            assert_eq!(report.groups[&kind].paths, ["Daily.md · Templater"]);
+        }
+    }
+
+    #[test]
+    fn markdown_destinations_require_a_literal_file_path() {
+        let mut index = Index::default();
+        let source = Path::new("Index.md");
+        index.add(Path::new("Notes/Target.md"));
+        assert_eq!(index.resolve(source, "Notes/Target", true), Kind::Links);
+        assert_eq!(index.resolve(source, "Notes/Target", false), Kind::Missing);
+        assert_eq!(index.resolve(source, "Notes/Target.md", false), Kind::Links);
+        index.add(Path::new("Notes/Target"));
+        assert_eq!(index.resolve(source, "Notes/Target", false), Kind::Links);
     }
 
     #[test]
