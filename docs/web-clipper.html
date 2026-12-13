@@ -49,7 +49,7 @@ function capture(mode) {
   const now = new Date();
   const created = new Date(now - now.getTimezoneOffset() * 60000).toISOString().slice(0, 19);
   const clip = {title: document.title.trim() || location.hostname, source, created, markdown: "", images: [], omitted: 0};
-  const escape = text => text.replace(/([\\*-+~_{}[\]<>#!|>])/g, "\\$1").replace(/\x60/g, "\\\x60");
+  const escape = text => text.replace(/([\\*+~_{}[\]<>#!|\x60-])/g, "\\$1");
   const seen = new Map();
   let remaining = 5 * 1024 * 1024;
   function picture(img) {
@@ -84,12 +84,13 @@ function capture(mode) {
   }
 
   let range;
-  function markdown(node) {
+  function markdown(node, literal = false) {
     if (range && !range.intersectsNode(node)) return "";
     if (node.nodeType === Node.TEXT_NODE) {
       const start = range && range.startContainer === node ? range.startOffset : 0;
       const end = range && range.endContainer === node ? range.endOffset : node.length;
-      return escape(node.data.slice(start, end).replace(/\s+/g, " "));
+      const value = node.data.slice(start, end);
+      return literal ? value : escape(value.replace(/\s+/g, " "));
     }
     if (node.nodeType !== Node.ELEMENT_NODE ||
         node.matches("script,style,template,iframe,noscript,form,input,button,textarea,select,[hidden],[aria-hidden=true],[contenteditable=true]") ||
@@ -97,19 +98,26 @@ function capture(mode) {
     const style = getComputedStyle(node);
     if (style.display === "none" || style.visibility === "hidden") return "";
     const tag = node.tagName;
-    if (tag === "IMG") return picture(node);
-    if (tag === "BR") return "  \n";
-    const text = Array.from(node.childNodes, markdown).join("");
+    if (tag === "IMG") return literal ? node.alt : picture(node);
+    if (tag === "BR") return literal ? "\n" : "  \n";
+    const code = tag === "PRE" || tag === "CODE";
+    const text = Array.from(node.childNodes, child => markdown(child, literal || code)).join("");
+    if (literal) return text;
     const content = text.trim();
     if (!content) return text;
     if (tag === "A" && web(node.getAttribute("href"))) return "[" + text + "](<" + web(node.href) + ">)";
     if (tag === "STRONG" || tag === "B") return "**" + text + "**";
     if (tag === "EM" || tag === "I") return "*" + text + "*";
-    if (tag === "CODE") return "\x60" + text.replace(/\\\x60/g, "ˋ") + "\x60";
+    if (code) {
+      let fence = tag === "PRE" ? "\x60\x60\x60" : "\x60";
+      while (text.includes(fence)) fence += "\x60";
+      return tag === "PRE" ? "\n\n" + fence + "\n" + text + "\n" + fence + "\n\n"
+                           : fence + " " + text + " " + fence;
+    }
     if (/^H[1-6]$/.test(tag)) return "\n\n" + "#".repeat(+tag[1]) + " " + content + "\n\n";
     if (tag === "LI") return (node.parentElement.tagName === "OL" ? "1. " : "- ") + content + "\n";
     if (tag === "BLOCKQUOTE") return "\n\n> " + content.replace(/\n/g, "\n> ") + "\n\n";
-    if (/^(P|DIV|SECTION|ARTICLE|UL|OL|FIGURE|FIGCAPTION|PRE|TR)$/.test(tag)) return "\n\n" + content + "\n\n";
+    if (/^(P|DIV|SECTION|ARTICLE|UL|OL|FIGURE|FIGCAPTION|TR)$/.test(tag)) return "\n\n" + content + "\n\n";
     return text;
   }
   function download(body) {

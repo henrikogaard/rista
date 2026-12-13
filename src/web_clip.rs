@@ -211,7 +211,7 @@ impl Clip {
             let replacement = if let Some(bytes) = image.png.as_ref().filter(|_| image.include) {
                 let stem = format!("clip-{}-{}", self.created.format("%Y%m%d-%H%M%S"), i + 1);
                 let relative = available_asset(&root, &dir, &stem)?;
-                assets.push((dir.join(&relative), bytes));
+                assets.push((dir.join(&relative), bytes.as_slice()));
                 format!("![{alt}]({relative})")
             } else if let Some(url) = &image.url {
                 format!("[{alt}](<{url}>)")
@@ -244,27 +244,54 @@ impl Clip {
             return Err(too_large());
         }
 
-        // Publish the note last. Never overwrite an existing note or image.
-        cli::create_parent_directories(&root, &path)?;
-        let mut written = Vec::new();
-        let result = (|| {
-            for (asset, bytes) in &assets {
-                cli::create_parent_directories(&root, asset)?;
-                cli::create_exclusive(asset, bytes)?;
-                written.push((asset, bytes));
-            }
-            cli::create_exclusive(&path, note.as_bytes())
-        })();
-        if let Err(error) = result {
-            for (asset, bytes) in written {
-                if cli::read_bounded_bytes(asset).as_ref().ok() == Some(bytes) {
-                    let _ = fs::remove_file(asset);
-                }
-            }
-            return Err(error);
-        }
+        publish(&root, &path, &note, &assets)?;
         Ok(path)
     }
+}
+
+// Publish the note last. Never overwrite an existing note or image, even if
+// another writer claimed a filename after the preview was checked.
+fn publish(
+    root: &Path,
+    path: &Path,
+    note: &str,
+    assets: &[(PathBuf, &[u8])],
+) -> Result<(), CliError> {
+    cli::create_parent_directories(root, path)?;
+    let mut written = Vec::new();
+    let result = (|| {
+        for (asset, bytes) in assets {
+            cli::create_parent_directories(root, asset)?;
+            cli::create_exclusive(asset, bytes)?;
+            written.push((asset, bytes));
+        }
+        cli::create_exclusive(path, note.as_bytes())
+    })();
+    if let Err(error) = result {
+        let mut incomplete = false;
+        for (asset, bytes) in written {
+            if cli::validate_destination(root, asset, true).is_err()
+                || cli::read_bounded_bytes(asset).as_deref().ok() != Some(*bytes)
+                || fs::remove_file(asset).is_err()
+            {
+                incomplete = true;
+            }
+        }
+        if incomplete {
+            return Err(CliError::new(
+                format!(
+                    "{} Check the assets folder for leftover images.",
+                    error.english
+                ),
+                format!(
+                    "{} Se etter gjenværende bilder i assets-mappen.",
+                    error.norwegian
+                ),
+            ));
+        }
+        return Err(error);
+    }
+    Ok(())
 }
 
 fn available_asset(root: &Path, dir: &Path, stem: &str) -> Result<String, CliError> {

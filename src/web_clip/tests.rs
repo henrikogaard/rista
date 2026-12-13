@@ -2,9 +2,12 @@ use super::*;
 use serde_json::json;
 
 fn vault() -> PathBuf {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
     let root = std::env::temp_dir().join(format!(
-        "rista-clip-{}-{}",
+        "rista-clip-{}-{}-{}",
         std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -126,4 +129,33 @@ fn refuses_symlinked_assets_and_never_overwrites_foreign_files() {
         .unwrap()
         .contains("assets/clip-20261213-100501-1-2.png"));
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_late_note_collision_rolls_back_only_new_images() {
+    let root = vault();
+    let note = root.join("Claimed.md");
+    let asset = root.join("assets/new.png");
+    fs::write(&note, "other writer").unwrap();
+    let bytes = vec![1, 2, 3];
+    assert!(publish(&root, &note, "clip", &[(asset.clone(), &bytes)]).is_err());
+    assert_eq!(fs::read_to_string(note).unwrap(), "other writer");
+    assert!(!asset.exists());
+    assert_eq!(fs::read_dir(root.join("assets")).unwrap().count(), 0);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn malformed_or_oversized_snapshots_are_never_used_as_local_assets() {
+    let mut value = article();
+    let mut bytes = STANDARD
+        .decode(value["images"][0]["png"].as_str().unwrap())
+        .unwrap();
+    bytes[16..20].copy_from_slice(&u32::MAX.to_be_bytes());
+    value["images"][0]["png"] = json!(STANDARD.encode(bytes));
+    value["images"][1]["url"] = json!("file:///outside");
+    let clip = parse(value);
+    assert!(clip.images.iter().all(|i| !i.include && i.png.is_none()));
+    assert!(clip.images[1].url.is_none());
+    assert!(Clip::parse(&vec![b' '; MAX_CLIP + 1]).is_err());
 }

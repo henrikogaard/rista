@@ -173,7 +173,7 @@ impl Render for ClipForm {
                 .child(label(name))
                 .child(Input::new(input).small().aria_label(name))
         };
-        let md = lang.text("Markdown", "Markdown");
+        let md = "Markdown";
         let mut content = v_flex()
             .w_full()
             .gap_2()
@@ -236,12 +236,30 @@ impl Render for ClipForm {
                         })),
                 )
             } else {
-                row.text_color(muted).child(format!(
-                    "{} · {name}",
-                    lang.text("Unavailable", "Utilgjengelig")
-                ))
+                let notice = format!("{} · {name}", lang.text("Unavailable", "Utilgjengelig"));
+                row.text_color(muted).child(
+                    div()
+                        .id(("clip-missing", index))
+                        .role(gpui::Role::Label)
+                        .aria_label(notice.clone())
+                        .child(notice),
+                )
             };
             content = content.child(row);
+            if !image.include {
+                if let Some(url) = &image.url {
+                    content = content.child(
+                        div()
+                            .id(("clip-link", index))
+                            .role(gpui::Role::Label)
+                            .aria_label(url.clone())
+                            .text_xs()
+                            .text_color(muted)
+                            .truncate()
+                            .child(url.clone()),
+                    );
+                }
+            }
         }
         if self.clip.omitted > 0 {
             content = content.child(div().text_xs().child(format!(
@@ -257,22 +275,37 @@ impl Render for ClipForm {
         v_flex()
             .w_full()
             .gap_1()
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.modifiers.platform
-                    && matches!(event.keystroke.key.as_str(), "enter" | "return")
-                {
-                    cx.stop_propagation();
-                    window.prevent_default();
-                    if !event.is_held {
+            // Multiline inputs normally indent on Tab and insert a line on
+            // secondary Enter. Keep the same form navigation in every field.
+            .capture_action::<input::IndentInline>(|_, window, cx| {
+                cx.stop_propagation();
+                window.focus_next(cx);
+            })
+            .capture_action::<input::OutdentInline>(|_, window, cx| {
+                cx.stop_propagation();
+                window.focus_prev(cx);
+            })
+            .capture_action::<input::Enter>(cx.listener(
+                |this, event: &input::Enter, window, cx| {
+                    if event.secondary {
+                        cx.stop_propagation();
                         this.save(window, cx);
                     }
-                }
-            }))
+                },
+            ))
             .child(ScrollableElement::overflow_y_scrollbar(
                 content.max_h(max_height),
             ))
             .when_some(self.error.clone(), |form, error| {
-                form.child(div().text_xs().text_color(cx.theme().danger).child(error))
+                form.child(
+                    div()
+                        .id("clip-error")
+                        .role(gpui::Role::Alert)
+                        .aria_label(error.clone())
+                        .text_xs()
+                        .text_color(cx.theme().danger)
+                        .child(error),
+                )
             })
             .child(label(lang.text(
                 "⌘↩ to save · Esc to cancel",
