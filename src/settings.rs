@@ -46,6 +46,7 @@ pub struct WindowSession {
     pub inspector_open: bool,
     pub graph_dock_open: bool,
     pub agent_open: bool,
+    pub toolbar_layout: crate::toolbar_layout::ToolbarLayout,
     pub panes: SidebarPanes,
     pub expanded_folders: std::collections::HashMap<String, Vec<String>>,
 }
@@ -71,6 +72,7 @@ impl WindowSession {
             inspector_open: settings.inspector_open,
             graph_dock_open: settings.graph_dock_open,
             agent_open: settings.agent_open,
+            toolbar_layout: settings.toolbar_layout.clone(),
             panes: settings.panes.clone(),
             expanded_folders: settings.expanded_folders.clone(),
         }
@@ -165,6 +167,7 @@ pub struct Settings {
     pub inspector_open: bool,
     pub graph_dock_open: bool,
     pub agent_open: bool,
+    pub toolbar_layout: crate::toolbar_layout::ToolbarLayout,
     pub active_folder: Option<PathBuf>,
     pub appearance: Appearance,
     pub density: crate::workspace_design::Density,
@@ -461,6 +464,7 @@ impl Default for Settings {
             inspector_open: false,
             graph_dock_open: false,
             agent_open: false,
+            toolbar_layout: Default::default(),
             active_folder: None,
             appearance: Appearance::Dark,
             density: Default::default(),

@@ -24,6 +24,7 @@ const LOCAL_FIELDS: &[&str] = &[
     "inspector_open",
     "graph_dock_open",
     "agent_open",
+    "toolbar_layout",
     "panes",
     "expanded_folders",
     "window_sessions",
@@ -1274,6 +1275,7 @@ pub(crate) fn with_local_settings(mut settings: Settings, local: &Settings) -> S
         settings.inspector_open = local.inspector_open;
         settings.graph_dock_open = local.graph_dock_open;
         settings.agent_open = local.agent_open;
+        settings.toolbar_layout = local.toolbar_layout.clone();
         settings.panes = local.panes.clone();
         settings.expanded_folders = local.expanded_folders.clone();
         settings.sidebar_width = local.sidebar_width;
@@ -1359,6 +1361,7 @@ pub(crate) fn apply_session(settings: &mut Settings, session: &WindowSession) {
     settings.inspector_open = session.inspector_open;
     settings.graph_dock_open = session.graph_dock_open;
     settings.agent_open = session.agent_open;
+    settings.toolbar_layout = session.toolbar_layout.clone();
     settings.panes = session.panes.clone();
     settings.expanded_folders = session.expanded_folders.clone();
     settings.sidebar_width = session
@@ -1391,6 +1394,26 @@ mod tests {
         collections::{BTreeSet, HashMap},
         path::PathBuf,
     };
+
+    #[test]
+    fn toolbar_preferences_follow_the_window_instead_of_leaking_to_other_windows() {
+        let mut settings: Settings = serde_json::from_str(
+            r#"{"toolbar_layout":{"show_developer_tools":false,"pinned":["words","path"]}}"#,
+        )
+        .unwrap();
+        normalize_sessions(&mut settings);
+        let snapshot = serde_json::to_value(&settings.window_sessions[0]).unwrap();
+        assert_eq!(snapshot["toolbar_layout"]["show_developer_tools"], false);
+        assert_eq!(
+            snapshot["toolbar_layout"]["pinned"],
+            serde_json::json!(["words", "path"])
+        );
+        let other = with_local_settings(settings, &Settings::default());
+        assert_eq!(
+            serde_json::to_value(other).unwrap()["toolbar_layout"]["show_developer_tools"],
+            true
+        );
+    }
 
     #[test]
     fn old_flat_settings_migrate_to_one_window() {
