@@ -17586,9 +17586,10 @@ impl Workspace {
                             )
                         },
                     )
-                    .when(
-                        doc.is_some_and(|doc| !doc.read(cx).outgoing_unresolved.is_empty()),
-                        |bar| {
+                    .when_some(
+                        doc.map(|doc| doc.read(cx).outgoing_unresolved.len())
+                            .filter(|&count| count > 0),
+                        |bar, count| {
                             bar.child(
                                 Button::new("link-diagnostics")
                                     .ghost()
@@ -17596,10 +17597,12 @@ impl Workspace {
                                     .min_h(ui.target)
                                     .icon(assets::IconName::TriangleAlert)
                                     .label(format!(
-                                        "{} {}",
-                                        doc.map(|doc| doc.read(cx).outgoing_unresolved.len())
-                                            .unwrap_or(0),
-                                        self.tr("missing links", "manglende lenker")
+                                        "{count} {}",
+                                        if count == 1 {
+                                            self.tr("missing link", "manglende lenke")
+                                        } else {
+                                            self.tr("missing links", "manglende lenker")
+                                        }
                                     ))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.settings.inspector_open = true;
