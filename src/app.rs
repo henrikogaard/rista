@@ -7,6 +7,7 @@ use crate::bookmarks::{BookmarkKind, DropTarget};
 use crate::daily_carryover::{self, CarryoverView, GoToDateView};
 use crate::document::{Document, DocumentEvent, ImageResolver};
 use crate::editor_layout::{Axis, EditorLayout, GroupId, Node, PaneMode, TabToken};
+use crate::hotkeys;
 use crate::preview;
 use crate::properties;
 use crate::schedule_tasks;
@@ -52,6 +53,8 @@ use std::time::SystemTime;
 mod agent_panel;
 #[path = "bookmarks_panel.rs"]
 mod bookmarks_panel;
+#[path = "discovery.rs"]
+mod discovery;
 #[path = "explorer_panel.rs"]
 mod explorer_panel;
 #[path = "folder_dashboard.rs"]
@@ -100,13 +103,6 @@ fn dialog_footer(
                 }),
         )
 }
-
-/// The command palette's default shortcut as shown in the title bar.
-const PALETTE_SHORTCUT: &str = if cfg!(target_os = "macos") {
-    "⌘K"
-} else {
-    "Ctrl+K"
-};
 
 /// Text column width when readable line length is on (editor and preview).
 const READABLE_WIDTH: f32 = 720.;
@@ -607,6 +603,7 @@ pub(crate) enum PaletteCmd {
     PreviewMode,
     ToggleSidebar,
     ToggleZen,
+    QuickSwitcher,
     ProjectSearch,
     MoveLineUp,
     MoveLineDown,
@@ -725,6 +722,7 @@ impl PaletteCmd {
         Self::PreviewMode,
         Self::ToggleSidebar,
         Self::ToggleZen,
+        Self::QuickSwitcher,
         Self::ProjectSearch,
         Self::Graph,
         Self::LocalGraph,
@@ -843,6 +841,7 @@ impl PaletteCmd {
             PreviewMode => "view_preview",
             ToggleSidebar => "toggle_sidebar",
             ToggleZen => "toggle_zen",
+            QuickSwitcher => "quick_open",
             ProjectSearch => "open_project_search",
             Graph => "open_graph",
             LocalGraph => "open_local_graph",
@@ -966,7 +965,8 @@ impl PaletteCmd {
             PreviewMode => "Forhåndsvisning",
             ToggleSidebar => "Veksle sidepanel",
             ToggleZen => "Veksle fokusmodus",
-            ProjectSearch => "Søk i prosjektet",
+            QuickSwitcher => "Hurtigåpning · Filer og mapper",
+            ProjectSearch => "Søk i hvelvets innhold",
             Graph => "Åpne graf",
             LocalGraph => "Åpne lokal graf",
             LinkHealth => "Lenkehelse…",
@@ -1235,10 +1235,21 @@ impl PaletteCmd {
                 "Toggle zen mode",
                 &["focus", "distraction"],
             ),
+            QuickSwitcher => (
+                assets::IconName::FolderSearch,
+                "Quick switcher · Files and folders",
+                &["quick open", "open note", "åpne notat", "åpne raskt"],
+            ),
             ProjectSearch => (
                 assets::IconName::Search,
-                "Find in project…",
-                &["grep", "search"],
+                "Search vault contents",
+                &[
+                    "grep",
+                    "search",
+                    "find in project",
+                    "search project",
+                    "søk i prosjektet",
+                ],
             ),
             MoveLineUp => (
                 assets::IconName::ArrowUp,
@@ -1641,6 +1652,7 @@ impl Workspace {
                 } else {
                     // Shortcut-only changes are not part of the projection.
                     this.settings_view.update(cx, |_, cx| cx.notify());
+                    cx.notify();
                 }
             },
         );
@@ -1662,6 +1674,7 @@ impl Workspace {
                 this.window_theme.install(cx);
                 let root = this.vault.read(cx).root.clone();
                 crate::hotkeys::activate(root.as_deref(), cx);
+                this.sync_hotkey_warning(cx);
             }
         });
         let vault = cx.new(Vault::new);
@@ -8305,33 +8318,46 @@ impl Workspace {
     }
 
     fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let commands = PaletteCmd::ALL;
-        let vault_root = self.vault.read(cx).root.clone();
-        let can_create_note = vault_root.is_some();
+        let vault = self.vault.read(cx);
+        let vault_root = vault.root.as_deref();
+        let has_note = self.folder.is_none()
+            && self.graph.is_none()
+            && self
+                .active_doc()
+                .is_some_and(|doc| doc.read(cx).path.extension().is_some_and(|ext| ext == "md"));
+        let commands = discovery::prioritize(PaletteCmd::ALL, vault.is_open(), has_note);
         let language = self.settings.language;
-        let notes: Vec<PaletteEntry> = self
-            .vault
-            .read(cx)
-            .notes
-            .iter()
-            .cloned()
-            .map(PaletteEntry::File)
-            .collect();
-        // Recently opened notes come first — quick-switcher style —
-        // but only ones still on disk.
-        let recent: Vec<PaletteEntry> = self
+        let active_headings = self.doc_headings(cx);
+        let recent: Vec<_> = self
             .recent
             .iter()
             .filter(|p| p.is_file())
             .cloned()
-            .map(PaletteEntry::File)
             .collect();
-        let active_headings = self.doc_headings(cx);
+        let notes: Vec<_> = vault
+            .notes
+            .iter()
+            .filter(|p| !recent.contains(p))
+            .cloned()
+            .collect();
+        let recent_items: Vec<_> = recent
+            .iter()
+            .map(|path| discovery::path_item(path, vault_root))
+            .collect();
+        let note_items: Vec<_> = notes
+            .iter()
+            .map(|path| discovery::path_item(path, vault_root))
+            .collect();
 
-        // Section order must match the dialog's group order below.
-        self.palette_sections = Vec::new();
+        // CommandState reports the original section and row even after filtering.
+        self.palette_sections = vec![commands
+            .iter()
+            .copied()
+            .map(PaletteEntry::Command)
+            .collect()];
         if !recent.is_empty() {
-            self.palette_sections.push(recent.clone());
+            self.palette_sections
+                .push(recent.into_iter().map(PaletteEntry::File).collect());
         }
         if !active_headings.is_empty() {
             self.palette_sections.push(
@@ -8341,90 +8367,9 @@ impl Workspace {
                     .collect(),
             );
         }
-        self.palette_sections.push(
-            commands
-                .iter()
-                .cloned()
-                .map(PaletteEntry::Command)
-                .collect(),
-        );
-        self.palette_sections.push(notes);
+        self.palette_sections
+            .push(notes.into_iter().map(PaletteEntry::File).collect());
 
-        let file_item = |path: &std::path::Path| {
-            let title_text = path
-                .file_stem()
-                .or_else(|| path.file_name())
-                .map(|f| f.to_string_lossy().to_string())
-                .unwrap_or_default();
-            let folder_hint = vault_root
-                .as_deref()
-                .and_then(|root| path.strip_prefix(root).ok())
-                .and_then(|rel| rel.parent())
-                .map(|p| p.to_string_lossy().to_string())
-                .filter(|s| !s.is_empty());
-            let snippet = note_preview_snippet(path);
-            let label = path
-                .file_name()
-                .map(|f| f.to_string_lossy().to_string())
-                .unwrap_or_else(|| title_text.clone());
-            CommandItem::new()
-                .icon(assets::IconName::File)
-                .label(label)
-                .keywords([path.to_string_lossy().to_string(), title_text.clone()])
-                .child(move |_, cx| {
-                    let theme = cx.theme();
-                    v_flex()
-                        .w_full()
-                        .min_w_0()
-                        .gap_0p5()
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    Icon::new(assets::IconName::File)
-                                        .size_3p5()
-                                        .flex_shrink_0()
-                                        .text_color(theme.muted_foreground),
-                                )
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .truncate()
-                                        .text_color(theme.foreground)
-                                        .child(title_text.clone()),
-                                )
-                                .when_some(folder_hint.clone(), |row, folder| {
-                                    row.child(
-                                        div()
-                                            .ml_auto()
-                                            .text_xs()
-                                            .truncate()
-                                            .text_color(theme.muted_foreground.opacity(0.75))
-                                            .child(folder),
-                                    )
-                                }),
-                        )
-                        .when_some(snippet.clone(), |col, snip| {
-                            col.child(
-                                div()
-                                    .pl(px(22.))
-                                    .text_xs()
-                                    .truncate()
-                                    .text_color(theme.muted_foreground.opacity(0.8))
-                                    .child(snip),
-                            )
-                        })
-                })
-        };
-        let recent_items: Vec<CommandItem> = recent
-            .iter()
-            .filter_map(|entry| match entry {
-                PaletteEntry::File(path) => Some(file_item(path)),
-                _ => None,
-            })
-            .collect();
         let heading_items: Vec<CommandItem> = active_headings
             .iter()
             .map(|(line, level, text)| {
@@ -8469,7 +8414,7 @@ impl Workspace {
             .iter()
             .map(|cmd| {
                 let (icon, filter_label, keywords) = cmd.spec();
-                let shortcut_id = cmd.id().to_string();
+                let shortcut_id = cmd.id();
                 let label = crate::hotkeys::command(cmd.id())
                     .map(|spec| spec.label(self.settings.language))
                     .unwrap_or(filter_label)
@@ -8486,23 +8431,24 @@ impl Workspace {
                             .gap_2()
                             .child(Icon::new(icon).size_4().flex_shrink_0())
                             .child(div().flex_1().min_w_0().truncate().child(label.clone()));
-                        if let Some(shortcut) = crate::hotkeys::shortcut(cx, &shortcut_id) {
+                        if let Some(shortcut) = hotkeys::shortcut(cx, shortcut_id) {
                             let keys = shortcut
                                 .split_whitespace()
                                 .filter_map(|stroke| Keystroke::parse(stroke).ok())
                                 .map(Kbd::new);
                             row = row.child(h_flex().items_center().gap_1().children(keys));
+                        } else if hotkeys::command(shortcut_id)
+                            .is_some_and(|spec| spec.default.is_some())
+                        {
+                            row = row.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(language.text("Unbound", "Ikke tilordnet")),
+                            );
                         }
                         row
                     })
-            })
-            .collect();
-        let notes_section = self.palette_sections.len() - 1;
-        let note_items: Vec<CommandItem> = self.palette_sections[notes_section]
-            .iter()
-            .map(|entry| match entry {
-                PaletteEntry::File(path) => file_item(path),
-                _ => CommandItem::new().label(""),
             })
             .collect();
         let (tools, _) = self.tool_launchers(cx);
@@ -8526,20 +8472,20 @@ impl Workspace {
         let headings_label = self.tr("Headings (#)", "Overskrifter (#)");
         let notes_label = self.tr("Notes", "Notater");
         let placeholder = self.tr(
-            "Notes, #headings, and commands…",
-            "Notater, #overskrifter og kommandoer…",
+            "Command palette · > commands, # headings, notes…",
+            "Kommandopalett · > kommandoer, # overskrifter, notater…",
         );
 
         let state = self.palette_state.clone();
         let view = cx.entity();
 
         window.open_dialog(cx, move |dialog, _window, _cx| {
-            let empty_view = view.clone();
             let footer_view = view.clone();
-            let mut palette = Command::new(&state)
-                .placeholder(placeholder)
-                .searchable(true)
-                .filterable(true);
+            let mut palette = Command::new(&state).placeholder(placeholder).group(
+                CommandGroup::new()
+                    .label(commands_label)
+                    .items(command_items.clone()),
+            );
             if !recent_items.is_empty() {
                 palette = palette.group(
                     CommandGroup::new()
@@ -8557,11 +8503,6 @@ impl Workspace {
             palette = palette
                 .group(
                     CommandGroup::new()
-                        .label(commands_label)
-                        .items(command_items.clone()),
-                )
-                .group(
-                    CommandGroup::new()
                         .label(notes_label)
                         .items(note_items.clone()),
                 )
@@ -8570,112 +8511,20 @@ impl Workspace {
                         .label(tools_label)
                         .items(tool_items.clone()),
                 )
-                .empty(move |cmd_state, _window, cx| {
-                    let q = cmd_state.query(cx).trim().to_string();
-                    if can_create_note
-                        && !q.is_empty()
-                        && !q.starts_with('#')
-                        && !q.starts_with('>')
-                    {
-                        let target = q.clone();
-                        let ws = empty_view.clone();
-                        return h_flex()
-                            .w_full()
-                            .px_3()
-                            .py_3()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(format!(
-                                        "{} “{}”",
-                                        language.text(
-                                            "No match — create note",
-                                            "Ingen treff — opprett notat"
-                                        ),
-                                        q
-                                    )),
-                            )
-                            .child(
-                                Button::new("palette-create-note-empty")
-                                    .primary()
-                                    .xsmall()
-                                    .icon(assets::IconName::FilePlus)
-                                    .label(language.text("Create note", "Opprett notat"))
-                                    .on_click(move |_, window, cx| {
-                                        window.close_dialog(cx);
-                                        let target = target.clone();
-                                        let ws = ws.clone();
-                                        window.defer(cx, move |window, cx| {
-                                            ws.update(cx, |this, cx| {
-                                                this.open_wikilink(&target, window, cx);
-                                            });
-                                        });
-                                    }),
-                            )
-                            .into_any_element();
-                    }
+                .empty(move |_, _, cx| {
                     div()
                         .w_full()
                         .px_3()
                         .py_4()
-                        .text_xs()
+                        .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child(language.text("No matching results", "Ingen treff"))
-                        .into_any_element()
-                })
-                .footer(move |cmd_state, _window, cx| {
-                    let q = cmd_state.query(cx).trim().to_string();
-                    let has_matches = cmd_state.matched_count() > 0;
-                    let theme = cx.theme();
-                    let show_create = can_create_note
-                        && has_matches
-                        && !q.is_empty()
-                        && !q.starts_with('#')
-                        && !q.starts_with('>');
-                    h_flex()
-                        .w_full()
-                        .px_3()
-                        .py_1p5()
-                        .border_t_1()
-                        .border_color(theme.border.opacity(0.6))
-                        .items_center()
-                        .justify_between()
-                        .child(div().text_xs().text_color(theme.muted_foreground).child(
-                            language.text(
-                                "# headings · > commands · Enter to open",
-                                "# overskrifter · > kommandoer · Enter for å åpne",
-                            ),
+                        .child(language.text(
+                            "No matches. Try another keyword or search the vault.",
+                            "Ingen treff. Prøv et annet søkeord eller søk i hvelvet.",
                         ))
-                        .when(show_create, |row| {
-                            let target = q.clone();
-                            let ws = footer_view.clone();
-                            row.child(
-                                Button::new("palette-create-note-footer")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(assets::IconName::FilePlus)
-                                    .label(format!(
-                                        "{} “{}”",
-                                        language.text("Create", "Opprett"),
-                                        q
-                                    ))
-                                    .on_click(move |_, window, cx| {
-                                        window.close_dialog(cx);
-                                        let target = target.clone();
-                                        let ws = ws.clone();
-                                        window.defer(cx, move |window, cx| {
-                                            ws.update(cx, |this, cx| {
-                                                this.open_wikilink(&target, window, cx);
-                                            });
-                                        });
-                                    }),
-                            )
-                        })
-                        .into_any_element()
+                })
+                .footer(move |state, _, cx| {
+                    discovery::Picker::Commands.footer(&footer_view, state, cx)
                 })
                 .max_h(px(460.));
             dialog
@@ -8697,7 +8546,6 @@ impl Workspace {
                         .on_cancel({
                             let view = view.clone();
                             move |window, cx| {
-                                window.close_dialog(cx);
                                 view.update(cx, |this, cx| {
                                     this.palette_sections.clear();
                                     this.refocus(window, cx);
@@ -8833,6 +8681,11 @@ impl Workspace {
             PaletteCmd::PreviewMode => self.set_view_mode(ViewMode::Preview, window, cx),
             PaletteCmd::ToggleSidebar => self.on_toggle_sidebar(&ToggleSidebar, window, cx),
             PaletteCmd::ToggleZen => self.on_toggle_zen(&ToggleZen, window, cx),
+            PaletteCmd::QuickSwitcher => self.defer_dialog(
+                |ws, window, cx| ws.on_quick_open(&QuickOpen, window, cx),
+                window,
+                cx,
+            ),
             PaletteCmd::ProjectSearch => self.defer_dialog(
                 |ws, window, cx| ws.on_open_project_search(&OpenProjectSearch, window, cx),
                 window,
@@ -12579,9 +12432,10 @@ impl Workspace {
             .measured_tab_inset
             .unwrap_or_else(|| (self.effective_sidebar_width() + 12. - left_pad).max(96.));
         let titlebar_left_x = self.titlebar_left_x.clone();
-        let search_tip = format!(
-            "{} ({PALETTE_SHORTCUT})",
-            self.tr("Search commands and notes", "Søk i kommandoer og notater")
+        let search_tip = hotkeys::hint(
+            cx,
+            "open_command_palette",
+            self.tr("Command palette", "Kommandopalett"),
         );
 
         let nav_buttons = h_flex()
@@ -12594,7 +12448,11 @@ impl Workspace {
                     .ghost()
                     .xsmall()
                     .icon(assets::IconName::ArrowLeft)
-                    .tooltip(self.tr("Back", "Tilbake"))
+                    .tooltip(hotkeys::hint(
+                        cx,
+                        "navigate_back",
+                        self.tr("Back", "Tilbake"),
+                    ))
                     .disabled(!can_back)
                     .on_click(cx.listener(|this, _, window, cx| this.nav_back(window, cx))),
             )
@@ -12603,7 +12461,11 @@ impl Workspace {
                     .ghost()
                     .xsmall()
                     .icon(assets::IconName::ArrowRight)
-                    .tooltip(self.tr("Forward", "Frem"))
+                    .tooltip(hotkeys::hint(
+                        cx,
+                        "navigate_forward",
+                        self.tr("Forward", "Frem"),
+                    ))
                     .disabled(!can_forward)
                     .on_click(cx.listener(|this, _, window, cx| this.nav_forward(window, cx))),
             );
@@ -12629,7 +12491,11 @@ impl Workspace {
                         Button::new("toggle-sidebar")
                             .ghost()
                             .xsmall()
-                            .tooltip(self.tr("Toggle sidebar", "Vis/skjul sidepanel"))
+                            .tooltip(hotkeys::hint(
+                                cx,
+                                "toggle_sidebar",
+                                self.tr("Toggle sidebar", "Vis/skjul sidepanel"),
+                            ))
                             .icon(if collapsed {
                                 assets::IconName::PanelLeftOpen
                             } else {
@@ -12716,7 +12582,11 @@ impl Workspace {
                     .ghost()
                     .xsmall()
                     .selected(self.settings.graph_dock_open)
-                    .tooltip(self.tr("Toggle local graph", "Vis/skjul lokal graf"))
+                    .tooltip(hotkeys::hint(
+                        cx,
+                        "toggle_local_graph_panel",
+                        self.tr("Toggle local graph", "Vis/skjul lokal graf"),
+                    ))
                     .icon(assets::IconName::Waypoints)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.on_toggle_local_graph_panel(&ToggleLocalGraphPanel, window, cx);
@@ -12727,7 +12597,11 @@ impl Workspace {
                     .ghost()
                     .xsmall()
                     .selected(self.settings.agent_open)
-                    .tooltip(self.tr("Toggle agent panel", "Vis/skjul agentpanel"))
+                    .tooltip(hotkeys::hint(
+                        cx,
+                        "toggle_agent_panel",
+                        self.tr("Toggle agent panel", "Vis/skjul agentpanel"),
+                    ))
                     .icon(assets::IconName::MessageSquareQuote)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.on_toggle_agent_panel(&ToggleAgentPanel, window, cx);
@@ -12750,9 +12624,13 @@ impl Workspace {
                 Button::new("palette")
                     .ghost()
                     .xsmall()
+                    .accessibility_label(search_tip.clone())
                     .tooltip(search_tip)
-                    .icon(assets::IconName::Search)
-                    .label(PALETTE_SHORTCUT)
+                    .icon(assets::IconName::Command)
+                    .when_some(
+                        hotkeys::shortcut_label(cx, "open_command_palette"),
+                        |button, keys| button.label(keys),
+                    )
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open_palette(window, cx);
                     })),
@@ -12761,7 +12639,11 @@ impl Workspace {
                 Button::new("workspace-layouts")
                     .ghost()
                     .xsmall()
-                    .tooltip(self.tr("Workspace layouts", "Arbeidsområdeoppsett"))
+                    .tooltip(hotkeys::hint(
+                        cx,
+                        "load_workspace",
+                        self.tr("Workspace layouts", "Arbeidsområdeoppsett"),
+                    ))
                     .icon(assets::IconName::LayoutDashboard)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.show_workspace_picker(PaletteCmd::LoadWorkspace, window, cx);
@@ -12771,7 +12653,11 @@ impl Workspace {
                 Button::new("theme")
                     .ghost()
                     .xsmall()
-                    .tooltip(self.tr("Toggle appearance", "Bytt utseende"))
+                    .tooltip(hotkeys::hint(
+                        cx,
+                        "toggle_theme",
+                        self.tr("Toggle appearance", "Bytt utseende"),
+                    ))
                     .icon(if dark {
                         assets::IconName::Sun
                     } else {
@@ -12785,7 +12671,11 @@ impl Workspace {
                 Button::new("settings")
                     .ghost()
                     .xsmall()
-                    .tooltip(self.tr("Settings", "Innstillinger"))
+                    .tooltip(hotkeys::hint(
+                        cx,
+                        "open_settings",
+                        self.tr("Settings", "Innstillinger"),
+                    ))
                     .icon(assets::IconName::Settings)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.on_open_settings(&OpenSettings, window, cx);
@@ -14030,36 +13920,48 @@ impl Workspace {
         let view = cx.entity();
         let language = self.settings.language;
         let current_sort = self.settings.tree_sort;
-        let menu = PopupMenu::build(window, cx, move |menu, _, _| {
+        let menu = PopupMenu::build(window, cx, move |menu, _, cx| {
             menu.item(
-                PopupMenuItem::new(language.text("New note", "Nytt notat"))
-                    .icon(assets::IconName::FilePlus)
-                    .on_click({
-                        let view = view.clone();
-                        move |_, window, cx| {
-                            view.update(cx, |this, cx| this.on_new_file(&NewFile, window, cx))
-                        }
-                    }),
+                PopupMenuItem::new(hotkeys::hint(
+                    cx,
+                    "new_file",
+                    language.text("New note", "Nytt notat"),
+                ))
+                .icon(assets::IconName::FilePlus)
+                .on_click({
+                    let view = view.clone();
+                    move |_, window, cx| {
+                        view.update(cx, |this, cx| this.on_new_file(&NewFile, window, cx))
+                    }
+                }),
             )
             .item(
-                PopupMenuItem::new(language.text("New folder", "Ny mappe"))
-                    .icon(assets::IconName::FolderPlus)
-                    .on_click({
-                        let view = view.clone();
-                        move |_, window, cx| {
-                            view.update(cx, |this, cx| this.on_new_folder(&NewFolder, window, cx))
-                        }
-                    }),
+                PopupMenuItem::new(hotkeys::hint(
+                    cx,
+                    "new_folder",
+                    language.text("New folder", "Ny mappe"),
+                ))
+                .icon(assets::IconName::FolderPlus)
+                .on_click({
+                    let view = view.clone();
+                    move |_, window, cx| {
+                        view.update(cx, |this, cx| this.on_new_folder(&NewFolder, window, cx))
+                    }
+                }),
             )
             .item(
-                PopupMenuItem::new(language.text("New canvas", "Nytt lerret"))
-                    .icon(assets::IconName::LayoutDashboard)
-                    .on_click({
-                        let view = view.clone();
-                        move |_, window, cx| {
-                            view.update(cx, |this, cx| this.on_new_canvas(&NewCanvas, window, cx))
-                        }
-                    }),
+                PopupMenuItem::new(hotkeys::hint(
+                    cx,
+                    "new_canvas",
+                    language.text("New canvas", "Nytt lerret"),
+                ))
+                .icon(assets::IconName::LayoutDashboard)
+                .on_click({
+                    let view = view.clone();
+                    move |_, window, cx| {
+                        view.update(cx, |this, cx| this.on_new_canvas(&NewCanvas, window, cx))
+                    }
+                }),
             )
             .separator()
             .item(
@@ -14190,6 +14092,20 @@ impl Workspace {
         let show_controls =
             self.explorer_search_open || filter_active || !self.move_undo.is_empty();
 
+        let switcher = hotkeys::hint(
+            cx,
+            "quick_open",
+            self.tr(
+                "Quick switcher · Files and folders",
+                "Hurtigåpning · Filer og mapper",
+            ),
+        );
+        let search = hotkeys::hint(
+            cx,
+            "open_project_search",
+            self.tr("Search vault contents", "Søk i hvelvets innhold"),
+        );
+
         v_flex()
             .size_full()
             // ── Vault Identity Header (aligned flush with sidebar sections; drop zone for vault root) ──
@@ -14290,10 +14206,22 @@ impl Workspace {
                         Button::new("sidebar-quick-search")
                             .ghost()
                             .xsmall()
-                            .icon(assets::IconName::Search)
-                            .tooltip(self.tr("Quick open (⌘K)", "Hurtigåpning (⌘K)"))
+                            .icon(assets::IconName::FolderSearch)
+                            .accessibility_label(switcher.clone())
+                            .tooltip(switcher)
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_palette(window, cx);
+                                this.on_quick_open(&QuickOpen, window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("sidebar-search-contents")
+                            .ghost()
+                            .xsmall()
+                            .icon(assets::IconName::Search)
+                            .accessibility_label(search.clone())
+                            .tooltip(search)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.on_open_project_search(&OpenProjectSearch, window, cx);
                             })),
                     ),
             )
@@ -14323,7 +14251,7 @@ impl Workspace {
                                     .ghost()
                                     .xsmall()
                                     .icon(assets::IconName::Ellipsis)
-                                    .tooltip(self.tr("Workspace layouts", "Arbeidsområdeoppsett"))
+                                    .tooltip(hotkeys::hint(cx, "load_workspace", self.tr("Workspace layouts", "Arbeidsområdeoppsett")))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.show_workspace_picker(
                                             PaletteCmd::LoadWorkspace,
@@ -14358,7 +14286,7 @@ impl Workspace {
                                     .ghost()
                                     .xsmall()
                                     .icon(assets::IconName::CalendarDays)
-                                    .tooltip(self.tr("Today's daily note", "Dagens notat"))
+                                    .tooltip(hotkeys::hint(cx, "open_daily_note", self.tr("Today's daily note", "Dagens notat")))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.on_open_daily(&OpenDailyNote, window, cx);
                                     })),
@@ -14369,7 +14297,7 @@ impl Workspace {
                                     .xsmall()
                                     .icon(assets::IconName::Inbox)
                                     .when(inbox_count > 0, |btn| btn.label(inbox_count.to_string()))
-                                    .tooltip(self.tr("Inbox", "Innboks"))
+                                    .tooltip(hotkeys::hint(cx, "open_inbox", self.tr("Inbox", "Innboks")))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.on_open_inbox(&OpenInbox, window, cx);
                                     })),
@@ -14394,7 +14322,7 @@ impl Workspace {
                                     .xsmall()
                                     .selected(self.graph.is_some())
                                     .icon(assets::IconName::Waypoints)
-                                    .tooltip(self.tr("Graph view", "Grafvisning"))
+                                    .tooltip(hotkeys::hint(cx, "open_graph", self.tr("Graph view", "Grafvisning")))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.on_open_graph(&OpenGraph, window, cx);
                                     })),
@@ -14404,7 +14332,7 @@ impl Workspace {
                                     .ghost()
                                     .xsmall()
                                     .icon(assets::IconName::SquarePen)
-                                    .tooltip(self.tr("Quick capture", "Hurtignotat"))
+                                    .tooltip(hotkeys::hint(cx, "quick_capture", self.tr("Quick capture", "Hurtignotat")))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.on_quick_capture(&QuickCapture, window, cx);
                                     })),
@@ -14455,7 +14383,7 @@ impl Workspace {
                                     .ghost()
                                     .xsmall()
                                     .icon(assets::IconName::Plus)
-                                    .tooltip(self.tr("New note", "Nytt notat"))
+                                    .tooltip(hotkeys::hint(cx, "new_file", self.tr("New note", "Nytt notat")))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.on_new_file(&NewFile, window, cx);
                                     })),
@@ -16347,7 +16275,16 @@ impl Workspace {
                     .xsmall()
                     .selected(active)
                     .icon(icon)
-                    .tooltip(tip)
+                    .tooltip(hotkeys::hint(
+                        cx,
+                        match target {
+                            PaneMode::Live => "view_live",
+                            PaneMode::Source => "view_source",
+                            PaneMode::Split => "view_split",
+                            PaneMode::Preview => "view_preview",
+                        },
+                        tip,
+                    ))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.set_pane_view_mode(group, target, window, cx);
                     }))
@@ -16424,7 +16361,11 @@ impl Workspace {
                         } else {
                             assets::IconName::Minimize2
                         })
-                        .tooltip(self.tr("Toggle readable width", "Bytt lesebredde"))
+                        .tooltip(hotkeys::hint(
+                            cx,
+                            "toggle_readable_width",
+                            self.tr("Toggle readable width", "Bytt lesebredde"),
+                        ))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.settings.readable_width = !this.settings.readable_width;
                             this.persist_settings(cx);
@@ -16436,7 +16377,11 @@ impl Workspace {
                         .ghost()
                         .xsmall()
                         .icon(assets::IconName::SlidersHorizontal)
-                        .tooltip(self.tr("Edit properties", "Rediger egenskaper"))
+                        .tooltip(hotkeys::hint(
+                            cx,
+                            "edit_properties",
+                            self.tr("Edit properties", "Rediger egenskaper"),
+                        ))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.show_properties(window, cx);
                         })),
@@ -16832,7 +16777,7 @@ impl Workspace {
                                 .ghost()
                                 .xsmall()
                                 .label("B")
-                                .tooltip(language.text("Bold", "Fet"))
+                                .tooltip(crate::hotkeys::hint(cx, "toggle_bold", language.text("Bold", "Fet")))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.wrap("**", window, cx);
                                 })),
@@ -16842,7 +16787,7 @@ impl Workspace {
                                 .ghost()
                                 .xsmall()
                                 .label("I")
-                                .tooltip(language.text("Italic", "Kursiv"))
+                                .tooltip(crate::hotkeys::hint(cx, "toggle_italic", language.text("Italic", "Kursiv")))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.wrap("*", window, cx);
                                 })),
@@ -16852,7 +16797,7 @@ impl Workspace {
                                 .ghost()
                                 .xsmall()
                                 .label("S")
-                                .tooltip(language.text("Strikethrough", "Gjennomstreking"))
+                                .tooltip(crate::hotkeys::hint(cx, "toggle_strikethrough", language.text("Strikethrough", "Gjennomstreking")))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.wrap("~~", window, cx);
                                 })),
@@ -16862,7 +16807,7 @@ impl Workspace {
                                 .ghost()
                                 .xsmall()
                                 .icon(assets::IconName::Code)
-                                .tooltip(language.text("Inline code", "Kode"))
+                                .tooltip(crate::hotkeys::hint(cx, "toggle_code", language.text("Inline code", "Kode")))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.wrap("`", window, cx);
                                 })),
@@ -16872,7 +16817,7 @@ impl Workspace {
                                 .ghost()
                                 .xsmall()
                                 .icon(assets::IconName::Highlighter)
-                                .tooltip(language.text("Highlight", "Utheving"))
+                                .tooltip(crate::hotkeys::hint(cx, "toggle_highlight", language.text("Highlight", "Utheving")))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.wrap("==", window, cx);
                                 })),
@@ -16900,7 +16845,7 @@ impl Workspace {
                                 .ghost()
                                 .xsmall()
                                 .icon(assets::IconName::Heading2)
-                                .tooltip(language.text("Heading 2", "Overskrift 2"))
+                                .tooltip(crate::hotkeys::hint(cx, "heading_2", language.text("Heading 2", "Overskrift 2")))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.heading_toggle(2, cx, window);
                                 })),
@@ -17234,15 +17179,6 @@ impl Workspace {
 
     fn render_empty_editor(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let vault_open = self.vault.read(cx).is_open();
-        let message = if vault_open {
-            if cfg!(target_os = "macos") {
-                "Open a note — ⌘K to search."
-            } else {
-                "Open a note — Ctrl+K to search."
-            }
-        } else {
-            ""
-        };
         v_flex().size_full().items_center().justify_center().child(
             v_flex()
                 .items_center()
@@ -17258,13 +17194,19 @@ impl Workspace {
                             div()
                                 .text_sm()
                                 .text_color(cx.theme().muted_foreground)
-                                .child("A quiet place for words."),
+                                .child(
+                                    self.tr("A quiet place for words.", "Et rolig sted for ord."),
+                                ),
                         )
                         .child(
                             Button::new("open-file")
                                 .primary()
                                 .icon(assets::IconName::FileText)
-                                .label("Open file…")
+                                .label(hotkeys::hint(
+                                    cx,
+                                    "open_file",
+                                    self.tr("Open file…", "Åpne fil…"),
+                                ))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.on_open_file(&OpenFile, window, cx);
                                 })),
@@ -17273,7 +17215,11 @@ impl Workspace {
                             Button::new("open-folder")
                                 .ghost()
                                 .icon(assets::IconName::FolderOpen)
-                                .label("Open folder…")
+                                .label(hotkeys::hint(
+                                    cx,
+                                    "open_folder",
+                                    self.tr("Open folder…", "Åpne mappe…"),
+                                ))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.on_open_folder(&OpenFolder, window, cx);
                                 })),
@@ -17282,15 +17228,54 @@ impl Workspace {
                             div()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
-                                .child("Every file stays a file — Markdown on disk, nothing else."),
+                                .child(self.tr(
+                                    "Every file stays a file — Markdown on disk, nothing else.",
+                                    "Filene dine er vanlige Markdown-filer på disken.",
+                                )),
                         )
                 })
                 .when(vault_open, |this| {
                     this.child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(message),
+                        Button::new("empty-switcher")
+                            .ghost()
+                            .small()
+                            .icon(assets::IconName::FolderSearch)
+                            .label(hotkeys::hint(
+                                cx,
+                                "quick_open",
+                                self.tr("Open a file or folder", "Åpne en fil eller mappe"),
+                            ))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.on_quick_open(&QuickOpen, window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("empty-commands")
+                            .ghost()
+                            .small()
+                            .icon(assets::IconName::Command)
+                            .label(hotkeys::hint(
+                                cx,
+                                "open_command_palette",
+                                self.tr("Command palette", "Kommandopalett"),
+                            ))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_palette(window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("empty-search")
+                            .ghost()
+                            .small()
+                            .icon(assets::IconName::Search)
+                            .label(hotkeys::hint(
+                                cx,
+                                "open_project_search",
+                                self.tr("Search vault contents", "Søk i hvelvets innhold"),
+                            ))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.on_open_project_search(&OpenProjectSearch, window, cx)
+                            })),
                     )
                 }),
         )
@@ -17522,7 +17507,11 @@ impl Workspace {
                                 button.label(self.tr("Local graph", "Lokal graf"))
                             })
                             .accessibility_label(self.tr("Local graph", "Lokal graf"))
-                            .tooltip(self.tr("Local graph", "Lokal graf"))
+                            .tooltip(hotkeys::hint(
+                                cx,
+                                "toggle_local_graph_panel",
+                                self.tr("Local graph", "Lokal graf"),
+                            ))
                             .selected(self.settings.graph_dock_open)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.on_toggle_local_graph_panel(&ToggleLocalGraphPanel, window, cx)
@@ -17535,7 +17524,11 @@ impl Workspace {
                             .icon(assets::IconName::MessageSquareQuote)
                             .when(!compact, |button| button.label(self.tr("Agent", "Agent")))
                             .accessibility_label(self.tr("Agent", "Agent"))
-                            .tooltip(self.tr("Agent", "Agent"))
+                            .tooltip(hotkeys::hint(
+                                cx,
+                                "toggle_agent_panel",
+                                self.tr("Agent", "Agent"),
+                            ))
                             .selected(self.settings.agent_open)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.on_toggle_agent_panel(&ToggleAgentPanel, window, cx)
@@ -17548,7 +17541,7 @@ impl Workspace {
                             .icon(assets::IconName::Blocks)
                             .when(!compact, |button| button.label(self.tr("Tools", "Verktøy")))
                             .accessibility_label(self.tr("Tools", "Verktøy"))
-                            .tooltip(self.tr("Tools", "Verktøy"))
+                            .tooltip(hotkeys::hint(cx, "open_tools", self.tr("Tools", "Verktøy")))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.on_open_tools(&OpenTools, window, cx)
                             })),
@@ -17562,7 +17555,11 @@ impl Workspace {
                                 button.label(self.tr("Terminal", "Terminal"))
                             })
                             .accessibility_label(self.tr("Terminal", "Terminal"))
-                            .tooltip(self.tr("Terminal", "Terminal"))
+                            .tooltip(hotkeys::hint(
+                                cx,
+                                "toggle_terminal",
+                                self.tr("Terminal", "Terminal"),
+                            ))
                             .selected(self.terminal_visible)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.on_toggle_terminal(&ToggleTerminal, window, cx)

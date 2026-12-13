@@ -1,9 +1,20 @@
 use super::*;
 use crate::explorer::FileFilter;
 
-/// What the path switcher does with the picked path.
-pub(super) type PathPick =
-    Rc<dyn Fn(&mut Workspace, PathBuf, &mut Window, &mut Context<Workspace>)>;
+#[derive(Clone)]
+pub(super) enum PathPicker {
+    Quick(String),
+    Browse,
+    InboxDestination(PathBuf),
+}
+
+fn recent_first(recent: impl Iterator<Item = PathBuf>, indexed: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut seen = HashSet::new();
+    recent
+        .chain(indexed)
+        .filter(|path| seen.insert(path.clone()))
+        .collect()
+}
 
 pub(super) struct CanvasMoveRewrite {
     destination: PathBuf,
@@ -396,244 +407,106 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_quick_for(String::new(), window, cx);
+    }
+
+    pub(super) fn open_quick_for(
+        &mut self,
+        query: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let vault = self.vault.read(cx);
         let root = vault.root.clone().unwrap_or_default();
-        let mut paths: Vec<_> = self.recent.iter().filter(|p| p.exists()).cloned().collect();
-        for path in vault.explorer_paths() {
-            if !paths.contains(&path) {
-                paths.push(path);
-            }
-        }
-        self.open_path_switcher(
-            paths,
-            root,
-            self.tr("Open file or folder…", "Åpne fil eller mappe…"),
-            Rc::new(|this, path, window, cx| this.open_explorer_path(path, false, window, cx)),
-            window,
-            cx,
+        let paths = recent_first(
+            self.recent.iter().filter(|p| p.exists()).cloned(),
+            vault.explorer_paths(),
         );
+        self.open_path_switcher(paths, root, PathPicker::Quick(query), window, cx);
     }
 
     pub(super) fn open_path_switcher(
         &mut self,
         paths: Vec<PathBuf>,
         root: PathBuf,
-        title: &'static str,
-        on_pick: PathPick,
+        picker: PathPicker,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let state = cx.new(|cx| CommandState::new(window, cx));
         let language = self.settings.language;
-        let can_create_note = self.vault.read(cx).root.is_some();
+        let title = match &picker {
+            PathPicker::Quick(_) => self.tr(
+                "Quick switcher · Find a file or folder…",
+                "Hurtigåpning · Finn en fil eller mappe…",
+            ),
+            PathPicker::Browse => self.tr("Browse this folder…", "Bla i denne mappen…"),
+            PathPicker::InboxDestination(_) => self.tr("Move to folder…", "Flytt til mappe…"),
+        };
         let items: Vec<_> = paths
             .iter()
-            .map(|path| {
-                let is_dir = path.is_dir();
-                let icon = if is_dir {
-                    assets::IconName::Folder
-                } else {
-                    assets::IconName::File
-                };
-                let rel = path
-                    .strip_prefix(&root)
-                    .unwrap_or(path)
-                    .to_string_lossy()
-                    .to_string();
-                let title_text = path
-                    .file_stem()
-                    .or_else(|| path.file_name())
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_else(|| rel.clone());
-                let folder_hint = path
-                    .strip_prefix(&root)
-                    .ok()
-                    .and_then(|p| p.parent())
-                    .map(|p| p.to_string_lossy().to_string())
-                    .filter(|s| !s.is_empty());
-                let snippet = (!is_dir).then(|| note_preview_snippet(path)).flatten();
-                CommandItem::new()
-                    .icon(icon)
-                    .label(rel.clone())
-                    .keywords([path.to_string_lossy().to_string(), title_text.clone()])
-                    .child(move |_, cx| {
-                        let theme = cx.theme();
-                        v_flex()
-                            .w_full()
-                            .min_w_0()
-                            .gap_0p5()
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        Icon::new(icon)
-                                            .size_3p5()
-                                            .flex_shrink_0()
-                                            .text_color(theme.muted_foreground),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .truncate()
-                                            .text_color(theme.foreground)
-                                            .child(title_text.clone()),
-                                    )
-                                    .when_some(folder_hint.clone(), |row, folder| {
-                                        row.child(
-                                            div()
-                                                .ml_auto()
-                                                .text_xs()
-                                                .truncate()
-                                                .text_color(theme.muted_foreground.opacity(0.75))
-                                                .child(folder),
-                                        )
-                                    }),
-                            )
-                            .when_some(snippet.clone(), |col, snip| {
-                                col.child(
-                                    div()
-                                        .pl(px(22.))
-                                        .text_xs()
-                                        .truncate()
-                                        .text_color(theme.muted_foreground.opacity(0.8))
-                                        .child(snip),
-                                )
-                            })
-                    })
-            })
+            .map(|path| discovery::path_item(path, Some(&root)))
             .collect();
         let view = cx.entity();
         let focus = state.clone();
+        let seed = match &picker {
+            PathPicker::Quick(query) => Some(query.clone()),
+            _ => None,
+        };
+        let paths = Rc::new(paths);
         window.open_dialog(cx, move |dialog, _, _| {
             let paths = paths.clone();
             let view = view.clone();
-            let on_pick = on_pick.clone();
-            let empty_view = view.clone();
+            let picker = picker.clone();
             let footer_view = view.clone();
-            dialog.w(px(600.)).close_button(false).child(
-                Command::new(&state)
-                    .placeholder(title)
-                    .searchable(true)
-                    .filterable(true)
-                    .group(CommandGroup::new().items(items.clone()))
-                    .max_h(px(420.))
-                    .empty(move |cmd_state, _window, cx| {
-                        let q = cmd_state.query(cx).trim().to_string();
-                        if can_create_note && !q.is_empty() && !q.starts_with('#') {
-                            let create_target = q.clone();
-                            let ws = empty_view.clone();
-                            return h_flex()
-                                .w_full()
-                                .px_3()
-                                .py_3()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(format!(
-                                            "{} “{}”",
-                                            language.text("Create note", "Opprett notat"),
-                                            q
-                                        )),
-                                )
-                                .child(
-                                    Button::new("quick-open-create-empty")
-                                        .primary()
-                                        .xsmall()
-                                        .icon(assets::IconName::FilePlus)
-                                        .label(language.text("Create", "Opprett"))
-                                        .on_click(move |_, window, cx| {
-                                            window.close_dialog(cx);
-                                            let target = create_target.clone();
-                                            let ws = ws.clone();
-                                            window.defer(cx, move |window, cx| {
-                                                ws.update(cx, |this, cx| {
-                                                    this.open_wikilink(&target, window, cx);
-                                                });
-                                            });
-                                        }),
-                                )
-                                .into_any_element();
-                        }
-                        div()
-                            .w_full()
-                            .px_3()
-                            .py_4()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(language.text("No matching files", "Ingen samsvarende filer"))
-                            .into_any_element()
-                    })
-                    .footer(move |cmd_state, _window, cx| {
-                        let q = cmd_state.query(cx).trim().to_string();
-                        let theme = cx.theme();
-                        if can_create_note && !q.is_empty() && !q.starts_with('#') {
-                            let target = q.clone();
-                            let ws = footer_view.clone();
-                            return h_flex()
-                                .w_full()
-                                .px_3()
-                                .py_1p5()
-                                .border_t_1()
-                                .border_color(theme.border.opacity(0.6))
-                                .items_center()
-                                .justify_between()
-                                .child(div().text_xs().text_color(theme.muted_foreground).child(
-                                    language.text(
-                                        "Enter to open · Click to create",
-                                        "Enter for å åpne · Klikk for å opprette",
-                                    ),
-                                ))
-                                .child(
-                                    Button::new("quick-open-create-footer")
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(assets::IconName::FilePlus)
-                                        .label(format!(
-                                            "{} “{}”",
-                                            language.text("New note", "Nytt notat"),
-                                            q
-                                        ))
-                                        .on_click(move |_, window, cx| {
-                                            window.close_dialog(cx);
-                                            let target = target.clone();
-                                            let ws = ws.clone();
-                                            window.defer(cx, move |window, cx| {
-                                                ws.update(cx, |this, cx| {
-                                                    this.open_wikilink(&target, window, cx);
-                                                });
-                                            });
-                                        }),
-                                )
-                                .into_any_element();
-                        }
-                        div().into_any_element()
-                    })
-                    .on_confirm(move |index, window, cx| {
-                        window.close_dialog(cx);
-                        if let Some(path) = paths.get(index.row) {
-                            let path = path.clone();
-                            window.defer(cx, {
-                                let view = view.clone();
-                                let on_pick = on_pick.clone();
-                                move |window, cx| {
-                                    view.update(cx, |this, cx| on_pick(this, path, window, cx));
-                                }
-                            });
-                        }
-                    })
-                    .on_cancel(|window, cx| {
-                        window.close_dialog(cx);
-                    }),
-            )
+            let mut command = Command::new(&state)
+                .placeholder(title)
+                .group(CommandGroup::new().items(items.clone()))
+                .max_h(px(420.))
+                .empty(move |_, _, cx| {
+                    div()
+                        .w_full()
+                        .px_3()
+                        .py_4()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(language.text(
+                            "No matches. Try a shorter name or part of a path.",
+                            "Ingen treff. Prøv et kortere navn eller en del av stien.",
+                        ))
+                });
+            if matches!(picker, PathPicker::Quick(_)) {
+                command = command.footer(move |state, _, cx| {
+                    discovery::Picker::Files.footer(&footer_view, state, cx)
+                });
+            }
+            dialog
+                .w(px(600.))
+                .close_button(false)
+                .child(command.on_confirm(move |index, window, cx| {
+                    let Some(path) = paths.get(index.row).cloned() else {
+                        return;
+                    };
+                    window.close_dialog(cx);
+                    let view = view.clone();
+                    let picker = picker.clone();
+                    window.defer(cx, move |window, cx| {
+                        view.update(cx, |this, cx| match picker {
+                            PathPicker::InboxDestination(source) => {
+                                this.inbox_move(source, path, window, cx)
+                            }
+                            _ => this.open_explorer_path(path, false, window, cx),
+                        });
+                    });
+                }))
         });
         window.defer(cx, move |window, cx| {
-            focus.update(cx, |state, cx| state.focus(window, cx))
+            focus.update(cx, |state, cx| {
+                if let Some(query) = seed {
+                    state.set_query(query, window, cx);
+                }
+                state.focus(window, cx);
+            })
         });
     }
 
@@ -655,14 +528,7 @@ impl Workspace {
                     .collect()
             })
             .unwrap_or_default();
-        self.open_path_switcher(
-            paths,
-            folder,
-            self.tr("Browse this folder…", "Bla i denne mappen…"),
-            Rc::new(|this, path, window, cx| this.open_explorer_path(path, false, window, cx)),
-            window,
-            cx,
-        );
+        self.open_path_switcher(paths, folder, PathPicker::Browse, window, cx);
     }
 
     pub(super) fn sibling_button(
@@ -679,5 +545,22 @@ impl Workspace {
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open_siblings(folder.clone(), window, cx)
             }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{recent_first, PathBuf};
+
+    #[test]
+    fn recent_first_preserves_order_and_duplicate_names_in_distinct_folders() {
+        let first = PathBuf::from("Projects/Plan.md");
+        let second = PathBuf::from("Archive/Plan.md");
+        let folder = PathBuf::from("Archive");
+        let result = recent_first(
+            [first.clone(), second.clone()].into_iter(),
+            vec![folder.clone(), second.clone(), first.clone()],
+        );
+        assert_eq!(result, [first, second, folder]);
     }
 }

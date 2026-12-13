@@ -2009,7 +2009,11 @@ impl LiveView {
                         .ghost()
                         .xsmall()
                         .label("B")
-                        .tooltip(language.text("Bold", "Fet"))
+                        .tooltip(crate::hotkeys::hint(
+                            cx,
+                            "toggle_bold",
+                            language.text("Bold", "Fet"),
+                        ))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.apply_inline_wrap("**", window, cx);
                         })),
@@ -2019,7 +2023,11 @@ impl LiveView {
                         .ghost()
                         .xsmall()
                         .label("I")
-                        .tooltip(language.text("Italic (⌘I)", "Kursiv (⌘I)"))
+                        .tooltip(crate::hotkeys::hint(
+                            cx,
+                            "toggle_italic",
+                            language.text("Italic", "Kursiv"),
+                        ))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.apply_inline_wrap("*", window, cx);
                         })),
@@ -2029,7 +2037,11 @@ impl LiveView {
                         .ghost()
                         .xsmall()
                         .label("S")
-                        .tooltip(language.text("Strikethrough", "Gjennomstreking"))
+                        .tooltip(crate::hotkeys::hint(
+                            cx,
+                            "toggle_strikethrough",
+                            language.text("Strikethrough", "Gjennomstreking"),
+                        ))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.apply_inline_wrap("~~", window, cx);
                         })),
@@ -2039,7 +2051,11 @@ impl LiveView {
                         .ghost()
                         .xsmall()
                         .icon(assets::IconName::Code)
-                        .tooltip(language.text("Inline code", "Kode"))
+                        .tooltip(crate::hotkeys::hint(
+                            cx,
+                            "toggle_code",
+                            language.text("Inline code", "Kode"),
+                        ))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.apply_inline_wrap("`", window, cx);
                         })),
@@ -2049,7 +2065,11 @@ impl LiveView {
                         .ghost()
                         .xsmall()
                         .icon(assets::IconName::Highlighter)
-                        .tooltip(language.text("Highlight", "Utheving"))
+                        .tooltip(crate::hotkeys::hint(
+                            cx,
+                            "toggle_highlight",
+                            language.text("Highlight", "Utheving"),
+                        ))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.apply_inline_wrap("==", window, cx);
                         })),
@@ -2069,7 +2089,11 @@ impl LiveView {
                         .ghost()
                         .xsmall()
                         .icon(assets::IconName::Heading2)
-                        .tooltip(language.text("Heading 2", "Overskrift 2"))
+                        .tooltip(crate::hotkeys::hint(
+                            cx,
+                            "heading_2",
+                            language.text("Heading 2", "Overskrift 2"),
+                        ))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.toggle_heading_block(2, window, cx);
                         })),

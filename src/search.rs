@@ -321,7 +321,17 @@ impl Render for ProjectSearch {
         let replace_input = self.replace_input.clone();
         let replace_workspace = self.workspace.clone();
         let search_entity = this.clone();
-        let status = if self.busy {
+        let status = if bookmark_root.is_none() {
+            Some(crate::hotkeys::hint(
+                cx,
+                "open_folder",
+                if norwegian {
+                    "Åpne en mappe for å søke i innholdet"
+                } else {
+                    "Open a folder to search its contents"
+                },
+            ))
+        } else if self.busy {
             Some(
                 if norwegian {
                     "Søker…"
@@ -335,9 +345,9 @@ impl Render for ProjectSearch {
         } else if self.total == 0 && !self.query_input.read(cx).value().is_empty() {
             Some(
                 if norwegian {
-                    "Ingen treff"
+                    "Ingen treff. Prøv færre ord eller fjern et filter."
                 } else {
-                    "No results"
+                    "No results. Try fewer words or remove a filter."
                 }
                 .to_string(),
             )
@@ -1001,9 +1011,9 @@ fn show_project_search(
     window.open_dialog(cx, move |dialog, _window, _cx| {
         dialog
             .title(if norwegian {
-                "Søk i prosjektet"
+                "Søk i hvelvets innhold"
             } else {
-                "Find in project"
+                "Search vault contents"
             })
             .w(px(780.))
             .overlay_closable(true)

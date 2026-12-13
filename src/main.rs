@@ -731,14 +731,16 @@ fn menus(language: settings::Language) -> Vec<Menu> {
             },
             MenuItem::separator(),
             MenuItem::Action {
-                name: "Find…".into(),
+                name: language.text("Find in note…", "Finn i notat…").into(),
                 action: Box::new(input::Search),
                 os_action: None,
                 checked: false,
                 disabled: false,
             },
             MenuItem::Action {
-                name: "Find in Project…".into(),
+                name: language
+                    .text("Search vault contents…", "Søk i hvelvets innhold…")
+                    .into(),
                 action: Box::new(OpenProjectSearch),
                 os_action: None,
                 checked: false,
@@ -892,7 +894,19 @@ fn menus(language: settings::Language) -> Vec<Menu> {
             },
             MenuItem::separator(),
             MenuItem::Action {
-                name: "Command Palette…".into(),
+                name: language
+                    .text(
+                        "Quick switcher · Files and folders…",
+                        "Hurtigåpning · Filer og mapper…",
+                    )
+                    .into(),
+                action: Box::new(QuickOpen),
+                os_action: None,
+                checked: false,
+                disabled: false,
+            },
+            MenuItem::Action {
+                name: language.text("Command palette…", "Kommandopalett…").into(),
                 action: Box::new(OpenCommandPalette),
                 os_action: None,
                 checked: false,
