@@ -48,6 +48,43 @@ final class TabletTests: XCTestCase {
         XCTAssertEqual(layout.tabs, ["B.md", "C.md"])
     }
 
+    func testSavingAnInactiveCopyPreservesTheSelectedPaneOnEitherSide() throws {
+        for source in ["A.md", "B.md"] {
+            let peer = source == "A.md" ? "B.md" : "A.md"
+            var layout = TabletLayout()
+            layout.open("A.md")
+            layout.open("B.md", beside: true)
+            layout.open(peer)
+            layout.selections[peer] = NSRange(location: 8, length: 3)
+            layout.modes[peer] = "tasks"
+            layout.selections[source] = NSRange(location: 2, length: 2)
+
+            XCTAssertTrue(layout.openCopy("Recovered.md", of: source))
+            XCTAssertEqual(layout.visible(split: true), ["A.md", "B.md"].map { $0 == source ? "Recovered.md" : $0 })
+            XCTAssertEqual(layout.visible(split: false), [peer])
+            XCTAssertEqual(layout.tabs, ["A.md", "B.md", "Recovered.md"])
+            XCTAssertEqual(layout.selections[peer], NSRange(location: 8, length: 3))
+            XCTAssertEqual(layout.modes[peer], "tasks")
+            XCTAssertEqual(layout.selections["Recovered.md"], NSRange(location: 2, length: 2))
+            let saved = try PropertyListEncoder().encode(layout)
+            XCTAssertEqual(try PropertyListDecoder().decode(TabletLayout.self, from: saved), layout)
+        }
+    }
+
+    func testCopyOnlyReplacesItsSourceWhileThatPaneIsStillOpen() {
+        var layout = TabletLayout()
+        layout.open("A.md")
+        layout.open("B.md", beside: true)
+        XCTAssertTrue(layout.openCopy("Recovered.md", of: "B.md"))
+        XCTAssertEqual(layout.selected, "Recovered.md")
+        XCTAssertEqual(layout.visible(split: true), ["A.md", "Recovered.md"])
+
+        let before = layout
+        XCTAssertFalse(layout.openCopy("Late.md", of: "B.md"))
+        XCTAssertFalse(layout.openCopy("A.md", of: "Recovered.md"))
+        XCTAssertEqual(layout, before)
+    }
+
     func testOutlineJumpsInUTF16ThroughCRLFBOMEmojiMetadataAndCode() {
         let text = "\u{feff}---\r\n# metadata\r\n---\r\n# Ferry 🎧\r\n~~~\r\n# code\r\n~~~\r\n  ## Sound ##\r\n"
         let headings = Markdown.outline(text)
