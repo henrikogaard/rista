@@ -1890,9 +1890,7 @@ impl Render for AgentPanel {
                                 move |_, _, cx| {
                                     if let Some(workspace) = workspace.upgrade() {
                                         workspace.update(cx, |workspace, cx| {
-                                            workspace.settings.agent_open = false;
-                                            workspace.persist_settings(cx);
-                                            cx.notify();
+                                            workspace.hide_panel(Panel::Agent, cx);
                                         });
                                     }
                                 }

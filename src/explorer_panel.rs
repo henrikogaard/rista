@@ -387,6 +387,11 @@ impl Workspace {
             self.refocus(window, cx);
             return;
         }
+        if !self.settings.panel_layout.visible(Section::Notes) {
+            self.settings.panel_layout.set_visible(Section::Notes, true);
+            self.persist_settings(cx);
+            cx.notify();
+        }
         if self.settings.sidebar_collapsed {
             self.on_toggle_sidebar(&ToggleSidebar, window, cx);
         }
