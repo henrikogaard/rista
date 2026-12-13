@@ -260,6 +260,12 @@ mod tests {
         let mut draft = draft();
         let now = chrono::Local::now().naive_local();
         let settings = Settings::default();
+        let missing = draft.vault.join("Borte");
+        let err = canonical_vault(&missing).unwrap_err();
+        assert_eq!(
+            err.message(Language::Norwegian),
+            format!("Finner ikke hvelvet «{}».", missing.display())
+        );
         draft.note = Some(draft.vault.join("lost.md"));
         assert!(draft.write(&settings, now).is_err());
         draft.note = Some(draft.vault.join("../outside.md"));

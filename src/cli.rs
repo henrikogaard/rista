@@ -737,9 +737,16 @@ fn backlinks(vault: Option<&Path>, note: &Path) -> Result<Vec<String>, CliError>
 
 pub(crate) fn canonical_vault(vault: &Path) -> Result<PathBuf, CliError> {
     let root = vault.canonicalize().map_err(|error| {
+        let message = match error.kind() {
+            io::ErrorKind::NotFound => format!("Finner ikke hvelvet «{}».", vault.display()),
+            io::ErrorKind::PermissionDenied => {
+                format!("Mangler tilgang til hvelvet «{}».", vault.display())
+            }
+            _ => format!("Kunne ikke åpne hvelvet «{}».", vault.display()),
+        };
         CliError::new(
             format!("Could not open vault '{}': {error}", vault.display()),
-            format!("Kunne ikke åpne hvelvet '{}': {error}", vault.display()),
+            message,
         )
     })?;
     if !root.is_dir() {
