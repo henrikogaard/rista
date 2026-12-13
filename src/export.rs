@@ -541,7 +541,8 @@ impl Renderer<'_> {
 
     fn link(url: &str, body: String) -> String {
         if let Some(fragment) = url.strip_prefix('#') {
-            format!("<a href=\"#{}\">{body}</a>", anchor(fragment))
+            let fragment = crate::vault::percent_decode(fragment);
+            format!("<a href=\"#{}\">{body}</a>", anchor(&fragment))
         } else if url::Url::parse(url)
             .is_ok_and(|url| matches!(url.scheme(), "http" | "https" | "mailto"))
         {
@@ -584,7 +585,6 @@ impl Renderer<'_> {
 
 fn anchor(text: &str) -> String {
     text.to_lowercase()
-        .replace("%20", " ")
         .split_whitespace()
         .collect::<Vec<_>>()
         .join("-")

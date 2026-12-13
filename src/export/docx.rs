@@ -262,8 +262,13 @@ impl Word {
 
     fn inline(&mut self, node: Node, props: &str) {
         if node.is_text() {
-            let text = escape(node.text().unwrap_or_default())
-                .replace('\n', r#"</w:t><w:br/><w:t xml:space="preserve">"#);
+            // Markdown hard breaks arrive as <br/>. Only preformatted text keeps raw newlines.
+            let newline = if node.ancestors().any(|n| n.has_tag_name("pre")) {
+                r#"</w:t><w:br/><w:t xml:space="preserve">"#
+            } else {
+                " "
+            };
+            let text = escape(node.text().unwrap_or_default()).replace('\n', newline);
             self.body.push_str(&format!(
                 r#"<w:r><w:rPr>{props}</w:rPr><w:t xml:space="preserve">{text}</w:t></w:r>"#
             ));

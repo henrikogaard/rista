@@ -13,6 +13,7 @@ title: private-metadata
 <!-- private-html -->
 [Visible](https://example.org/?a=1&b=2) [[Private|Label]] ![[Private]] [unsafe](javascript:bad)
 [Later](#next)
+[Coffee](#caf%C3%A9) [Literal](#a%2520b) [Snow](#100%雪)
 
 - [x] Done
 - [ ] Open
@@ -31,6 +32,12 @@ title: private-metadata
 ## Next
 
 ### [[private-target|Summary]]
+
+## Café
+
+## A%20B
+
+## 100%雪
 
 ```rust
 let a = x < y;
@@ -92,6 +99,12 @@ fn export_offline_note_and_print_source_share_the_same_structure() {
             "<title>Fjord &amp; Field</title>",
             "h1{font-size:32px",
             r##"href="#next""##,
+            r##"href="#café""##,
+            r#"id="café""#,
+            r##"href="#a20b""##,
+            r#"id="a20b""#,
+            r##"href="#100雪""##,
+            r#"id="100雪""#,
             r#"id="summary""#,
             r#"<ol start="4">"#,
             "<li><p>☑ Done",
@@ -134,6 +147,28 @@ fn parts(bytes: &[u8]) -> HashMap<&str, &[u8]> {
 }
 
 #[test]
+fn export_word_reflows_prose_but_keeps_hard_breaks_and_code_lines() {
+    let Output::File(bytes) = prepare(
+        "soft\nwrap  \nhard\n\n```\nfirst\nsecond\n```",
+        Path::new("/vault/Note.md"),
+        None,
+        &[],
+        &style(),
+        Options {
+            format: Format::Docx,
+            ..Default::default()
+        },
+    )
+    .unwrap() else {
+        panic!()
+    };
+    let xml = std::str::from_utf8(parts(&bytes)["word/document.xml"]).unwrap();
+    assert!(xml.contains("soft wrap"));
+    assert_eq!(xml.matches("<w:br/>").count(), 2);
+    assert!(xml.contains("first</w:t><w:br/>"));
+}
+
+#[test]
 fn export_word_document_has_editable_blocks_links_and_embedded_drawings() {
     let bytes = render(Format::Docx);
     let parts = parts(&bytes);
@@ -149,6 +184,9 @@ fn export_word_document_has_editable_blocks_links_and_embedded_drawings() {
         "<w:pBdr",
         "w:hyperlink",
         r#"w:anchor="Heading3""#,
+        r#"w:anchor="Heading5""#,
+        r#"w:anchor="Heading6""#,
+        r#"w:anchor="Heading7""#,
         r#"<w:sz w:val="48""#,
         r#"w:top="1440""#,
         r#"w:w="12240""#,
