@@ -233,6 +233,7 @@ impl Workspace {
             })
             .collect::<Vec<_>>();
         let commands = [
+            PaletteCmd::WorkspacePresets,
             PaletteCmd::SaveWorkspace,
             PaletteCmd::RenameWorkspace,
             PaletteCmd::DeleteWorkspace,

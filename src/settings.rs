@@ -311,6 +311,9 @@ pub struct Settings {
     pub active_window_id: Option<u64>,
     #[serde(default)]
     pub workspace_layouts: std::collections::BTreeMap<String, WindowSession>,
+    /// Presets describe presentation only. Never restore tabs from this catalog.
+    #[serde(default)]
+    pub workspace_presets: std::collections::BTreeMap<PathBuf, crate::workspace_presets::Catalog>,
     /// Style snippets enabled for all notes.
     #[serde(default)]
     pub enabled_style_snippets: Vec<String>,
@@ -564,6 +567,7 @@ impl Default for Settings {
             window_sessions: Vec::new(),
             active_window_id: None,
             workspace_layouts: Default::default(),
+            workspace_presets: Default::default(),
             enabled_style_snippets: Vec::new(),
         }
     }

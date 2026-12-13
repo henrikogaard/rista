@@ -70,6 +70,8 @@ mod pdf_export_ui;
 #[cfg(feature = "perf-probe")]
 #[path = "performance.rs"]
 mod performance;
+#[path = "preset_picker.rs"]
+mod preset_picker;
 #[path = "replace.rs"]
 mod replace;
 #[path = "saved_workspaces.rs"]
@@ -579,6 +581,7 @@ fn command_palette_keywords(filter_label: &str, label: &str, keywords: &[&str]) 
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PaletteCmd {
+    WorkspacePresets,
     SaveWorkspace,
     LoadWorkspace,
     RenameWorkspace,
@@ -699,6 +702,7 @@ pub(crate) enum PaletteCmd {
 
 impl PaletteCmd {
     pub(crate) const ALL: &'static [Self] = &[
+        Self::WorkspacePresets,
         Self::SaveWorkspace,
         Self::LoadWorkspace,
         Self::RenameWorkspace,
@@ -820,6 +824,7 @@ impl PaletteCmd {
     pub(crate) fn id(self) -> &'static str {
         use PaletteCmd::*;
         match self {
+            WorkspacePresets => "workspace_presets",
             SaveWorkspace => "save_workspace",
             LoadWorkspace => "load_workspace",
             RenameWorkspace => "rename_workspace",
@@ -946,6 +951,7 @@ impl PaletteCmd {
     pub(crate) fn label_norwegian(self) -> &'static str {
         use PaletteCmd::*;
         match self {
+            WorkspacePresets => "Forhåndsvalg for arbeidsområdet…",
             SaveWorkspace => "Lagre arbeidsoppsett…",
             LoadWorkspace => "Åpne arbeidsoppsett…",
             RenameWorkspace => "Gi arbeidsoppsett nytt navn…",
@@ -1068,6 +1074,23 @@ impl PaletteCmd {
     pub(crate) fn spec(&self) -> (assets::IconName, &'static str, &'static [&'static str]) {
         use PaletteCmd::*;
         match self {
+            WorkspacePresets => (
+                assets::IconName::LayoutDashboard,
+                "Workspace presets…",
+                &[
+                    "layout",
+                    "writer",
+                    "knowledge",
+                    "journal",
+                    "projects",
+                    "developer",
+                    "skriving",
+                    "kunnskap",
+                    "dagbok",
+                    "prosjekter",
+                    "utvikling",
+                ],
+            ),
             SaveWorkspace => (
                 assets::IconName::AppWindow,
                 "Save workspace layout…",
@@ -8923,6 +8946,7 @@ impl Workspace {
             return;
         }
         match cmd {
+            PaletteCmd::WorkspacePresets => self.show_presets(window, cx),
             PaletteCmd::SaveWorkspace => self.show_workspace_name(None, window, cx),
             PaletteCmd::LoadWorkspace => {
                 self.show_workspace_picker(PaletteCmd::LoadWorkspace, window, cx)
