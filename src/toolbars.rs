@@ -35,6 +35,21 @@ impl Tool {
     }
 }
 
+fn word_count(words: usize, language: Language) -> String {
+    let unit = language.text(if words == 1 { "word" } else { "words" }, "ord");
+    format!("{words} {unit}")
+}
+
+fn status_path(path: &Path, root: Option<&Path>, language: Language) -> String {
+    if path.as_os_str().is_empty() {
+        return language.text("Not saved", "Ikke lagret").to_owned();
+    }
+    root.and_then(|root| path.strip_prefix(root).ok())
+        .unwrap_or(path)
+        .to_string_lossy()
+        .into_owned()
+}
+
 impl Workspace {
     pub(crate) fn apply_toolbar_layout(&mut self, layout: ToolbarLayout, cx: &mut Context<Self>) {
         self.settings.toolbar_layout = layout;
@@ -289,7 +304,9 @@ impl Workspace {
                 (true, true) => self.tr("Conflict · Unsaved", "Konflikt · Ulagret"),
                 (true, false) => self.tr("Changed on disk", "Endret på disken"),
                 (false, true) => self.tr("Unsaved", "Ulagret"),
-                (false, false) if text.is_some() => self.tr("Saved", "Lagret"),
+                (false, false) if text.is_some() && !doc.path.as_os_str().is_empty() => {
+                    self.tr("Saved", "Lagret")
+                }
                 _ => "",
             };
             if !state.is_empty() {
@@ -333,15 +350,11 @@ impl Workspace {
             match tool {
                 Tool::Path => {
                     if let Some(doc) = doc {
-                        let path = self
-                            .vault
-                            .read(cx)
-                            .root
-                            .as_ref()
-                            .and_then(|root| doc.path.strip_prefix(root).ok())
-                            .unwrap_or(&doc.path)
-                            .to_string_lossy()
-                            .to_string();
+                        let path = status_path(
+                            &doc.path,
+                            self.vault.read(cx).root.as_deref(),
+                            self.settings.language,
+                        );
                         row = row.child(
                             div()
                                 .id("status-path")
@@ -358,10 +371,7 @@ impl Workspace {
                     if let Some(doc) = text {
                         let words = doc.stats.0;
                         let label = if tool == Tool::Words {
-                            format!(
-                                "{words} {}",
-                                self.tr(if words == 1 { "word" } else { "words" }, "ord")
-                            )
+                            word_count(words, self.settings.language)
                         } else {
                             format!("{} min", words.div_ceil(200))
                         };
@@ -430,5 +440,43 @@ impl Workspace {
             .py(px(2.))
             .flex_shrink_0()
             .child(row)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{status_path, word_count, Language, Path};
+
+    #[test]
+    fn status_words_and_unnamed_note_are_localized() {
+        for (language, zero, one, two, untitled) in [
+            (
+                Language::English,
+                "0 words",
+                "1 word",
+                "2 words",
+                "Not saved",
+            ),
+            (
+                Language::Norwegian,
+                "0 ord",
+                "1 ord",
+                "2 ord",
+                "Ikke lagret",
+            ),
+        ] {
+            assert_eq!(word_count(0, language), zero);
+            assert_eq!(word_count(1, language), one);
+            assert_eq!(word_count(2, language), two);
+            assert_eq!(status_path(Path::new(""), None, language), untitled);
+            assert_eq!(
+                status_path(
+                    Path::new("/vault/note.md"),
+                    Some(Path::new("/vault")),
+                    language
+                ),
+                "note.md"
+            );
+        }
     }
 }

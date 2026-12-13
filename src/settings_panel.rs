@@ -651,7 +651,13 @@ impl SettingsView {
             window,
             cx,
         );
+        let visibility_changed = previous.toolbar_layout.show_developer_tools
+            != settings.toolbar_layout.show_developer_tools;
         self.settings_cache = settings.clone();
+        // Cancel preview can restore a writing layout from a developer page.
+        if visibility_changed && self.nav.page.is_none_or(|page| !page.available(settings)) {
+            self.refresh_results(cx);
+        }
         cx.notify();
     }
 
