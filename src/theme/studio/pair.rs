@@ -6,7 +6,8 @@ use serde_json::{json, Value};
 use std::path::Path;
 
 pub const ROLES: &[(&str, &str, &str)] = &[
-    ("background", "Page", "Side"),
+    ("group_box.background", "Page", "Side"),
+    ("background", "Background", "Bakgrunn"),
     ("sidebar.background", "Sidebar", "Sidepanel"),
     ("foreground", "Text", "Tekst"),
     ("sidebar.foreground", "Sidebar text", "Sidepaneltekst"),
@@ -49,7 +50,7 @@ pub fn set(variant: &mut Value, key: &str, color: Hsla) {
     }
     let related: &[&str] = match key {
         "background" => &["title_bar.background", "status_bar.background"],
-        "sidebar.background" => &["tab_bar.background", "group_box.background"],
+        "sidebar.background" => &["tab_bar.background"],
         "border" => &["sidebar.border", "input.border", "popover.border"],
         "primary.background" => &[
             "ring",
@@ -65,34 +66,37 @@ pub fn set(variant: &mut Value, key: &str, color: Hsla) {
     for token in std::iter::once(&key).chain(related) {
         variant["colors"][token] = hex.clone().into();
     }
-    if matches!(key, "background" | "foreground") {
-        variant["highlight"][format!("editor.{key}")] = hex.into();
+    match key {
+        "group_box.background" => variant["highlight"]["editor.background"] = hex.into(),
+        "foreground" => variant["highlight"]["editor.foreground"] = hex.into(),
+        _ => {}
     }
 }
 
 pub fn color(variant: &Value, key: &str, fallback: &Value) -> Hsla {
-    let alias = match key {
-        "rista.tag" => "link",
-        "rista.code" => "muted.background",
-        "rista.callout" => "info.background",
-        "link" => "primary.background",
-        _ => key,
+    let aliases: &[&str] = match key {
+        "rista.tag" => &["link", "primary.background"],
+        "rista.code" => &["muted.background"],
+        "rista.callout" => &["info.background"],
+        "group_box.background" => &["background"],
+        "link" => &["primary.background"],
+        _ => &[],
     };
     for source in [variant, fallback] {
-        for token in [
-            key,
-            alias,
-            if key == "rista.tag" {
-                "primary.background"
-            } else {
-                key
-            },
-        ] {
+        for &token in std::iter::once(&key).chain(aliases) {
             if let Some(hex) = value(source, token)
                 .as_str()
                 .filter(|s| theme::valid_hex(s))
             {
-                return Hsla::parse_hex(hex).expect("checked hex");
+                let swatch = Hsla::parse_hex(hex).expect("checked hex");
+                // Match the blue fallback for low-chroma note callouts in Preview.
+                if key == "rista.callout"
+                    && key != token
+                    && (1. - (2. * swatch.l - 1.).abs()) * swatch.s < 0.08
+                {
+                    return color(variant, "base.blue", fallback);
+                }
+                return swatch;
             }
         }
     }

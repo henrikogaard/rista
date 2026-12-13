@@ -119,3 +119,28 @@ fn exported_pair_loads_in_a_clean_directory_without_overwriting_an_existing_file
     assert_eq!(theme::parse_custom(&installed).unwrap().themes.len(), 2);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn the_page_swatch_controls_the_writing_surface_independently_of_the_sidebar() {
+    let defaults = graphite();
+    let mut draft = defaults.clone();
+    for (i, variant) in draft.0.iter_mut().enumerate() {
+        let page = ROLES
+            .iter()
+            .find(|(_, label, _)| *label == "Page")
+            .unwrap()
+            .0;
+        let ink = Hsla::parse_hex("#253957").unwrap();
+        pair::set(variant, page, ink);
+        pair::set(
+            variant,
+            "sidebar.background",
+            Hsla::parse_hex("#432121").unwrap(),
+        );
+        assert_eq!(variant["colors"]["group_box.background"], "#253957");
+        assert_eq!(variant["highlight"]["editor.background"], "#253957");
+        assert_eq!(pair::color(variant, page, &defaults.0[i]), ink);
+        let blue = pair::color(variant, "base.blue", &defaults.0[i]);
+        assert_eq!(pair::color(variant, "rista.callout", &defaults.0[i]), blue);
+    }
+}

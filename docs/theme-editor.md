@@ -8,7 +8,8 @@ pair a name, for example **Skerries**.
    keep your current one. Each side can start from a different built-in or
    custom palette.
 2. Select a colour beside a role. Choose a swatch, adjust the HSLA sliders,
-   or enter a hex colour. Scroll the colour list for note and syntax roles.
+   or enter a hex colour. **Page** sets the writing surface. **Background**
+   sets the surrounding workspace. Scroll for note and syntax roles.
 3. Use **Original** and **Preview** to compare the sample note. **Reset**
    restores just the side you are editing. The ratios below the sample
    compare text and links with the page, button text with the accent, and

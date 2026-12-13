@@ -331,7 +331,7 @@ impl Render for Studio {
                     v_flex()
                         .flex_none()
                         .gap_1()
-                        .when(matches!(ix, 0 | 8 | 13), |v| {
+                        .when(matches!(ix, 0 | 9 | 14), |v| {
                             v.child(
                                 div()
                                     .when(ix > 0, |v| v.mt_2())
@@ -340,7 +340,7 @@ impl Render for Studio {
                                     .text_color(cx.theme().muted_foreground)
                                     .child(match ix {
                                         0 => t("Workspace", "Arbeidsområde"),
-                                        8 => t("Note", "Notat"),
+                                        9 => t("Note", "Notat"),
                                         _ => t("Syntax", "Syntaks"),
                                     }),
                             )

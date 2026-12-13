@@ -15,20 +15,13 @@ pub fn note(
     cx: &App,
 ) -> impl IntoElement {
     let c = |key| color(variant, key, fallback);
-    let bg = c("background");
+    let bg = c("group_box.background");
     let fg = c("foreground");
     let sidebar = c("sidebar.background");
     let edge = c("border");
     let block = c("rista.code");
     let heading = lang.text("North of Ålesund", "Nord for Ålesund");
     let note = c("rista.callout");
-    let note = if variant["colors"]["rista.callout"].is_null()
-        && (1. - (2. * note.l - 1.).abs()) * note.s < 0.08
-    {
-        color(variant, "base.blue", fallback)
-    } else {
-        note
-    };
     let selection = c("selection");
     let t = |en, no| lang.text(en, no);
     let sample = h_flex()
@@ -74,6 +67,7 @@ pub fn note(
                     h_flex()
                         .px_3()
                         .py_2()
+                        .bg(c("background"))
                         .border_b_1()
                         .border_color(edge)
                         .justify_between()
@@ -94,9 +88,10 @@ pub fn note(
                         .min_h_0()
                         .id("sample-note")
                         .overflow_y_scroll()
-                        .p_3()
-                        .gap_2()
-                        .child(div().text_lg().font_semibold().child(heading))
+                        .p_4()
+                        .gap_3()
+                        .text_size(px(13.))
+                        .child(div().text_size(px(18.)).font_semibold().child(heading))
                         .child(
                             h_flex()
                                 .gap_1()
