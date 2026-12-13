@@ -11,7 +11,7 @@ struct CaptureView: View {
         NavigationStack {
             Form {
                 Section("Destination") {
-                    Text(workspace.session.vault?.name ?? "Choose a vault first")
+                    Text(workspace.session.vault?.name ?? String(localized: "Choose a vault first"))
                     if let location = workspace.session.vault?.location { Text(location).font(.caption) }
                     Text(capture.path ?? capture.proposedPath).font(.callout.monospaced())
                     if let target = capture.vault, target != workspace.session.vault?.id {
@@ -115,8 +115,13 @@ struct RecoveryView: View {
                     ShareLink(item: draft.text)
                     if draft.vault == workspace.session.vault?.id {
                         Button("Resume draft") {
-                            workspace.session.drafts[draft.path] = draft.id
-                            workspace.open(draft.path)
+                            if workspace.session.isTablet {
+                                do { try workspace.resumeInWindow(draft) }
+                                catch { workspace.error = error.localizedDescription }
+                            } else {
+                                workspace.session.drafts[draft.path] = draft.id
+                                workspace.open(draft.path)
+                            }
                             dismiss()
                         }
                     } else { Text("Select the original vault to resume editing.") }
@@ -130,9 +135,11 @@ struct RecoveryView: View {
                 get: { discard != nil }, set: { if !$0 { discard = nil } }), presenting: discard) { draft in
                 Button("Discard draft", role: .destructive) {
                     do {
+                        if workspace.session.isTablet { try workspace.validateDiscard(draft) }
                         try Ledger.local.remove(draft)
                         if workspace.session.drafts[draft.path] == draft.id {
                             workspace.session.drafts[draft.path] = nil
+                            if workspace.session.isTablet { workspace.tablet.reopened[draft.path] = UUID() }
                             workspace.remember()
                         }
                         workspace.recoveries()
@@ -159,7 +166,7 @@ struct ImportView: View {
                     rows(preview.vault, current: workspace.options)
                     if let vault = workspace.session.vault {
                         Toggle("Apply to \(vault.name)", isOn: $useVault)
-                        Text(vault.location ?? "On this device").font(.caption)
+                        Text(vault.location ?? String(localized: "On this device")).font(.caption)
                     } else { Text("No selected vault. Overrides will be skipped.") }
                 }
                 if !preview.skipped.isEmpty {
@@ -186,7 +193,7 @@ struct ImportView: View {
     @ViewBuilder private func rows(_ options: ReadingOptions, current: ReadingOptions) -> some View {
         let appearance = current.appearance ?? "system"
         let size = current.size ?? 16
-        LabeledContent("Appearance", value: options.appearance.map { "\(appearance) → \($0)" } ?? "Unchanged")
-        LabeledContent("Editor size", value: options.size.map { "\(size) → \($0) pt" } ?? "Unchanged")
+        LabeledContent("Appearance", value: options.appearance.map { "\(appearance) → \($0)" } ?? String(localized: "Unchanged"))
+        LabeledContent("Editor size", value: options.size.map { "\(size) → \($0) pt" } ?? String(localized: "Unchanged"))
     }
 }

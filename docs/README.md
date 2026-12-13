@@ -27,6 +27,7 @@ records what shipped in each release, including the four modes in 0.4.0.
 - [Command-line interface](cli.md) — local commands, URL actions, and installation.
 - [Keyboard and VoiceOver](accessibility.md) — writing, navigation, focus, and macOS test evidence.
 - [Desktop Capture on macOS](desktop-capture.md) — share text, links and attachments or capture from the menu bar.
+- [iPhone](iphone.md) and [iPad](ipad.md) — offline notes, Inbox capture, multitasking and split editing.
 - [Web clipper · Nettutklipp](web-clipper.md) — browser setup, local handoff, image limits and cancellation.
 - [JSON Canvas](canvas.md) — native boards, supported controls, preservation, and current limitations.
 - [Writing goals and statistics / Skrivemål og statistikk](writing-goals.md) — local document and session targets, selections and Zen mode.

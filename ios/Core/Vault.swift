@@ -4,12 +4,12 @@ enum VaultError: LocalizedError {
     case unavailable, unsafePath, conflict, unsupported, empty, occupied
     var errorDescription: String? {
         switch self {
-        case .unavailable: "Folder access changed. Choose the folder again in Files or recover a copy locally."
-        case .unsafePath: "Choose a visible file inside this vault. Symbolic links aren’t followed."
-        case .conflict: "The file changed outside this editor. Compare it with your draft or save a separate copy."
-        case .unsupported: "Use a UTF-8 Markdown note up to 2 MiB or an attachment up to 32 MiB."
-        case .empty: "Enter some text before saving."
-        case .occupied: "This name is already in use. The existing file was left unchanged."
+        case .unavailable: String(localized: "Folder access changed. Choose the folder again in Files or recover a copy locally.")
+        case .unsafePath: String(localized: "Choose a visible file inside this vault. Symbolic links aren’t followed.")
+        case .conflict: String(localized: "The file changed outside this editor. Compare it with your draft or save a separate copy.")
+        case .unsupported: String(localized: "Use a UTF-8 Markdown note up to 2 MiB or an attachment up to 32 MiB.")
+        case .empty: String(localized: "Enter some text before saving.")
+        case .occupied: String(localized: "This name is already in use. The existing file was left unchanged.")
         }
     }
 }
@@ -121,8 +121,8 @@ actor VaultFiles {
         }
     }
 
-    private func coordinated<T>(_ path: String, writing: Bool, parents: Bool = false,
-                                _ operation: (URL) throws -> T) throws -> T {
+    func coordinated<T>(_ path: String, writing: Bool, parents: Bool = false,
+                        _ operation: (URL) throws -> T) throws -> T {
         try vault.access { root in
             let url = try Vault.target(path, in: root, parents: parents)
             let coordinator = NSFileCoordinator()

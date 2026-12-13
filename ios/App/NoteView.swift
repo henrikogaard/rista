@@ -5,7 +5,7 @@ struct NoteView: View {
     let files: VaultFiles
     let path: String
 
-    private enum Mode { case write, tasks, links }
+    enum Mode: String { case write, tasks, links }
     @Environment(\.scenePhase) private var phase
     @State private var draft: Draft?
     @State private var mode = Mode.write
@@ -36,20 +36,21 @@ struct NoteView: View {
                 case .write:
                     MarkdownEditor(text: Binding(get: { self.draft?.text ?? draft.text }, set: edit),
                                    caret: Binding(get: { self.draft?.caret ?? 0 }, set: setCaret),
-                                   size: workspace.options.size ?? 16)
+                                   size: workspace.options.size ?? 16,
+                                   tablet: workspace.session.isTablet ? TabletSelection(workspace: workspace, path: path) : nil)
                 case .tasks: tasks(draft)
                 case .links: links(draft)
                 }
             } else if failure == nil { ProgressView() }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .modifier(TabletPane(workspace: workspace, files: files, path: path, draft: $draft, mode: $mode,
+                             attaching: $attaching, edit: edit, save: { save($0) }))
         .background(Color("Paper"))
         .disabled(busy)
         .navigationBarBackButtonHidden(busy)
-        .navigationTitle((path as NSString).lastPathComponent)
-        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if let draft {
+            if !workspace.session.isTablet, let draft {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(draft.dirty ? "Save" : "Saved") { save(draft) }
                         .disabled(busy || !draft.dirty).keyboardShortcut("s")
@@ -125,11 +126,11 @@ struct NoteView: View {
             if links.isEmpty { Text("No links in this note.") }
             ForEach(links, id: \.self) { link in
                 if let target = link.resolve(from: path, paths: workspace.listing.paths) {
-                    Button(target, systemImage: Markdown.isNote(target) ? "doc.text" : "paperclip") {
-                        workspace.open(target)
+                    Button(workspace.session.isTablet ? link.path : target, systemImage: Markdown.isNote(target) ? "doc.text" : "paperclip") {
+                        workspace.follow(link, to: target)
                     }
                 } else {
-                    LabeledContent(link.path, value: "Unresolved or external")
+                    LabeledContent(link.path, value: String(localized: "Unresolved or external"))
                 }
             }
         }
@@ -138,6 +139,9 @@ struct NoteView: View {
     private func setCaret(_ offset: Int) {
         draft?.caret = offset
         workspace.session.carets[path] = offset
+        if workspace.session.isTablet, workspace.session.layout.selections[path]?.location != offset {
+            workspace.session.layout.selections[path] = NSRange(location: offset, length: 0)
+        }
     }
 
     private func edit(_ text: String) {
@@ -151,7 +155,7 @@ struct NoteView: View {
                 workspace.remember()
             }
             recoveryFailure = nil
-        } catch { recoveryFailure = "Local recovery failed. Save before leaving. \(error.localizedDescription)" }
+        } catch { recoveryFailure = String(localized: "Local recovery failed. Save before leaving. \(error.localizedDescription)") }
     }
 
     private func load() async {
@@ -198,6 +202,7 @@ struct NoteView: View {
 
     private func clearRecovery() throws {
         if let draft, workspace.session.drafts[path] == draft.id {
+            if workspace.session.isTablet { try workspace.validateDiscard(draft) }
             try Ledger.local.remove(draft)
             workspace.session.drafts[path] = nil
             workspace.remember()
@@ -216,9 +221,19 @@ struct NoteView: View {
                 if copy {
                     let name = (path as NSString).deletingPathExtension + " (recovered \(current.id.uuidString.prefix(8))).md"
                     try await files.create(name, data: Data(current.text.utf8))
+                    if workspace.session.isTablet, workspace.files !== files { return }
                     try clearRecovery()
-                    draft = nil
-                    workspace.open(name)
+                    if workspace.session.isTablet {
+                        if workspace.session.drafts[name] == nil, workspace.session.layout.openCopy(name, of: path) {
+                            workspace.session.carets[name] = current.caret
+                            workspace.remember()
+                        } else {
+                            await reload()
+                        }
+                    } else {
+                        draft = nil
+                        workspace.open(name)
+                    }
                     await workspace.refresh()
                 } else {
                     let saved = try await files.save(current)

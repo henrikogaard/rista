@@ -40,6 +40,7 @@ struct LibraryView: View {
             }
             if !workspace.drafts.isEmpty {
                 Button("Recover drafts (\(workspace.drafts.count))", systemImage: "clock.arrow.circlepath") {
+                    if workspace.session.isTablet { workspace.recoveries() }
                     workspace.panel = .recovery
                 }
             }
@@ -58,7 +59,7 @@ struct LibraryView: View {
                     createButton
                     folderButton
                     ForEach(recent) { vault in
-                        Button(vault.name + " · " + (vault.location ?? "On this device")) { select { vault } }
+                        Button(vault.name + " · " + (vault.location ?? String(localized: "On this device"))) { select { vault } }
                     }
                     Divider()
                     Button("Import preferences…", systemImage: "gearshape") { picker = .json; importing = true }
@@ -170,6 +171,7 @@ struct LibraryView: View {
                         }.labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
                     }
                 }.buttonStyle(.borderless)
+                    .modifier(TabletRow(workspace: workspace, path: path))
             }
         }
     }
