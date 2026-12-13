@@ -84,6 +84,30 @@ fn matrix(result: Computed) -> Vec<Vec<String>> {
 }
 
 #[test]
+fn localized_name_keeps_saved_sort_keys_and_custom_headers() {
+    use crate::settings::Language::{English, Norwegian};
+    let mut f = Fixture::new("localized-header");
+    f.write("Coast.md", "# Coast");
+    let base = "views: [{order: [file.name]}]";
+    let table = f.run(&parse_spec(base));
+    assert_eq!(table.header(0, Norwegian), "Navn");
+    assert_eq!(table.header(0, English), "Name");
+    assert_eq!(table.headers[0], "Name");
+    for query in ["navn~coast", "name~coast"] {
+        assert!(super::search_term_match(
+            &table.rows[0],
+            &table,
+            query,
+            Norwegian
+        ));
+    }
+    let custom = f.run(&parse_spec(&format!(
+        "properties: {{file.name: {{displayName: Name}}}}\n{base}"
+    )));
+    assert_eq!(custom.header(0, Norwegian), "Name");
+}
+
+#[test]
 fn unsupported_definitions_never_show_partial_rows() {
     let mut f = Fixture::new("invalid");
     f.write("A.md", "---\nscore: 3\n---\n");

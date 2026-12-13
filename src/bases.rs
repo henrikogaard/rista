@@ -31,6 +31,7 @@ pub use dataview::dataview_diagnostic;
 use crate::app::Workspace;
 use crate::document::Document;
 use crate::properties;
+use crate::settings::Language;
 use crate::vault::{Vault, VaultEvent};
 use chrono::Datelike as _;
 use gpui_kit::assets;
@@ -2147,7 +2148,7 @@ fn stem_of(s: &str) -> String {
 /// `prop!=v`, `prop~v` (contains) and bare `prop=` (empty cell) match a
 /// named column by header or expression tail; any other term
 /// contains-matches the file stem + every displayed cell.
-fn search_term_match(row: &Row, computed: &Computed, term: &str) -> bool {
+fn search_term_match(row: &Row, computed: &Computed, term: &str, lang: Language) -> bool {
     let (prop, cmp, val) = if let Some((p, v)) = term.split_once("!=") {
         (p, "!=", v)
     } else if let Some((p, v)) = term.split_once('=') {
@@ -2172,6 +2173,10 @@ fn search_term_match(row: &Row, computed: &Computed, term: &str) -> bool {
         .headers
         .iter()
         .position(|h| h.eq_ignore_ascii_case(prop))
+        .or_else(|| {
+            (0..computed.headers.len())
+                .find(|&i| computed.header(i, lang).eq_ignore_ascii_case(prop))
+        })
         .or_else(|| {
             computed
                 .columns
@@ -2205,6 +2210,7 @@ fn search_term_match(row: &Row, computed: &Computed, term: &str) -> bool {
 #[derive(Default)]
 struct Computed {
     headers: Vec<String>,
+    custom_name: bool,
     /// Column expressions (`note.status`, `formula.x`, `file.name`) —
     /// `headers` indexes into this; frontmatter columns are editable.
     columns: Vec<String>,
@@ -2554,6 +2560,15 @@ fn filter_terms(node: &Value) -> Vec<String> {
 }
 
 impl Computed {
+    // Keep persisted sort keys and explicit display names independent of the UI language.
+    fn header(&self, ix: usize, lang: Language) -> &str {
+        if !self.custom_name && self.columns[ix] == "file.name" {
+            lang.text("Name", "Navn")
+        } else {
+            &self.headers[ix]
+        }
+    }
+
     fn invalid(spec: &BaseSpec, error: String) -> Self {
         Self {
             view_names: spec.views.iter().map(|v| v.name.clone()).collect(),
@@ -3047,6 +3062,7 @@ fn compute(
         .collect();
     Computed {
         headers,
+        custom_name: spec.properties.contains_key("file.name"),
         columns,
         rows,
         view_names: spec.views.iter().map(|v| v.name.clone()).collect(),
@@ -4568,7 +4584,7 @@ impl BaseView {
                 cx.notify();
             }
         });
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search or prop=value"));
+        let search = cx.new(|cx| InputState::new(window, cx));
         let search_sub = cx.subscribe(&search, |_this, _search, event, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -5108,12 +5124,23 @@ fn timeline_bounds(
 }
 
 impl Render for BaseView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let computed = self.computed(cx);
         if computed.error.is_some() || matches!(self.spec_src, SpecSrc::Dataview(_)) {
             return self.render_report(computed, cx);
         }
+        let lang = self
+            .workspace
+            .upgrade()
+            .map(|ws| ws.read(cx).language())
+            .unwrap_or_default();
+        let placeholder = lang.text("Search or prop=value", "Søk eller felt=verdi");
+        if self.search.read(cx).presentation().placeholder().as_ref() != placeholder {
+            self.search.update(cx, |input, cx| {
+                input.set_placeholder(placeholder, window, cx)
+            });
+        }
+        let theme = cx.theme();
         let this = cx.entity();
 
         // Effective column sizes — `columnSize:` overlaid with the
@@ -5138,7 +5165,7 @@ impl Render for BaseView {
             .filter(|r| {
                 query
                     .split_whitespace()
-                    .all(|term| search_term_match(r, &computed, term))
+                    .all(|term| search_term_match(r, &computed, term, lang))
             })
             .collect();
 
@@ -6397,9 +6424,11 @@ impl Render for BaseView {
                     .gap_2()
                     .items_center()
                     .child(
-                        div()
-                            .w(px(150.))
-                            .child(Input::new(&self.search).appearance(true)),
+                        div().w(px(150.)).child(
+                            Input::new(&self.search)
+                                .appearance(true)
+                                .aria_label(placeholder),
+                        ),
                     )
                     .child(
                         Button::new("base-new-note")
@@ -6431,6 +6460,13 @@ impl Render for BaseView {
                     ),
             );
 
+        let noun = |count| {
+            if count == 1 {
+                lang.text("note", "notat")
+            } else {
+                lang.text("notes", "notater")
+            }
+        };
         let cards = matches!(computed.kind.as_str(), "cards" | "gallery");
         let kanban = matches!(computed.kind.as_str(), "kanban" | "board");
         let calendar = computed.kind == "calendar";
@@ -6446,6 +6482,7 @@ impl Render for BaseView {
                 let this = this.clone();
                 let this_menu = this.clone();
                 let this_drag = this.clone();
+                let label = computed.header(ix, lang);
                 let sorted = self.sort.filter(|(c, _)| *c == ix);
                 let writable = matches!(self.spec_src, SpecSrc::Doc(_));
                 sized_cell(div().id(("base-h", ix)), &eff_sizes, ix)
@@ -6456,9 +6493,9 @@ impl Render for BaseView {
                     .truncate()
                     .cursor_pointer()
                     .child(match sorted {
-                        Some((_, true)) => format!("{h} ▼"),
-                        Some(_) => format!("{h} ▲"),
-                        None => h.clone(),
+                        Some((_, true)) => format!("{label} ▼"),
+                        Some(_) => format!("{label} ▲"),
+                        None => label.to_owned(),
                     })
                     // Drag-resize handle on the cell's right edge —
                     // live width overlays `eff_sizes` while dragging,
@@ -6514,7 +6551,7 @@ impl Render for BaseView {
                     .when(matches!(self.spec_src, SpecSrc::Doc(_)), |d| {
                         let this = this_drag.clone();
                         d.on_drag(ColDrag(ix), {
-                            let label: SharedString = h.clone().into();
+                            let label: SharedString = label.to_owned().into();
                             move |_, _, _, cx| {
                                 cx.new(|_| KanbanDrag {
                                     label: label.clone(),
@@ -8003,8 +8040,9 @@ impl Render for BaseView {
                                         )
                                         .text_sm()
                                         .truncate()
-                                        .text_color(theme.accent)
+                                        .text_color(theme.link)
                                         .cursor_pointer()
+                                        .hover(|s| s.underline())
                                         .on_click(move |ev, window, cx| {
                                             cx.stop_propagation();
                                             open_path_click(
@@ -8290,7 +8328,7 @@ impl Render for BaseView {
                                     s.bg(theme.muted.opacity(0.4)).text_color(theme.foreground)
                                 })
                                 .child(Icon::new(assets::IconName::Plus).size(px(10.)))
-                                .child(div().text_xs().child("Filter"))
+                                .child(div().text_xs().child(lang.text("Filter", "Filtrer")))
                                 .on_click(move |_, window, cx| {
                                     filter_pick_prop(
                                         this.clone(),
@@ -8339,19 +8377,25 @@ impl Render for BaseView {
                             })
                             .count();
                         format!(
-                            "{} {} · {} undated",
+                            "{} {} · {} {}",
                             visible.len(),
-                            if visible.len() == 1 { "note" } else { "notes" },
-                            undated
+                            noun(visible.len()),
+                            undated,
+                            lang.text("undated", "uten dato")
                         )
                     } else {
-                        let noun = if visible.len() == 1 { "note" } else { "notes" };
                         // Show the pre-filter total when the search box
                         // is hiding rows — "8 of 10 notes".
                         if query.is_empty() || visible.len() == computed.rows.len() {
-                            format!("{} {}", visible.len(), noun)
+                            format!("{} {}", visible.len(), noun(visible.len()))
                         } else {
-                            format!("{} of {} {}", visible.len(), computed.rows.len(), noun)
+                            format!(
+                                "{} {} {} {}",
+                                visible.len(),
+                                lang.text("of", "av"),
+                                computed.rows.len(),
+                                noun(computed.rows.len())
+                            )
                         }
                     }),
             )
