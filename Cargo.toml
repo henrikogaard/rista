@@ -27,6 +27,9 @@ futures-channel = "0.3"
 smallvec = "1"
 anyhow = "1"
 base64 = "0.22"
+# Already used by GPUI. Validate and flatten local images and checksum DOCX parts.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+crc32fast = "1"
 ureq = "3.4.2"
 lsp-types = { version = "0.97.0", features = ["proposed"] }
 url = "2"

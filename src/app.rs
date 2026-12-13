@@ -54,14 +54,14 @@ mod agent_panel;
 mod bookmarks_panel;
 #[path = "explorer_panel.rs"]
 mod explorer_panel;
+#[path = "export_ui.rs"]
+mod export_ui;
 #[path = "folder_dashboard.rs"]
 mod folder_dashboard;
 #[path = "history_view.rs"]
 mod history_view;
 #[path = "inbox_panel.rs"]
 mod inbox_panel;
-#[path = "pdf_export_ui.rs"]
-mod pdf_export_ui;
 #[path = "replace.rs"]
 mod replace;
 #[path = "saved_workspaces.rs"]
@@ -663,6 +663,7 @@ pub(crate) enum PaletteCmd {
     ToggleReadable,
     ExportHtml,
     ExportPdf,
+    ExportDocx,
     Settings,
     WritingTypography,
     ImportVaultSettings,
@@ -785,6 +786,7 @@ impl PaletteCmd {
         Self::ToggleReadable,
         Self::ExportHtml,
         Self::ExportPdf,
+        Self::ExportDocx,
         Self::ToggleTheme,
         Self::Settings,
         Self::WritingTypography,
@@ -904,6 +906,7 @@ impl PaletteCmd {
             ToggleReadable => "toggle_readable_width",
             ExportHtml => "export_html",
             ExportPdf => "export_pdf",
+            ExportDocx => "export_docx",
             ToggleTheme => "toggle_theme",
             Settings => "open_settings",
             WritingTypography => "writing_typography",
@@ -1026,7 +1029,8 @@ impl PaletteCmd {
             CloseAllTabs => "Lukk alle faner",
             TogglePin => "Veksle festet fane",
             ToggleReadable => "Veksle lesbar bredde",
-            ExportHtml => "Eksporter HTML",
+            ExportHtml => "Eksporter notat som HTML…",
+            ExportDocx => "Eksporter notat som DOCX…",
             ExportPdf => "Eksporter notat som PDF…",
             ToggleTheme => "Veksle tema",
             Settings => "Innstillinger",
@@ -1547,6 +1551,11 @@ impl PaletteCmd {
                 assets::IconName::FileText,
                 "Export note as HTML…",
                 &["export", "html", "share", "publish", "save"],
+            ),
+            ExportDocx => (
+                assets::IconName::FileText,
+                "Export note as DOCX…",
+                &["export", "docx", "word", "share", "save"],
             ),
             ExportPdf => (
                 assets::IconName::FileText,
@@ -6178,53 +6187,6 @@ impl Workspace {
         });
     }
 
-    /// Palette → "Export note as HTML…" — a save panel for `<stem>.html`
-    /// next to the note; the body is `markdown::to_html` wrapped in a
-    /// minimal readable stylesheet.
-    fn export_html(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(doc) = self.active_doc().cloned() else {
-            self.note_status("Open a note first", cx);
-            return;
-        };
-        let (text, title, dir) = {
-            let doc = doc.read(cx);
-            (
-                doc.editor.read(cx).value().to_string(),
-                doc.title(),
-                doc.path
-                    .parent()
-                    .map(|p| p.to_path_buf())
-                    .unwrap_or_default(),
-            )
-        };
-        let name = format!("{title}.html");
-        let body = markdown::to_html(&text);
-        let html = format!(
-            "<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n\
-             <title>{title}</title>\n\
-             <style>body{{max-width:44rem;margin:2rem auto;padding:0 1rem;\
-             font-family:-apple-system,sans-serif;line-height:1.6}}\
-             img{{max-width:100%}}pre{{padding:1em;overflow:auto;background:#f5f5f5}}\
-             blockquote{{border-left:3px solid #ddd;margin:0;padding-left:1em;color:#555}}</style>\n\
-             </head>\n<body>\n{body}</body>\n</html>\n"
-        );
-        let receiver = cx.prompt_for_new_path(&dir, Some(&name));
-        cx.spawn_in(window, async move |view, window| {
-            if let Ok(Ok(Some(path))) = receiver.await {
-                let _ = window.update(|_window, cx| {
-                    view.update(cx, |this, cx| {
-                        if std::fs::write(&path, &html).is_ok() {
-                            this.note_status(format!("Exported {}", path.display()), cx);
-                        } else {
-                            this.note_status("Export failed", cx);
-                        }
-                    })
-                });
-            }
-        })
-        .detach();
-    }
-
     fn on_move_line_up(&mut self, _: &MoveLineUp, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(doc) = self.active_doc().cloned() {
             doc.update(cx, |doc, cx| doc.move_block(false, window, cx));
@@ -9053,8 +9015,9 @@ impl Workspace {
                 );
                 cx.notify();
             }
-            PaletteCmd::ExportHtml => self.export_html(window, cx),
-            PaletteCmd::ExportPdf => self.export_pdf(window, cx),
+            PaletteCmd::ExportHtml => self.export_note(crate::export::Format::Html, window, cx),
+            PaletteCmd::ExportDocx => self.export_note(crate::export::Format::Docx, window, cx),
+            PaletteCmd::ExportPdf => self.export_note(crate::export::Format::Pdf, window, cx),
             PaletteCmd::WritingTypography => self.defer_dialog(
                 |_, window, cx| crate::typography::open(cx.entity().downgrade(), window, cx),
                 window,
