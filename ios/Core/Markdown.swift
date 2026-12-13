@@ -29,21 +29,29 @@ enum Markdown {
         while start < text.length {
             var next = 0, end = 0
             text.getLineStart(nil, end: &next, contentsEnd: &end, for: NSRange(location: start, length: 0))
-            let line = text.substring(with: NSRange(location: start, length: end - start))
+            // Ignore only the file's BOM for parsing. Callers edit the original UTF-16 offsets.
+            let offset = start == 0 && text.character(at: 0) == 0xfeff ? 1 : start
+            let line = text.substring(with: NSRange(location: offset, length: end - offset))
             defer { start = next }
             let stripped = line.trimmingCharacters(in: .whitespaces)
-            if start == 0 && (stripped == "---" || stripped == "\u{feff}---") { yaml = true; continue }
+            if stripped.isEmpty { continue }
+            let indent = contentColumn(line[...])
+            if start == 0 && indent < 4 && stripped == "---" { yaml = true; continue }
             if yaml {
-                if stripped == "---" || stripped == "..." { yaml = false }
+                if indent < 4 && (stripped == "---" || stripped == "...") { yaml = false }
                 continue
             }
             if let marker = fence {
-                if stripped.hasPrefix(marker) && stripped.allSatisfy({ $0 == marker.first }) { fence = nil }
-                continue
+                let base = listColumns.last ?? 0
+                if indent >= base {
+                    if indent < base + 4 && stripped.hasPrefix(marker) && stripped.allSatisfy({ $0 == marker.first }) {
+                        fence = nil
+                    }
+                    continue
+                }
+                fence = nil // Leaving a list item ends its fenced block.
             }
-            if stripped.isEmpty { continue }
             // Code starts four columns beyond the containing list item's content.
-            let indent = contentColumn(line[...])
             while let parent = listColumns.last, indent < parent { listColumns.removeLast() }
             if indent >= (listColumns.last ?? 0) + 4 { continue }
             if stripped.hasPrefix("```") || stripped.hasPrefix("~~~") {
@@ -56,7 +64,7 @@ enum Markdown {
                 listColumns.append((1...4).contains(column - end) ? column : end + 1)
                 if column > end + 4 { continue }
             }
-            visit(line as NSString, start)
+            visit(line as NSString, offset)
         }
     }
 

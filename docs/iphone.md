@@ -150,12 +150,16 @@ Repeat these checks on representative physical hardware.
 ### Evidence and limits
 
 On 13 December 2026, Xcode 27.2 on Apple Silicon macOS 27.0.1 built
-`e687a42` and ran all 11 [vault tests](../ios/Tests/VaultTests.swift)
-on an iPhone 17e simulator. All passed. The tests cover interrupted
-capture, conflicting saves, draft recovery, unavailable files, search and
-attachments. An earlier walkthrough in both appearances exposed a clipped
-first line when restoring a note. The light appearance capture at `e687a42`
-shows the opening YAML delimiter in full. The dark capture predates the fix.
+`9553d96`. All 15 [vault tests](../ios/Tests/VaultTests.swift) passed
+on an iPhone Air simulator running iOS 27.2. A note with a UTF-8 byte
+order mark kept its original prefix and line endings through a task
+edit, save and reopen. The scanner distinguishes nested tasks from
+indented code and handles fences on the first line.
+
+Earlier light and dark checks at `8dcb621` restored **The last ferry**
+from a disposable Coast Journal vault. Both showed the opening YAML
+delimiter in full. Both original notes stayed byte-identical. The later
+changes affect Markdown parsing and tests.
 
 The physical walkthrough above still requires a provisioned iPhone. Check
 Share, Shortcuts, the widget, Dynamic Type, VoiceOver, interaction latency
