@@ -1507,8 +1507,9 @@ pub(crate) fn moment_to_chrono(pattern: &str) -> String {
             out.push_str(fmt);
             rest = &rest[tok.len()..];
         } else {
-            out.push(rest.chars().next().unwrap());
-            rest = &rest[1..];
+            let ch = rest.chars().next().unwrap();
+            out.push(ch);
+            rest = &rest[ch.len_utf8()..];
         }
     }
     out
@@ -1524,7 +1525,12 @@ pub(crate) fn format_moment(dt: chrono::NaiveDateTime, pattern: &str) -> String 
     use chrono::Datelike;
     // Locale week: the week's Saturday decides its year; its day-of-year
     // decides the number.
-    let sat = dt.date() + chrono::Duration::days(6 - dt.weekday().num_days_from_sunday() as i64);
+    let sat = dt
+        .date()
+        .checked_add_signed(chrono::Duration::days(
+            6 - dt.weekday().num_days_from_sunday() as i64,
+        ))
+        .unwrap_or(dt.date());
     let locale_week = sat.ordinal0() / 7 + 1;
     let mut out = String::with_capacity(pattern.len() * 2);
     let mut rest = pattern;

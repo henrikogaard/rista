@@ -11644,6 +11644,7 @@ impl Workspace {
                 cursor: None,
                 unsupported: 0,
                 overflowed: false,
+                include_error: None,
             };
             self.write_new_note(path, heading, window, cx);
             return;
@@ -11661,6 +11662,7 @@ impl Workspace {
                     cursor: None,
                     unsupported: 0,
                     overflowed: false,
+                    include_error: None,
                 },
                 window,
                 cx,
@@ -11841,6 +11843,7 @@ impl Workspace {
                 cursor: None,
                 unsupported: 0,
                 overflowed: true,
+                include_error: None,
             })
     }
 
