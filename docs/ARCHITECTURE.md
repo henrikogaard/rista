@@ -71,6 +71,30 @@ and a dedicated macOS test desktop. The binary path is on the test machine.
 The script creates a temporary profile and synthetic note, checks saved
 Markdown, and prints the capture directory for checking the visible selection.
 
+### Section navigation
+
+Live and Preview reserve a separate strip for notes with at least two
+headings. Scroll the strip to reach every heading. Shorter marks indicate
+deeper headings and a thicker mark identifies the current section. Hover a
+mark for its title, level and source line. A note can start with a preamble
+before the first section.
+
+In **⌘K**, choose **Focus heading rail** (*Fokuser på overskriftslisten*).
+Use ↑/↓, Home or End, then Return or Space to jump. Escape returns to the
+note. **Toggle heading rail** (*Vis eller skjul overskriftslisten*) saves
+`show_heading_rail` in app settings. Focusing a hidden rail shows it again.
+The inspector outline, **Document outline…** and the palette’s heading
+results use the same destinations. Back and Forward revisit sections in the
+pane’s current mode.
+
+`src/sections.rs` indexes headings once per open document revision and
+identifies destinations by source line, including repeated names. Live uses
+the laid-out rows in `src/live_editor/sections.rs`. A jump opens folded
+ancestors. Back restores the prior selection, scroll offset and folds in
+unchanged Live text. After edits, history uses heading order to avoid stale
+byte offsets. Inserting, removing or reordering headings can change which
+section occupies a saved position.
+
 ### Moving tabs between windows
 
 **Move to New Window** / **Flytt til nytt vindu** is available from the tab context menu, command palette and File menu. It saves pending edits with the normal conflict guard, opens the saved document in a new window, and removes the original tab only after the destination loads matching content. Save failures, conflicts or a destination mismatch keep the original tab. The last source tab may move without closing its window; an empty split pane collapses normally.

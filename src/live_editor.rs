@@ -29,6 +29,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 mod prose;
 mod sections;
+pub(crate) use sections::ReadingPosition;
 mod selection;
 
 /// Kind of WYSIWYG block in Live Preview.
@@ -994,7 +995,7 @@ impl LiveView {
                     // This Change event was produced by LiveView's own write; stay in the block!
                     return;
                 }
-                this.last_doc_text = current;
+                this.update_document_text(current);
                 let focused = this
                     .block_editor
                     .read(cx)
@@ -1051,7 +1052,7 @@ impl LiveView {
         self.doc.update(cx, |doc, cx| {
             doc.replace_live_range(range, &replacement, window, cx);
         });
-        self.last_doc_text = self.doc.read(cx).editor.read(cx).value().to_string();
+        self.update_document_text(self.doc.read(cx).editor.read(cx).value().to_string());
         self.reverse_selection = None;
         cx.defer_in(window, |this, _, cx| {
             this.sync_selection(cx);
@@ -1788,8 +1789,8 @@ impl LiveView {
         self.doc
             .update(cx, |doc, cx| doc.toggle_wrap(marker, window, cx));
         let editor = self.doc.read(cx).editor.read(cx);
-        self.last_doc_text = editor.value().to_string();
         let sel = editor.selected_range();
+        self.update_document_text(editor.value().to_string());
         self.select_document(sel.start, sel.end, window, cx);
     }
 
@@ -2099,7 +2100,7 @@ impl LiveView {
         body_font: Option<SharedString>,
         language: crate::settings::Language,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Stateful<Div> {
         let theme = cx.theme().colors;
         let (font_size, weight, is_code, is_callout, is_quote, my_px) = match kind {
             BlockKind::Heading(1) => (
@@ -2330,21 +2331,11 @@ impl LiveView {
 
         v_flex()
             .id(("live-active-block", slot_ix))
-            .on_prepaint(
-                self.measure_section(
-                    self.active_range
-                        .as_ref()
-                        .filter(|_| matches!(kind, BlockKind::Heading(_)))
-                        .map(|range| line_number_at(&self.last_doc_text, range.start)),
-                    true,
-                ),
-            )
             .relative()
             .w_full()
             .my(px(my_px))
             .child(block_surface)
             .when_some(toolbar, |container, bar| container.child(bar))
-            .into_any_element()
     }
 }
 
@@ -2599,15 +2590,24 @@ impl Render for LiveView {
         let empty_line_h = (body_font_size * 1.5).ceil();
         for (slot_ix, slot) in slots.iter().enumerate() {
             let (block_ix, collapsed_count) = match slot {
-                RenderSlot::Active { kind, .. } => {
-                    column = column.child(self.render_active_block(
+                RenderSlot::Active { range, kind } => {
+                    let heading_line = parsed
+                        .blocks
+                        .binary_search_by_key(&range.start, |block| block.range.start)
+                        .ok()
+                        .map(|ix| &parsed.blocks[ix])
+                        .filter(|block| matches!(block.kind, BlockKind::Heading(_)))
+                        .map(|block| block.start_line);
+                    let row = self.render_active_block(
                         slot_ix,
                         kind,
                         body_font_size,
                         style.typography.body_font.clone().map(SharedString::from),
                         settings_language,
                         cx,
-                    ));
+                    );
+                    column =
+                        column.child(row.on_prepaint(self.measure_section(heading_line, true)));
                     continue;
                 }
                 RenderSlot::EmptyLine { offset } => {

@@ -29,6 +29,8 @@ This is a manual regression checklist for native Rísta. Items are deliberately 
 
 ## Preview and vault regression
 
+- [ ] In a note with 48 headings cycling through levels 1–6 and repeated names, scroll, edit an early heading and fold its parent. Check the outline and rail agree. Reach the final duplicate by pointer and by **Focus heading rail** → End → Return, then use Back and Forward. Verify mode, folds, selection and unchanged Markdown after undoing the edit.
+- [ ] Open the same note in two panes, one Live and one Preview. Check independent section indicators at large text sizes in both appearances. Check the focused name, level, source line and current marker with accessibility tools. Toggle the rail off, reopen and focus it again.
 - [ ] Check headings, local images, cover/banner content, callouts, wiki links, note transclusion, and base embeds in preview.
 - [ ] Check representative supported math notation; do not treat this as full TeX coverage.
 - [ ] Check vault indexing and wikilink aliases after file create, rename, delete, and recreate operations.

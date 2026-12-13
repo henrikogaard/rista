@@ -56,8 +56,7 @@ impl Sections {
             .preview
             .read(cx)
             .list_state()
-            .set_scroll_handler(move |event, window, cx| {
-                let first = event.visible_range.start;
+            .set_scroll_handler(move |_, window, cx| {
                 let view = view.clone();
                 // The list still holds its mutable layout borrow in the handler.
                 window.defer(cx, move |_, cx| {
@@ -68,11 +67,15 @@ impl Sections {
                         };
                         let d = tab.entity.read(cx);
                         let list = d.preview.read(cx).list_state();
+                        let first = list.logical_scroll_top().item_ix;
+                        let rows = &d.preview_blocks.rows;
                         let line = if list.is_scrolled_to_end() == Some(true) && first > 0 {
-                            usize::MAX
+                            rows.last()
                         } else {
-                            d.preview_blocks.rows.get(first).copied().unwrap_or(1)
-                        };
+                            rows.get(first)
+                        }
+                        .copied()
+                        .unwrap_or(1);
                         if line != tab.sections.preview_line {
                             tab.sections.preview_line = line;
                             cx.notify();
@@ -143,7 +146,7 @@ pub(super) struct Location {
 
 #[derive(Clone)]
 enum Origin {
-    Live(Option<Range<usize>>, Point<Pixels>),
+    Live(crate::live_editor::ReadingPosition),
     Source(Range<usize>, Point<Pixels>),
     Preview(ListOffset),
 }
@@ -164,10 +167,10 @@ impl Location {
         let doc = tab.entity.read(cx);
         let editor = doc.editor.read(cx);
         place.origin = match mode {
-            ViewMode::Live => tab.live.as_ref().map(|v| {
-                let live = v.read(cx);
-                Origin::Live(live.document_selection(cx), live.scroll_handle().offset())
-            }),
+            ViewMode::Live => tab
+                .live
+                .as_ref()
+                .map(|v| Origin::Live(v.read(cx).reading_position(cx))),
             ViewMode::Preview => Some(Origin::Preview(
                 doc.preview.read(cx).list_state().logical_scroll_top(),
             )),
@@ -178,6 +181,29 @@ impl Location {
         };
         place
     }
+}
+
+/// The existing path stack remains the authority for normal file history,
+/// including path changes on rename. A section jump adds one visit even
+/// when the path is identical. Keep different panes' origins distinct.
+fn record_jump(
+    paths: &mut Vec<PathBuf>,
+    positions: &mut HashMap<usize, Location>,
+    path: PathBuf,
+    from: Location,
+    target: Location,
+) -> usize {
+    let origin = paths.len() - 1;
+    if positions
+        .get(&origin)
+        .is_some_and(|entry| entry.doc != from.doc)
+    {
+        paths.push(path.clone());
+    }
+    positions.insert(paths.len() - 1, from);
+    paths.push(path);
+    positions.insert(paths.len() - 1, target);
+    paths.len() - 1
 }
 
 impl Workspace {
@@ -220,19 +246,13 @@ impl Workspace {
         let from = Location::capture(tab, self.settings.view_mode, cx);
         let target = Location::new(tab, line, cx);
         self.record_nav(&path);
-        // Duplicate tabs share a path, but have independent reading positions.
-        if self
-            .nav_sections
-            .get(&self.nav_pos)
-            .is_some_and(|entry| entry.doc != from.doc)
-        {
-            self.nav_stack.push(path.clone());
-            self.nav_pos += 1;
-        }
-        self.nav_sections.insert(self.nav_pos, from);
-        self.nav_stack.push(path);
-        self.nav_pos += 1;
-        self.nav_sections.insert(self.nav_pos, target.clone());
+        self.nav_pos = record_jump(
+            &mut self.nav_stack,
+            &mut self.nav_sections,
+            path,
+            from,
+            target.clone(),
+        );
         self.show_section(ix, target, window, cx);
     }
 
@@ -293,8 +313,8 @@ impl Workspace {
             ViewMode::Live => {
                 if let Some(live) = &tab.live {
                     live.update(cx, |live, cx| match origin {
-                        Some(Origin::Live(selection, offset)) => {
-                            live.return_to_position(line, selection, offset, window, cx)
+                        Some(Origin::Live(original)) => {
+                            live.return_to_position(line, original, window, cx)
                         }
                         _ => live.focus_block_for_line(line, window, cx),
                     });
@@ -633,6 +653,42 @@ mod tests {
             raw = raw.replacen("# Same", "Intro\n\n# Edited", 1);
         }
         assert_eq!(current(&headings(&raw), 1), None);
+    }
+
+    #[test]
+    fn history_preserves_both_panes_of_the_same_path() {
+        use super::{record_jump, HashMap, Location, PathBuf};
+        let path = PathBuf::from("Fjord.md");
+        let mut paths = vec![path.clone()];
+        let mut positions = HashMap::new();
+        let place = |id: u64, line| Location {
+            doc: id.into(),
+            line,
+            revision: 1,
+            heading: None,
+            origin: None,
+        };
+        let a = record_jump(
+            &mut paths,
+            &mut positions,
+            path.clone(),
+            place(1, 5),
+            place(1, 193),
+        );
+        let b = record_jump(
+            &mut paths,
+            &mut positions,
+            path.clone(),
+            place(2, 21),
+            place(2, 25),
+        );
+        assert_eq!((a, b), (1, 3));
+        assert_eq!(paths, vec![path; 4]);
+        assert_eq!(positions[&(b - 1)].line, 21);
+        assert_eq!(positions[&(b - 2)].line, 193);
+        assert_ne!(positions[&(b - 1)].doc, positions[&(b - 2)].doc);
+        assert_eq!(positions[&(a - 1)].line, 5);
+        assert_eq!(positions[&b].line, 25);
     }
 
     #[test]

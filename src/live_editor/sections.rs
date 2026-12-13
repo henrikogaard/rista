@@ -3,6 +3,16 @@
 use super::*;
 use std::cell::Cell;
 
+/// Captured only for explicit heading jumps. Fold state affects the meaning
+/// of every scroll offset below it.
+#[derive(Clone)]
+pub(crate) struct ReadingPosition {
+    selection: Range<usize>,
+    editing: bool,
+    offset: Point<Pixels>,
+    folded: BTreeSet<usize>,
+}
+
 #[derive(Default)]
 pub(super) struct Position {
     pub(super) line: usize,
@@ -33,28 +43,88 @@ pub(super) fn unfold_path(blocks: &[LiveBlock], target: usize, folded: &mut BTre
     }
 }
 
+/// Keep the folds on unchanged lines on both sides of an edit. A removed
+/// heading must never transfer its fold to the next section.
+fn remap_folds(folds: &mut BTreeSet<usize>, before: &str, after: &str) {
+    if folds.is_empty() {
+        return;
+    }
+    let prefix = before
+        .lines()
+        .zip(after.lines())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let old = before.lines().count();
+    let new = after.lines().count();
+    let suffix = before
+        .lines()
+        .rev()
+        .zip(after.lines().rev())
+        .take(old.min(new) - prefix)
+        .take_while(|(a, b)| a == b)
+        .count();
+    *folds = folds
+        .iter()
+        .filter_map(|&line| {
+            if line > old {
+                None
+            } else if line <= prefix {
+                Some(line)
+            } else if line > old - suffix {
+                Some(new - (old - line))
+            } else if new == old {
+                Some(line)
+            } else {
+                None
+            }
+        })
+        .collect();
+}
+
 impl LiveView {
+    pub(super) fn update_document_text(&mut self, text: String) {
+        remap_folds(&mut self.folded_headings, &self.last_doc_text, &text);
+        self.last_doc_text = text;
+    }
+
     pub(crate) fn section_line(&self) -> usize {
         self.section.line.max(1)
+    }
+
+    pub(crate) fn reading_position(&self, cx: &App) -> ReadingPosition {
+        let selection = self.document_selection(cx);
+        ReadingPosition {
+            editing: selection.is_some(),
+            selection: selection
+                .unwrap_or_else(|| self.doc.read(cx).editor.read(cx).selected_range()),
+            offset: self.scroll.offset(),
+            folded: self.folded_headings.clone(),
+        }
     }
 
     pub(crate) fn return_to_position(
         &mut self,
         line: usize,
-        selection: Option<Range<usize>>,
-        offset: Point<Pixels>,
+        original: ReadingPosition,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(selection) = selection {
+        self.folded_headings = original.folded;
+        let selection = original.selection;
+        if original.editing {
             self.select_document(selection.start, selection.end, window, cx);
         } else {
             self.deactivate_block(window, cx);
+            self.doc
+                .read(cx)
+                .editor
+                .clone()
+                .update(cx, |ed, cx| ed.set_selected_range(selection, cx));
         }
-        self.scroll.set_offset(offset);
+        self.scroll.set_offset(original.offset);
         self.section = Position {
             line,
-            scroll_y: offset.y,
+            scroll_y: original.offset.y,
             caret: self.section_caret(cx),
             ..Default::default()
         };
@@ -150,6 +220,19 @@ impl LiveView {
 #[cfg(test)]
 mod tests {
     use super::{parse_live_document, unfold_path, visible_blocks, BTreeSet};
+
+    #[test]
+    fn folded_duplicate_follows_edits_earlier_in_the_note() {
+        let before = "# Parent\n## Tide\nBody\n## Tide\nMore";
+        let after = before.replacen("Body", "Edited\n\nBody", 1);
+        let mut folds = BTreeSet::from([4]);
+        super::remap_folds(&mut folds, before, &after);
+        assert_eq!(folds, BTreeSet::from([6]));
+        super::remap_folds(&mut folds, &after, before);
+        assert_eq!(folds, BTreeSet::from([4]));
+        super::remap_folds(&mut folds, before, "# Parent\n## Tide\nBody\nMore");
+        assert!(folds.is_empty());
+    }
 
     #[test]
     fn jumps_unfold_only_ancestors_of_the_exact_duplicate() {

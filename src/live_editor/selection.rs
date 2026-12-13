@@ -281,7 +281,7 @@ impl LiveView {
         )
     }
 
-    pub(crate) fn document_selection(&self, cx: &App) -> Option<Range<usize>> {
+    pub(super) fn document_selection(&self, cx: &App) -> Option<Range<usize>> {
         let selection = self.block_editor.read(cx).selected_range();
         let range = self.document_byte(selection.start)?..self.document_byte(selection.end)?;
         self.last_doc_text.get(range.clone())?;
