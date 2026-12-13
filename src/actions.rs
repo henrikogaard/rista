@@ -27,6 +27,7 @@ actions!(
         MoveLineDown,
         ToggleCheckbox,
         ScheduleTask,
+        EditTaskDate,
         ToggleItalic,
         DuplicateBlock,
         DeleteLine,
@@ -35,6 +36,9 @@ actions!(
         CopyBlockEmbed,
         CanvasDelete,
         // Navigation
+        FocusFiles,
+        OpenTreeEntry,
+        FocusEditor,
         NextTab,
         PrevTab,
         SplitPaneRight,
@@ -48,6 +52,9 @@ actions!(
         FollowLink,
         ToggleSidebar,
         ToggleZen,
+        ToggleSentenceFocus,
+        ToggleTypewriter,
+        WritingFocus,
         // View
         ViewLive,
         ViewSource,

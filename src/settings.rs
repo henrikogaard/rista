@@ -32,6 +32,9 @@ impl Default for WindowGeometry {
 pub struct WindowSession {
     pub id: u64,
     pub geometry: Option<WindowGeometry>,
+    #[serde(deserialize_with = "crate::panel_layout::read_layout")]
+    pub panel_layout: crate::panel_layout::PanelLayout,
+    pub properties_visibility: Option<PropertiesVisibility>,
     pub sidebar_width: Option<f32>,
     pub dock_width: Option<f32>,
     pub dock_heights: std::collections::BTreeMap<String, f32>,
@@ -46,6 +49,7 @@ pub struct WindowSession {
     pub inspector_open: bool,
     pub graph_dock_open: bool,
     pub agent_open: bool,
+    pub toolbar_layout: crate::toolbar_layout::ToolbarLayout,
     pub panes: SidebarPanes,
     pub expanded_folders: std::collections::HashMap<String, Vec<String>>,
 }
@@ -55,6 +59,8 @@ impl WindowSession {
         Self {
             id,
             geometry: None,
+            panel_layout: settings.panel_layout.clone(),
+            properties_visibility: Some(settings.properties_visibility),
             sidebar_width: settings
                 .sidebar_width
                 .filter(|width| valid_sidebar_width(*width)),
@@ -71,6 +77,7 @@ impl WindowSession {
             inspector_open: settings.inspector_open,
             graph_dock_open: settings.graph_dock_open,
             agent_open: settings.agent_open,
+            toolbar_layout: settings.toolbar_layout.clone(),
             panes: settings.panes.clone(),
             expanded_folders: settings.expanded_folders.clone(),
         }
@@ -116,8 +123,8 @@ pub enum ViewMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum PropertiesVisibility {
-    #[default]
     Expanded,
+    #[default]
     Collapsed,
     Hidden,
 }
@@ -154,19 +161,29 @@ pub enum LinkFormat {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    #[serde(default)]
+    pub(crate) vault_preferences:
+        std::collections::BTreeMap<PathBuf, crate::scoped_preferences::Overrides>,
+    #[serde(deserialize_with = "crate::panel_layout::read_layout")]
+    pub panel_layout: crate::panel_layout::PanelLayout,
+    pub vault_panels: std::collections::BTreeMap<PathBuf, crate::panel_layout::VaultPanels>,
     pub terminal_shell: String,
     pub terminal_font: String,
     pub terminal_font_size: f32,
     pub expanded_folders: std::collections::HashMap<String, Vec<String>>,
     pub folder_file_list: bool,
+    pub homes: std::collections::BTreeMap<PathBuf, crate::folder::home::Home>,
     pub preview_follows_source: bool,
+    pub show_heading_rail: bool,
     pub show_other_files: bool,
     pub language: Language,
     pub inspector_open: bool,
     pub graph_dock_open: bool,
     pub agent_open: bool,
+    pub toolbar_layout: crate::toolbar_layout::ToolbarLayout,
     pub active_folder: Option<PathBuf>,
     pub appearance: Appearance,
+    pub density: crate::workspace_design::Density,
     #[serde(deserialize_with = "deserialize_theme_name")]
     pub dark_theme: String,
     #[serde(deserialize_with = "deserialize_theme_name")]
@@ -176,10 +193,14 @@ pub struct Settings {
     /// Hops from the active note the local graph shows (1–3).
     #[serde(deserialize_with = "deserialize_graph_depth")]
     pub local_graph_depth: usize,
-    /// Editor font family — a writing-first set, resolved by name.
+    /// Source editor font, resolved by name.
     pub editor_font_family: String,
+    /// Shared note size. Keep the existing on-disk key for older profiles.
     pub editor_font_size: f32,
     pub ui_font_size: f32,
+    #[serde(deserialize_with = "crate::typography::deserialize")]
+    pub typography: crate::style_snippets::Typography,
+    pub column_width: Option<f32>,
     pub soft_wrap: bool,
     pub show_line_numbers: bool,
     #[serde(default)]
@@ -196,9 +217,9 @@ pub struct Settings {
     pub dock_width: Option<f32>,
     #[serde(default)]
     pub dock_heights: std::collections::BTreeMap<String, f32>,
-    /// the reference-editor style: reveal markup around the cursor (live preview).
-    /// Kept off — the raw buffer stays honest.
+    /// Sentence focus and its remembered strength are app preferences.
     pub focus_mode: bool,
+    pub focus_dimming: crate::sentence_focus::Dimming,
     /// Typewriter mode: keep the caret vertically centred while typing.
     pub typewriter_mode: bool,
     /// The folder that was open last — reopened on launch.
@@ -250,6 +271,8 @@ pub struct Settings {
     pub yearly_dir: String,
     #[serde(default = "default_yearly_format")]
     pub yearly_format: String,
+    /// A period uses its conventional file unless the entry overrides it.
+    /// An empty value explicitly disables the conventional template.
     #[serde(default)]
     pub period_templates: std::collections::BTreeMap<String, String>,
     /// Folder templates: vault-relative folder (`""` = root) → template
@@ -292,6 +315,9 @@ pub struct Settings {
     pub active_window_id: Option<u64>,
     #[serde(default)]
     pub workspace_layouts: std::collections::BTreeMap<String, WindowSession>,
+    /// Presets describe presentation only. Never restore tabs from this catalog.
+    #[serde(default)]
+    pub workspace_presets: std::collections::BTreeMap<PathBuf, crate::workspace_presets::Catalog>,
     /// Style snippets enabled for all notes.
     #[serde(default)]
     pub enabled_style_snippets: Vec<String>,
@@ -384,7 +410,32 @@ impl Period {
     }
 }
 
+pub const DEFAULT_NOTE_SIZE: f32 = 14.;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct NoteMetrics {
+    pub size: f32,
+    pub line_height: f32,
+}
+
+/// Period filenames use the start of the chosen date in every entry point.
+/// A dot inside a Moment pattern is literal, not a file extension.
+pub(crate) fn period_filename(date: chrono::NaiveDate, format: &str) -> String {
+    let name = crate::bases::format_moment(date.and_time(chrono::NaiveTime::MIN), format);
+    format!("{name}.md")
+}
+
 impl Settings {
+    pub(crate) fn note_metrics(
+        &self,
+        typography: &crate::style_snippets::Typography,
+    ) -> NoteMetrics {
+        NoteMetrics {
+            size: typography.body_size.unwrap_or(self.editor_font_size),
+            line_height: typography.line_height.unwrap_or(1.5),
+        }
+    }
+
     /// Folder and Moment filename format for `period`'s notes.
     pub fn period(&self, period: Period) -> (&str, &str) {
         match period {
@@ -408,7 +459,7 @@ impl Settings {
 }
 
 /// Expanded/collapsed state of the optional sidebar sections.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SidebarPanes {
     #[serde(default = "default_true")]
@@ -444,6 +495,9 @@ impl Default for SidebarPanes {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            vault_preferences: Default::default(),
+            panel_layout: Default::default(),
+            vault_panels: Default::default(),
             terminal_shell: String::new(),
             terminal_font: if cfg!(target_os = "macos") {
                 "Menlo"
@@ -454,22 +508,28 @@ impl Default for Settings {
             terminal_font_size: 13.,
             expanded_folders: Default::default(),
             folder_file_list: false,
+            homes: Default::default(),
             preview_follows_source: true,
+            show_heading_rail: true,
             show_other_files: false,
             language: Language::default(),
             inspector_open: false,
             graph_dock_open: false,
             agent_open: false,
+            toolbar_layout: Default::default(),
             active_folder: None,
             appearance: Appearance::Dark,
+            density: Default::default(),
             dark_theme: crate::theme::NIGHT_THEME_NAME.to_string(),
             light_theme: crate::theme::DAY_THEME_NAME.to_string(),
             properties_visibility: PropertiesVisibility::default(),
             graph_colors: GraphColors::default(),
             local_graph_depth: 1,
             editor_font_family: "SF Mono".to_string(),
-            editor_font_size: 14.0,
+            editor_font_size: DEFAULT_NOTE_SIZE,
             ui_font_size: 13.0,
+            typography: Default::default(),
+            column_width: None,
             soft_wrap: true,
             show_line_numbers: false,
             vim_mode: false,
@@ -483,6 +543,7 @@ impl Default for Settings {
             dock_width: None,
             dock_heights: Default::default(),
             focus_mode: false,
+            focus_dimming: Default::default(),
             typewriter_mode: false,
             last_vault: None,
             recent_vaults: Vec::new(),
@@ -519,6 +580,7 @@ impl Default for Settings {
             window_sessions: Vec::new(),
             active_window_id: None,
             workspace_layouts: Default::default(),
+            workspace_presets: Default::default(),
             enabled_style_snippets: Vec::new(),
         }
     }
@@ -679,6 +741,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn note_zoom_uses_existing_preferences_and_respects_explicit_snippets() {
+        let mut settings: Settings =
+            serde_json::from_str(r#"{"editor_font_size":22,"ui_font_size":11}"#).unwrap();
+        let mut typography = crate::style_snippets::Typography::default();
+        assert_eq!(
+            settings.note_metrics(&typography),
+            NoteMetrics {
+                size: 22.,
+                line_height: 1.5
+            }
+        );
+        settings.ui_font_size = 14.;
+        typography.line_height = Some(1.8);
+        assert_eq!(
+            settings.note_metrics(&typography),
+            NoteMetrics {
+                size: 22.,
+                line_height: 1.8
+            }
+        );
+        typography.body_size = Some(32.);
+        settings.editor_font_size = DEFAULT_NOTE_SIZE;
+        assert_eq!(
+            settings.note_metrics(&typography),
+            NoteMetrics {
+                size: 32.,
+                line_height: 1.8
+            }
+        );
+    }
+
+    #[test]
     fn editor_font_falls_back_to_an_installed_monospace_family() {
         let installed = ["Helvetica".to_string(), "Menlo".to_string()];
         assert_eq!(resolve_editor_font("SF Mono", &installed), "Menlo");
@@ -698,7 +792,7 @@ mod tests {
         );
         assert_eq!(
             settings.properties_visibility,
-            PropertiesVisibility::Expanded
+            PropertiesVisibility::Collapsed
         );
         assert_eq!(settings.spellcheck_enabled, cfg!(target_os = "macos"));
         assert!(settings.spellcheck_languages.is_empty());
@@ -780,6 +874,27 @@ mod tests {
     }
 
     #[test]
+    fn workspace_density_preserves_older_profiles_and_custom_palettes() {
+        for (value, expected) in [
+            (None, "compact"),
+            (Some("compact"), "compact"),
+            (Some("comfortable"), "comfortable"),
+            (Some("spacious"), "spacious"),
+            (Some("future"), "compact"),
+        ] {
+            let mut profile = serde_json::json!({"dark_theme":"Ink", "ui_font_size": 15.});
+            if let Some(value) = value {
+                profile["density"] = value.into();
+            }
+            let settings: Settings = serde_json::from_value(profile).unwrap();
+            let saved = serde_json::to_value(settings).unwrap();
+            assert_eq!(saved["density"], expected);
+            assert_eq!(saved["dark_theme"], "Ink");
+            assert_eq!(saved["ui_font_size"], 15.);
+        }
+    }
+
+    #[test]
     fn sidebar_width_is_limited_to_supported_range() {
         assert!(valid_sidebar_width(200.));
         assert!(valid_sidebar_width(320.));
@@ -813,6 +928,29 @@ mod period_tests {
 mod recent_vault_tests {
     use super::push_recent_vault;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn home_choices_survive_a_settings_round_trip_without_changing_legacy_defaults() {
+        let raw = serde_json::json!({
+            "folder_file_list": true,
+            "homes": {"/vault": {
+                "recent": ["/vault/P/Note.md"],
+                "folders": {
+                    "/vault": {"files": false, "layout": "list"},
+                    "/vault/P": {"hidden": ["recent"], "order": ["pinned", "notes"]}
+                }
+            }}
+        });
+        let settings: super::Settings = serde_json::from_value(raw.clone()).unwrap();
+        let saved = serde_json::to_value(settings).unwrap();
+        assert_eq!(saved["folder_file_list"], true);
+        let home = &saved["homes"]["/vault"];
+        assert_eq!(home["recent"], raw["homes"]["/vault"]["recent"]);
+        assert_eq!(home["folders"]["/vault"]["layout"], "list");
+        assert_eq!(home["folders"]["/vault"]["files"], false);
+        assert_eq!(home["folders"]["/vault/P"]["hidden"][0], "recent");
+        assert_eq!(home["folders"]["/vault/P"]["order"][0], "pinned");
+    }
 
     #[test]
     fn recents_dedupe_move_to_front_and_cap() {
