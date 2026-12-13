@@ -10,7 +10,7 @@ use crate::app::Workspace;
 use crate::document::Document;
 use crate::preview;
 use gpui_kit::assets;
-use gpui_kit::base::StyledExt;
+use gpui_kit::base::{ElementExt, StyledExt};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{
     self, Editor, EditorState, Input, InputEvent, InputState, TabSize, TextDecorationCollection,
@@ -25,6 +25,9 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+
+#[path = "live_find.rs"]
+pub(crate) mod live_find;
 
 /// Kind of WYSIWYG block in Live Preview.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -945,6 +948,7 @@ pub struct LiveView {
     canonical_history_diverged: bool,
     title_input: Entity<InputState>,
     editing_title: bool,
+    find_reveal: Option<live_find::FindReveal>,
     folded_headings: BTreeSet<usize>,
     scroll: ScrollHandle,
     focus_handle: FocusHandle,
@@ -984,6 +988,7 @@ impl LiveView {
                 .line_number(false)
                 .soft_wrap(true)
                 .folding(false)
+                .searchable(false)
                 .tab_size(TabSize {
                     tab_size,
                     hard_tabs: false,
@@ -1076,6 +1081,7 @@ impl LiveView {
             canonical_history_diverged: false,
             title_input,
             editing_title: false,
+            find_reveal: None,
             folded_headings: BTreeSet::new(),
             scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
@@ -1977,7 +1983,7 @@ impl LiveView {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let sel = self.block_editor.read(cx).selected_range();
-        if sel.is_empty() || self.active_range.is_none() {
+        if self.find_reveal.is_some() || sel.is_empty() || self.active_range.is_none() {
             return None;
         }
         let selected_text = {
@@ -2422,7 +2428,7 @@ impl LiveView {
 }
 
 impl Render for LiveView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(workspace) = self.workspace.upgrade() else {
             return div().size_full().into_any_element();
         };
@@ -2501,6 +2507,7 @@ impl Render for LiveView {
         let mark_colors = preview::MarkColors::from_theme(cx.theme());
 
         let parsed = parse_live_document(&raw);
+        let reveal_find = self.apply_find(&parsed, window, cx);
         let slots = build_render_slots(
             &raw,
             &parsed,
@@ -2676,14 +2683,25 @@ impl Render for LiveView {
         for (slot_ix, slot) in slots.iter().enumerate() {
             let (block_ix, collapsed_count) = match slot {
                 RenderSlot::Active { kind, .. } => {
-                    column = column.child(self.render_active_block(
+                    let active = self.render_active_block(
                         slot_ix,
                         kind,
                         body_font_size,
                         style.typography.body_font.clone().map(SharedString::from),
                         settings_language,
                         cx,
-                    ));
+                    );
+                    column = if reveal_find {
+                        column.child(
+                            div()
+                                .relative()
+                                .w_full()
+                                .on_prepaint(self.scroll_to_find())
+                                .child(active),
+                        )
+                    } else {
+                        column.child(active)
+                    };
                     continue;
                 }
                 RenderSlot::EmptyLine { offset } => {
@@ -2937,6 +2955,20 @@ impl Render for LiveView {
             .overflow_hidden()
             .track_focus(&self.focus_handle)
             .key_context("RistaLivePreview")
+            .when_some(self.find_reveal.as_ref(), |view, reveal| {
+                if let live_find::FindReveal::Source(hint) = reveal {
+                    view.child(
+                        div()
+                            .w_full()
+                            .px_2()
+                            .text_sm()
+                            .truncate()
+                            .child(hint.clone()),
+                    )
+                } else {
+                    view
+                }
+            })
             .on_action(cx.listener(|this, _: &input::Undo, window, cx| {
                 this.perform_undo(window, cx);
                 cx.stop_propagation();

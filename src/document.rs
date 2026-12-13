@@ -395,7 +395,9 @@ impl Document {
                     tab_size: settings.tab_size,
                     hard_tabs: false,
                 })
-                .searchable(!is_canvas);
+                // Only raw base YAML uses the built-in overlay. Markdown
+                // delegates Find to the pane, even with the editor focused.
+                .searchable(crate::app::is_base(&path));
             if !is_canvas {
                 state.lsp_mut().completion_provider =
                     Some(Rc::new(crate::slash::VaultCompletions::new(
@@ -1502,6 +1504,10 @@ impl Document {
             editor.set_selected_range(at..at, cx);
             editor.focus(window, cx);
         });
+    }
+
+    pub(crate) fn preview_line_range(&self, line: usize) -> Option<std::ops::Range<usize>> {
+        Some(*self.preview_line_offsets.get(line)?..*self.preview_line_offsets.get(line + 1)?)
     }
 
     pub fn reveal_preview_line(&mut self, line: usize, cx: &mut Context<Self>) {

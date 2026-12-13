@@ -19,6 +19,12 @@ This is a manual regression checklist for native Rísta. Items are deliberately 
 - [ ] Reopen duplicate stems with Unicode names in separate folders and confirm selection, tabs, and links resolve to the intended files.
 - [ ] Change a standalone file externally. Confirm the 500 ms poll only invalidates after metadata changes and the changed content is noticed without an unconditional idle read/render loop.
 
+## Find and replace in a note
+
+- [ ] With the first Live paragraph active, use **⌘F** for a word found only in the second paragraph. Confirm **1/1**, a visible match and unchanged pane and mode. Repeat with no block active, inside a folded section, and from Source, Split and Preview.
+- [ ] Check zero results, repeated matches and wraparound with Return and Shift-Return. Escape should return keyboard focus to the note. Check a narrow pane and large type in both themes for overlap.
+- [ ] In Live, Source and Split, replace one match, then all matches. Save and compare exact bytes after each change and Undo. Include Unicode, a link and frontmatter. In Preview, confirm replacement requires **Edit in Source**. Confirm **⌘⇧F** still opens vault search.
+
 ## Native file opening and windows
 
 - [ ] Open `.md` and `.markdown` files from Finder and with **⌘O**; confirm they open as standalone documents.

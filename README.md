@@ -44,7 +44,7 @@ the look and feel of the Mac.
 
 ### Write in Markdown, beautifully
 
-- Source, live preview, or both side by side (`⌘1` / `⌘2` / `⌘3`), with the
+- Live, Source, Split, and Preview (`⌘1` through `⌘4`), with the
   preview following your place as you write.
 - Cover images, image embeds, callouts, tables, task lists, and note icons such
   as `:LiInbox:` — all from standard Markdown.
@@ -219,7 +219,7 @@ replaced by browsing.
   See [custom palette documentation](DESIGN.md#custom-palettes).
 Finder’s **Open With → Rísta** also opens `.md` and `.markdown` files.
 
-Use **Split** (`⌘2`) to see how a note renders. With `cover.jpg` next to
+Use **Split** (`⌘3`) to see how a note renders. With `cover.jpg` next to
 your note, try:
 
 ```markdown
@@ -258,13 +258,23 @@ Open it from the file tree. Rows come from your notes; properties remain in
 their frontmatter. `.base` implements a supported expression/view subset,
 not a promise of complete compatibility with other tools.
 
+### Find and replace in a note
+
+Press `⌘F` in Live, Source, Split, or Preview to search the current note's
+Markdown, including folded sections and frontmatter. Use Return and
+Shift-Return to move between matches, **Aa** to match case, and Escape
+to return to the note. In an editable view, Tab from the search field to
+the replacement field and press Return to replace the current match.
+**Replace all** changes just this note in one undo step. In Preview,
+choose **Edit in Source** to make changes. Use `⌘⇧F` for vault search.
+
 ## Keyboard essentials
 
 | Action | macOS |
 |---|---|
 | New note / Open file / Open folder | `⌘N` / `⌘O` / `⌘⇧O` |
 | Save / Save as | `⌘S` / `⌘⇧S` |
-| Source / Split / Preview | `⌘1` / `⌘2` / `⌘3` |
+| Live / Source / Split / Preview | `⌘1` / `⌘2` / `⌘3` / `⌘4` |
 | Find / Search vault | `⌘F` / `⌘⇧F` |
 | Command palette | `⌘K` |
 | Quick open file/folder | `⌘P` |
