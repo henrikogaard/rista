@@ -1606,7 +1606,12 @@ impl MarkdownPlugin for PropertiesPlugin {
         }
         let default_folded = visibility == crate::settings::PropertiesVisibility::Collapsed;
         let folded = self.folds.is_folded(*key, default_folded);
-        let tag_color = tag_color(self.ctx.as_ref(), cx);
+        let tag_role = self
+            .ctx
+            .as_ref()
+            .and_then(|ctx| ctx.style.tag_token.as_deref())
+            .unwrap_or("link");
+        let tag_color = semantic_color(tag_role, self.ctx.as_ref(), cx);
         let folds = self.folds.clone();
         let key = *key;
         // Rows open the property-edit dialog only on the document's own
@@ -2286,26 +2291,26 @@ fn callout_accent(kind: &str, ctx: Option<&PreviewCtx>, cx: &App) -> gpui_kit::H
         "success" | "check" | "done" | "tip" | "hint" | "important" => "success",
         _ => "info.background",
     });
+    if custom_role == Some("link") {
+        return ctx.map_or(cx.theme().link, |ctx| {
+            resolved_color(ctx, "link", cx.theme().link)
+        });
+    }
     let color = semantic_color(role, ctx, cx);
     let has_snippet_color = ctx.is_some_and(|ctx| {
         let token = crate::style_snippets::color_token_for_role(role);
         ctx.style.colors.contains_key(token)
     });
     let chroma = (1.0 - (2.0 * color.l - 1.0).abs()) * color.s;
-    if custom_role.is_none() && !has_snippet_color && role == "info.background" && chroma < 0.08 {
-        cx.theme().blue
-    } else {
-        color
+    if custom_role.is_none() && !has_snippet_color && role == "info.background" {
+        if let Some(accent) = crate::theme::note_color("rista.callout", cx) {
+            return accent;
+        }
+        if chroma < 0.08 {
+            return cx.theme().blue;
+        }
     }
-}
-
-fn tag_color(ctx: Option<&PreviewCtx>, cx: &App) -> Hsla {
-    if let Some(role) = ctx.and_then(|ctx| ctx.style.tag_token.as_deref()) {
-        return semantic_color(role, ctx, cx);
-    }
-    ctx.and_then(|ctx| ctx.style.colors.get("link").copied())
-        .or_else(|| crate::theme::note_color("rista.tag", cx))
-        .unwrap_or(cx.theme().link)
+    color
 }
 
 fn semantic_color(role: &str, ctx: Option<&PreviewCtx>, cx: &App) -> Hsla {
@@ -2315,6 +2320,11 @@ fn semantic_color(role: &str, ctx: Option<&PreviewCtx>, cx: &App) -> Hsla {
         .unwrap_or_else(|| match role {
             "foreground" => theme.foreground,
             "muted.foreground" => theme.muted_foreground,
+            // An unstyled tag inherits the link colour. Explicit snippet roles
+            // and Markdown links keep their own colour.
+            "link" if !ctx.is_some_and(|ctx| ctx.style.tag_token.is_some()) => {
+                crate::theme::note_color("rista.tag", cx).unwrap_or(theme.link)
+            }
             "link" => theme.link,
             "info.background" => theme.info,
             "warning" => theme.warning,
@@ -3569,7 +3579,8 @@ impl MarkdownPlugin for TagLinkPlugin {
     fn render(&self, node: &MarkdownNode, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tag_link = node.data::<TagLink>().expect("tag-link data");
         let tag = tag_link.tag.clone();
-        let color = tag_color(Some(&self.ctx), cx);
+        let role = self.ctx.style.tag_token.as_deref().unwrap_or("link");
+        let color = semantic_color(role, Some(&self.ctx), cx);
         let query = format!("#{tag}");
         let label = tag_link.label.clone();
         let key = tag_link.source_offset;

@@ -17,7 +17,7 @@ pub const ROLES: &[(&str, &str, &str)] = &[
     ("link", "Links", "Lenker"),
     ("rista.tag", "Tags", "Emneknagger"),
     ("warning.background", "Highlight", "Utheving"),
-    ("info.background", "Note callout", "Infoboks"),
+    ("rista.callout", "Note callout", "Infoboks"),
     ("rista.code", "Code blocks", "Kodeblokker"),
     ("syntax.keyword", "Keyword", "Nøkkelord"),
     ("syntax.string", "String", "Tekststreng"),
@@ -74,11 +74,20 @@ pub fn color(variant: &Value, key: &str, fallback: &Value) -> Hsla {
     let alias = match key {
         "rista.tag" => "link",
         "rista.code" => "muted.background",
+        "rista.callout" => "info.background",
         "link" => "primary.background",
         _ => key,
     };
     for source in [variant, fallback] {
-        for token in [key, alias] {
+        for token in [
+            key,
+            alias,
+            if key == "rista.tag" {
+                "primary.background"
+            } else {
+                key
+            },
+        ] {
             if let Some(hex) = value(source, token)
                 .as_str()
                 .filter(|s| theme::valid_hex(s))
@@ -96,8 +105,7 @@ pub struct Pair(pub [Value; 2]);
 
 impl Pair {
     pub fn with_import(&self, raw: &str) -> Result<(Self, String)> {
-        let parsed = theme::parse_custom(raw)?;
-        let json: Value = serde_json::from_str(raw)?;
+        let (parsed, json) = theme::parse_with_source(raw)?;
         let mut result = self.clone();
         let mut replaced = [false; 2];
         for (config, variant) in parsed.themes.iter().zip(json["themes"].as_array().unwrap()) {

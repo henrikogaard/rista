@@ -402,7 +402,7 @@ pub fn install_themes(cx: &mut App) {
         for path in paths {
             let loaded = std::fs::read_to_string(&path)
                 .map_err(anyhow::Error::from)
-                .and_then(|raw| Ok((parse_custom(&raw)?, raw)));
+                .and_then(|raw| parse_with_source(&raw));
             match loaded {
                 Ok((set, raw))
                     if set
@@ -410,7 +410,7 @@ pub fn install_themes(cx: &mut App) {
                         .iter()
                         .all(|candidate| !themes.iter().any(|t| t.name == candidate.name)) =>
                 {
-                    remember(&serde_json::from_str(&raw).expect("validated theme JSON"));
+                    remember(&raw);
                     themes.extend(set.themes.into_iter().map(std::rc::Rc::new));
                 }
                 _ => errors.push(
@@ -430,6 +430,10 @@ pub fn install_themes(cx: &mut App) {
 }
 
 pub(crate) fn parse_custom(raw: &str) -> anyhow::Result<ThemeSet> {
+    parse_with_source(raw).map(|(set, _)| set)
+}
+
+pub(crate) fn parse_with_source(raw: &str) -> anyhow::Result<(ThemeSet, serde_json::Value)> {
     let json: serde_json::Value = serde_json::from_str(raw)?;
     for theme in json["themes"].as_array().into_iter().flatten() {
         for (role, value) in theme["colors"]
@@ -442,7 +446,7 @@ pub(crate) fn parse_custom(raw: &str) -> anyhow::Result<ThemeSet> {
                     valid_hex(color),
                     "Invalid colour for {role}. Use #RRGGBB or #RRGGBBAA."
                 );
-            } else if matches!(role.as_str(), "rista.tag" | "rista.code") {
+            } else if matches!(role.as_str(), "rista.tag" | "rista.code" | "rista.callout") {
                 anyhow::bail!("Expected a hex colour for {role}");
             }
         }
@@ -456,7 +460,7 @@ pub(crate) fn parse_custom(raw: &str) -> anyhow::Result<ThemeSet> {
             "Invalid name"
         );
     }
-    Ok(set)
+    Ok((set, json))
 }
 
 pub(crate) fn valid_hex(color: &str) -> bool {
@@ -491,7 +495,11 @@ pub fn theme_names(mode: ThemeMode, cx: &App) -> Vec<String> {
     names
 }
 
-fn selected_theme(catalog: &ThemeCatalog, name: &str, mode: ThemeMode) -> std::rc::Rc<ThemeConfig> {
+pub(crate) fn selected_theme(
+    catalog: &ThemeCatalog,
+    name: &str,
+    mode: ThemeMode,
+) -> std::rc::Rc<ThemeConfig> {
     let name = match name {
         "Rísta Night" => "Slate Night",
         "Rísta Day" => "Slate Day",

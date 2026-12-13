@@ -90,19 +90,8 @@ impl Studio {
         let originals = [settings.dark_theme, settings.light_theme];
         let modes = [ThemeMode::Dark, ThemeMode::Light];
         let original = Pair(std::array::from_fn(|i| {
-            let name = match originals[i].as_str() {
-                "Rísta Night" => "Slate Night",
-                "Rísta Day" => "Slate Day",
-                name => name,
-            };
-            catalog
-                .sources
-                .get(name)
-                .filter(|v| {
-                    v["mode"].as_str().unwrap_or("light") == if i == 0 { "dark" } else { "light" }
-                })
-                .unwrap_or(&fallback.0[i])
-                .clone()
+            let selected = theme::selected_theme(catalog, &originals[i], modes[i]);
+            catalog.sources[selected.name.as_ref()].clone()
         }));
         let new_name = unique_name(lang.text("My palette", "Min palett"), catalog);
         let name = cx.new(|cx| {
@@ -210,22 +199,35 @@ impl Studio {
             multiple: false,
             prompt: Some(self.lang.text("Import palette", "Importer palett").into()),
         });
-        cx.spawn_in(window,async move |view,window|{
-            let Ok(Ok(Some(paths)))=receiver.await else{return};
-            let Some(path)=paths.first() else{return};
-            let raw=std::fs::read_to_string(path);
-            let _=window.update(|window,cx|view.update(cx,|this,cx|{
-                match raw.map_err(anyhow::Error::from).and_then(|raw|this.draft.with_import(&raw)){
-                    Ok((pair,name))=>{
-                        this.draft=pair;
-                        this.show(this.side,window,cx);
-                        this.rename_copy(&name,window,cx);
-                        this.status=Some(this.lang.text("Imported into preview. Reset returns to the starting palette.","Importert til forhåndsvisning. Tilbakestill går tilbake til startpaletten.").into());
+        cx.spawn_in(window, async move |view, window| {
+            let Ok(Ok(Some(paths))) = receiver.await else { return };
+            let Some(path) = paths.first() else { return };
+            let raw = std::fs::read_to_string(path);
+            let _ = window.update(|window, cx| {
+                view.update(cx, |this, cx| {
+                    let result = raw.map_err(anyhow::Error::from)
+                        .and_then(|raw| this.draft.with_import(&raw));
+                    match result {
+                        Ok((pair, name)) => {
+                            let side = if this.draft.0[this.side] == pair.0[this.side] {
+                                1 - this.side
+                            } else { this.side };
+                            this.draft = pair;
+                            this.show(side, window, cx);
+                            this.rename_copy(&name, window, cx);
+                            this.status = Some(this.lang.text(
+                                "Imported into preview. Reset returns to the starting palette.",
+                                "Importert til forhåndsvisning. Tilbakestill går tilbake til startpaletten.",
+                            ).into());
+                        }
+                        Err(err) => {
+                            let message = this.lang.text("Import failed.", "Import mislyktes.");
+                            this.status = Some(format!("{message} {err}"));
+                        }
                     }
-                    Err(err)=>this.status=Some(format!("{} {err}",this.lang.text("Import failed.","Import mislyktes.")))
-                }
-                cx.notify();
-            }));
+                    cx.notify();
+                })
+            });
         }).detach();
     }
 
@@ -314,7 +316,7 @@ impl Render for Studio {
             Appearance::Light => 1,
             Appearance::System => 2,
         };
-        let height = (window.viewport_size().height - px(324.)).clamp(px(205.), px(354.));
+        let height = (window.viewport_size().height - px(298.)).clamp(px(205.), px(388.));
         let panel = v_flex()
             .w(px(if compact { 213. } else { 245. }))
             .id("theme-fields")
@@ -358,10 +360,11 @@ impl Render for Studio {
         v_flex()
             .w_full()
             .gap_3()
+            .pt_2()
             .child(
                 h_flex()
                     .gap_2()
-                    .flex_wrap()
+                    .flex_none()
                     .child(
                         div().min_w(px(110.)).flex_1().child(
                             Input::new(&self.name)
@@ -380,7 +383,6 @@ impl Render for Studio {
                                     this.name.read(cx).value().trim(),
                                     this.lang.text("copy", "kopi")
                                 );
-                                this.original = this.draft.clone();
                                 this.rename_copy(&base, w, cx);
                             })),
                     )
@@ -402,9 +404,10 @@ impl Render for Studio {
             .child(
                 h_flex()
                     .gap_2()
-                    .flex_wrap()
+                    .flex_none()
                     .child(
                         TabBar::new("draft-side")
+                            .flex_none()
                             .segmented()
                             .small()
                             .selected_index(side)
@@ -415,7 +418,7 @@ impl Render for Studio {
                     .child(
                         Select::new(&self.sources[side])
                             .small()
-                            .w(px(163.))
+                            .w(px(if compact { 130. } else { 174. }))
                             .accessibility_label(t("Starting palette", "Startpalett")),
                     )
                     .child(
@@ -431,11 +434,12 @@ impl Render for Studio {
                     .child(div().flex_1())
                     .child(
                         TabBar::new("compare")
+                            .flex_none()
                             .segmented()
                             .small()
                             .selected_index(usize::from(!self.compare))
                             .child(Tab::new().label(t("Original", "Original")))
-                            .child(Tab::new().label(t("Preview", "Forhåndsvisning")))
+                            .child(Tab::new().label(t("Preview", "Vis endringer")))
                             .on_click(cx.listener(|this, &i, _, cx| {
                                 this.compare = i == 0;
                                 cx.notify();
@@ -475,11 +479,12 @@ impl Render for Studio {
                 h_flex()
                     .gap_2()
                     .pt_2()
-                    .flex_wrap()
+                    .flex_none()
                     .border_t_1()
                     .border_color(cx.theme().border)
                     .child(
                         TabBar::new("use-mode")
+                            .flex_none()
                             .segmented()
                             .small()
                             .selected_index(appearance)

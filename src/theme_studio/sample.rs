@@ -21,7 +21,14 @@ pub fn note(
     let edge = c("border");
     let block = c("rista.code");
     let heading = lang.text("North of Ålesund", "Nord for Ålesund");
-    let note = c("info.background");
+    let note = c("rista.callout");
+    let note = if variant["colors"]["rista.callout"].is_null()
+        && (1. - (2. * note.l - 1.).abs()) * note.s < 0.08
+    {
+        color(variant, "base.blue", fallback)
+    } else {
+        note
+    };
     let selection = c("selection");
     let t = |en, no| lang.text(en, no);
     let sample = h_flex()
@@ -78,7 +85,7 @@ pub fn note(
                                 .rounded_sm()
                                 .bg(c("primary.background"))
                                 .text_color(c("primary.foreground"))
-                                .child(t("Share", "Del")),
+                                .child(t("Edit", "Rediger")),
                         ),
                 )
                 .child(
