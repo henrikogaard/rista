@@ -14,6 +14,7 @@ use the top row for system controls, hold Fn when pressing F6.
 | Work in two panes | Press ⌘K and choose **Split pane right** or **Del felt til høyre**. Press ⌘⌥← or ⌘⌥→ to move between panes. |
 | Change appearance | Press ⌘, type `appearance` and press Return. Tab moves between Dark, Light and System. Space selects a choice. Escape closes [Settings](settings.md) and restores focus. |
 | Change workspace density | Press ⌘, type `density` and press Return. Tab moves between Compact, Comfortable and Spacious. Space applies the choice. |
+| Restore developer tools | Press ⌘, type `toolbar` and press Return. Space toggles **Show developer tools**. Tab reaches Reset and the move, hide and pin buttons. |
 
 The selected tab has a bottom rule, the active pane has a top rule when
 split, and the selected file has a line on the left. A tab's accessible name

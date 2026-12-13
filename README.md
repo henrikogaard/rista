@@ -61,8 +61,8 @@ links and tasks are written. Press `⌘1` to return to Live.
 
 ### Write in Markdown, beautifully
 
-- Live, Source, Split, and Preview (`⌘1` through `⌘4`), with the
-  preview following your place as you write.
+- Switch between Live (`⌘1`), Source (`⌘2`), Split (`⌘3`) and Preview
+  (`⌘4`). In Split, the preview can follow your place as you write.
 - In Live, click where you want to write. Drag or use Shift and the arrow
   keys to select across paragraphs, headings and lists. Option-click to
   edit a link.
@@ -179,6 +179,9 @@ sharing a note.
 - Open Settings (`⌘,`) to adjust appearance, fonts and language.
   Windows remember their own vault, tabs and pane layout. See
   [what travels with a note](#personalise-notes-and-colours).
+- [Customize toolbars and the status bar](docs/settings.md#customize-the-toolbars-and-status-bar)
+  per window. Turn off **Show developer tools** to hide Agent, Terminal
+  and Tools while you write.
 - Navigation available in English and Norwegian.
 
 ## Get Rísta

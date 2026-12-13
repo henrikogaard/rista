@@ -12,6 +12,7 @@ The [release history](../CHANGELOG.md) records the introduction of Live in
 | `src/windows.rs`, `src/editor_layout.rs` | Window creation and session restore, split tree, tab groups, selected tab and view mode per group. |
 | `src/app.rs` | Workspace destinations, active pane, focus, dialogs, palette and action routing. |
 | `src/actions.rs`, `src/hotkeys.rs` | Action types, command IDs, default shortcuts, keymap overrides and conflict checks. |
+| `src/toolbar_layout.rs`, `src/toolbars.rs`, `src/settings_panel/toolbars.rs` | Ordered pins per window, developer tool visibility, toolbar controls and document status. |
 | `src/document.rs` | Editor state, dirty baseline, save/conflict handling, autosave, and preview synchronization. |
 | `src/live_editor.rs` | Markdown blocks, focused block editor, folds and the floating selection toolbar. |
 | `src/search.rs`, `src/search_query.rs`, `src/search_service.rs` | Project search UI, query parsing, matching and replacement plans. |

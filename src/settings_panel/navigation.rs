@@ -97,6 +97,9 @@ impl SettingsView {
             let index = entries(self.settings_cache.language, |id| hotkeys::shortcut(cx, id));
             catalog::search(&index, &query)
         };
+        self.nav
+            .results
+            .retain(|target| target.available(&self.settings_cache));
         self.nav.page = None;
         self.nav.selected = 0;
         self.nav.scroll.set_offset(Point::default());

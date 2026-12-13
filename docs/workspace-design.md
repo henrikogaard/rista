@@ -24,7 +24,8 @@ Escape closes the dialog. Changes take effect immediately.
   and focuses Notes even when the sidebar is closed. Folder icons, folder
   colours and file tree density can differ from the rest of the workspace.
 - **Inspector** lists Properties, Outline, Links, Tasks, Tags, Local graph
-  and Agent. **Links** includes linked mentions and outgoing links.
+  and, when developer tools are visible, Agent. **Links** includes linked
+  mentions and outgoing links.
   **Tab above** joins a panel to the previous visible group. Choose a tab
   to change the active panel. **Stack** separates a tab into a panel below
   its group. Hiding a tab keeps its position.
@@ -108,9 +109,19 @@ readable column at a given pane width.
   longer marks for higher levels. Each mark has the heading's accessible
   name and a 24px wide target in the outer margin. The height follows
   the workspace tool size.
-- **Status** gives the file path less room before dropping panel button
-  labels. The buttons keep their accessible names. The tab strip scrolls
-  horizontally when there are more tabs than fit between the controls.
+- **Status** keeps unsaved changes, disk conflicts and the missing-link
+  count visible even when every optional item is hidden. Activate the
+  warning to open Links. The default order starts with the file path,
+  word count and estimated reading time at 200 words per minute.
+  In Source and Split, the cursor and selection count refer to the
+  Markdown source. Compact windows omit cursor details and group status
+  actions under **More status bar actions**.
+- **Toolbars** give Local graph and Agent a single home in the title bar.
+  Compact windows keep the first two workspace buttons and put the
+  rest under **More workspace actions**, beside Settings. The tab strip
+  scrolls horizontally. Document actions belong to their own pane.
+  Change their order and visibility in
+  [Settings](settings.md#customize-the-toolbars-and-status-bar).
 
 The [palette test](../src/theme.rs) checks foreground and muted foreground
 at 4.5∶1 or higher and focus rings at 3∶1 or higher on the canvas, pane,
@@ -118,9 +129,41 @@ sidebar, popover, muted and accent fills of all 18 built-in appearances.
 These checks cover opaque tokens. Custom themes, snippet overrides,
 syntax colors and translucent layers can have different contrast.
 
+## Toolbar verification
+
+On 13 December 2026 the arm64 debug builds at `158b8d7` and `8040016`
+ran on macOS 27.0 (26A425) with Rust 1.100.1. Each process used an
+isolated profile and a synthetic vault.
+
+- The first pass compared empty and populated windows in dark English
+  and light Norwegian. Two editors at 720 × 650 showed **1 word** and
+  **1 ord**. An external edit to a dirty note kept the conflict, unsaved
+  state and missing-link count visible. The warning opened Links.
+- At `8040016`, the macOS accessibility action opened each compact menu.
+  Down and Return opened Inspector from the workspace menu. The palette
+  shortcut displayed its remapped ⌥⌘9. Hiding developer tools removed
+  the native menu entries and the selection actions in Source and Live.
+  The choice survived restart. Searching Settings for `agent`, pressing
+  Return and pressing Space restored access. The Terminal shortcut
+  reached its confirmation dialog.
+- With developer tools hidden, ⌘J and a custom ⌃⌥⌘8 left the note in
+  place. On this keyboard ⌥⌘8 also matched Navigate Back (⌘[). It
+  navigated back when that command was bound and stayed on the note
+  when it was unbound. Neither combination opened the hidden panel.
+- In the same Norwegian note at 1000 × 650, selecting “Ære være øya”
+  counted 12 characters with either layout. A single startup sample
+  measured 123.9 MiB resident memory with developer tools shown and
+  123.8 MiB with them hidden. Both used 0.18 seconds of process CPU
+  time. These samples cover startup and initial rendering only.
+- At 1×, the two sides of the folder button had matching 24px fills
+  and a straight seam in both themes, including in the two-editor view.
+  No external tools were launched. These checks used macOS accessibility
+  without changing VoiceOver and did not cover Windows or Linux.
+
 ## Visual reference
 
-Open the native captures below to compare the same content at full size.
+The native captures below show the density comparison before toolbar
+customization. They include the earlier status bar and its panel buttons.
 
 | View | Density | Width | Dark | Light |
 | --- | --- | ---: | --- | --- |

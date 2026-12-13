@@ -48,6 +48,7 @@ visual_changes! {
     dark_theme: String,
     light_theme: String,
     density: Density,
+    toolbar_layout: crate::toolbar_layout::ToolbarLayout,
     editor_font_family: String,
     editor_font_size: f32,
     ui_font_size: f32,

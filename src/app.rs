@@ -34,7 +34,6 @@ use gpui_kit::component::list::ListItem;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel, ResizablePanelGroup};
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{
@@ -75,6 +74,9 @@ mod performance;
 mod replace;
 #[path = "saved_workspaces.rs"]
 mod saved_workspaces;
+#[path = "toolbars.rs"]
+mod toolbars;
+use toolbars::shortcut_tip;
 #[path = "tools_panel.rs"]
 mod tools_panel;
 #[path = "writing_focus.rs"]
@@ -123,13 +125,6 @@ fn tab_label(title: &str, dirty: bool, pinned: bool, preview: bool, language: La
     }
     label
 }
-
-/// The command palette's default shortcut as shown in the title bar.
-const PALETTE_SHORTCUT: &str = if cfg!(target_os = "macos") {
-    "⌘K"
-} else {
-    "Ctrl+K"
-};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct FileMetadataSnapshot {
@@ -2239,11 +2234,30 @@ impl Workspace {
         let language = self.settings.language;
         let view = cx.entity();
         self.clear_file_menu();
+        let developer_tools = self.settings.toolbar_layout.show_developer_tools;
 
         let menu = PopupMenu::build(window, cx, move |menu, _window, _cx| {
-            Self::build_file_menu(menu, path, is_folder, bookmarked, language, view)
-                .action_context(action_context)
+            Self::build_file_menu(
+                menu,
+                path,
+                is_folder,
+                bookmarked,
+                language,
+                view,
+                developer_tools,
+            )
+            .action_context(action_context)
         });
+        self.present_workspace_menu(menu, position, window, cx);
+    }
+
+    fn present_workspace_menu(
+        &mut self,
+        menu: Entity<PopupMenu>,
+        position: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         menu.focus_handle(cx).focus(window, cx);
         self.file_menu_sub = Some(cx.subscribe(
             &menu,
@@ -2264,6 +2278,7 @@ impl Workspace {
         bookmarked: bool,
         language: crate::settings::Language,
         view: Entity<Self>,
+        developer_tools: bool,
     ) -> PopupMenu {
         let dir = if is_folder {
             path.clone()
@@ -2272,8 +2287,8 @@ impl Workspace {
                 .map(|p| p.to_path_buf())
                 .unwrap_or_else(|| path.clone())
         };
-        let menu = menu
-            .item(
+        let menu = if developer_tools {
+            menu.item(
                 PopupMenuItem::new(language.text("Tools here…", "Verktøy her…"))
                     .icon(assets::IconName::Blocks)
                     .on_click({
@@ -2312,6 +2327,10 @@ impl Workspace {
                         }
                     }),
             )
+        } else {
+            menu
+        };
+        let menu = menu
             .item(
                 PopupMenuItem::new("New file here")
                     .icon(assets::IconName::FilePlus)
@@ -2360,23 +2379,25 @@ impl Workspace {
                     }
                 }),
             )
-            .item(
-                PopupMenuItem::new(language.text("Open terminal here", "Åpne terminal her"))
-                    .icon(assets::IconName::Terminal)
-                    .on_click({
-                        let view = view.clone();
-                        let path = path.clone();
-                        move |_, window, _cx| {
+            .when(developer_tools, |menu| {
+                menu.item(
+                    PopupMenuItem::new(language.text("Open terminal here", "Åpne terminal her"))
+                        .icon(assets::IconName::Terminal)
+                        .on_click({
                             let view = view.clone();
                             let path = path.clone();
-                            window.on_next_frame(move |window, cx| {
-                                view.update(cx, |this, cx| {
-                                    this.open_terminal_here(path, window, cx);
+                            move |_, window, _cx| {
+                                let view = view.clone();
+                                let path = path.clone();
+                                window.on_next_frame(move |window, cx| {
+                                    view.update(cx, |this, cx| {
+                                        this.open_terminal_here(path, window, cx);
+                                    });
                                 });
-                            });
-                        }
-                    }),
-            )
+                            }
+                        }),
+                )
+            })
             .item(
                 PopupMenuItem::new(if bookmarked {
                     language.text("Remove bookmark", "Fjern bokmerke")
@@ -3944,7 +3965,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.toggle_panel(Panel::Agent, cx) {
+        if self.settings.toolbar_layout.show_developer_tools && self.toggle_panel(Panel::Agent, cx)
+        {
             self.agent_panel
                 .update(cx, |panel, cx| panel.focus_composer(window, cx));
         }
@@ -8384,7 +8406,12 @@ impl Workspace {
     }
 
     fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let commands = PaletteCmd::ALL;
+        let developer_tools = self.settings.toolbar_layout.show_developer_tools;
+        let commands: Vec<_> = PaletteCmd::ALL
+            .iter()
+            .copied()
+            .filter(|cmd| self.settings.toolbar_layout.allows_command(cmd.id()))
+            .collect();
         let vault_root = self.vault.read(cx).root.clone();
         let can_create_note = vault_root.is_some();
         let language = self.settings.language;
@@ -8584,7 +8611,11 @@ impl Workspace {
                 _ => CommandItem::new().label(""),
             })
             .collect();
-        let (tools, _) = self.tool_launchers(cx);
+        let tools = if developer_tools {
+            self.tool_launchers(cx).0
+        } else {
+            vec![]
+        };
         let tool_items: Vec<_> = tools
             .iter()
             .map(|tool| {
@@ -8597,10 +8628,13 @@ impl Workspace {
                     .keywords(tool_keywords)
             })
             .collect();
-        self.palette_sections
-            .push(tools.into_iter().map(PaletteEntry::Tool).collect());
-        let settings =
+        if developer_tools {
+            self.palette_sections
+                .push(tools.into_iter().map(PaletteEntry::Tool).collect());
+        }
+        let mut settings =
             crate::settings_panel::entries(language, |id| crate::hotkeys::shortcut(cx, id));
+        settings.retain(|entry| entry.target.available(&self.settings));
         let setting_items: Vec<_> = settings
             .iter()
             .map(|entry| {
@@ -8662,11 +8696,13 @@ impl Workspace {
                         .label(notes_label)
                         .items(note_items.clone()),
                 )
-                .group(
-                    CommandGroup::new()
-                        .label(tools_label)
-                        .items(tool_items.clone()),
-                )
+                .when(developer_tools, |palette| {
+                    palette.group(
+                        CommandGroup::new()
+                            .label(tools_label)
+                            .items(tool_items.clone()),
+                    )
+                })
                 .group(
                     CommandGroup::new()
                         .label(settings_label)
@@ -8883,6 +8919,9 @@ impl Workspace {
     }
 
     fn run_command(&mut self, cmd: PaletteCmd, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.settings.toolbar_layout.allows_command(cmd.id()) {
+            return;
+        }
         match cmd {
             PaletteCmd::SaveWorkspace => self.show_workspace_name(None, window, cx),
             PaletteCmd::LoadWorkspace => {
@@ -9185,9 +9224,9 @@ impl Workspace {
                 self.persist_settings(cx);
                 self.note_status(
                     if on {
-                        "Readable line length on"
+                        self.tr("Readable line length on", "Lesebredde på")
                     } else {
-                        "Readable line length off"
+                        self.tr("Readable line length off", "Lesebredde av")
                     },
                     cx,
                 );
@@ -10268,7 +10307,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let trimmed = selection.trim();
-        if trimmed.is_empty() {
+        if trimmed.is_empty() || !self.settings.toolbar_layout.show_developer_tools {
             return;
         }
         self.show_panel(Panel::Agent, cx);
@@ -12586,7 +12625,6 @@ impl Workspace {
         let monogram = vault_monogram(&vault_name);
         let collapsed = self.settings.sidebar_collapsed;
         let sidebar_visible = vault_open && !collapsed && !self.zen;
-        let dark = matches!(self.settings.appearance, Appearance::Dark);
         let can_back = self.nav_pos > 0;
         let can_forward = self.nav_pos + 1 < self.nav_stack.len();
         let left_pad = if cfg!(target_os = "macos") {
@@ -12603,11 +12641,6 @@ impl Workspace {
             .measured_tab_inset
             .unwrap_or_else(|| (self.effective_sidebar_width() + 12. - left_pad).max(96.));
         let titlebar_left_x = self.titlebar_left_x.clone();
-        let search_tip = format!(
-            "{} ({PALETTE_SHORTCUT})",
-            self.tr("Search commands and notes", "Søk i kommandoer og notater")
-        );
-
         let nav_buttons = h_flex()
             .gap_0p5()
             .items_center()
@@ -12744,86 +12777,12 @@ impl Workspace {
             .pl_2()
             .pr_3()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                ui.choice(
-                    ui.tool(
-                        "title-local-graph",
-                        assets::IconName::Waypoints,
-                        self.tr("Toggle local graph", "Vis/skjul lokal graf"),
-                    ),
-                    self.settings.graph_dock_open,
-                    cx,
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.on_toggle_local_graph_panel(&ToggleLocalGraphPanel, window, cx);
-                })),
-            )
-            .child(
-                ui.choice(
-                    ui.tool(
-                        "title-agent-panel",
-                        assets::IconName::MessageSquareQuote,
-                        self.tr("Toggle agent panel", "Vis/skjul agentpanel"),
-                    ),
-                    self.settings.agent_open,
-                    cx,
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.on_toggle_agent_panel(&ToggleAgentPanel, window, cx);
-                })),
-            )
-            .child(
-                ui.choice(
-                    ui.tool(
-                        "toggle-inspector",
-                        assets::IconName::TableProperties,
-                        self.tr("Toggle inspector", "Vis/skjul inspektør"),
-                    ),
-                    self.settings.inspector_open,
-                    cx,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.settings.inspector_open = !this.settings.inspector_open;
-                    this.persist_settings(cx);
-                    cx.notify();
-                })),
-            )
-            .child(
-                ui.tool("palette", assets::IconName::Search, search_tip)
-                    .label(PALETTE_SHORTCUT)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_palette(window, cx);
-                    })),
-            )
-            .child(
-                ui.tool(
-                    "workspace-layouts",
-                    assets::IconName::LayoutDashboard,
-                    self.tr("Workspace layouts", "Arbeidsområdeoppsett"),
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.show_workspace_picker(PaletteCmd::LoadWorkspace, window, cx);
-                })),
-            )
-            .child(
-                ui.tool(
-                    "theme",
-                    if dark {
-                        assets::IconName::Sun
-                    } else {
-                        assets::IconName::Moon
-                    },
-                    self.tr("Toggle appearance", "Bytt utseende"),
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.on_toggle_theme(&ToggleTheme, window, cx);
-                })),
-            )
+            .child(self.workspace_tools(window.viewport_size().width, cx))
             .child(
                 ui.tool(
                     "settings",
                     assets::IconName::Settings,
-                    self.tr("Settings", "Innstillinger"),
+                    shortcut_tip(self.tr("Settings", "Innstillinger"), "open_settings", cx),
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.on_open_settings(&OpenSettings, window, cx);
@@ -14274,10 +14233,10 @@ impl Workspace {
                         ui.tool(
                             "sidebar-quick-search",
                             assets::IconName::Search,
-                            self.tr("Quick open (⌘K)", "Hurtigåpning (⌘K)"),
+                            shortcut_tip(self.tr("Quick open", "Hurtigåpning"), "quick_open", cx),
                         )
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_palette(window, cx);
+                            this.on_quick_open(&QuickOpen, window, cx);
                         })),
                     ),
             );
@@ -14294,23 +14253,7 @@ impl Workspace {
                         .px(ui.inset)
                         .items_center()
                         .justify_between()
-                        .child(ui.section(self.tr("Workspace", "Arbeidsområde"), cx))
-                        .child(
-                            ui.tool(
-                                "sidebar-workspace-more",
-                                assets::IconName::Ellipsis,
-                                self.tr("Workspace layouts", "Arbeidsområdeoppsett"),
-                            )
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.show_workspace_picker(
-                                        PaletteCmd::LoadWorkspace,
-                                        window,
-                                        cx,
-                                    );
-                                },
-                            )),
-                        ),
+                        .child(ui.section(self.tr("Workspace", "Arbeidsområde"), cx)),
                 )
                 .child(
                     h_flex()
@@ -16261,111 +16204,8 @@ impl Workspace {
             crumbs = crumbs.child(div().truncate().text_color(theme.foreground).child(name));
         }
 
-        let action_pill = pane.map(|(group, mode)| {
-            let mode_btn = |id: &'static str,
-                            target: PaneMode,
-                            active: bool,
-                            icon: assets::IconName,
-                            tip: &'static str| {
-                ui.choice(ui.tool((id, group.value()), icon, tip), active, cx)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.set_pane_view_mode(group, target, window, cx);
-                    }))
-            };
-            h_flex()
-                .flex_wrap()
-                .min_h(ui.row)
-                .px_1()
-                .gap_0p5()
-                .items_center()
-                .rounded(cx.theme().radius)
-                .bg(theme.group_box)
-                .border_1()
-                .border_color(theme.border)
-                .child(mode_btn(
-                    "doc-mode-live",
-                    PaneMode::Live,
-                    mode == ViewMode::Live,
-                    assets::IconName::SquarePen,
-                    self.tr("Live preview (WYSIWYG)", "Direkteforhåndsvisning"),
-                ))
-                .child(mode_btn(
-                    "doc-mode-source",
-                    PaneMode::Source,
-                    mode == ViewMode::Source,
-                    assets::IconName::Code,
-                    self.tr("Source mode", "Kildemodus"),
-                ))
-                .child(mode_btn(
-                    "doc-mode-split",
-                    PaneMode::Split,
-                    mode == ViewMode::Split,
-                    assets::IconName::SquareSplitHorizontal,
-                    self.tr("Split mode", "Delt modus"),
-                ))
-                .child(mode_btn(
-                    "doc-mode-preview",
-                    PaneMode::Preview,
-                    mode == ViewMode::Preview,
-                    assets::IconName::Eye,
-                    self.tr("Preview mode", "Forhåndsvisning"),
-                ))
-                .child(
-                    div()
-                        .w(px(1.))
-                        .h(px(14.))
-                        .mx_0p5()
-                        .bg(theme.border.opacity(0.55)),
-                )
-                .child(
-                    ui.tool(
-                        ("doc-backlinks", group.value()),
-                        assets::IconName::Link2,
-                        format!(
-                            "{} ({mentions_count})",
-                            self.tr("Linked mentions", "Tilkoblede omtaler")
-                        ),
-                    )
-                    .when(mentions_count > 0, |btn| {
-                        btn.label(mentions_count.to_string())
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.backlinks_open = true;
-                        this.settings.panes.backlinks = true;
-                        this.show_panel(Panel::Links, cx);
-                    })),
-                )
-                .child(
-                    ui.choice(
-                        ui.tool(
-                            ("doc-width", group.value()),
-                            if self.settings.readable_width {
-                                assets::IconName::Maximize2
-                            } else {
-                                assets::IconName::Minimize2
-                            },
-                            self.tr("Toggle readable width", "Bytt lesebredde"),
-                        ),
-                        !self.settings.readable_width,
-                        cx,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.settings.readable_width = !this.settings.readable_width;
-                        this.persist_settings(cx);
-                        cx.notify();
-                    })),
-                )
-                .child(
-                    ui.tool(
-                        ("doc-properties", group.value()),
-                        assets::IconName::SlidersHorizontal,
-                        self.tr("Edit properties", "Rediger egenskaper"),
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.show_properties(window, cx);
-                    })),
-                )
-        });
+        let action_pill =
+            pane.and_then(|(group, mode)| self.document_tools(group, mode, mentions_count, cx));
 
         Some(
             h_flex()
@@ -16719,13 +16559,6 @@ impl Workspace {
                 let page = self.settings.page(&note_style, classes);
                 let sel_range = doc.read(cx).editor.read(cx).selected_range();
                 let source_selection_bar = (!sel_range.is_empty()).then(|| {
-                    let selected_text = {
-                        let v = doc.read(cx).editor.read(cx).value();
-                        v.as_ref()
-                            .get(sel_range.clone())
-                            .map(str::to_string)
-                            .unwrap_or_default()
-                    };
                     let theme = cx.theme().colors;
                     let fmt_doc_link = doc.clone();
                     h_flex()
@@ -16819,23 +16652,27 @@ impl Workspace {
                                     this.heading_toggle(2, cx, window);
                                 })),
                         )
-                        .child(
-                            div()
-                                .w(px(1.))
-                                .h(px(14.))
-                                .mx_0p5()
-                                .bg(theme.border.opacity(0.6)),
-                        )
-                        .child(
-                            Button::new("src-fmt-agent")
-                                .ghost()
-                                .xsmall()
-                                .icon(assets::IconName::MessageSquareQuote)
-                                .label(language.text("Ask Agent", "Spør agent"))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.ask_agent_about_selection(selected_text.clone(), window, cx);
-                                })),
-                        )
+                        .when(self.settings.toolbar_layout.show_developer_tools, |bar| {
+                            let editor = doc.read(cx).editor.clone();
+                            bar.child(
+                                div()
+                                    .w(px(1.))
+                                    .h(px(14.))
+                                    .mx_0p5()
+                                    .bg(theme.border.opacity(0.6)),
+                            )
+                            .child(
+                                Button::new("src-fmt-agent")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(assets::IconName::MessageSquareQuote)
+                                    .label(language.text("Ask Agent", "Spør agent"))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        let text = editor.read(cx).selected_text().to_string();
+                                        this.ask_agent_about_selection(text, window, cx);
+                                    })),
+                            )
+                        })
                 });
                 let editor_body = v_flex()
                     .size_full()
@@ -17245,274 +17082,6 @@ impl Workspace {
             )
     }
 
-    fn render_status_bar(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
-        let ui = Metrics::get(cx);
-        let doc = self.active_doc();
-        // Boards, images and folder pages have no caret, words or view mode.
-        let text_doc = self.folder.is_none()
-            && doc.is_some_and(|doc| {
-                let doc = doc.read(cx);
-                !doc.is_read_only() && doc.canvas_view.is_none()
-            });
-        let (rel_path, words, dirty, conflict, cursor, selected) = doc
-            .map(|doc| {
-                let doc = doc.read(cx);
-                let rel = self
-                    .vault
-                    .read(cx)
-                    .root
-                    .as_ref()
-                    .and_then(|r| doc.path.strip_prefix(r).ok())
-                    .map(|p| p.to_string_lossy().to_string())
-                    .unwrap_or_else(|| doc.path.to_string_lossy().to_string());
-                let editor = doc.editor.read(cx);
-                let pos = editor.cursor_position();
-                let sel = editor.selected_range();
-                (
-                    rel,
-                    doc.stats.0,
-                    doc.dirty,
-                    doc.conflict,
-                    Some((pos.line + 1, pos.character + 1)),
-                    (!sel.is_empty()).then(|| sel.end - sel.start),
-                )
-            })
-            .unwrap_or_default();
-        let compact = width < px(960.) || self.status_note.is_some() || conflict;
-
-        let mode_label = match self.settings.view_mode {
-            ViewMode::Live => self.tr("Live", "Direkte"),
-            ViewMode::Source => self.tr("Source", "Kilde"),
-            ViewMode::Split => self.tr("Split", "Delt"),
-            ViewMode::Preview => self.tr("Preview", "Forhåndsvisning"),
-        };
-
-        let panel_button = |id: &'static str, icon, label: &'static str| {
-            ui.tool(id, icon, label)
-                .when(!compact, |button| button.label(label))
-        };
-
-        StatusBar::new()
-            .px(ui.inset)
-            .min_h(ui.row)
-            .py(px(2.))
-            .flex_shrink_0()
-            .left(
-                h_flex()
-                    .gap(if compact { px(6.) } else { ui.inset })
-                    .items_center()
-                    .children(
-                        doc.and_then(|doc| doc.read(cx).vim_status(self.settings.language))
-                            .map(|status| {
-                                div()
-                                    .text_size(ui.caption)
-                                    .flex_shrink_0()
-                                    .max_w(px(220.))
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(status)
-                            }),
-                    )
-                    .child(
-                        div()
-                            .text_size(ui.caption)
-                            .min_w_0()
-                            .truncate()
-                            .text_color(if conflict {
-                                cx.theme().danger
-                            } else {
-                                cx.theme().muted_foreground
-                            })
-                            .child(if conflict {
-                                format!(
-                                    "{} — {}",
-                                    rel_path,
-                                    self.tr("changed on disk", "endret på disken")
-                                )
-                            } else if dirty {
-                                format!("{} •", rel_path)
-                            } else {
-                                rel_path
-                            }),
-                    )
-                    .children(self.status_note.as_ref().map(|note| {
-                        div()
-                            .text_size(ui.caption)
-                            .text_color(cx.theme().warning)
-                            .child(note.clone())
-                    })),
-            )
-            .right(
-                h_flex()
-                    .gap(if compact { px(6.) } else { ui.inset })
-                    .items_center()
-                    .when_some(cursor.filter(|_| text_doc), |this, (line, col)| {
-                        this.child(
-                            div()
-                                .text_size(ui.caption)
-                                .text_color(cx.theme().muted_foreground)
-                                .child(format!(
-                                    "{} {line}, {} {col}",
-                                    self.tr("Ln", "Linje"),
-                                    self.tr("Col", "Kol.")
-                                )),
-                        )
-                    })
-                    .when_some(selected, |this, n| {
-                        this.child(
-                            div()
-                                .text_size(ui.caption)
-                                .text_color(cx.theme().muted_foreground)
-                                .child(format!("({n} {})", self.tr("selected", "valgt"))),
-                        )
-                    })
-                    .when(text_doc, |this| {
-                        this.child(
-                            div()
-                                .text_size(ui.caption)
-                                .text_color(cx.theme().muted_foreground)
-                                .child(format!(
-                                    "{words} {}",
-                                    self.tr(if words == 1 { "word" } else { "words" }, "ord")
-                                )),
-                        )
-                        .child(
-                            div()
-                                .id("status-mode-cycle")
-                                .named_action(
-                                    self.tr("Change view", "Bytt visning"),
-                                    cx.theme().ring,
-                                )
-                                .aria_value(mode_label)
-                                .min_w(ui.target)
-                                .min_h(ui.target)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(ui.caption)
-                                .cursor_pointer()
-                                .text_color(cx.theme().muted_foreground)
-                                .hover(|s| s.text_color(cx.theme().foreground))
-                                .child(mode_label)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    let next = match this.settings.view_mode {
-                                        ViewMode::Live => ViewMode::Source,
-                                        ViewMode::Source => ViewMode::Split,
-                                        ViewMode::Split => ViewMode::Preview,
-                                        ViewMode::Preview => ViewMode::Live,
-                                    };
-                                    this.set_view_mode(next, window, cx);
-                                })),
-                        )
-                    })
-                    .when(
-                        self.settings.view_mode == ViewMode::Split && text_doc,
-                        |bar| {
-                            bar.child(
-                                ui.choice(
-                                    ui.tool(
-                                        "preview-follow-source",
-                                        assets::IconName::Link,
-                                        self.tr(
-                                            "Preview follows source scrolling",
-                                            "Forhåndsvisning følger rulling i kilden",
-                                        ),
-                                    ),
-                                    self.settings.preview_follows_source,
-                                    cx,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.settings.preview_follows_source =
-                                            !this.settings.preview_follows_source;
-                                        this.persist_settings(cx);
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                        },
-                    )
-                    .when_some(
-                        doc.map(|doc| doc.read(cx).outgoing_unresolved.len())
-                            .filter(|&count| count > 0),
-                        |bar, count| {
-                            bar.child(
-                                Button::new("link-diagnostics")
-                                    .ghost()
-                                    .xsmall()
-                                    .min_h(ui.target)
-                                    .icon(assets::IconName::TriangleAlert)
-                                    .label(format!(
-                                        "{count} {}",
-                                        if count == 1 {
-                                            self.tr("missing link", "manglende lenke")
-                                        } else {
-                                            self.tr("missing links", "manglende lenker")
-                                        }
-                                    ))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.outgoing_open = true;
-                                        this.settings.panes.outgoing = true;
-                                        this.show_panel(Panel::Links, cx);
-                                    })),
-                            )
-                        },
-                    )
-                    .child(
-                        ui.choice(
-                            panel_button(
-                                "workspace-local-graph",
-                                assets::IconName::Waypoints,
-                                self.tr("Local graph", "Lokal graf"),
-                            ),
-                            self.settings.graph_dock_open,
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.on_toggle_local_graph_panel(&ToggleLocalGraphPanel, window, cx)
-                        })),
-                    )
-                    .child(
-                        ui.choice(
-                            panel_button(
-                                "workspace-agent",
-                                assets::IconName::MessageSquareQuote,
-                                self.tr("Agent", "Agent"),
-                            ),
-                            self.settings.agent_open,
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.on_toggle_agent_panel(&ToggleAgentPanel, window, cx)
-                        })),
-                    )
-                    .child(
-                        panel_button(
-                            "workspace-tools",
-                            assets::IconName::Blocks,
-                            self.tr("Tools", "Verktøy"),
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.on_open_tools(&OpenTools, window, cx)
-                        })),
-                    )
-                    .child(
-                        ui.choice(
-                            panel_button(
-                                "workspace-terminal",
-                                assets::IconName::Terminal,
-                                self.tr("Terminal", "Terminal"),
-                            ),
-                            self.terminal_visible,
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.on_toggle_terminal(&ToggleTerminal, window, cx)
-                        })),
-                    ),
-            )
-    }
     pub(crate) fn sync_hotkey_warning(&mut self, cx: &mut Context<Self>) {
         self.hotkey_warning = crate::hotkeys::warning(cx);
         cx.notify();
@@ -17531,7 +17100,9 @@ impl Render for Workspace {
         }
         for (index, tab) in self.terminals.iter().enumerate() {
             tab.terminal.update(cx, |terminal, _| {
-                terminal.visible = self.terminal_visible && self.active_terminal == Some(index)
+                terminal.visible = self.settings.toolbar_layout.show_developer_tools
+                    && self.terminal_visible
+                    && self.active_terminal == Some(index)
             });
         }
         // Docs pick up external edits here — a window handle is guaranteed.
@@ -17684,7 +17255,7 @@ impl Render for Workspace {
         let dock_visible = !previewing
             && !self.zen
             && (self.settings.graph_dock_open
-                || self.settings.agent_open
+                || (self.settings.toolbar_layout.show_developer_tools && self.settings.agent_open)
                 || self.settings.inspector_open);
         let background = cx.theme().background;
 
@@ -17784,7 +17355,6 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_open_graph))
             .on_action(cx.listener(Self::on_open_local_graph))
             .on_action(cx.listener(Self::on_toggle_local_graph_panel))
-            .on_action(cx.listener(Self::on_toggle_agent_panel))
             .on_action(cx.listener(Self::on_duplicate_block))
             .on_action(cx.listener(Self::on_delete_line))
             .on_action(cx.listener(Self::on_toggle_comment))
@@ -17803,11 +17373,16 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_find))
             .on_action(cx.listener(Self::on_open_project_search))
             .on_action(cx.listener(Self::on_open_settings))
-            .on_action(cx.listener(Self::on_toggle_terminal))
-            .on_action(cx.listener(Self::on_open_tools))
+            .when(self.settings.toolbar_layout.show_developer_tools, |root| {
+                root.on_action(cx.listener(Self::on_toggle_agent_panel))
+                    .on_action(cx.listener(Self::on_toggle_terminal))
+                    .on_action(cx.listener(Self::on_open_tools))
+            })
             .on_action(cx.listener(Self::on_toggle_theme));
         #[cfg(target_os = "macos")]
-        let root = root.on_action(cx.listener(Self::on_install_cli));
+        let root = root.when(self.settings.toolbar_layout.show_developer_tools, |root| {
+            root.on_action(cx.listener(Self::on_install_cli))
+        });
         #[cfg(not(target_os = "macos"))]
         let root = root.on_action(cx.listener(Self::on_about));
         let workspace = root
@@ -17973,19 +17548,24 @@ impl Render for Workspace {
                                         ),
                                     ),
                                 )
-                                .when(self.terminal_visible && !self.zen, |panels| {
-                                    panels.child(
-                                        resizable_panel()
-                                            .size(px(270.))
-                                            .size_range(px(140.)..px(600.))
-                                            .child(
-                                                div()
-                                                    .size_full()
-                                                    .p(gutter)
-                                                    .child(self.render_terminal_panel(cx)),
-                                            ),
-                                    )
-                                }),
+                                .when(
+                                    self.settings.toolbar_layout.show_developer_tools
+                                        && self.terminal_visible
+                                        && !self.zen,
+                                    |panels| {
+                                        panels.child(
+                                            resizable_panel()
+                                                .size(px(270.))
+                                                .size_range(px(140.)..px(600.))
+                                                .child(
+                                                    div()
+                                                        .size_full()
+                                                        .p(gutter)
+                                                        .child(self.render_terminal_panel(cx)),
+                                                ),
+                                        )
+                                    },
+                                ),
                         ),
                     )
                     .when(dock_visible, |columns| {
@@ -18019,7 +17599,11 @@ impl Render for Workspace {
                                 }
                                 let dock_visible = !workspace.zen
                                     && (workspace.settings.graph_dock_open
-                                        || workspace.settings.agent_open
+                                        || (workspace
+                                            .settings
+                                            .toolbar_layout
+                                            .show_developer_tools
+                                            && workspace.settings.agent_open)
                                         || workspace.settings.inspector_open);
                                 let mut resized = false;
                                 if let Some(width) = dock_width.filter(|width| {
