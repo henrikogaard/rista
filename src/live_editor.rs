@@ -385,14 +385,8 @@ pub fn block_editable_body(kind: &BlockKind, source: &str) -> String {
                 source.to_string()
             }
         }
-        BlockKind::Blockquote { callout: None } => source
-            .lines()
-            .map(|line| {
-                let t = line.trim_start();
-                t.strip_prefix("> ")
-                    .or_else(|| t.strip_prefix('>'))
-                    .unwrap_or(line)
-            })
+        BlockKind::Blockquote { callout: None } => selection::quote_lines(source)
+            .map(|(_, line)| line)
             .collect::<Vec<_>>()
             .join("\n"),
         _ => source.to_string(),

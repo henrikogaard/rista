@@ -54,7 +54,6 @@ impl Prose {
         let pos = node.position()?;
         let start = self.text.len();
         let mut link = None;
-        let mut wiki_end = None;
         let mut highlight = HighlightStyle::default();
         match node {
             Node::Text(_) | Node::InlineCode(_) => {
@@ -98,22 +97,7 @@ impl Prose {
             Node::Emphasis(_) => highlight.font_style = Some(FontStyle::Italic),
             Node::Strong(_) => highlight.font_weight = Some(FontWeight::BOLD),
             Node::Delete(_) => highlight.strikethrough = Some(StrikethroughStyle::default()),
-            Node::Link(l) => {
-                if l.url.starts_with("wiki:") && !prepared.starts_with(body) {
-                    if let Some(open) = body[*cursor..]
-                        .find('[')
-                        .filter(|i| body[*cursor + i..].starts_with("[["))
-                    {
-                        let target = *cursor + open + 2;
-                        let end = target + body[target..].find("]]")?;
-                        *cursor = body[target..end]
-                            .find('|')
-                            .map_or(target, |i| target + i + 1);
-                        wiki_end = Some(end + 2);
-                    }
-                }
-                link = Some(l.url.clone());
-            }
+            Node::Link(l) => link = Some(l.url.clone()),
             Node::LinkReference(l) => {
                 link = Some(nodes.iter().find_map(|n| match n {
                     Node::Definition(d) if d.identifier == l.identifier => Some(d.url.clone()),
@@ -123,12 +107,41 @@ impl Prose {
             // Preserve the rich preview renderer for embeds, HTML and plugins.
             _ => return None,
         }
+        // After a rewrite, keep label runs inside the original link and
+        // resume after its entire destination, title or reference identifier.
+        let mut link_end = None;
+        if let Some(url) = &link {
+            let token = prepared.get(pos.start.offset..pos.end.offset)?;
+            if !prepared.starts_with(body) && token.starts_with('[') && !url.starts_with("tag:") {
+                let open = *cursor + body.get(*cursor..)?.find('[')?;
+                let raw = &body[open..];
+                if raw.starts_with(token) {
+                    *cursor = open + 1;
+                    link_end = Some(open + token.len());
+                } else if let Some(wiki) = raw.strip_prefix("[[") {
+                    let end = wiki.find("]]")?;
+                    *cursor = open + 2 + wiki[..end].find('|').map_or(0, |i| i + 1);
+                    link_end = Some(open + 2 + end + 2);
+                } else {
+                    // Relative Markdown links retain the label even when
+                    // preview::preprocess changes the URL to wiki: or file:.
+                    let (label, _) = token.split_once("](")?;
+                    let dest = raw.strip_prefix(label)?.strip_prefix("](")?;
+                    let (_, _, used) = preview::split_link_dest(dest)?;
+                    *cursor = open + 1;
+                    link_end = Some(open + label.len() + 2 + used);
+                }
+            }
+        }
         if let Some(children) = node.children() {
             for child in children {
                 self.push(child, body, prepared, nodes, style, cursor)?;
             }
         }
-        if let Some(end) = wiki_end {
+        if let Some(end) = link_end {
+            if *cursor > end {
+                return None;
+            }
             *cursor = end;
         }
         let range = start..self.text.len();
@@ -409,6 +422,31 @@ impl LiveView {
 #[cfg(test)]
 mod tests {
     use super::{Prose, TextViewStyle};
+
+    #[test]
+    fn rewritten_links_skip_hidden_destinations_and_reference_labels() {
+        for (body, prepared) in [
+            (
+                "[one](two.md)[two](x.md) [[Map]]",
+                "[one](wiki:two)[two](wiki:x) [Map](wiki:Map)",
+            ),
+            (
+                "[one][two][two](x.md) [[Map]]",
+                "[one][two][two](wiki:x) [Map](wiki:Map)\n\n[two]: y.md",
+            ),
+            (
+                "[**one**](<a two.md> \"two\")[two](x.md) [[Map]]",
+                "[**one**](<wiki:a two> \"two\")[two](wiki:x) [Map](wiki:Map)",
+            ),
+        ] {
+            let prose = Prose::parse(body, prepared, &TextViewStyle::default()).unwrap();
+            assert_eq!(prose.text, "onetwo Map");
+            let start = body.rfind("[two]").unwrap() + 1;
+            assert_eq!(prose.offset(3, false), start, "{body}");
+            assert_eq!(prose.offset(6, true), start + 3);
+            assert_eq!(prose.offset(7, false), body.find("Map").unwrap());
+        }
+    }
 
     #[test]
     fn local_links_and_highlights_before_a_wiki_alias_keep_their_own_offsets() {

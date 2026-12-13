@@ -28,6 +28,62 @@ pub(super) fn body_start(block: &LiveBlock, body: &str) -> usize {
     block.range.start + prefix(&block.kind, &block.source, body)
 }
 
+/// Quotes can mix indented markers, bare `>` and lazy continuation lines.
+/// Keep the exact byte offset while stripping each line for the editor.
+pub(super) fn quote_lines(source: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut offset = 0;
+    source.split_inclusive('\n').map(move |raw| {
+        let line = raw.lines().next().unwrap_or_default();
+        let trimmed = line.trim_start();
+        let shown = trimmed
+            .strip_prefix("> ")
+            .or_else(|| trimmed.strip_prefix('>'))
+            .unwrap_or(line);
+        let start = offset + line.len() - shown.len();
+        offset += raw.len();
+        (start, shown)
+    })
+}
+
+/// Local editor bytes and their matching source bytes. Both endpoints
+/// are valid caret positions, including the lone position on a blank line.
+fn body_runs<'a>(
+    kind: &BlockKind,
+    source: &'a str,
+    body: &str,
+) -> impl Iterator<Item = (Range<usize>, Range<usize>)> + 'a {
+    let quoted = matches!(kind, BlockKind::Blockquote { callout: None });
+    let contiguous = (!quoted)
+        .then(|| {
+            let start = prefix(kind, source, body);
+            (0..body.len(), start..start + body.len())
+        })
+        .filter(|(_, range)| source.get(range.clone()) == Some(body));
+    let mut local = 0;
+    contiguous
+        .into_iter()
+        .chain(
+            quote_lines(if quoted { source } else { "" }).map(move |(start, line)| {
+                let range = local..local + line.len();
+                local = range.end + 1;
+                (range, start..start + line.len())
+            }),
+        )
+}
+
+fn source_byte(kind: &BlockKind, source: &str, body: &str, local: usize) -> Option<usize> {
+    let (shown, raw) =
+        body_runs(kind, source, body).find(|(r, _)| r.start <= local && local <= r.end)?;
+    Some(raw.start + (local - shown.start))
+}
+
+fn body_byte(block: &LiveBlock, body: &str, offset: usize) -> Option<usize> {
+    let byte = offset.checked_sub(block.range.start)?;
+    let (shown, raw) = body_runs(&block.kind, &block.source, body)
+        .find(|(_, r)| r.start <= byte && byte <= r.end)?;
+    Some(shown.start + (byte - raw.start))
+}
+
 pub(super) fn replace_body(kind: &BlockKind, source: &str, old: &str, new: &str) -> String {
     let start = prefix(kind, source, old);
     if source.get(start..start + old.len()) == Some(old) && !old.is_empty() {
@@ -52,16 +108,15 @@ pub(super) fn project(raw: &str, range: Range<usize>) -> Option<Projection> {
     if let (Some(a), Some(b)) = (first, last) {
         if a.range == b.range {
             let body = block_editable_body(&a.kind, &a.source);
-            let offset = body_start(a, &body);
-            if range.start >= offset
-                && range.end <= offset + body.len()
-                && raw.get(offset..offset + body.len()) == Some(&body)
-            {
+            if let (Some(start), Some(end)) = (
+                body_byte(a, &body, range.start),
+                body_byte(a, &body, range.end),
+            ) {
                 return Some(Projection {
                     span: a.range.clone(),
                     kind: a.kind.clone(),
                     body,
-                    selection: range.start - offset..range.end - offset,
+                    selection: start..end,
                 });
             }
         }
@@ -92,13 +147,16 @@ pub(super) fn adjacent(
 ) -> Option<usize> {
     let parsed = parse_live_document(raw);
     let column = vertical_head.map(|head| {
-        let start = parsed
+        let Some(block) = parsed
             .blocks
             .iter()
             .find(|b| b.range.start <= head && head <= b.range.end)
-            .map(|b| body_start(b, &block_editable_body(&b.kind, &b.source)))
-            .unwrap_or(head);
-        raw.get(start..head)
+        else {
+            return 0;
+        };
+        let body = block_editable_body(&block.kind, &block.source);
+        body_byte(block, &body, head)
+            .and_then(|end| body.get(..end))
             .unwrap_or_default()
             .rsplit('\n')
             .next()
@@ -112,7 +170,6 @@ pub(super) fn adjacent(
         parsed.blocks.iter().find(|b| b.range.start >= span.end)
     }?;
     let body = block_editable_body(&block.kind, &block.source);
-    let start = body_start(block, &body);
     let line = if backward {
         body.rsplit('\n').next()?
     } else {
@@ -120,14 +177,12 @@ pub(super) fn adjacent(
     };
     let base = if backward { body.len() - line.len() } else { 0 };
     let col = column.unwrap_or(if backward { usize::MAX } else { 0 });
-    Some(
-        start
-            + base
-            + line
-                .grapheme_indices(true)
-                .nth(col)
-                .map_or(line.len(), |(i, _)| i),
-    )
+    let local = base
+        + line
+            .grapheme_indices(true)
+            .nth(col)
+            .map_or(line.len(), |(i, _)| i);
+    Some(block.range.start + source_byte(&block.kind, &block.source, &body, local)?)
 }
 
 /// Delimiters next to inner whitespace are literal Markdown.
@@ -157,10 +212,12 @@ pub(super) fn wrap_blocks(
             continue;
         }
         let body = block_editable_body(&block.kind, &block.source);
-        let start = body_start(&block, &body);
-        let range = start.max(sel.start)..(start + body.len()).min(sel.end);
-        if let Some(trimmed) = trim_selection(text, range) {
-            edits.push((start..start + body.len(), trimmed));
+        for (_, run) in body_runs(&block.kind, &block.source, &body) {
+            let start = block.range.start + run.start;
+            let end = block.range.start + run.end;
+            if let Some(trimmed) = trim_selection(text, start.max(sel.start)..end.min(sel.end)) {
+                edits.push((start..end, trimmed));
+            }
         }
     }
     if edits.is_empty() {
@@ -210,16 +267,23 @@ pub(super) fn wrap_blocks(
 }
 
 impl LiveView {
-    fn body_offset(&self) -> Option<usize> {
+    fn document_byte(&self, local: usize) -> Option<usize> {
         let span = self.active_range.as_ref()?;
         let source = self.last_doc_text.get(span.clone())?;
-        Some(span.start + prefix(self.active_kind.as_ref()?, source, &self.last_block_text))
+        Some(
+            span.start
+                + source_byte(
+                    self.active_kind.as_ref()?,
+                    source,
+                    &self.last_block_text,
+                    local,
+                )?,
+        )
     }
 
     pub(super) fn document_selection(&self, cx: &App) -> Option<Range<usize>> {
-        let origin = self.body_offset()?;
         let selection = self.block_editor.read(cx).selected_range();
-        let range = origin + selection.start..origin + selection.end;
+        let range = self.document_byte(selection.start)?..self.document_byte(selection.end)?;
         self.last_doc_text.get(range.clone())?;
         Some(range)
     }
@@ -272,7 +336,7 @@ impl LiveView {
         let index = self.block_editor.update(cx, |ed, cx| {
             ed.character_index_for_point(position, window, cx)
         });
-        if let (Some(utf16), Some(origin)) = (index, self.body_offset()) {
+        if let Some(utf16) = index {
             let offset = self
                 .last_block_text
                 .chars()
@@ -281,7 +345,10 @@ impl LiveView {
                     (*n <= utf16).then_some(ch.len_utf8())
                 })
                 .sum::<usize>();
-            self.select_document(drag.anchor, origin + offset, window, cx);
+            let Some(head) = self.document_byte(offset) else {
+                return;
+            };
+            self.select_document(drag.anchor, head, window, cx);
             cx.stop_propagation();
         }
     }
@@ -301,15 +368,11 @@ impl LiveView {
         };
         let ed = self.block_editor.read(cx);
         let reverse = self.reverse_selection.as_ref() == Some(&selection);
-        let (anchor, head) = if reverse || ed.cursor() == ed.selected_range().start {
-            (selection.end, selection.start)
+        let (anchor, head, local) = if reverse || ed.cursor() == ed.selected_range().start {
+            (selection.end, selection.start, ed.selected_range().start)
         } else {
-            (selection.start, selection.end)
+            (selection.start, selection.end, ed.selected_range().end)
         };
-        let Some(start) = self.body_offset() else {
-            return;
-        };
-        let local = head - start;
         let body = &self.last_block_text;
         let Some(left) = body.get(..local) else {
             return;
@@ -362,18 +425,23 @@ impl LiveView {
                     )
                 })
             };
-            line.map(|(base, line)| {
-                start
-                    + base
-                    + line
+            line.and_then(|(base, line)| {
+                self.document_byte(
+                    base + line
                         .grapheme_indices(true)
                         .nth(col)
-                        .map_or(line.len(), |(i, _)| i)
+                        .map_or(line.len(), |(i, _)| i),
+                )
             })
         } else if backward {
-            left.graphemes(true).next_back().map(|g| head - g.len())
+            left.graphemes(true)
+                .next_back()
+                .and_then(|g| self.document_byte(local - g.len()))
         } else {
-            right.graphemes(true).next().map(|g| head + g.len())
+            right
+                .graphemes(true)
+                .next()
+                .and_then(|g| self.document_byte(local + g.len()))
         };
         if let Some(target) = next {
             self.select_document(anchor, target, window, cx);
@@ -385,6 +453,45 @@ impl LiveView {
 #[cfg(test)]
 mod tests {
     use super::{adjacent, parse_live_document, project, replace_body};
+
+    #[test]
+    fn multiline_quote_maps_the_second_line_and_preserves_every_prefix() {
+        let raw = "> first\n> second";
+        let start = raw.find("second").unwrap();
+        let view = project(raw, start..raw.len()).unwrap();
+        assert_eq!(view.body, "first\nsecond");
+        assert_eq!(view.selection, 6..12);
+        let first = super::source_byte(&view.kind, raw, &view.body, view.selection.start).unwrap();
+        let last = super::source_byte(&view.kind, raw, &view.body, view.selection.end).unwrap();
+        assert_eq!(first..last, start..raw.len());
+        let (marked, selected) = super::super::toggle_wrap_selection(raw, first..last, "**");
+        assert_eq!(marked, "> first\n> **second**");
+        let view = project(&marked, selected).unwrap();
+        assert_eq!(&view.body[view.selection], "second");
+        let (both, selected) = super::wrap_blocks(raw, 2..raw.len(), "**").unwrap();
+        assert_eq!(both, "> **first**\n> **second**");
+        assert_eq!(super::wrap_blocks(&both, selected, "**").unwrap().0, raw);
+    }
+
+    #[test]
+    fn quote_carets_round_trip_unicode_blank_lines_and_lazy_continuations() {
+        let raw = "> Å\r\n>\r\n  > 🐚\r\nlazy";
+        let block = &parse_live_document(raw).blocks[0];
+        let body = super::block_editable_body(&block.kind, &block.source);
+        assert_eq!(body, "Å\n\n🐚\nlazy");
+        for local in body.char_indices().map(|(i, _)| i).chain([body.len()]) {
+            let source = super::source_byte(&block.kind, raw, &body, local).unwrap();
+            assert_eq!(super::body_byte(block, &body, source), Some(local));
+        }
+        assert_eq!(
+            super::body_byte(block, &body, raw.find('🐚').unwrap()),
+            body.find('🐚')
+        );
+        assert_eq!(
+            super::body_byte(block, &body, raw.find("> 🐚").unwrap()),
+            None
+        );
+    }
 
     #[test]
     fn a_body_edit_preserves_the_original_prefix_and_suffix() {

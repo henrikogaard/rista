@@ -1101,7 +1101,7 @@ fn file_url(path: &Path) -> String {
 /// Split the `(...)` destination of a `[label](…)` link/image into
 /// (raw target, tail like ` "title"`, bytes consumed through `)`).
 /// Handles `<>`-wrapped targets and quoted titles.
-fn split_link_dest(s: &str) -> Option<(&str, &str, usize)> {
+pub(crate) fn split_link_dest(s: &str) -> Option<(&str, &str, usize)> {
     let lead = s.len() - s.trim_start().len();
     let s = &s[lead..];
     if let Some(a) = s.strip_prefix('<') {
