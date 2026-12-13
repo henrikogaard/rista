@@ -67,6 +67,7 @@ mod vault;
 mod vault_settings_import;
 mod vim;
 mod windows;
+mod workspace_design;
 
 use crate::actions::*;
 use gpui_kit::component::input;

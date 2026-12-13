@@ -1011,6 +1011,44 @@ impl SettingsView {
         }
     }
 
+    fn density_row(&self, settings: &Settings, cx: &mut Context<Self>) -> gpui_kit::Div {
+        use crate::workspace_design::Density;
+        let language = settings.language;
+        let label = language.text("Workspace density", "Tetthet i arbeidsområdet");
+        let choices = [
+            (Density::Compact, language.text("Compact", "Kompakt")),
+            (
+                Density::Comfortable,
+                language.text("Comfortable", "Behagelig"),
+            ),
+            (Density::Spacious, language.text("Spacious", "Romslig")),
+        ];
+        let ring = cx.theme().ring;
+        Self::row(
+            cx,
+            label,
+            TabBar::new("workspace-density")
+                .segmented()
+                .selected_index(
+                    choices
+                        .iter()
+                        .position(|(d, _)| *d == settings.density)
+                        .unwrap_or_default(),
+                )
+                .children(choices.map(|(density, text)| {
+                    Tab::new()
+                        .label(text)
+                        .aria_label(format!("{label} · {text}"))
+                        .tab_index(0)
+                        .when(density == settings.density, |tab| tab.font_semibold())
+                        .focus_visible(move |style| style.border_2().border_color(ring))
+                }))
+                .on_click(cx.listener(move |this, &ix: &usize, window, cx| {
+                    this.update_setting(cx, |s| s.density = choices[ix].0, window);
+                })),
+        )
+    }
+
     fn row(cx: &App, label: impl Into<SharedString>, control: impl IntoElement) -> gpui_kit::Div {
         let label = label.into();
         h_flex()
@@ -1119,6 +1157,7 @@ impl Render for SettingsView {
                                 );
                             })),
                     ))
+                    .child(self.density_row(&settings, cx))
                     .child(Self::row(cx, settings.language.text("Dark palette", "Mørk palett"),
                         Select::new(&self.dark_theme_select).accessibility_label(settings.language.text("Dark palette", "Mørk palett")).w(px(180.))))
                     .child(Self::row(cx, settings.language.text("Light palette", "Lys palett"),

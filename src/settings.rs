@@ -167,6 +167,7 @@ pub struct Settings {
     pub agent_open: bool,
     pub active_folder: Option<PathBuf>,
     pub appearance: Appearance,
+    pub density: crate::workspace_design::Density,
     #[serde(deserialize_with = "deserialize_theme_name")]
     pub dark_theme: String,
     #[serde(deserialize_with = "deserialize_theme_name")]
@@ -462,6 +463,7 @@ impl Default for Settings {
             agent_open: false,
             active_folder: None,
             appearance: Appearance::Dark,
+            density: Default::default(),
             dark_theme: crate::theme::NIGHT_THEME_NAME.to_string(),
             light_theme: crate::theme::DAY_THEME_NAME.to_string(),
             properties_visibility: PropertiesVisibility::default(),
@@ -677,6 +679,27 @@ pub const EDITOR_FONTS: &[&str] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_density_preserves_older_profiles_and_custom_palettes() {
+        for (value, expected) in [
+            (None, "compact"),
+            (Some("compact"), "compact"),
+            (Some("comfortable"), "comfortable"),
+            (Some("spacious"), "spacious"),
+            (Some("future"), "compact"),
+        ] {
+            let mut profile = serde_json::json!({"dark_theme":"Ink", "ui_font_size": 15.});
+            if let Some(value) = value {
+                profile["density"] = value.into();
+            }
+            let settings: Settings = serde_json::from_value(profile).unwrap();
+            let saved = serde_json::to_value(settings).unwrap();
+            assert_eq!(saved["density"], expected);
+            assert_eq!(saved["dark_theme"], "Ink");
+            assert_eq!(saved["ui_font_size"], 15.);
+        }
+    }
 
     #[test]
     fn editor_font_falls_back_to_an_installed_monospace_family() {

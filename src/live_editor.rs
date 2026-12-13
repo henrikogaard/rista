@@ -2570,12 +2570,13 @@ impl Render for LiveView {
         let show_toc_rail = headings.len() >= 2;
         let view_entity = cx.entity();
 
+        let ui = crate::workspace_design::Metrics::get(cx);
         let mut column = v_flex()
             .w_full()
             .min_h_full()
             .when(readable, |el| el.max_w(px(readable_width)).mx_auto())
-            .px_6()
-            .pt_4()
+            .px(ui.margin)
+            .pt(ui.inset)
             .pb_8();
 
         // ── Inline Editable Title (when the note doesn't already start with a matching H1) ──

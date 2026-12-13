@@ -17,6 +17,7 @@ use crate::settings::{Appearance, Language, Period, Settings, TreeSort, ViewMode
 use crate::settings_panel::SettingsView;
 use crate::theme;
 use crate::vault::{Vault, VaultEvent, IMAGE_EXTS};
+use crate::workspace_design::Metrics;
 use chrono::NaiveDate;
 use gpui_kit::assets;
 use gpui_kit::base::ElementExt;
@@ -12662,6 +12663,7 @@ impl Workspace {
     }
 
     fn render_title_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ui = Metrics::get(cx);
         let theme = cx.theme().colors;
         let vault_open = self.vault.read(cx).is_open();
         let has_workspace = vault_open || !self.docs.is_empty();
@@ -12703,22 +12705,22 @@ impl Workspace {
             .flex_shrink_0()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
-                Button::new("title-nav-back")
-                    .ghost()
-                    .xsmall()
-                    .icon(assets::IconName::ArrowLeft)
-                    .named_icon(self.tr("Back", "Tilbake"))
-                    .disabled(!can_back)
-                    .on_click(cx.listener(|this, _, window, cx| this.nav_back(window, cx))),
+                ui.tool(
+                    "title-nav-back",
+                    assets::IconName::ArrowLeft,
+                    self.tr("Back", "Tilbake"),
+                )
+                .disabled(!can_back)
+                .on_click(cx.listener(|this, _, window, cx| this.nav_back(window, cx))),
             )
             .child(
-                Button::new("title-nav-forward")
-                    .ghost()
-                    .xsmall()
-                    .icon(assets::IconName::ArrowRight)
-                    .named_icon(self.tr("Forward", "Frem"))
-                    .disabled(!can_forward)
-                    .on_click(cx.listener(|this, _, window, cx| this.nav_forward(window, cx))),
+                ui.tool(
+                    "title-nav-forward",
+                    assets::IconName::ArrowRight,
+                    self.tr("Forward", "Frem"),
+                )
+                .disabled(!can_forward)
+                .on_click(cx.listener(|this, _, window, cx| this.nav_forward(window, cx))),
             );
 
         let left_controls = h_flex()
@@ -12783,10 +12785,10 @@ impl Workspace {
                                         .items_center()
                                         .justify_center()
                                         .rounded(px(5.))
-                                        .bg(theme.magenta.opacity(0.18))
-                                        .text_size(px(9.))
+                                        .bg(theme.muted)
+                                        .text_size(ui.caption)
                                         .font_semibold()
-                                        .text_color(theme.magenta)
+                                        .text_color(theme.secondary_foreground)
                                         .child(monogram),
                                 )
                                 .child(
@@ -12913,7 +12915,7 @@ impl Workspace {
 
         let workspace = cx.entity();
         TitleBar::new()
-            .h(px(38.))
+            .h(ui.header - px(2.))
             .border_0()
             // Linux client-side decorations: the title bar's close button would
             // otherwise remove the window without saving (see prepare_to_close).
@@ -12946,32 +12948,13 @@ impl Workspace {
         v_flex()
             .w_full()
             .child(
-                div()
-                    .id("outline-toggle")
-                    .named_action(self.tr("Outline", "Disposisjon"), theme.ring)
-                    .aria_expanded(self.outline_open)
-                    .w_full()
-                    .px_2()
-                    .py_1p5()
-                    .child(
-                        h_flex()
-                            .gap_1p5()
-                            .items_center()
-                            .child(
-                                Icon::new(if self.outline_open {
-                                    assets::IconName::ChevronDown
-                                } else {
-                                    assets::IconName::ChevronRight
-                                })
-                                .size_4()
-                                .text_color(theme.muted_foreground),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(format!("Outline · {}", headings.len())),
-                            ),
+                Metrics::get(cx)
+                    .disclosure(
+                        "outline-toggle",
+                        self.tr("Outline", "Disposisjon"),
+                        headings.len(),
+                        self.outline_open,
+                        cx,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.outline_open = !this.outline_open;
@@ -13117,32 +13100,13 @@ impl Workspace {
         v_flex()
             .w_full()
             .child(
-                div()
-                    .id("backlinks-toggle")
-                    .named_action(self.tr("Backlinks", "Tilbakekoblinger"), theme.ring)
-                    .aria_expanded(self.backlinks_open)
-                    .w_full()
-                    .px_2()
-                    .py_1p5()
-                    .child(
-                        h_flex()
-                            .gap_1p5()
-                            .items_center()
-                            .child(
-                                Icon::new(if self.backlinks_open {
-                                    assets::IconName::ChevronDown
-                                } else {
-                                    assets::IconName::ChevronRight
-                                })
-                                .size_4()
-                                .text_color(theme.muted_foreground),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(format!("Linked mentions · {}", memo.links.len())),
-                            ),
+                Metrics::get(cx)
+                    .disclosure(
+                        "backlinks-toggle",
+                        self.tr("Linked mentions", "Tilbakekoblinger"),
+                        memo.links.len(),
+                        self.backlinks_open,
+                        cx,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.backlinks_open = !this.backlinks_open;
@@ -13362,33 +13326,13 @@ impl Workspace {
         v_flex()
             .w_full()
             .child(
-                div()
-                    .id("outgoing-toggle")
-                    .named_action(self.tr("Outgoing links", "Utgående lenker"), theme.ring)
-                    .aria_expanded(self.outgoing_open)
-                    .w_full()
-                    .px_2()
-                    .py_1p5()
-                    .child(
-                        h_flex()
-                            .gap_1p5()
-                            .items_center()
-                            .child(
-                                Icon::new(if self.outgoing_open {
-                                    assets::IconName::ChevronDown
-                                } else {
-                                    assets::IconName::ChevronRight
-                                })
-                                .size_4()
-                                .text_color(theme.muted_foreground),
-                            )
-                            .child(div().text_xs().text_color(theme.muted_foreground).child(
-                                format!(
-                                    "{} · {}",
-                                    self.tr("Outgoing links", "Utgående lenker"),
-                                    links.len() + unresolved.len()
-                                ),
-                            )),
+                Metrics::get(cx)
+                    .disclosure(
+                        "outgoing-toggle",
+                        self.tr("Outgoing links", "Utgående lenker"),
+                        links.len() + unresolved.len(),
+                        self.outgoing_open,
+                        cx,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.outgoing_open = !this.outgoing_open;
@@ -13867,32 +13811,13 @@ impl Workspace {
         v_flex()
             .w_full()
             .child(
-                div()
-                    .id("tasks-toggle")
-                    .named_action(self.tr("Tasks", "Oppgaver"), theme.ring)
-                    .aria_expanded(self.tasks_open)
-                    .w_full()
-                    .px_2()
-                    .py_1p5()
-                    .child(
-                        h_flex()
-                            .gap_1p5()
-                            .items_center()
-                            .child(
-                                Icon::new(if self.tasks_open {
-                                    assets::IconName::ChevronDown
-                                } else {
-                                    assets::IconName::ChevronRight
-                                })
-                                .size_4()
-                                .text_color(theme.muted_foreground),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(format!("Tasks · {}", tasks.len())),
-                            ),
+                Metrics::get(cx)
+                    .disclosure(
+                        "tasks-toggle",
+                        self.tr("Tasks", "Oppgaver"),
+                        tasks.len(),
+                        self.tasks_open,
+                        cx,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.tasks_open = !this.tasks_open;
@@ -14013,32 +13938,13 @@ impl Workspace {
         v_flex()
             .w_full()
             .child(
-                div()
-                    .id("tags-toggle")
-                    .named_action(self.tr("Tags", "Emneknagger"), theme.ring)
-                    .aria_expanded(self.tags_open)
-                    .w_full()
-                    .px_2()
-                    .py_1p5()
-                    .child(
-                        h_flex()
-                            .gap_1p5()
-                            .items_center()
-                            .child(
-                                Icon::new(if self.tags_open {
-                                    assets::IconName::ChevronDown
-                                } else {
-                                    assets::IconName::ChevronRight
-                                })
-                                .size_4()
-                                .text_color(theme.muted_foreground),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(format!("Tags · {}", tags.len())),
-                            ),
+                Metrics::get(cx)
+                    .disclosure(
+                        "tags-toggle",
+                        self.tr("Tags", "Emneknagger"),
+                        tags.len(),
+                        self.tags_open,
+                        cx,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.tags_open = !this.tags_open;
@@ -14341,6 +14247,7 @@ impl Workspace {
     }
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let ui = Metrics::get(cx);
         let theme = cx.theme().colors;
         let view = cx.entity();
         let (tree_state, vault_root, filter_active) = {
@@ -14371,15 +14278,7 @@ impl Workspace {
             .size_full()
             // ── Vault Identity Header (aligned flush with sidebar sections; drop zone for vault root) ──
             .child(
-                h_flex()
-                    .w_full()
-                    .h(px(38.))
-                    .flex_shrink_0()
-                    .items_center()
-                    .justify_between()
-                    .px_3()
-                    .pt_1()
-                    .gap_2()
+                ui.header()
                     .drag_over::<PathBuf>(|style, _, _, cx| {
                         style.bg(cx.theme().accent.opacity(0.2))
                     })
@@ -14438,12 +14337,12 @@ impl Workspace {
                                     .items_center()
                                     .justify_center()
                                     .rounded(px(6.))
-                                    .bg(theme.magenta.opacity(0.18))
+                                    .bg(theme.muted)
                                     .border_1()
-                                    .border_color(theme.magenta.opacity(0.32))
-                                    .text_size(px(10.))
+                                    .border_color(theme.border)
+                                    .text_size(ui.caption)
                                     .font_semibold()
-                                    .text_color(theme.magenta)
+                                    .text_color(theme.secondary_foreground)
                                     .child(monogram),
                             )
                             .child(
@@ -14464,11 +14363,7 @@ impl Workspace {
                             ),
                     )
                     .child(
-                        Button::new("sidebar-quick-search")
-                            .ghost()
-                            .xsmall()
-                            .icon(assets::IconName::Search)
-                            .named_icon(self.tr("Quick open (⌘K)", "Hurtigåpning (⌘K)"))
+                        ui.tool("sidebar-quick-search", assets::IconName::Search, self.tr("Quick open (⌘K)", "Hurtigåpning (⌘K)"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_palette(window, cx);
                             })),
@@ -14483,24 +14378,14 @@ impl Workspace {
                     .child(
                         h_flex()
                             .w_full()
-                            .px_3()
-                            .pt_1()
-                            .pb_1()
+                            .min_h(ui.row)
+                            .flex_shrink_0()
+                            .px(ui.inset)
                             .items_center()
                             .justify_between()
+                            .child(ui.section(self.tr("Workspace", "Arbeidsområde"), cx))
                             .child(
-                                div()
-                                    .text_xs()
-                                    .font_medium()
-                                    .text_color(theme.muted_foreground)
-                                    .child(self.tr("Workspace", "Arbeidsområde")),
-                            )
-                            .child(
-                                Button::new("sidebar-workspace-more")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(assets::IconName::Ellipsis)
-                                    .named_icon(self.tr("Workspace layouts", "Arbeidsområdeoppsett"))
+                                ui.tool("sidebar-workspace-more", assets::IconName::Ellipsis, self.tr("Workspace layouts", "Arbeidsområdeoppsett"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.show_workspace_picker(
                                             PaletteCmd::LoadWorkspace,
@@ -14513,7 +14398,8 @@ impl Workspace {
                     .child(
                         h_flex()
                             .w_full()
-                            .px_2p5()
+                            .px(ui.gap)
+                            .flex_wrap()
                             .pb_1()
                             .gap_1()
                             .items_center()
@@ -14531,11 +14417,7 @@ impl Workspace {
                                     })),
                             )
                             .child(
-                                Button::new("workspace-daily-note")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(assets::IconName::CalendarDays)
-                                    .named_icon(self.tr("Today's daily note", "Dagens notat"))
+                                ui.tool("workspace-daily-note", assets::IconName::CalendarDays, self.tr("Today's daily note", "Dagens notat"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.on_open_daily(&OpenDailyNote, window, cx);
                                     })),
@@ -14552,11 +14434,7 @@ impl Workspace {
                                     })),
                             )
                             .child(
-                                Button::new("workspace-tasks")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(assets::IconName::ListTodo)
-                                    .named_icon(self.tr("Tasks", "Oppgaver"))
+                                ui.tool("workspace-tasks", assets::IconName::ListTodo, self.tr("Tasks", "Oppgaver"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.settings.inspector_open = true;
                                         this.tasks_open = true;
@@ -14577,11 +14455,7 @@ impl Workspace {
                                     })),
                             )
                             .child(
-                                Button::new("workspace-capture")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(assets::IconName::SquarePen)
-                                    .named_icon(self.tr("Quick capture", "Hurtignotat"))
+                                ui.tool("workspace-capture", assets::IconName::SquarePen, self.tr("Quick capture", "Hurtignotat"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.on_quick_capture(&QuickCapture, window, cx);
                                     })),
@@ -14594,19 +14468,12 @@ impl Workspace {
             .child(
                 h_flex()
                     .w_full()
+                    .min_h(ui.row)
                     .flex_shrink_0()
-                    .px_3()
-                    .pt_2()
-                    .pb_1()
+                    .px(ui.inset)
                     .items_center()
                     .justify_between()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_medium()
-                            .text_color(theme.muted_foreground)
-                            .child(self.tr("Notes", "Notater")),
-                    )
+                    .child(ui.section(self.tr("Notes", "Notater"), cx))
                     .child(
                         h_flex()
                             .gap_0p5()
@@ -14628,21 +14495,13 @@ impl Workspace {
                                     })),
                             )
                             .child(
-                                Button::new("new-file")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(assets::IconName::Plus)
-                                    .named_icon(self.tr("New note", "Nytt notat"))
+                                ui.tool("new-file", assets::IconName::Plus, self.tr("New note", "Nytt notat"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.on_new_file(&NewFile, window, cx);
                                     })),
                             )
                             .child(
-                                Button::new("notes-more-menu")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(assets::IconName::Ellipsis)
-                                    .named_icon(self.tr("Notes actions", "Notathandlinger"))
+                                ui.tool("notes-more-menu", assets::IconName::Ellipsis, self.tr("Notes actions", "Notathandlinger"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.show_notes_menu(window, cx);
                                     })),
@@ -14731,7 +14590,7 @@ impl Workspace {
                                                 )),
                                                 _ if depth == 0 => Some((
                                                     assets::IconName::FileText,
-                                                    theme.muted_foreground.opacity(0.65),
+                                                    theme.muted_foreground,
                                                 )),
                                                 _ => None,
                                             }
@@ -14762,11 +14621,11 @@ impl Workspace {
                                                 .aria_active_descendant()
                                                 .border_l_2().border_color(theme.ring))
                                             .w_full()
-                                            .h(px(25.))
+                                            .h(ui.row)
                                             .rounded(px(6.))
                                             .py_0()
                                             .px_2()
-                                            .text_size(px(12.))
+                                            .text_size(ui.label)
                                             .text_color(if is_active {
                                                 theme.foreground
                                             } else if is_folder {
@@ -14774,7 +14633,7 @@ impl Workspace {
                                             } else {
                                                 theme.sidebar_foreground
                                             })
-                                            .when(is_active, |el| el.font_medium())
+                                            .when(is_active, |el| el.font_semibold())
                                             .selected(entry_state.is_selected() || is_active)
                                             .secondary_selected(entry_state.is_right_clicked())
                                             .disabled(entry.is_disabled())
@@ -14897,7 +14756,7 @@ impl Workspace {
                                                             div()
                                                                 .pl_1()
                                                                 .flex_shrink_0()
-                                                                .text_size(px(11.))
+                                                                .text_size(ui.caption)
                                                                 .text_color(
                                                                     theme.muted_foreground,
                                                                 )
@@ -15061,6 +14920,7 @@ impl Workspace {
     }
 
     fn render_preview(&self, doc: &Entity<Document>, cx: &mut Context<Self>) -> impl IntoElement {
+        let ui = Metrics::get(cx);
         let view = cx.entity();
         let undo_doc = doc.clone();
         let redo_doc = doc.clone();
@@ -15177,7 +15037,7 @@ impl Workspace {
                             .id("properties-empty")
                             .w_full()
                             .when(readable, |el| el.max_w(px(readable_width)).mx_auto())
-                            .px_6()
+                            .px(ui.margin)
                             .py_1()
                             .mt_1()
                             .cursor_pointer()
@@ -15255,8 +15115,8 @@ impl Workspace {
                             .w_full()
                             .h_full()
                             .when(readable, |this| this.max_w(px(readable_width)).mx_auto())
-                            .px_6()
-                            .py_4(),
+                            .px(ui.margin)
+                            .py(ui.inset),
                     )
                     .when(show_toc_rail, |container| {
                         let ticks =
@@ -15399,7 +15259,7 @@ impl Workspace {
     fn render_group_tab_bar(&self, group: GroupId, cx: &mut Context<Self>) -> AnyElement {
         h_flex()
             .w_full()
-            .h(px(36.))
+            .h(Metrics::get(cx).header)
             .flex_shrink_0()
             .px_2()
             .pt_1()
@@ -15414,6 +15274,7 @@ impl Workspace {
         floating_in_title_bar: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let ui = Metrics::get(cx);
         let theme = cx.theme();
         let tokens = self.layout.group_tokens(group);
         let selected = self.layout.selected(group);
@@ -15500,26 +15361,10 @@ impl Workspace {
                     .map(|c| c.opacity(0.65))
                     .unwrap_or(theme.muted_foreground.opacity(0.75))
             };
-            let (tab_bg, tab_border, hover_bg) = if floating_in_title_bar {
-                if is_selected {
-                    (theme.group_box, theme.border.opacity(0.72), theme.group_box)
-                } else {
-                    (
-                        theme
-                            .group_box
-                            .opacity(if theme.is_dark() { 0.45 } else { 0.65 }),
-                        theme.border.opacity(0.38),
-                        theme.group_box.opacity(0.85),
-                    )
-                }
-            } else if is_selected {
-                (
-                    theme.background.opacity(0.8),
-                    theme.border.opacity(0.65),
-                    theme.background.opacity(0.85),
-                )
+            let tab_bg = if is_selected {
+                theme.tab_active
             } else {
-                (theme.group_box, theme.group_box, theme.muted.opacity(0.45))
+                theme.tab
             };
             h_flex()
                 .id(("pane-tab", token.value()))
@@ -15529,33 +15374,36 @@ impl Workspace {
                 )
                 .role(Role::Tab)
                 .aria_selected(is_selected)
-                .h(px(27.))
+                .h(ui.row)
                 .max_w(px(210.))
                 .min_w(px(72.))
                 .flex_shrink_0()
                 .items_center()
-                .gap_1p5()
+                .gap(ui.gap / 2.)
                 .pl_2p5()
                 .pr_1p5()
-                .rounded(px(7.))
+                .rounded(theme.radius)
                 .bg(tab_bg)
-                .border_1()
-                .border_color(tab_border)
-                .text_xs()
+                .border_b_2()
+                .border_color(tab_bg.opacity(0.))
+                .text_size(ui.label)
                 .text_color(if is_selected {
                     theme.tab_active_foreground
                 } else {
                     theme.muted_foreground
                 })
                 .when(is_selected, |el| {
-                    el.font_semibold().border_b_2().border_color(theme.ring)
+                    el.font_semibold().border_color(theme.ring)
                 })
                 .when(preview, |el| el.italic())
                 .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg).text_color(theme.foreground))
+                .hover({
+                    let colors = theme.colors;
+                    move |s| s.bg(colors.muted).text_color(colors.foreground)
+                })
                 .child(
                     Icon::new(icon)
-                        .size_3p5()
+                        .with_size(ui.icon)
                         .flex_shrink_0()
                         .text_color(icon_color),
                 )
@@ -15588,7 +15436,7 @@ impl Workspace {
                             format!("{} {title}", self.tr("Close tab", "Lukk fane")),
                             theme.ring,
                         )
-                        .size(px(24.))
+                        .size(ui.target)
                         .flex()
                         .flex_shrink_0()
                         .items_center()
@@ -15656,8 +15504,7 @@ impl Workspace {
         let new_tab_btn = div()
             .id(("pane-new-tab", group.value()))
             .named_action(self.tr("New note", "Nytt notat"), theme.ring)
-            .w(px(24.))
-            .h(px(24.))
+            .size(ui.target)
             .flex()
             .flex_shrink_0()
             .items_center()
@@ -15666,7 +15513,7 @@ impl Workspace {
             .cursor_pointer()
             .text_color(theme.muted_foreground)
             .hover(|s| s.bg(theme.muted.opacity(0.6)).text_color(theme.foreground))
-            .child(Icon::new(assets::IconName::Plus).size_3p5())
+            .child(Icon::new(assets::IconName::Plus).with_size(ui.icon))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.layout.focus(group);
@@ -15680,7 +15527,7 @@ impl Workspace {
             .w_full()
             .h_full()
             .when(!floating_in_title_bar, |row| row.px_2())
-            .gap_1p5()
+            .gap(ui.gap / 2.)
             .items_center()
             .overflow_x_scroll()
             .children(tab_pills)
@@ -16425,6 +16272,7 @@ impl Workspace {
         doc: &Entity<Document>,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
+        let ui = Metrics::get(cx);
         let theme = cx.theme().colors;
         let (path, classes, style, mentions_count) = {
             let doc = doc.read(cx);
@@ -16454,7 +16302,7 @@ impl Workspace {
             .gap_1()
             .items_center()
             .overflow_hidden()
-            .text_xs()
+            .text_size(ui.label)
             .text_color(theme.muted_foreground);
 
         if let Some(root) = self.vault.read(cx).root.clone() {
@@ -16526,7 +16374,7 @@ impl Workspace {
                             .id("crumb-name")
                             .truncate()
                             .cursor_pointer()
-                            .text_color(theme.foreground.opacity(0.85))
+                            .text_color(theme.foreground)
                             .hover(|s| s.text_color(theme.info))
                             .child(stem)
                             .on_click({
@@ -16546,12 +16394,7 @@ impl Workspace {
                 .or_else(|| path.file_name())
                 .map(|s| s.to_string_lossy().to_string())
                 .unwrap_or_default();
-            crumbs = crumbs.child(
-                div()
-                    .truncate()
-                    .text_color(theme.foreground.opacity(0.85))
-                    .child(name),
-            );
+            crumbs = crumbs.child(div().truncate().text_color(theme.foreground).child(name));
         }
 
         let action_pill = pane.map(|(group, mode)| {
@@ -16563,6 +16406,8 @@ impl Workspace {
                 Button::new((id, group.value()))
                     .ghost()
                     .xsmall()
+                    .min_w(ui.target)
+                    .min_h(ui.target)
                     .selected(active)
                     .toggled(active)
                     .when(active, |button| {
@@ -16576,14 +16421,14 @@ impl Workspace {
             };
             h_flex()
                 .flex_shrink_0()
-                .h(px(28.))
+                .h(ui.row)
                 .px_1()
                 .gap_0p5()
                 .items_center()
-                .rounded(px(7.))
-                .bg(theme.background.opacity(0.7))
+                .rounded(cx.theme().radius)
+                .bg(theme.background)
                 .border_1()
-                .border_color(theme.border.opacity(0.7))
+                .border_color(theme.border)
                 .child(mode_btn(
                     "doc-mode-live",
                     PaneMode::Live,
@@ -16623,6 +16468,8 @@ impl Workspace {
                     Button::new(("doc-backlinks", group.value()))
                         .ghost()
                         .xsmall()
+                        .min_w(ui.target)
+                        .min_h(ui.target)
                         .icon(assets::IconName::Link2)
                         .when(mentions_count > 0, |btn| {
                             btn.label(mentions_count.to_string())
@@ -16643,6 +16490,8 @@ impl Workspace {
                     Button::new(("doc-width", group.value()))
                         .ghost()
                         .xsmall()
+                        .min_w(ui.target)
+                        .min_h(ui.target)
                         .selected(!self.settings.readable_width)
                         .toggled(!self.settings.readable_width)
                         .icon(if self.settings.readable_width {
@@ -16661,6 +16510,8 @@ impl Workspace {
                     Button::new(("doc-properties", group.value()))
                         .ghost()
                         .xsmall()
+                        .min_w(ui.target)
+                        .min_h(ui.target)
                         .icon(assets::IconName::SlidersHorizontal)
                         .named_icon(self.tr("Edit properties", "Rediger egenskaper"))
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -16673,13 +16524,13 @@ impl Workspace {
             h_flex()
                 .w_full()
                 .flex_shrink_0()
-                .h(px(40.))
+                .h(ui.header)
                 .when(readable && !split, |this| {
                     this.max_w(px(readable_width)).mx_auto()
                 })
-                .px_6()
-                .pt_2()
-                .gap_3()
+                .px(ui.margin)
+                .pt_1()
+                .gap(ui.gap)
                 .items_center()
                 .justify_between()
                 .child(crumbs)
@@ -16693,14 +16544,15 @@ impl Workspace {
     /// handler (⌘V arrives as the action, not a raw key event — the menu's
     /// key equivalent intercepts it on macOS).
     fn editor_container(&self, doc: &Entity<Document>, cx: &mut Context<Self>) -> Div {
+        let ui = Metrics::get(cx);
         let context_doc = doc.clone();
         let note_style = doc.read(cx).resolved_style.clone();
         let undo_doc = doc.clone();
         let redo_doc = doc.clone();
         div()
             .size_full()
-            .px_3()
-            .py_4()
+            .px(ui.margin - px(8.))
+            .py(ui.inset)
             .when_some(
                 note_style.colors.get("background").copied(),
                 |this, color| this.bg(color),
@@ -17460,12 +17312,19 @@ impl Workspace {
     }
 
     fn render_empty_editor(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let ui = Metrics::get(cx);
         let vault_open = self.vault.read(cx).is_open();
         let message = if vault_open {
             if cfg!(target_os = "macos") {
-                "Open a note — ⌘K to search."
+                self.tr(
+                    "Open a note — ⌘K to search.",
+                    "Åpne et notat — ⌘K for å søke.",
+                )
             } else {
-                "Open a note — Ctrl+K to search."
+                self.tr(
+                    "Open a note — Ctrl+K to search.",
+                    "Åpne et notat — Ctrl+K for å søke.",
+                )
             }
         } else {
             ""
@@ -17473,7 +17332,8 @@ impl Workspace {
         v_flex().size_full().items_center().justify_center().child(
             v_flex()
                 .items_center()
-                .gap_3()
+                .px(ui.margin)
+                .gap(ui.inset)
                 .child(
                     Icon::new(assets::IconName::BookOpen)
                         .size_8()
@@ -17485,7 +17345,9 @@ impl Workspace {
                             div()
                                 .text_sm()
                                 .text_color(cx.theme().muted_foreground)
-                                .child("A quiet place for words."),
+                                .child(
+                                    self.tr("A quiet place for words.", "Et stille sted for ord."),
+                                ),
                         )
                         .child(
                             Button::new("open-file")
@@ -17507,9 +17369,12 @@ impl Workspace {
                         )
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(ui.label)
                                 .text_color(cx.theme().muted_foreground)
-                                .child("Every file stays a file — Markdown on disk, nothing else."),
+                                .child(self.tr(
+                                    "Markdown files on your disk.",
+                                    "Markdown-filer på disken din.",
+                                )),
                         )
                 })
                 .when(vault_open, |this| {
@@ -17559,6 +17424,7 @@ impl Workspace {
     }
 
     fn render_status_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ui = Metrics::get(cx);
         let doc = self.active_doc();
         // Boards, images and folder pages have no caret, words or view mode.
         let text_doc = self.folder.is_none()
@@ -17601,18 +17467,19 @@ impl Workspace {
         };
 
         StatusBar::new()
-            .px_4()
-            .py_1p5()
+            .px(ui.inset)
+            .min_h(ui.row)
+            .py(px(2.))
             .flex_shrink_0()
             .left(
                 h_flex()
-                    .gap_3()
+                    .gap(if compact { px(6.) } else { ui.inset })
                     .items_center()
                     .children(
                         doc.and_then(|doc| doc.read(cx).vim_status(self.settings.language))
                             .map(|status| {
                                 div()
-                                    .text_xs()
+                                    .text_size(ui.caption)
                                     .flex_shrink_0()
                                     .max_w(px(220.))
                                     .overflow_hidden()
@@ -17623,7 +17490,9 @@ impl Workspace {
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(ui.caption)
+                            .min_w_0()
+                            .truncate()
                             .text_color(if conflict {
                                 cx.theme().danger
                             } else {
@@ -17643,19 +17512,19 @@ impl Workspace {
                     )
                     .children(self.status_note.as_ref().map(|note| {
                         div()
-                            .text_xs()
+                            .text_size(ui.caption)
                             .text_color(cx.theme().warning)
                             .child(note.clone())
                     })),
             )
             .right(
                 h_flex()
-                    .gap_3()
+                    .gap(if compact { px(6.) } else { ui.inset })
                     .items_center()
                     .when_some(cursor.filter(|_| text_doc), |this, (line, col)| {
                         this.child(
                             div()
-                                .text_xs()
+                                .text_size(ui.caption)
                                 .text_color(cx.theme().muted_foreground)
                                 .child(format!(
                                     "{} {line}, {} {col}",
@@ -17667,7 +17536,7 @@ impl Workspace {
                     .when_some(selected, |this, n| {
                         this.child(
                             div()
-                                .text_xs()
+                                .text_size(ui.caption)
                                 .text_color(cx.theme().muted_foreground)
                                 .child(format!("({n} {})", self.tr("selected", "valgt"))),
                         )
@@ -17675,7 +17544,7 @@ impl Workspace {
                     .when(text_doc, |this| {
                         this.child(
                             div()
-                                .text_xs()
+                                .text_size(ui.caption)
                                 .text_color(cx.theme().muted_foreground)
                                 .child(format!(
                                     "{words} {}",
@@ -17690,7 +17559,12 @@ impl Workspace {
                                     cx.theme().ring,
                                 )
                                 .aria_value(mode_label)
-                                .text_xs()
+                                .min_w(ui.target)
+                                .min_h(ui.target)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(ui.caption)
                                 .cursor_pointer()
                                 .text_color(cx.theme().muted_foreground)
                                 .hover(|s| s.text_color(cx.theme().foreground))
@@ -17817,6 +17691,7 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let gutter = Metrics::get(cx).gap / 2.;
         if self.settings.graph_dock_open && self.graph_dock.is_none() {
             self.ensure_graph_dock(window, cx);
         }
@@ -18105,7 +17980,7 @@ impl Render for Workspace {
             .child(div().flex_1().min_h_0().px_1().child(if !has_workspace {
                 div()
                     .size_full()
-                    .p_1()
+                    .p(gutter)
                     .child(
                         div()
                             .size_full()
@@ -18144,7 +18019,7 @@ impl Render for Workspace {
                                 .size(px(sidebar_width))
                                 .size_range(px(200.)..px(420.))
                                 .child(
-                                    div().size_full().p_1().child(
+                                    div().size_full().p(gutter).child(
                                         div()
                                             .size_full()
                                             .bg(cx.theme().sidebar)
@@ -18160,7 +18035,7 @@ impl Render for Workspace {
                             canvas_panels("editor-terminal", Axis::Vertical)
                                 .child(
                                     resizable_panel().child(
-                                        div().size_full().p_1().child(
+                                        div().size_full().p(gutter).child(
                                             v_flex()
                                                 .size_full()
                                                 .bg(cx.theme().group_box)
@@ -18254,7 +18129,7 @@ impl Render for Workspace {
                                             .child(
                                                 div()
                                                     .size_full()
-                                                    .p_1()
+                                                    .p(gutter)
                                                     .child(self.render_terminal_panel(cx)),
                                             ),
                                     )
@@ -18290,7 +18165,7 @@ impl Render for Workspace {
                                                     )
                                                     .size_range(px(150.)..Pixels::MAX)
                                                     .child(
-                                                        div().size_full().p_1().child(
+                                                        div().size_full().p(gutter).child(
                                                             self.render_graph_dock_panel(cx),
                                                         ),
                                                     ),
@@ -18308,7 +18183,7 @@ impl Render for Workspace {
                                                     )
                                                     .size_range(px(220.)..Pixels::MAX)
                                                     .child(
-                                                        div().size_full().p_1().child(
+                                                        div().size_full().p(gutter).child(
                                                             div()
                                                                 .size_full()
                                                                 .bg(cx.theme().group_box)
@@ -18337,7 +18212,7 @@ impl Render for Workspace {
                                                     )
                                                     .size_range(px(170.)..Pixels::MAX)
                                                     .child(
-                                                        div().size_full().p_1().child(
+                                                        div().size_full().p(gutter).child(
                                                             div()
                                                                 .size_full()
                                                                 .bg(cx.theme().group_box)
