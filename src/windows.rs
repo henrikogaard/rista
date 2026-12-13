@@ -246,6 +246,15 @@ pub(crate) fn open_paths_checked(
         open_paths(paths, cx);
         return Ok(());
     }
+    // An incoming clip is a review dialog in the existing session. Preserve
+    // the last vault and tabs on cold launch, including when the user cancels.
+    if paths
+        .iter()
+        .any(|path| crate::web_clip::is_clip(path) && path.is_file())
+        && cx.global::<WindowManager>().records.is_empty()
+    {
+        restore_startup(cx);
+    }
     let record = {
         let manager = cx.global::<WindowManager>();
         manager.active().or_else(|| manager.records.last().cloned())

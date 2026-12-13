@@ -65,6 +65,7 @@ mod updater;
 mod vault;
 mod vault_settings_import;
 mod vim;
+mod web_clip;
 mod windows;
 
 use crate::actions::*;

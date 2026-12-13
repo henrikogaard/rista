@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Rísta · Web clipper / Nettutklipp</title>
+<style>
+  :root { color-scheme: light dark; font: 16px/1.55 system-ui }
+  body { margin: 8vh auto; max-width: 42rem; padding: 0 1.5rem }
+  h1, h2 { font-size: 1.3rem }
+  nav { display: flex; gap: .75rem; flex-wrap: wrap }
+  a { padding: .5rem .8rem; border: 1px solid; border-radius: .4rem; color: LinkText }
+</style>
+<h1>Rísta · Web clipper</h1>
+<p>Drag the actions you want to your bookmarks bar. Use one on a trusted web page.
+For an image, click the picture after starting the action. Open the downloaded
+<code>.ristaclip</code> in Rísta to edit and save. The download contains the page URL and captured content.</p>
+<nav aria-label="Web clipper">
+  <a data-mode="selection">Rísta · Selection</a>
+  <a data-mode="article">Rísta · Article</a>
+  <a data-mode="image">Rísta · Image</a>
+  <a data-mode="bookmark">Rísta · Bookmark</a>
+</nav>
+<section lang="nb">
+<h2>Rísta · Nettutklipp</h2>
+<p>Dra ønskede handlinger til bokmerkelinjen. Bruk et av bokmerkene på en nettside du stoler på.
+For bilder klikker du på bildet etter at du har startet handlingen. Åpne den nedlastede
+<code>.ristaclip</code>-filen i Rísta for å redigere og lagre. Filen inneholder nettadressen og utklippet.</p>
+<nav aria-label="Nettutklipp">
+  <a data-mode="selection">Rísta · Utvalg</a>
+  <a data-mode="article">Rísta · Artikkel</a>
+  <a data-mode="image">Rísta · Bilde</a>
+  <a data-mode="bookmark">Rísta · Bokmerke</a>
+</nav>
+</section>
+<script>
+function capture(mode) {
+  const no = /^(nb|nn|no)\b/i.test(navigator.language);
+  const tr = (en, nb) => no ? nb : en;
+  function web(value) {
+    if (!value || value.length > 8192) return "";
+    try {
+      const url = new URL(value, document.baseURI);
+      if (!/^https?:$/.test(url.protocol) || url.username || url.password) return "";
+      return url.href;
+    } catch { return ""; }
+  }
+  const source = web(location.href);
+  if (!source) return alert(tr("Use this on an HTTP or HTTPS page.", "Bruk en HTTP- eller HTTPS-side."));
+  const now = new Date();
+  const created = new Date(now - now.getTimezoneOffset() * 60000).toISOString().slice(0, 19);
+  const clip = {title: document.title.trim() || location.hostname, source, created, markdown: "", images: [], omitted: 0};
+  const escape = text => text.replace(/([\\*-+~_{}[\]<>#!|>])/g, "\\$1").replace(/\x60/g, "\\\x60");
+  const seen = new Map();
+  let remaining = 5 * 1024 * 1024;
+  function picture(img) {
+    const src = img.currentSrc || img.src;
+    if (src && seen.has(src)) return seen.get(src);
+    const url = web(src);
+    const alt = (img.alt.trim() || tr("Image", "Bilde")).slice(0, 240);
+    if (clip.images.length === 8) {
+      clip.omitted++;
+      return url ? "[" + escape(alt) + "](<" + url + ">)" : escape(alt);
+    }
+    let png = null;
+    const w = img.naturalWidth, h = img.naturalHeight;
+    if (img.complete && w && h && remaining > 0) {
+      try {
+        // Use only already displayed pixels. Cross-origin images can taint the canvas.
+        const canvas = document.createElement("canvas");
+        const scale = Math.min(1, 2048 / Math.max(w,h), Math.sqrt(2000000 / (w*h)));
+        canvas.width = Math.max(1, Math.floor(w*scale));
+        canvas.height = Math.max(1, Math.floor(h*scale));
+        canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+        const data = canvas.toDataURL("image/png").split(",")[1];
+        if (data && data.length <= Math.min(remaining, 2796204)) {
+          png = data;
+          remaining -= data.length;
+        }
+      } catch { /* The native preview offers a link or description instead. */ }
+    }
+    const marker = "{{image:" + clip.images.push({alt, url, png}) + "}}";
+    if (src) seen.set(src, marker);
+    return marker;
+  }
+
+  let range;
+  function markdown(node) {
+    if (range && !range.intersectsNode(node)) return "";
+    if (node.nodeType === Node.TEXT_NODE) {
+      const start = range && range.startContainer === node ? range.startOffset : 0;
+      const end = range && range.endContainer === node ? range.endOffset : node.length;
+      return escape(node.data.slice(start, end).replace(/\s+/g, " "));
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE ||
+        node.matches("script,style,template,iframe,noscript,form,input,button,textarea,select,[hidden],[aria-hidden=true],[contenteditable=true]") ||
+        (!range && node.matches("nav,aside,footer,[role=navigation]"))) return "";
+    const style = getComputedStyle(node);
+    if (style.display === "none" || style.visibility === "hidden") return "";
+    const tag = node.tagName;
+    if (tag === "IMG") return picture(node);
+    if (tag === "BR") return "  \n";
+    const text = Array.from(node.childNodes, markdown).join("");
+    const content = text.trim();
+    if (!content) return text;
+    if (tag === "A" && web(node.getAttribute("href"))) return "[" + text + "](<" + web(node.href) + ">)";
+    if (tag === "STRONG" || tag === "B") return "**" + text + "**";
+    if (tag === "EM" || tag === "I") return "*" + text + "*";
+    if (tag === "CODE") return "\x60" + text.replace(/\\\x60/g, "ˋ") + "\x60";
+    if (/^H[1-6]$/.test(tag)) return "\n\n" + "#".repeat(+tag[1]) + " " + content + "\n\n";
+    if (tag === "LI") return (node.parentElement.tagName === "OL" ? "1. " : "- ") + content + "\n";
+    if (tag === "BLOCKQUOTE") return "\n\n> " + content.replace(/\n/g, "\n> ") + "\n\n";
+    if (/^(P|DIV|SECTION|ARTICLE|UL|OL|FIGURE|FIGCAPTION|PRE|TR)$/.test(tag)) return "\n\n" + content + "\n\n";
+    return text;
+  }
+  function download(body) {
+    clip.markdown = body.trim();
+    if (mode !== "bookmark" && !clip.markdown) {
+      return alert(tr("No readable content. Try a selection.", "Ingen lesbar tekst. Prøv et utvalg."));
+    }
+    const blob = new Blob([JSON.stringify(clip)], {type: "application/octet-stream"});
+    if (blob.size > 8388608 || new Blob([clip.markdown]).size > 2097152) {
+      return alert(tr("Clip too large. Select less.", "Utklippet er for stort. Velg mindre."));
+    }
+    const link = document.createElement("a");
+    link.download = "Rista-" + created.replace(/:/g, "") + ".ristaclip";
+    link.href = URL.createObjectURL(blob);
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+  }
+
+  if (mode === "bookmark") return download("");
+  if (mode === "image") {
+    alert(tr("Click an image to clip it. Esc cancels.", "Klikk på et bilde. Esc avbryter."));
+    const events = new AbortController();
+    const options = {capture: true, signal: events.signal};
+    document.addEventListener("keydown", event => {
+      if (event.key === "Escape") events.abort();
+    }, options);
+    document.addEventListener("click", event => {
+      if (!(event.target instanceof HTMLImageElement)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      events.abort();
+      download(picture(event.target));
+    }, options);
+    return;
+  }
+  let root;
+  if (mode === "selection") {
+    const selection = getSelection();
+    if (!selection || selection.isCollapsed) {
+      return alert(tr("Select page text first.", "Merk tekst på siden først."));
+    }
+    range = selection.getRangeAt(0);
+    const start = range.commonAncestorContainer;
+    const element = start.nodeType === Node.ELEMENT_NODE ? start : start.parentElement;
+    root = element.closest("p,li,h1,h2,h3,h4,h5,h6,article,main,body") || element;
+  } else {
+    root = document.querySelector("article") || document.querySelector("main,[role=main]") || document.body;
+  }
+  download(markdown(root).replace(/\n[ \t]*\n(?:[ \t]*\n)*/g, "\n\n"));
+}
+
+for (const link of document.querySelectorAll("a[data-mode]")) {
+  const code = "(" + capture.toString() + ")('" + link.dataset.mode + "')";
+  link.href = "javascript:" + encodeURIComponent(code);
+}
+</script>
+</html>

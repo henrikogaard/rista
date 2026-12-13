@@ -68,6 +68,8 @@ mod replace;
 mod saved_workspaces;
 #[path = "tools_panel.rs"]
 mod tools_panel;
+#[path = "web_clip_panel.rs"]
+mod web_clip_panel;
 
 /// What a dialog's main button and its Enter key both run; false keeps the
 /// dialog open.
@@ -3240,6 +3242,8 @@ impl Workspace {
         };
         if path.is_dir() {
             self.open_vault_at(path, window, cx);
+        } else if path.is_file() && crate::web_clip::is_clip(&path) {
+            self.open_web_clip(path, window, cx);
         } else if path.is_file() {
             self.open_document(path.clone(), window, cx);
         } else {
@@ -3275,6 +3279,9 @@ impl Workspace {
                     format!("Mappen '{}' ble ikke åpnet", path.display()),
                 ))
             }
+        } else if path.is_file() && crate::web_clip::is_clip(&path) {
+            self.open_web_clip(path, window, cx);
+            Ok(())
         } else if path.is_file() {
             self.open_document(path.clone(), window, cx);
             if self.docs.iter().any(|doc| doc.entity.read(cx).path == path) {
