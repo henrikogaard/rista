@@ -159,6 +159,7 @@ pub struct Settings {
     pub terminal_font_size: f32,
     pub expanded_folders: std::collections::HashMap<String, Vec<String>>,
     pub folder_file_list: bool,
+    pub homes: std::collections::BTreeMap<PathBuf, crate::folder::home::Home>,
     pub preview_follows_source: bool,
     pub show_other_files: bool,
     pub language: Language,
@@ -454,6 +455,7 @@ impl Default for Settings {
             terminal_font_size: 13.,
             expanded_folders: Default::default(),
             folder_file_list: false,
+            homes: Default::default(),
             preview_follows_source: true,
             show_other_files: false,
             language: Language::default(),
@@ -813,6 +815,29 @@ mod period_tests {
 mod recent_vault_tests {
     use super::push_recent_vault;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn home_choices_survive_a_settings_round_trip_without_changing_legacy_defaults() {
+        let raw = serde_json::json!({
+            "folder_file_list": true,
+            "homes": {"/vault": {
+                "recent": ["/vault/P/Note.md"],
+                "folders": {
+                    "/vault": {"files": false, "layout": "list"},
+                    "/vault/P": {"hidden": ["recent"], "order": ["pinned", "notes"]}
+                }
+            }}
+        });
+        let settings: super::Settings = serde_json::from_value(raw.clone()).unwrap();
+        let saved = serde_json::to_value(settings).unwrap();
+        assert_eq!(saved["folder_file_list"], true);
+        let home = &saved["homes"]["/vault"];
+        assert_eq!(home["recent"], raw["homes"]["/vault"]["recent"]);
+        assert_eq!(home["folders"]["/vault"]["layout"], "list");
+        assert_eq!(home["folders"]["/vault"]["files"], false);
+        assert_eq!(home["folders"]["/vault/P"]["hidden"][0], "recent");
+        assert_eq!(home["folders"]["/vault/P"]["order"][0], "pinned");
+    }
 
     #[test]
     fn recents_dedupe_move_to_front_and_cap() {

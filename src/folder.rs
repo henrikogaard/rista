@@ -1,5 +1,7 @@
 //! Read-only folder pages derived from the vault's ordinary files.
 
+pub mod home;
+
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};

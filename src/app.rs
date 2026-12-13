@@ -3956,6 +3956,22 @@ impl Workspace {
         if self.restoring_session {
             return;
         }
+        // The selected tab remains in the layout behind a folder or graph.
+        // Neither that tab nor the order in which a session hydrates is a visit.
+        if self.folder.is_none() && self.graph.is_none() {
+            if let (Some(root), Some(path)) = (
+                self.vault.read(cx).root.as_ref(),
+                self.settings.active_tab.as_deref().map(Path::new),
+            ) {
+                if path.starts_with(root) && crate::folder::home::is_note(path) {
+                    self.settings
+                        .homes
+                        .entry(root.clone())
+                        .or_default()
+                        .remember(path);
+                }
+            }
+        }
         self.persist_settings(cx);
     }
 
