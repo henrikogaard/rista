@@ -26,9 +26,13 @@ pub(super) fn document(
     let tree = Document::parse(&xml).map_err(|_| ExportError::Invalid)?;
     let mut package = package::Package::default();
     package.add("[Content_Types].xml", TYPES.as_bytes())?;
-    package.add("_rels/.rels",format!(r#"<Relationships xmlns="{RELS}"><Relationship Id="document" Type="{R}/officeDocument" Target="word/document.xml"/></Relationships>"#).as_bytes())?;
+    let root_rels = format!(
+        r#"<Relationships xmlns="{RELS}"><Relationship Id="document" Type="{R}/officeDocument" Target="word/document.xml"/></Relationships>"#
+    );
+    package.add("_rels/.rels", root_rels.as_bytes())?;
     package.add("word/styles.xml", styles(style).as_bytes())?;
     let mut word = Word {
+        headings: std::array::from_fn(|index| heading_run(style, index + 1)),
         rels: format!(
             r#"<Relationships xmlns="{RELS}"><Relationship Id="styles" Type="{R}/styles" Target="styles.xml"/><Relationship Id="lists" Type="{R}/numbering" Target="numbering.xml"/>"#
         ),
@@ -41,9 +45,12 @@ pub(super) fn document(
             r#"<Relationship Id="img{id}" Type="{R}/image" Target="media/{id}.png"/>"#
         ));
     }
-    for id in tree.descendants().filter_map(|node| node.attribute("id")) {
-        let index = word.anchors.len() + 1;
-        word.anchors.entry(id.into()).or_insert(index);
+    for (index, id) in tree
+        .descendants()
+        .filter_map(|node| node.attribute("id"))
+        .enumerate()
+    {
+        word.anchors.entry(id.into()).or_insert(index + 1);
     }
     for block in tree.root_element().children() {
         word.block(block, 0, None, false);
@@ -89,6 +96,15 @@ fn font(name: Option<&str>, size: f32) -> String {
     format!(r#"{family}<w:sz w:val="{}"/>"#, (size * 1.5).round())
 }
 
+fn heading_run(style: &Style, level: usize) -> String {
+    let (size, weight) = style.heading(level);
+    let mut props = font(style.typography.heading_font.as_deref(), size);
+    if weight >= 600 {
+        props.push_str("<w:b/>");
+    }
+    props
+}
+
 fn styles(style: &Style) -> String {
     let t = &style.typography;
     let normal = font(t.body_font.as_deref(), style.size);
@@ -105,14 +121,12 @@ fn styles(style: &Style) -> String {
 <w:style w:type="character" w:styleId="Code"><w:name w:val="Code"/><w:rPr>{code}</w:rPr></w:style>"#
     );
     for i in 1..=6 {
-        let (size, weight) = style.heading(i);
-        let props = font(t.heading_font.as_deref(), size);
-        let bold = if weight >= 600 { "<w:b/>" } else { "" };
+        let props = heading_run(style, i);
         styles.push_str(&format!(
             r#"<w:style w:type="paragraph" w:styleId="Heading{i}">
 <w:name w:val="heading {i}"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/>
 <w:pPr><w:keepNext/><w:keepLines/><w:outlineLvl w:val="{}"/></w:pPr>
-<w:rPr>{props}{bold}</w:rPr></w:style>"#,
+<w:rPr>{props}</w:rPr></w:style>"#,
             i - 1
         ));
     }
@@ -130,6 +144,7 @@ struct Word {
     links: usize,
     anchors: HashMap<String, usize>,
     heading: usize,
+    headings: [String; 6],
 }
 
 impl Word {
@@ -151,7 +166,11 @@ impl Word {
                 } else {
                     ("bullet", "•")
                 };
-                self.lists.push_str(&format!(r#"<w:abstractNum w:abstractNumId="{id}"><w:lvl w:ilvl="0"><w:start w:val="{start}"/><w:numFmt w:val="{kind}"/><w:lvlText w:val="{mark}"/><w:pPr><w:ind w:left="{left}" w:hanging="300"/></w:pPr></w:lvl></w:abstractNum>"#));
+                self.lists.push_str(&format!(
+                    r#"<w:abstractNum w:abstractNumId="{id}"><w:lvl w:ilvl="0">
+<w:start w:val="{start}"/><w:numFmt w:val="{kind}"/><w:lvlText w:val="{mark}"/>
+<w:pPr><w:ind w:left="{left}" w:hanging="300"/></w:pPr></w:lvl></w:abstractNum>"#
+                ));
                 self.instances.push_str(&format!(
                     r#"<w:num w:numId="{id}"><w:abstractNumId w:val="{id}"/></w:num>"#
                 ));
@@ -164,7 +183,8 @@ impl Word {
             "table" => self.table(node),
             _ => {
                 self.body.push_str("<w:p><w:pPr>");
-                if let Some(level) = tag.strip_prefix('h').filter(|s| *s != "r") {
+                let level = tag.strip_prefix('h').and_then(|s| s.parse::<usize>().ok());
+                if let Some(level) = level {
                     self.body
                         .push_str(&format!(r#"<w:pStyle w:val="Heading{level}"/>"#));
                 }
@@ -191,7 +211,11 @@ impl Word {
                     let id = self.heading;
                     self.body.push_str(&format!(r#"<w:bookmarkStart w:id="{id}" w:name="Heading{id}"/><w:bookmarkEnd w:id="{id}"/>"#));
                 }
-                self.inline(node, "");
+                // TextEdit ignores named styles. Mirror heading metrics on the runs too.
+                let props = level
+                    .map(|i| self.headings[i - 1].clone())
+                    .unwrap_or_default();
+                self.inline(node, &props);
                 self.body.push_str("</w:p>");
             }
         }
@@ -268,7 +292,10 @@ impl Word {
                 } else {
                     self.links += 1;
                     let id = self.links;
-                    self.rels.push_str(&format!(r#"<Relationship Id="link{id}" Type="{R}/hyperlink" Target="{}" TargetMode="External"/>"#,escape(href)));
+                    let href = escape(href);
+                    self.rels.push_str(&format!(
+                        r#"<Relationship Id="link{id}" Type="{R}/hyperlink" Target="{href}" TargetMode="External"/>"#
+                    ));
                     self.body
                         .push_str(&format!(r#"<w:hyperlink r:id="link{id}">"#));
                 }

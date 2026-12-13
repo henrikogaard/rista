@@ -121,11 +121,21 @@ impl Workspace {
                     v_flex()
                         .gap_3()
                         .child(detail)
-                        .when(format!=Format::Html, |col| col
-                            .child(h_flex().justify_between().child(language.text("Paper size", "Papirstørrelse")).child(paper))
-                            .child(h_flex().justify_between().child(language.text("Margins (mm, 5–50)", "Marger (mm, 5–50)"))
-                                .child(Input::new(&margin).w(px(100.)))))
-                        .when(format!=Format::Docx, |col| col.child(theme))
+                        .when(format != Format::Html, |col| {
+                            col.child(
+                                h_flex()
+                                    .justify_between()
+                                    .child(language.text("Paper size", "Papirstørrelse"))
+                                    .child(paper),
+                            )
+                            .child(
+                                h_flex()
+                                    .justify_between()
+                                    .child(language.text("Margins (mm, 5–50)", "Marger (mm, 5–50)"))
+                                    .child(Input::new(&margin).w(px(100.))),
+                            )
+                        })
+                        .when(format != Format::Docx, |col| col.child(theme))
                         .child(
                             div()
                                 .text_sm()

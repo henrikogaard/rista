@@ -269,10 +269,10 @@ pub fn prepare(
         return Err(ExportError::TooLarge);
     }
     let text = text.trim_start_matches('\u{feff}');
-    let text = &text[crate::properties::frontmatter_span(text).map_or(0, |span| span.end)..];
-    let text = visible_text(text);
+    let start = crate::properties::frontmatter_span(text).map_or(0, |span| span.end);
+    let text = visible_text(&text[start..]);
     let mut parser = markdown::ParseOptions::gfm();
-    parser.constructs.frontmatter = true;
+    parser.constructs.frontmatter = start == 0;
     parser.constructs.math_flow = true;
     parser.constructs.math_text = true;
     let ast = markdown::to_mdast(&text, &parser).map_err(|_| ExportError::Invalid)?;
@@ -283,6 +283,7 @@ pub fn prepare(
         style,
         bytes: 0,
         definitions: std::collections::HashMap::new(),
+        anchors: std::collections::HashMap::new(),
     };
     renderer.definitions(&ast, 0)?;
     let body = renderer.node(&ast, 0)?;
@@ -354,6 +355,7 @@ struct Renderer<'a> {
     style: &'a Style,
     bytes: usize,
     definitions: std::collections::HashMap<String, String>,
+    anchors: std::collections::HashMap<String, usize>,
 }
 
 impl Renderer<'_> {
@@ -378,6 +380,10 @@ impl Renderer<'_> {
         if let Some(children) = node.children() {
             for child in children {
                 out.push_str(&self.node(child, depth + 1)?);
+                // A short link reference can repeat a long URL many times.
+                if out.len() > 128 * 1024 * 1024 {
+                    return Err(ExportError::TooLarge);
+                }
             }
         }
         Ok(out)
@@ -408,12 +414,11 @@ impl Renderer<'_> {
             Node::Html(v) if v.value.trim_start().starts_with("<!--") => String::new(),
             Node::Html(v) => escape(&v.value),
             Node::Yaml(_) | Node::Toml(_) | Node::Definition(_) => String::new(),
-            Node::Heading(v) => format!(
-                "<h{0} id=\"{1}\">{2}</h{0}>",
-                v.depth,
-                anchor(&node.to_string()),
-                self.children(node, depth)?
-            ),
+            Node::Heading(v) => {
+                let body = self.children(node, depth)?;
+                let id = self.heading_id(&body);
+                format!(r#"<h{0} id="{id}">{body}</h{0}>"#, v.depth)
+            }
             Node::Paragraph(_) => wrap("p", self.children(node, depth)?),
             Node::Emphasis(_) => wrap("em", self.children(node, depth)?),
             Node::Strong(_) => wrap("strong", self.children(node, depth)?),
@@ -501,6 +506,37 @@ impl Renderer<'_> {
             Node::InlineMath(v) => self.math(&v.value, true)?,
             _ => self.children(node, depth)?,
         })
+    }
+
+    fn heading_id(&mut self, body: &str) -> String {
+        // Link targets and embed paths are private even in a heading's fragment ID.
+        let base = if body.contains(['<', '&']) {
+            let xml = format!("<h>{body}</h>");
+            let text = resvg::usvg::roxmltree::Document::parse(&xml)
+                .map(|doc| {
+                    doc.descendants()
+                        .filter(|n| n.is_text())
+                        .filter_map(|n| n.text())
+                        .collect::<String>()
+                })
+                .unwrap_or_default();
+            anchor(&text)
+        } else {
+            anchor(body)
+        };
+        let base = if base.is_empty() {
+            "section".to_owned()
+        } else {
+            base
+        };
+        let mut id = base.clone();
+        while self.anchors.contains_key(&id) {
+            let index = self.anchors.get_mut(&base).unwrap();
+            *index += 1;
+            id = format!("{base}-{index}");
+        }
+        self.anchors.insert(id.clone(), 0);
+        id
     }
 
     fn link(url: &str, body: String) -> String {
@@ -604,8 +640,10 @@ fn visible_text(text: &str) -> std::borrow::Cow<'_, str> {
 }
 
 #[cfg(test)]
-mod tests {
+mod reference;
 
+#[cfg(test)]
+mod tests {
     use super::*;
     fn html(
         text: &str,
@@ -614,13 +652,14 @@ mod tests {
         files: &[PathBuf],
         style: &Style,
     ) -> Result<String, ExportError> {
-        let Output::Print(html) = prepare(text, path, root, files, style, Options::default())? else {
+        let Output::Print(html) = prepare(text, path, root, files, style, Options::default())?
+        else {
             unreachable!()
         };
         Ok(html)
     }
 
-    fn style() -> Style {
+    pub(super) fn style() -> Style {
         Style {
             typography: Typography::default(),
             diagram: DiagramTheme::from_theme(&Default::default(), false),
@@ -678,7 +717,8 @@ mod tests {
 
     #[test]
     fn pdf_export_resolves_nested_unicode_image_basenames() {
-        let dir = std::env::temp_dir().join(format!("rista-pdf-unicode-test-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rista-pdf-unicode-test-{}", std::process::id()));
         let assets = dir.join("Assets");
         std::fs::create_dir_all(&assets).unwrap();
         let image = assets.join("Bla\u{030a} chart 314.png");
@@ -698,7 +738,8 @@ mod tests {
 
     #[test]
     fn pdf_export_embeds_local_images_and_preserves_destination_on_failure() {
-        let dir = std::env::temp_dir().join(format!("rista-pdf-export-test-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rista-pdf-export-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let image = dir.join("Blå bilde.png");
         let png = crate::math::render("x", 14., 1., style().foreground, true).unwrap();

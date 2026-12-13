@@ -48,6 +48,8 @@ the look and feel of the Mac.
   preview following your place as you write.
 - Cover images, image embeds, callouts, tables, task lists, and note icons such
   as `:LiInbox:` — all from standard Markdown.
+- [Export the current note](docs/document-export.md) as a PDF on macOS, a
+  standalone HTML page or an editable Word document with local images.
 - An outline for every note, link and image completion with `[[` and `![[`,
   and gentle warnings for links that point nowhere.
 - Tabs that behave like a code editor's: single-click to preview, double-click or

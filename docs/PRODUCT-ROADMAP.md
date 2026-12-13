@@ -48,7 +48,7 @@ These are areas to investigate or validate, not promised releases:
 - Validate the v0.1.2 Developer ID signing, notarization, stapling, and Gatekeeper checks against the published app and DMG; no Apple acceptance is claimed until that run passes.
 - Large-vault indexing, watcher, search, and `.base` performance profiling.
 - Accessibility, keyboard navigation, text input, and assistive-technology validation.
-- Product decisions about editing modes and export formats, including whether any WYSIWYG or PDF/DOCX workflow belongs in scope.
+- Cross-editor fidelity of [document exports](document-export.md), especially DOCX layout and font substitution.
 - Broader file-lifecycle and structured-note regression coverage from the [test cases](TEST-CASES.md).
 
 Use the [release checklist](RELEASE-CHECKLIST.md) to record candidate-specific validation. Do not infer completion from this roadmap.

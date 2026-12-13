@@ -149,6 +149,11 @@ pub fn render(source: &str, theme: &DiagramTheme, scale: f32) -> Result<DiagramI
     let svg = svg(source, theme)?;
     let options = resvg::usvg::Options {
         fontdb: fonts(),
+        // Diagram SVG must not load files outside the note's attachment policy.
+        image_href_resolver: resvg::usvg::ImageHrefResolver {
+            resolve_string: Box::new(|_, _| None),
+            ..Default::default()
+        },
         ..Default::default()
     };
     let tree = resvg::usvg::Tree::from_str(&svg, &options).map_err(|e| e.to_string())?;

@@ -151,7 +151,11 @@ impl Renderer<'_> {
         wiki: bool,
     ) -> Result<String, ExportError> {
         let (label, size) = alt.rsplit_once('|').unwrap_or(("", alt));
-        let size = crate::image_resize::parse_size(size);
+        let size = if wiki || alt.contains('|') {
+            crate::image_resize::parse_size(size)
+        } else {
+            None
+        };
         let alt = if size.is_some() { label } else { alt };
         let Some((png, mut w, mut h)) = self.assets.load(target, wiki)? else {
             let omitted = self
