@@ -5,6 +5,7 @@ use crate::vault::{is_relative_link_path, percent_decode, IgnoreFilters};
 use markdown::mdast::Node;
 use std::collections::HashMap;
 use std::fs;
+use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 
 pub(crate) struct Unsaved {
@@ -310,9 +311,20 @@ impl<'a> MovePaths<'a> {
             return Ok(None);
         }
         let mut spans = Vec::new();
-        link_spans(&note_composer::parse(text)?, text, &mut spans);
+        // Rísta also accepts "..." as the YAML terminator, unlike Markdown.
+        let body_start = crate::properties::frontmatter_span(text).map_or(0, |r| r.end);
+        let body = &text[body_start..];
+        link_spans(&note_composer::parse(body)?, body, &mut spans);
+        if body_start > 0 {
+            for (range, _) in &mut spans {
+                range.start += body_start;
+                range.end += body_start;
+            }
+            property_links(&text[..body_start], &mut spans);
+        }
         let mut edits = Vec::new();
-        for (span, wiki) in spans {
+        for (span, kind) in spans {
+            let wiki = !matches!(kind, LinkKind::Markdown);
             let raw = &text[span.clone()];
             let body = raw
                 .split(if wiki {
@@ -326,10 +338,13 @@ impl<'a> MovePaths<'a> {
             if body.is_empty() || body.starts_with(['/', '\\']) || body.contains(':') {
                 continue;
             }
-            let path = if wiki {
-                body.to_string()
-            } else {
-                percent_decode(&links::markdown_unescape(body))
+            let path = match kind {
+                LinkKind::Markdown => percent_decode(&links::markdown_unescape(body)),
+                LinkKind::Quoted(quote) => {
+                    serde_yaml::from_str::<String>(&format!("{quote}{body}{quote}"))
+                        .map_err(|_| Error::InvalidFrontmatter)?
+                }
+                LinkKind::Wiki => body.to_string(),
             };
             let old = self.before.resolve(self.root, note, &path, wiki);
             // Explicit relative paths can also refer to a file in an
@@ -400,9 +415,12 @@ impl<'a> MovePaths<'a> {
             {
                 return Err(Error::AmbiguousLink);
             }
-            if !wiki {
-                value = encode_path(&value, body, text[..span.start].ends_with('<'));
-            }
+            value = match kind {
+                LinkKind::Markdown => encode_path(&value, body, text[..span.start].ends_with('<')),
+                LinkKind::Quoted('\'') => value.replace('\'', "''"),
+                LinkKind::Quoted(_) => value.replace('\\', "\\\\").replace('"', "\\\""),
+                LinkKind::Wiki => value,
+            };
             if value == body {
                 continue;
             }
@@ -453,7 +471,82 @@ fn encode_path(path: &str, original: &str, wrapped: bool) -> String {
     parts.join("/")
 }
 
-fn link_spans(node: &Node, text: &str, spans: &mut Vec<(std::ops::Range<usize>, bool)>) {
+#[derive(Clone, Copy)]
+enum LinkKind {
+    Markdown,
+    Wiki,
+    Quoted(char),
+}
+
+// Only accept openers in a text node, never code, math, or a URL. The label
+// can include emphasis and other nodes before the closing brackets.
+fn wiki_ranges(text: &str, openers: Range<usize>) -> impl Iterator<Item = Range<usize>> + '_ {
+    text[openers.clone()]
+        .match_indices("[[")
+        .filter_map(move |(offset, _)| {
+            let at = openers.start + offset;
+            let slashes = text[..at].bytes().rev().take_while(|&b| b == b'\\').count();
+            if slashes % 2 == 1 {
+                return None;
+            }
+            let start = at + 2;
+            let end = start
+                + text.as_bytes()[start..].windows(2).position(|pair| {
+                    pair == b"]]" || pair == b"[[" || matches!(pair[0], b'\n' | b'\r')
+                })?;
+            text[end..].starts_with("]]").then_some(start..end)
+        })
+}
+
+// Tag each candidate in a scratch copy so the YAML parser can distinguish
+// scalar links from comments or prose. Only patch bytes in the original.
+fn property_links(yaml: &str, spans: &mut Vec<(Range<usize>, LinkKind)>) {
+    let mut marked = String::new();
+    let mut ranges = Vec::new();
+    let mut cursor = 0;
+    for range in wiki_ranges(yaml, 0..yaml.len()) {
+        marked.push_str(&yaml[cursor..range.start]);
+        marked.push_str(&ranges.len().to_string());
+        cursor = range.end;
+        ranges.push(Some(range));
+    }
+    if ranges.is_empty() {
+        return;
+    }
+    marked.push_str(&yaml[cursor..]);
+    for (_, value) in crate::properties::properties(&marked) {
+        let items = value
+            .as_sequence()
+            .map_or(std::slice::from_ref(&value), Vec::as_slice);
+        for item in items {
+            let Some(index) = item.as_str().and_then(|s| {
+                let s = s.trim();
+                s.strip_prefix('!')
+                    .unwrap_or(s)
+                    .strip_prefix("[[")?
+                    .strip_suffix("]]")?
+                    .parse::<usize>()
+                    .ok()
+            }) else {
+                continue;
+            };
+            if let Some(range) = ranges.get_mut(index).and_then(Option::take) {
+                let quote = yaml[..range.start - 2]
+                    .trim_end_matches('!')
+                    .trim_end()
+                    .chars()
+                    .next_back();
+                let kind = match quote {
+                    Some(c @ ('\'' | '"')) => LinkKind::Quoted(c),
+                    _ => LinkKind::Wiki,
+                };
+                spans.push((range, kind));
+            }
+        }
+    }
+}
+
+fn link_spans(node: &Node, text: &str, spans: &mut Vec<(Range<usize>, LinkKind)>) {
     if let Some(position) = node.position() {
         let start = position.start.offset;
         let end = position.end.offset;
@@ -462,21 +555,11 @@ fn link_spans(node: &Node, text: &str, spans: &mut Vec<(std::ops::Range<usize>, 
                 if let Some(range) =
                     links::destination_range(text, start..end, matches!(node, Node::Definition(_)))
                 {
-                    spans.push((range, false));
+                    spans.push((range, LinkKind::Markdown));
                 }
             }
             Node::Text(_) => {
-                let raw = &text[start..end];
-                let mut cursor = 0;
-                while let Some(at) = raw[cursor..].find("[[").map(|at| at + cursor) {
-                    let Some(end) = raw[at + 2..].find("]]").map(|end| end + at + 2) else {
-                        break;
-                    };
-                    if !raw[..at].ends_with('\\') {
-                        spans.push((start + at + 2..start + end, true));
-                    }
-                    cursor = end + 2;
-                }
+                spans.extend(wiki_ranges(text, start..end).map(|r| (r, LinkKind::Wiki)))
             }
             _ => {}
         }
@@ -517,9 +600,12 @@ mod tests {
 
     impl Fixture {
         fn new() -> Self {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
             let path = std::env::temp_dir().join(format!(
-                "rista-move-links-{}-{}",
+                "rista-move-links-{}-{}-{}",
                 std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed),
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap()
@@ -670,6 +756,80 @@ mod tests {
         assert_eq!(f.read("ref.md"), "[[Beacon]] [[Inbox/New note|alias]] [[Other/New note]] [map](Inbox/New%20note.md#^block \"Label\")\n\n[ref]: <Inbox/New note.md#H> 'title'\n");
         f.undo(&plan).unwrap();
         assert_eq!(f.read("ref.md"), before);
+    }
+
+    #[test]
+    fn rename_updates_wikilinks_in_frontmatter_and_restores_original_yaml() {
+        let f = Fixture::new();
+        f.write("Old.md", "");
+        f.write("assets/photo.png", "binary");
+        let before = concat!(
+            "---\r\n",
+            "related: \"[[Old]]\" # [[Old]]\r\n",
+            "notes: ['[[Old#Part|Øya]]', '[[Other]]']\r\n",
+            "banner: '![[assets/photo.png|240]]'\r\n",
+            "description: 'Type [[Old]] here'\r\n",
+            "---\r\nBody\r\n"
+        );
+        f.write("index.md", before);
+        let note = f.plan("Old.md", "New.md", &[]).unwrap();
+        note.apply(&f.0).unwrap();
+        let renamed = before
+            .replacen("[[Old]]", "[[New]]", 1)
+            .replace("[[Old#", "[[New#");
+        assert_eq!(f.read("index.md"), renamed);
+        let banner = f.plan("assets/photo.png", "media/image.png", &[]).unwrap();
+        banner.apply(&f.0).unwrap();
+        assert_eq!(
+            f.read("index.md"),
+            renamed.replace("assets/photo.png", "media/image.png")
+        );
+        f.undo(&banner).unwrap();
+        f.undo(&note).unwrap();
+        assert_eq!(f.read("index.md"), before);
+    }
+
+    #[test]
+    fn rename_escapes_both_yaml_quote_styles_and_checks_dirty_properties() {
+        let f = Fixture::new();
+        f.write("O'Brien.md", "");
+        let before = "---\na: '[[O''Brien]]'\nb: \"[[O'Brien]]\"\n...\n[[O'Brien]]\n";
+        f.write("index.md", before);
+        let target = "Anna's \"House\".md";
+        let dirty = Unsaved {
+            path: f.write("draft.md", "No links yet"),
+            text: "---\nrelated: '[[O''Brien]]'\n...\n".into(),
+        };
+        assert_eq!(
+            f.plan("O'Brien.md", target, &[dirty]).unwrap_err(),
+            Error::ExternalChange
+        );
+        let plan = f.plan("O'Brien.md", target, &[]).unwrap();
+        plan.apply(&f.0).unwrap();
+        assert_eq!(
+            f.read("index.md"),
+            "---\na: '[[Anna''s \"House\"]]'\nb: \"[[Anna's \\\"House\\\"]]\"\n...\n[[Anna's \"House\"]]\n"
+        );
+        f.undo(&plan).unwrap();
+        assert_eq!(f.read("index.md"), before);
+    }
+
+    #[test]
+    fn rename_updates_wikilinks_across_inline_formatting_but_skips_literals() {
+        let f = Fixture::new();
+        f.write("Old.md", "");
+        let before = concat!(
+            "[[Old|*label*]] and ![[Old#Part|**Øya**]] and [[Old]]\n",
+            "\\[[Old|*escaped*]] `[[Old|*code*]]` $[[Old]]$\n",
+            "```\n[[Old|*example*]]\n```\n",
+            "<!-- [[Old|*hidden*]] -->\n"
+        );
+        f.write("index.md", before);
+        let plan = f.plan("Old.md", "New.md", &[]).unwrap();
+        plan.apply(&f.0).unwrap();
+        assert_eq!(f.read("index.md"), before.replacen("[[Old", "[[New", 3));
+        f.undo(&plan).unwrap();
+        assert_eq!(f.read("index.md"), before);
     }
 
     #[test]
