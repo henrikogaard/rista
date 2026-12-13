@@ -42,8 +42,8 @@ The [release history](../CHANGELOG.md) records the introduction of Live in
    Source edits that buffer directly. Split pairs Source with a synchronized
    rendering of the same buffer. Preview displays the rendered page. Splitting
    the workspace into two independent groups is a separate layout operation.
-3. The document tracks the bytes last observed on disk. An edit schedules
-   preview updates and a debounced save after 800 ms. Explicit save and
+3. For a saved file the document tracks the last bytes read or written.
+   Edits schedule preview updates and a save after 800 ms. Explicit save and
    lifecycle flushes use the [conflict guard](#save-and-conflict-behavior).
    In the 0.4.0 release, `LiveHistory` kept its own block snapshots. Check
    the current editor code when investigating Undo across modes.
@@ -76,6 +76,15 @@ execution requires explicit confirmation and is not sandboxed. See
 [folder pages](folder-pages.md) and [extensions](extensions.md) for schemas and limits.
 
 ## Save and conflict behavior
+
+Without a vault, **New note** opens an ordinary document with an empty path
+and no disk baseline. It stays out of file polling, autosave and session
+restore until a successful first save. Both Save and Save As write the bytes
+to a temporary file beside the destination, then use a hard link to create
+the final name without replacing an existing file. Cancellation or failure,
+including on a volume without hard links, leaves the editor intact.
+The [welcome view](../src/welcome.rs) creates blank and example vaults only
+in new directories and routes them through the normal vault opener.
 
 Documents keep a byte baseline for the last observed on-disk content. Before writing, save compares current bytes with that baseline and rejects an external edit or deletion, including a same-length edit. Dirty-document lifecycle flushes abort when a save fails.
 

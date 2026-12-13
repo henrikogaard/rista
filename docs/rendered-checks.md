@@ -6,7 +6,9 @@ links and database all use local files. No account or external content is needed
 
 ## Try the sample
 
-Choose **Open folder…** (`⌘⇧O`) and select the copy of **Coast Journal**.
+Choose **Create example vault…** on the welcome screen and give the copy a
+new folder name. If you already copied **Coast Journal**, choose
+**Open vault…** (`⌘⇧O`) and select that copy. **Start here** links to a daily note.
 Expand **Logbook** with its chevron and open **The last ferry**. Click the
 folder name itself to switch to the dashboard. To return to the note, click
 its pinned card.
@@ -47,9 +49,9 @@ app_pid=$!
 ```
 
 For a first launch with no open documents, omit the two vault arguments.
-Expect **Open file…** and **Open folder…**. Open the sample copy as described
-above. Keep this shell open for the file comparisons below. Use a new temporary
-folder for each clean run.
+Expect **New note**, **Create vault…**, **Open vault…**, **Open file…** and
+**Create example vault…**. Try the [first-launch checks](TEST-CASES.md#first-launch)
+in a separate profile. Use the sample copy above for the file comparisons.
 
 ## Walkthrough
 
