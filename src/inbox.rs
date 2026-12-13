@@ -10,7 +10,7 @@ const MAX_SLUG_CHARS: usize = 40;
 /// One triage step the Inbox view can take back.
 pub(crate) enum InboxUndo {
     /// Moved with link retargeting; undone by moving back the same way.
-    Moved { from: PathBuf, to: PathBuf },
+    Moved(std::rc::Rc<crate::vault_move::MovePlan>),
     /// Sent to `.rista/trash` under this name; undone by restoring it.
     Trashed { trashed: String },
 }

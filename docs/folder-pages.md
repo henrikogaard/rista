@@ -1,29 +1,45 @@
 # Folder pages
 
-## Other files
+## Return to your work
 
-Enable **Show non-Markdown files** in Settings to list images and other regular
-files in the tree and folder dashboards. It is off by default; Markdown notes
-and `.base` database views remain visible. Hiding files does not delete them,
-close their open tabs, or prevent embedded images from rendering.
+Open **Home** in the sidebar for the whole vault. Click a project folder for
+the same tools scoped to that folder and its descendants. The file and card
+groups show direct children. Inbox retains its own capture workflow.
 
-The folder sort control cycles through name, recently edited, and file type.
-The tree sort control also offers file type; folders stay first. Gallery shows
-image thumbnails. Non-note filenames retain their extensions.
+- **Continue writing** opens the most recently visited Markdown note in scope
+  for editing. **Recent notes** shows up to five more. Hiding Continue writing
+  puts the newest note back in the recent list. Rísta remembers up to 48 paths
+  per vault on this device. In-app moves update them. A missing or ignored path
+  is skipped, so an external rename never opens a same-named substitute.
+- **Favourites** shows up to five bookmarked Markdown files in sidebar order.
+  **Pinned pages** follows the shared list in the introduction.
+- **Today’s tasks** shows up to five unchecked items in the configured daily
+  note for today, when that note is in scope. **Open tasks** shows up to five
+  from other notes, and includes today’s note if you hide Today’s tasks.
+  Selecting a task opens its source line.
 
-Images open in the image viewer. UTF-8 text files up to 256 KB have a read-only
-plain-text preview with Copy text. Binary, unsupported, and larger files get an
-**Open in default app** action. On macOS, **Quick Look** opens the system preview
-for formats such as PDF, office documents, audio, and video when a system
-preview provider is available. These are not inline document editors. Other
-files are not added to the Markdown task, tag, or link indexes.
+## My view
+
+Choose **List**, **Cards**, **Gallery** or **Files** separately for each folder.
+List uses compact rows. Gallery shows thumbnails where available. Files uses a
+sortable table with the explorer’s file filter. Changing the table sort leaves
+the sidebar sort unchanged.
+
+Open **Sections** to show or hide groups with the eye and move them with the
+arrows. Empty groups collapse automatically. Use Tab to move between controls
+and Space to activate one. **Reset my view** removes this folder’s overrides,
+restoring the shared layout, default section order and visibility, and inherited
+Files and sort preferences. These choices stay in local settings and never
+create or edit a note.
+
+## Shared folder content
 
 Click a folder name to open its dashboard; use the disclosure arrow separately.
 The page reads ordinary child folders, Markdown notes, `.base` databases, and
 images. It refreshes when vault files change. Single-click previews a note;
 double-click keeps its tab, and Cmd-click opens a separate tab.
 
-**Customize page** opens `<folder-name>.md`, or `README.md` when that already
+**Edit shared introduction** opens `<folder-name>.md`, or `README.md` when that already
 serves as the introduction. Edit its Markdown freely, including existing `.base`
 embeds such as `![[Projects.base]]`. A leading H1 matching the page title is hidden
 on the dashboard so the title is not repeated; the source remains unchanged.
@@ -45,23 +61,42 @@ dashboard:
 ---
 ```
 
-`layout` is `list`, `cards` (default), or `gallery`; `sort` is `name` (default) or
-`modified`. The layout, sort, tag/status filters, and pin buttons save these
-preferences into the introduction's frontmatter, creating the file if needed.
-Search is temporary. Pinned notes keep their configured order regardless of
-sorting. Pins refer to direct child Markdown notes by filename; they do not
-modify sidebar stars or tab pins. Filters apply to all object groups, including
-pinned notes, and are reset with **Clear filters**.
+`layout` sets the shared default to `list`, `cards` (default) or `gallery`.
+`sort` accepts `name` (default), `modified` or `type`. The shared sort, tag and
+status filters, and pin controls write to the introduction’s frontmatter,
+creating the file if needed. Shared edits can reformat YAML. Pin direct child
+Markdown notes by filename. They keep their configured order independently of
+sorting, bookmarks and tab pins.
+
+Search is temporary. Search and shared filters narrow the object groups,
+including pinned pages, and hide personal links and task lists. Clear the search
+field and use **Clear filters** to restore the full dashboard.
 
 Cards use frontmatter `title`, `icon`, `description`, `cover`/`banner`, `tags`, and
 `status`. A heading/filename and a short text excerpt supply useful defaults.
 Tags may be a YAML list or a comma-separated string. Folder cards show a recursive
-page count from the vault index. The live open-tasks section shows up to five
-unchecked tasks below the folder and opens their source note. Database cards open
-the existing `.base` renderer; there is no second database format.
+page count from the vault index. Database cards open the existing `.base` renderer.
 
 An open introduction is edited through its existing buffer (undoable and subject
 to normal autosave/conflict detection). Invalid frontmatter and known conflicts
 block view saving rather than silently replacing the header. Disk writes use a
 read/check/write guard, not atomic compare-and-swap; normal concurrent-writer
 limitations still apply.
+
+## Other files
+
+Enable **Show non-Markdown files** in Settings to list images and other regular
+files in the tree and folder dashboards. It is off by default; Markdown notes
+and `.base` database views remain visible. Hiding files does not delete them,
+close their open tabs, or prevent embedded images from rendering.
+
+The folder sort control cycles through name, recently edited, and file type.
+The tree sort control also offers file type; folders stay first. Gallery shows
+image thumbnails. Non-note filenames retain their extensions.
+
+Images open in the image viewer. UTF-8 text files up to 256 KB have a read-only
+plain-text preview with Copy text. Binary, unsupported, and larger files get an
+**Open in default app** action. On macOS, **Quick Look** opens the system preview
+for formats such as PDF, office documents, audio, and video when a system
+preview provider is available. These are not inline document editors. Other
+files are not added to the Markdown task, tag, or link indexes.

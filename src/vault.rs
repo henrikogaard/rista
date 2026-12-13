@@ -96,12 +96,12 @@ pub struct Vault {
     /// aliases) doesn't pollute the vault indexes. Mirrors
     /// `Settings::templates_dir`, set by the workspace on open.
     pub templates_dir: String,
-    ignore_filters: IgnoreFilters,
+    pub(crate) ignore_filters: IgnoreFilters,
     _tree_sub: Subscription,
 }
 
 #[derive(Clone, Default)]
-struct IgnoreFilters {
+pub(crate) struct IgnoreFilters {
     paths: Vec<String>,
     regexes: Vec<Regex>,
 }
@@ -345,6 +345,16 @@ impl Vault {
         self.filter_tree(cx);
     }
 
+    pub(crate) fn contains_file(&self, path: &Path) -> bool {
+        self.known_paths.contains(path)
+    }
+
+    pub(crate) fn note_tasks(&self, path: &Path) -> &[(usize, String)] {
+        self.content_cache
+            .get(path)
+            .map_or(&[], |(_, note)| note.tasks.as_slice())
+    }
+
     pub fn explorer_paths(&self) -> Vec<PathBuf> {
         self.search_paths.as_ref().clone()
     }
@@ -373,6 +383,13 @@ impl Vault {
         );
         self.tree.update(cx, |tree, cx| tree.set_items(items, cx));
         cx.notify();
+    }
+
+    pub(crate) fn refresh_after_move(&mut self, changed: &[&Path], cx: &mut Context<Self>) {
+        for path in changed {
+            self.content_cache.remove(*path);
+        }
+        self.refresh(cx);
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -641,13 +658,9 @@ impl Vault {
     pub fn resolve_wikilink_from(&self, target: &str, source: &Path) -> Option<PathBuf> {
         let raw = target.split(['#', '|']).next().unwrap_or(target).trim();
         if raw.starts_with("./") || raw.starts_with("../") {
-            return self.resolve_relative_wikilink(raw, source.parent()?);
+            return resolve_relative_file(self.root.as_deref(), source.parent()?, raw);
         }
         self.resolve_wikilink(raw)
-    }
-
-    fn resolve_relative_wikilink(&self, target: &str, from_dir: &Path) -> Option<PathBuf> {
-        resolve_relative_note(self.root.as_deref()?, from_dir, target)
     }
 
     pub fn link_target_for(&self, target: &Path, source: &Path) -> Option<String> {
@@ -774,11 +787,17 @@ impl Vault {
         crate::link_health::analyze(&self.notes, |text, dir| self.outgoing_from(text, dir))
     }
 
-    /// Every note containing a `[[wikilink]]` that resolves to `target`.
-    /// Answers from the content cache — no disk reads, so this is cheap
-    /// enough for render paths.
+    /// Resolve cached targets against the current paths without re-reading notes.
     pub fn backlinks_to(&self, target: &Path) -> Vec<PathBuf> {
-        let resolve = |link: &str, note: &Path| self.resolve_wikilink_from(link, note);
+        let resolve = |link: &str, wiki: bool, note: &Path| {
+            if wiki {
+                self.resolve_wikilink_from(link, note)
+            } else {
+                lookup_markdown(self.root.as_deref(), note.parent()?, link, |path| {
+                    self.known_paths.contains(path)
+                })
+            }
+        };
         let canvas = |note: &Path, content: &NoteContent| {
             let Some((references, text_targets)) = &content.canvas_refs else {
                 return Vec::new();
@@ -790,7 +809,7 @@ impl Vault {
         backlinks_from_cache(&self.notes, &self.content_cache, target, &resolve, &canvas)
     }
 
-    /// First line of `note` containing a `[[link]]` that resolves to
+    /// First line of `note` containing a local link that resolves to
     /// `target` — the context snippet shown beside a backlink row.
     pub fn backlink_context(&self, note: &Path, target: &Path) -> Option<String> {
         let text = std::fs::read_to_string(note).ok()?;
@@ -838,24 +857,20 @@ impl Vault {
             }
             return None;
         }
-        for line in text.lines() {
-            let mut cursor = 0;
-            while let Some(at) = line[cursor..].find("[[") {
-                let start = cursor + at + 2;
-                let Some(end) = line[start..].find("]]") else {
-                    break;
-                };
-                if self
-                    .resolve_wikilink_from(&line[start..start + end], note)
-                    .as_deref()
-                    == Some(target)
-                {
-                    return Some(line.trim().to_string());
-                }
-                cursor = start + end + 2;
+        let (_, content) = self.content_cache.get(note)?;
+        content.link_targets.iter().find_map(|(link, wiki)| {
+            let resolved = if *wiki {
+                self.resolve_wikilink_from(link, note)
+            } else {
+                self.md_link_path(link, note.parent()?)
+            }?;
+            if resolved != target {
+                return None;
             }
-        }
-        None
+            text.lines()
+                .find(|line| line.contains('[') && line.contains(link))
+                .map(|line| line.trim().to_owned())
+        })
     }
 
     /// Line containing the first plain-text `needle` mention in `note`
@@ -895,33 +910,6 @@ impl Vault {
         out
     }
 
-    /// Byte ranges of the inner `target` text of every `[[wikilink]]` /
-    /// `![[embed]]` in `text` that resolves to `target` — used by
-    /// link-safe rename to rewrite the span in place.
-    pub fn link_spans_to(
-        &self,
-        text: &str,
-        from_path: &Path,
-        target: &Path,
-    ) -> Vec<std::ops::Range<usize>> {
-        let mut out = Vec::new();
-        let mut cursor = 0;
-        while let Some(at) = text[cursor..].find("[[").map(|i| cursor + i) {
-            let Some(end) = text[at + 2..].find("]]").map(|i| at + 2 + i) else {
-                break;
-            };
-            if self
-                .resolve_link_target_from(&text[at + 2..end], from_path)
-                .as_deref()
-                == Some(target)
-            {
-                out.push((at + 2)..end);
-            }
-            cursor = end + 2;
-        }
-        out
-    }
-
     /// Everything `text` links at: `[[wiki]]`, `![[embed]]` and
     /// `[label](target)` forms. `(resolved, unresolved)` — resolved
     /// paths deduped in order, unresolvable targets as display strings.
@@ -943,7 +931,7 @@ impl Vault {
         for (target, wiki) in targets {
             match if *wiki {
                 if target.starts_with("./") || target.starts_with("../") {
-                    self.resolve_relative_wikilink(target, from_dir)
+                    resolve_relative_file(self.root.as_deref(), from_dir, target)
                 } else {
                     self.resolve_link_target(target)
                 }
@@ -1014,31 +1002,7 @@ impl Vault {
     /// first, then the vault root. External URLs and pure anchors
     /// return `None`.
     pub(crate) fn md_link_path(&self, inner: &str, from_dir: &Path) -> Option<PathBuf> {
-        let inner = inner.trim();
-        let inner = inner
-            .strip_prefix('<')
-            .and_then(|s| s.strip_suffix('>'))
-            .unwrap_or(inner);
-        if inner.contains("://") || inner.starts_with('#') || inner.starts_with("mailto:") {
-            return None;
-        }
-        let raw = inner
-            .split('#')
-            .next()
-            .unwrap_or(inner)
-            .split('?')
-            .next()
-            .unwrap_or(inner);
-        if raw.is_empty() {
-            return None;
-        }
-        let decoded = percent_decode(raw);
-        let candidate = from_dir.join(&decoded);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        let candidate = self.root.as_deref()?.join(&decoded);
-        candidate.is_file().then_some(candidate)
+        markdown_target(self.root.as_deref(), from_dir, inner)
     }
 
     /// Note links and attachments, including files hidden from the sidebar.
@@ -1052,76 +1016,6 @@ impl Vault {
                 .to_lowercase();
             self.attachments.borrow().get(&name).cloned()
         })
-    }
-
-    fn resolve_link_target_from(&self, target: &str, source: &Path) -> Option<PathBuf> {
-        self.resolve_wikilink_from(target, source).or_else(|| {
-            if target.starts_with("./") || target.starts_with("../") {
-                let root = self.root.as_deref()?.canonicalize().ok()?;
-                let parent = source.parent()?.canonicalize().ok()?;
-                let candidate = parent.join(target.split(['#', '|']).next().unwrap_or(target));
-                let candidate = candidate.canonicalize().ok()?;
-                if candidate.starts_with(&root) && candidate.is_file() {
-                    return Some(candidate);
-                }
-            }
-            let name = target
-                .split(['#', '|'])
-                .next()
-                .unwrap_or(target)
-                .trim()
-                .to_lowercase();
-            self.attachments.borrow().get(&name).cloned()
-        })
-    }
-
-    /// Byte ranges of the inner `target` text of every `[label](target)`
-    /// / `![alt](target)` link in `text` pointing at `target`. The target
-    /// resolves relative to `from_dir` (the containing note's dir) first,
-    /// then the vault root; `<>`-wrapped and `%`-escaped forms handled.
-    pub fn md_link_spans_to(
-        &self,
-        text: &str,
-        from_dir: &Path,
-        target: &Path,
-    ) -> Vec<std::ops::Range<usize>> {
-        let mut out = Vec::new();
-        let mut cursor = 0;
-        while let Some(at) = text[cursor..].find("](").map(|i| cursor + i) {
-            let Some(end) = text[at + 2..].find(')').map(|i| at + 2 + i) else {
-                break;
-            };
-            if self.md_link_resolves(&text[at + 2..end], from_dir, target) {
-                out.push((at + 2)..end);
-            }
-            cursor = end + 1;
-        }
-        out
-    }
-
-    /// Does a markdown link's inner `target` text resolve to `path`?
-    fn md_link_resolves(&self, inner: &str, from_dir: &Path, path: &Path) -> bool {
-        let inner = inner.trim();
-        let inner = inner
-            .strip_prefix('<')
-            .and_then(|s| s.strip_suffix('>'))
-            .unwrap_or(inner);
-        if inner.contains("://") || inner.starts_with('#') || inner.starts_with("mailto:") {
-            return false;
-        }
-        let raw = inner
-            .split('#')
-            .next()
-            .unwrap_or(inner)
-            .split('?')
-            .next()
-            .unwrap_or(inner);
-        let decoded = percent_decode(raw);
-        let root = self.root.as_deref().unwrap_or(Path::new(""));
-        let want = normalize_path(path);
-        [from_dir.join(&decoded), root.join(&decoded)]
-            .iter()
-            .any(|p| normalize_path(p) == want)
     }
 
     /// Resolve image embeds by basename or vault-relative path.
@@ -1142,76 +1036,57 @@ impl Vault {
     }
 }
 
-/// Sorted, non-overlapping `(byte range, replacement)` edits into a
-/// note's text — produced by `link_spans_to` + `retarget_link`.
+/// Sorted, non-overlapping (byte range, replacement) edits into a note.
 pub type TextEdits = Vec<(std::ops::Range<usize>, String)>;
 
-pub(crate) fn non_overlapping_text_edits(mut edits: TextEdits) -> TextEdits {
-    edits.sort_by_key(|(range, _)| range.start);
-    let mut non_overlapping: TextEdits = Vec::with_capacity(edits.len());
-    for edit in edits {
-        if non_overlapping
-            .last()
-            .is_some_and(|(previous, _)| previous.end > edit.0.start)
-        {
-            continue;
-        }
-        non_overlapping.push(edit);
-    }
-    non_overlapping
+pub(crate) fn markdown_target(
+    root: Option<&Path>,
+    from_dir: &Path,
+    inner: &str,
+) -> Option<PathBuf> {
+    lookup_markdown(root, from_dir, inner, Path::is_file)
 }
 
-/// The new inner text for a `[[...]]`/`![[...]]` whose target was renamed
-/// to `new_name` — swaps the last path segment only, keeping any
-/// `#anchor` and `|alias` suffix and the target's directory prefix.
-/// `new_name` is a stem for notes, a filename for other files.
-pub fn retarget_link(inner: &str, new_name: &str) -> String {
-    let (pre, rest) = match inner.find(['#', '|']) {
-        Some(i) => inner.split_at(i),
-        None => (inner, ""),
-    };
-    let pre = pre.trim();
-    let (prefix, base) = match pre.rfind('/') {
-        Some(i) => (&pre[..i + 1], &pre[i + 1..]),
-        None => ("", pre),
-    };
-    if base.trim_end_matches(".md").is_empty() {
-        return inner.to_string();
+fn lookup_markdown(
+    root: Option<&Path>,
+    from_dir: &Path,
+    inner: &str,
+    exists: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let raw = inner.trim();
+    let raw = raw
+        .strip_prefix('<')
+        .and_then(|s| s.strip_suffix('>'))
+        .unwrap_or(raw);
+    let raw = raw.split(['#', '?']).next()?;
+    if raw.is_empty() || raw.contains(':') || raw.starts_with('/') {
+        return None;
     }
-    format!("{prefix}{new_name}{rest}")
+    let decoded = percent_decode(raw);
+    let candidate = normalize_path(&from_dir.join(&decoded));
+    if exists(&candidate) {
+        return Some(candidate);
+    }
+    if is_relative_link_path(&decoded) {
+        return None;
+    }
+    let candidate = normalize_path(&root?.join(&decoded));
+    exists(&candidate).then_some(candidate)
 }
 
-/// Like `retarget_link` but for a file that MOVED directories:
-/// `new_rel` is the target's vault-root-relative path (no `.md`).
-/// Dir-prefixed `[[notes/a]]` gets the new folder (`[[docs/b]]`);
-/// a bare `[[a]]` stays bare (`[[b]]`) since it resolves vault-wide.
-pub fn retarget_link_full(inner: &str, new_rel: &str) -> String {
-    let (pre, rest) = match inner.find(['#', '|']) {
-        Some(i) => inner.split_at(i),
-        None => (inner, ""),
-    };
-    let pre = pre.trim();
-    let has_dir = pre.contains('/');
-    if pre.trim_end_matches(".md").ends_with('/') || pre.is_empty() {
-        return inner.to_string();
-    }
-    let target = if has_dir {
-        new_rel.to_string()
-    } else {
-        new_rel.rsplit('/').next().unwrap_or(new_rel).to_string()
-    };
-    format!("{target}{rest}")
-}
-
-pub fn retarget_link_path(inner: &str, new_path: &str) -> String {
-    let (pre, rest) = match inner.find(['#', '|']) {
-        Some(i) => inner.split_at(i),
-        None => (inner, ""),
-    };
-    if pre.trim().is_empty() {
-        return inner.to_string();
-    }
-    format!("{new_path}{rest}")
+pub(crate) fn resolve_relative_file(
+    root: Option<&Path>,
+    from_dir: &Path,
+    target: &str,
+) -> Option<PathBuf> {
+    let root = root?;
+    resolve_relative_note(root, from_dir, target).or_else(|| {
+        let file = from_dir
+            .join(target.split(['#', '|']).next()?)
+            .canonicalize()
+            .ok()?;
+        (file.starts_with(root) && file.is_file()).then_some(file)
+    })
 }
 
 pub fn is_relative_link_path(inner: &str) -> bool {
@@ -1221,99 +1096,6 @@ pub fn is_relative_link_path(inner: &str) -> bool {
         .and_then(|value| value.strip_suffix('>'))
         .unwrap_or(trimmed);
     path.starts_with("./") || path.starts_with("../")
-}
-
-/// The new inner text for a `[label](target)` link whose target was
-/// renamed — swaps the last path segment, keeps `#anchor`/`?query`
-/// suffixes, and preserves the original style: plain, `<>`-wrapped, or
-/// `%`-escaped. A new name containing a space wraps in `<>` unless the
-/// original was percent-escaped.
-pub fn retarget_md_link(inner: &str, new_filename: &str) -> String {
-    let trimmed = inner.trim();
-    let wrapped = trimmed.starts_with('<');
-    let body = trimmed
-        .strip_prefix('<')
-        .and_then(|s| s.strip_suffix('>'))
-        .unwrap_or(trimmed);
-    let (path, rest) = match body.find(['#', '?']) {
-        Some(i) => body.split_at(i),
-        None => (body, ""),
-    };
-    let (prefix, base) = match path.rfind('/') {
-        Some(i) => (&path[..i + 1], &path[i + 1..]),
-        None => ("", path),
-    };
-    if base.is_empty() {
-        return inner.to_string();
-    }
-    let escaped = base.contains('%');
-    let seg = if escaped {
-        new_filename.replace(' ', "%20")
-    } else {
-        new_filename.to_string()
-    };
-    let body = format!("{prefix}{seg}{rest}");
-    if wrapped || (!escaped && new_filename.contains(' ')) {
-        format!("<{body}>")
-    } else {
-        body
-    }
-}
-
-/// Like `retarget_md_link` but for a file that MOVED directories:
-/// replaces the whole path body with `new_rel` (vault-root-relative,
-/// extension included) so `[x](notes/a.md)` → `[x](docs/b.md)`.
-pub fn retarget_md_link_full(inner: &str, new_rel: &str) -> String {
-    let trimmed = inner.trim();
-    let wrapped = trimmed.starts_with('<');
-    let body = trimmed
-        .strip_prefix('<')
-        .and_then(|s| s.strip_suffix('>'))
-        .unwrap_or(trimmed);
-    let rest = match body.find(['#', '?']) {
-        Some(i) => &body[i..],
-        None => "",
-    };
-    if body.is_empty() {
-        return inner.to_string();
-    }
-    let escaped = new_rel.contains('%') || body.contains('%');
-    let seg = if escaped {
-        new_rel.replace(' ', "%20")
-    } else {
-        new_rel.to_string()
-    };
-    let body = format!("{seg}{rest}");
-    if wrapped || (!escaped && new_rel.contains(' ')) {
-        format!("<{body}>")
-    } else {
-        body
-    }
-}
-
-pub fn retarget_md_link_path(inner: &str, new_path: &str) -> String {
-    let trimmed = inner.trim();
-    let wrapped = trimmed.starts_with('<');
-    let body = trimmed
-        .strip_prefix('<')
-        .and_then(|s| s.strip_suffix('>'))
-        .unwrap_or(trimmed);
-    let rest = match body.find(['#', '?']) {
-        Some(i) => &body[i..],
-        None => "",
-    };
-    let escaped = body.contains('%');
-    let path = if escaped {
-        new_path.replace(' ', "%20")
-    } else {
-        new_path.to_string()
-    };
-    let body = format!("{path}{rest}");
-    if wrapped || (!escaped && new_path.contains(' ')) {
-        format!("<{body}>")
-    } else {
-        body
-    }
 }
 
 fn normalize_path(p: &Path) -> PathBuf {
@@ -1331,28 +1113,11 @@ fn normalize_path(p: &Path) -> PathBuf {
 }
 
 pub fn relative_link_path_for(root: &Path, source: &Path, target: &Path) -> Option<String> {
-    relative_path_for(root, source, target, true)
-}
-
-pub fn relative_markdown_link_path_for(
-    root: &Path,
-    source: &Path,
-    target: &Path,
-) -> Option<String> {
-    relative_path_for(root, source, target, false)
-}
-
-fn relative_path_for(
-    root: &Path,
-    source: &Path,
-    target: &Path,
-    strip_markdown_extension: bool,
-) -> Option<String> {
     let root = root.canonicalize().ok()?;
     let source = canonicalize_with_missing_tail(&normalize_path(source.parent()?))?;
     let target = canonicalize_with_missing_tail(&normalize_path(target))?;
     (source.starts_with(&root) && target.starts_with(&root))
-        .then(|| relative_link_path_from_dirs(&root, &source, &target, strip_markdown_extension))?
+        .then(|| relative_link_path_from_dirs(&root, &source, &target, true))?
 }
 
 fn canonicalize_with_missing_tail(path: &Path) -> Option<PathBuf> {
@@ -1369,7 +1134,7 @@ fn canonicalize_with_missing_tail(path: &Path) -> Option<PathBuf> {
     Some(normalize_path(&resolved))
 }
 
-fn relative_link_path_from_dirs(
+pub(crate) fn relative_link_path_from_dirs(
     root: &Path,
     source: &Path,
     target: &Path,
@@ -1403,104 +1168,6 @@ fn relative_link_path_from_dirs(
     } else {
         format!("./{path}")
     })
-}
-
-pub fn relative_link_edits_for_move(
-    root: &Path,
-    old_source: &Path,
-    new_source: &Path,
-    text: &str,
-) -> TextEdits {
-    let Some(old_source_canonical) = old_source.canonicalize().ok() else {
-        return Vec::new();
-    };
-    let Some(new_source_canonical) = canonicalize_with_missing_tail(&normalize_path(new_source))
-    else {
-        return Vec::new();
-    };
-    let Some(old_source_dir) = old_source.parent() else {
-        return Vec::new();
-    };
-    let mut edits = Vec::new();
-
-    let mut cursor = 0;
-    while let Some(at) = text[cursor..].find("[[").map(|offset| cursor + offset) {
-        let Some(end) = text[at + 2..].find("]]").map(|offset| at + 2 + offset) else {
-            break;
-        };
-        let range = (at + 2)..end;
-        let inner = &text[range.clone()];
-        if is_relative_link_path(inner) {
-            let path = inner
-                .trim()
-                .strip_prefix('<')
-                .and_then(|value| value.strip_suffix('>'))
-                .unwrap_or(inner.trim())
-                .split(['#', '|'])
-                .next()
-                .unwrap_or("");
-            if let Some(target) = resolve_relative_note(root, old_source_dir, path) {
-                let target = if target == old_source_canonical {
-                    new_source_canonical.clone()
-                } else {
-                    target
-                };
-                if let Some(relative) = relative_link_path_for(root, new_source, &target) {
-                    let replacement = retarget_link_path(inner, &relative);
-                    if replacement != inner {
-                        edits.push((range, replacement));
-                    }
-                }
-            }
-        }
-        cursor = end + 2;
-    }
-
-    let mut cursor = 0;
-    while let Some(at) = text[cursor..].find("](").map(|offset| cursor + offset) {
-        let Some(end) = text[at + 2..].find(')').map(|offset| at + 2 + offset) else {
-            break;
-        };
-        let range = (at + 2)..end;
-        let inner = &text[range.clone()];
-        if is_relative_link_path(inner) {
-            if let Some(target) = resolve_relative_markdown_path(root, old_source_dir, inner) {
-                let target = if target == old_source_canonical {
-                    new_source_canonical.clone()
-                } else {
-                    target
-                };
-                if let Some(relative) = relative_markdown_link_path_for(root, new_source, &target) {
-                    let replacement = retarget_md_link_path(inner, &relative);
-                    if replacement != inner {
-                        edits.push((range, replacement));
-                    }
-                }
-            }
-        }
-        cursor = end + 1;
-    }
-
-    non_overlapping_text_edits(edits)
-}
-
-fn resolve_relative_markdown_path(root: &Path, from_dir: &Path, inner: &str) -> Option<PathBuf> {
-    let inner = inner.trim();
-    let inner = inner
-        .strip_prefix('<')
-        .and_then(|value| value.strip_suffix('>'))
-        .unwrap_or(inner);
-    let raw = inner
-        .split('#')
-        .next()
-        .unwrap_or(inner)
-        .split('?')
-        .next()
-        .unwrap_or(inner);
-    let root = root.canonicalize().ok()?;
-    let from_dir = from_dir.canonicalize().ok()?;
-    let target = from_dir.join(percent_decode(raw)).canonicalize().ok()?;
-    (from_dir.starts_with(&root) && target.starts_with(&root) && target.is_file()).then_some(target)
 }
 
 fn without_markdown_extension(path: &Path) -> PathBuf {
@@ -1544,7 +1211,10 @@ pub(crate) fn percent_decode(s: &str) -> String {
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+            if let Some(v) = s
+                .get(i + 1..i + 3)
+                .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+            {
                 out.push(v);
                 i += 3;
                 continue;
@@ -1721,9 +1391,8 @@ struct NoteContent {
     tags: Vec<String>,
     /// Open tasks as `(1-based line, text)`.
     tasks: Vec<(usize, String)>,
-    /// `[[wikilink]]` target strings in body order — backlinks resolve
-    /// against these instead of re-reading the note.
-    wiki_targets: Vec<String>,
+    /// Local destinations and their syntax, in body order.
+    link_targets: Vec<(String, bool)>,
     /// Frontmatter `(key, value)` pairs for the property schema.
     properties: Vec<(String, serde_yaml::Value)>,
     /// Canvas `(file references, text targets)`; `Some` only for canvas
@@ -1740,7 +1409,7 @@ fn parse_note_content(text: &str, is_canvas: bool) -> NoteContent {
         });
     } else {
         content.tasks = crate::properties::open_task_lines(text);
-        content.wiki_targets = wiki_targets(text);
+        content.link_targets = local_link_targets(text);
         content.properties = crate::properties::properties(text);
         content.aliases = crate::properties::aliases_from_properties(&content.properties);
         content.tags = crate::properties::note_tags(text, &content.properties);
@@ -1748,8 +1417,7 @@ fn parse_note_content(text: &str, is_canvas: bool) -> NoteContent {
     content
 }
 
-/// Cache the same Markdown-aware wiki targets used by outgoing links.
-/// Parsing happens once per changed note, not once per backlink query.
+#[cfg(test)]
 fn wiki_targets(text: &str) -> Vec<String> {
     local_link_targets(text)
         .into_iter()
@@ -1801,14 +1469,14 @@ fn classify_path(
     }
 }
 
-/// Notes whose cached content links to `target`. Wiki resolution and
+/// Notes whose cached content links to `target`. Link resolution and
 /// canvas handling come in as closures so the scan is testable without
 /// a vault.
 fn backlinks_from_cache(
     notes: &[PathBuf],
     cache: &std::collections::HashMap<PathBuf, (ContentStamp, NoteContent)>,
     target: &Path,
-    resolve_wiki: &dyn Fn(&str, &Path) -> Option<PathBuf>,
+    resolve: &dyn Fn(&str, bool, &Path) -> Option<PathBuf>,
     canvas_targets: &dyn Fn(&Path, &NoteContent) -> Vec<PathBuf>,
 ) -> Vec<PathBuf> {
     let mut links = Vec::new();
@@ -1825,9 +1493,9 @@ fn backlinks_from_cache(
                 .any(|path| path == target)
         } else {
             content
-                .wiki_targets
+                .link_targets
                 .iter()
-                .any(|link| resolve_wiki(link, note).as_deref() == Some(target))
+                .any(|(link, wiki)| resolve(link, *wiki, note).as_deref() == Some(target))
         };
         if linked {
             links.push(note.clone());
@@ -1837,6 +1505,15 @@ fn backlinks_from_cache(
 }
 
 pub(crate) fn local_link_targets(text: &str) -> Vec<(String, bool)> {
+    let mut options = markdown::ParseOptions::gfm();
+    options.constructs.frontmatter = true;
+    let Ok(root) = markdown::to_mdast(text, &options) else {
+        return Vec::new();
+    };
+    local_targets_in(&root)
+}
+
+pub(crate) fn local_targets_in(root: &markdown::mdast::Node) -> Vec<(String, bool)> {
     use markdown::mdast::Node;
     fn definitions(node: &Node, out: &mut std::collections::HashMap<String, String>) {
         if let Node::Definition(def) = node {
@@ -1881,15 +1558,10 @@ pub(crate) fn local_link_targets(text: &str) -> Vec<(String, bool)> {
             walk(child, defs, out);
         }
     }
-    let mut options = markdown::ParseOptions::gfm();
-    options.constructs.frontmatter = true;
-    let Ok(root) = markdown::to_mdast(text, &options) else {
-        return Vec::new();
-    };
     let mut defs = std::collections::HashMap::new();
-    definitions(&root, &mut defs);
+    definitions(root, &mut defs);
     let mut out = Vec::new();
-    walk(&root, &defs, &mut out);
+    walk(root, &defs, &mut out);
     out
 }
 
@@ -2116,7 +1788,7 @@ mod content_index_tests {
         );
         assert_eq!(content.aliases, vec!["Zeta".to_string()]);
         assert_eq!(content.tasks, vec![(5, "open".to_string())]);
-        assert_eq!(content.wiki_targets, vec!["Link".to_string()]);
+        assert_eq!(content.link_targets, vec![("Link".to_string(), true)]);
         assert!(content.canvas_refs.is_none());
     }
 
@@ -2167,20 +1839,21 @@ mod content_index_tests {
     }
 
     #[test]
-    fn backlinks_from_cache_resolves_wiki_targets_and_canvases() {
+    fn backlinks_from_cache_resolves_wiki_markdown_and_canvases() {
         let target = PathBuf::from("/v/Target.md");
         let notes = vec![
             PathBuf::from("/v/a.md"),
             PathBuf::from("/v/b.md"),
             PathBuf::from("/v/c.canvas"),
+            PathBuf::from("/v/nested/d.md"),
         ];
         let mut cache: HashMap<PathBuf, (ContentStamp, NoteContent)> = HashMap::new();
         let a = NoteContent {
-            wiki_targets: vec!["Target".to_string()],
+            link_targets: vec![("Target".to_string(), true)],
             ..NoteContent::default()
         };
         let b = NoteContent {
-            wiki_targets: vec!["Other".to_string()],
+            link_targets: vec![("Other".to_string(), true)],
             ..NoteContent::default()
         };
         let c = NoteContent {
@@ -2191,8 +1864,20 @@ mod content_index_tests {
         cache.insert(notes[1].clone(), (stamp(), b));
         cache.insert(notes[2].clone(), (stamp(), c));
 
+        cache.insert(
+            notes[3].clone(),
+            (stamp(), parse_note_content("[map](../Target.md#H)", false)),
+        );
         let expected = target.clone();
-        let resolve = move |link: &str, _note: &Path| (link == "Target").then(|| expected.clone());
+        let resolve = move |link: &str, wiki: bool, note: &Path| {
+            if wiki {
+                (link == "Target").then(|| expected.clone())
+            } else {
+                super::lookup_markdown(Some(Path::new("/v")), note.parent()?, link, |path| {
+                    path == expected
+                })
+            }
+        };
         let canvas = |_note: &Path, content: &NoteContent| {
             content
                 .canvas_refs
@@ -2207,7 +1892,7 @@ mod content_index_tests {
         };
         assert_eq!(
             backlinks_from_cache(&notes, &cache, &target, &resolve, &canvas),
-            vec![notes[0].clone(), notes[2].clone()]
+            vec![notes[0].clone(), notes[2].clone(), notes[3].clone()]
         );
     }
 
@@ -2310,6 +1995,11 @@ mod link_diagnostics_tests {
     use std::path::PathBuf;
 
     #[test]
+    fn literal_percent_before_unicode_is_not_an_escape() {
+        assert_eq!(super::percent_decode("100%雪%20❄.md"), "100%雪 ❄.md");
+    }
+
+    #[test]
     fn relative_link_targets_round_trip_for_unicode_paths() {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -2346,10 +2036,6 @@ mod link_diagnostics_tests {
                 Some(target.canonicalize().unwrap())
             );
         }
-        assert_eq!(
-            super::retarget_link_path("../old/Å v1.2|alias#heading", "../../target/Å v1.2"),
-            "../../target/Å v1.2|alias#heading"
-        );
         assert!(super::is_relative_link_path(
             "<../target/Å v1.2.md#heading>"
         ));
@@ -2380,75 +2066,64 @@ mod link_diagnostics_tests {
         std::fs::create_dir_all(&target_dir).unwrap();
         std::fs::create_dir_all(&incoming_dir).unwrap();
         let old_source = old_dir.join("source.md");
-        let new_source = root.join("new/deep/source.md");
         let target = target_dir.join("Å v1.2.md");
         let incoming = incoming_dir.join("linker.md");
         std::fs::write(&old_source, "").unwrap();
         std::fs::write(&target, "").unwrap();
         std::fs::write(&incoming, "").unwrap();
 
-        let mut text = concat!(
+        let text = concat!(
             "[[../target/Å v1.2#section|alias]]\n",
             "[target](../target/Å%20v1.2.md#section)\n",
             "[[./source|self]]\n",
             "[self](./source.md)\n"
+        );
+        std::fs::write(&old_source, text).unwrap();
+        std::fs::write(&incoming, "[file](../old/source.md#heading)").unwrap();
+        let root = root.canonicalize().unwrap();
+        let old_source = old_source.canonicalize().unwrap();
+        let new_source = root.join("new/deep/source.md");
+        crate::vault_move::MovePlan::prepare(
+            &root,
+            &old_source,
+            &new_source,
+            &Default::default(),
+            &[],
+            None,
         )
-        .to_string();
-        let edits = super::relative_link_edits_for_move(&root, &old_source, &new_source, &text);
-        for (range, replacement) in edits.into_iter().rev() {
-            text.replace_range(range, &replacement);
-        }
+        .unwrap()
+        .apply(&root)
+        .unwrap();
+        let text = std::fs::read_to_string(&new_source).unwrap();
         assert!(text.contains("[[../../target/Å v1.2#section|alias]]"));
         assert!(text.contains("[target](../../target/Å%20v1.2.md#section)"));
         assert!(text.contains("[[./source|self]]"));
         assert!(text.contains("[self](./source.md)"));
-
-        std::fs::create_dir_all(new_source.parent().unwrap()).unwrap();
-        std::fs::write(&new_source, "").unwrap();
-        let old_incoming = "../old/source.md#heading";
         assert_eq!(
-            super::resolve_relative_markdown_path(&root, incoming.parent().unwrap(), old_incoming,),
-            Some(old_source.canonicalize().unwrap())
+            std::fs::read_to_string(&incoming).unwrap(),
+            "[file](../new/deep/source.md#heading)"
         );
-        std::fs::remove_file(&old_source).unwrap();
-        assert_eq!(
-            super::resolve_relative_note(
-                &root,
-                new_source.parent().unwrap(),
-                "../../target/Å v1.2"
-            ),
-            Some(target.canonicalize().unwrap())
-        );
-        assert_eq!(
-            super::resolve_relative_markdown_path(
-                &root,
+        for (dir, link, file) in [
+            (
                 new_source.parent().unwrap(),
                 "../../target/Å%20v1.2.md#section",
+                &target,
             ),
-            Some(target.canonicalize().unwrap())
-        );
-        assert_eq!(
-            super::resolve_relative_markdown_path(
-                &root,
-                new_source.parent().unwrap(),
-                "./source.md",
-            ),
-            Some(new_source.canonicalize().unwrap())
-        );
-
-        let incoming_target =
-            super::relative_markdown_link_path_for(&root, &incoming, &new_source).unwrap();
-        assert!(incoming_target.ends_with(".md"));
-        let incoming_retargeted = super::retarget_md_link_path(old_incoming, &incoming_target);
-        assert!(incoming_retargeted.ends_with(".md#heading"));
-        assert_eq!(
-            super::resolve_relative_markdown_path(
-                &root,
+            (new_source.parent().unwrap(), "./source.md", &new_source),
+            (
                 incoming.parent().unwrap(),
-                &incoming_retargeted,
+                "../new/deep/source.md#heading",
+                &new_source,
             ),
-            Some(new_source.canonicalize().unwrap())
-        );
+        ] {
+            assert_eq!(
+                super::markdown_target(Some(&root), dir, link)
+                    .unwrap()
+                    .canonicalize()
+                    .unwrap(),
+                file.canonicalize().unwrap()
+            );
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -2572,6 +2247,16 @@ struct FileIndex {
     image_paths: Vec<PathBuf>,
 }
 
+/// Read the current path set even if a watcher burst is still pending.
+pub(crate) fn move_files(root: &Path, filters: &IgnoreFilters) -> Vec<PathBuf> {
+    let files = collect_files(root, filters);
+    let mut paths = files.notes;
+    paths.extend(files.attachments.into_values());
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
 fn collect_files(root: &Path, ignore_filters: &IgnoreFilters) -> FileIndex {
     let mut files = FileIndex::default();
     let mut stack = vec![root.to_path_buf()];
@@ -2580,7 +2265,12 @@ fn collect_files(root: &Path, ignore_filters: &IgnoreFilters) -> FileIndex {
             continue;
         };
         for entry in read.flatten() {
-            if should_skip(&entry) {
+            if should_skip(&entry)
+                || entry
+                    .file_type()
+                    .map(|kind| kind.is_symlink())
+                    .unwrap_or(true)
+            {
                 continue;
             }
             let path = entry.path();

@@ -212,11 +212,19 @@ impl EditorLayout {
     }
 
     pub(crate) fn snapshot(&self) -> Snapshot {
+        // A draft has a real tab token, but no file to restore yet. Prune
+        // it from the copy so the live selection and pane stay untouched.
+        let mut saved = self.clone();
+        for (&token, path) in &self.paths {
+            if path.as_os_str().is_empty() {
+                saved.close(token);
+            }
+        }
         Snapshot {
             version: 1,
-            root: self.root.clone(),
-            paths: self.paths.clone(),
-            focused: self.focused,
+            root: saved.root,
+            paths: saved.paths,
+            focused: saved.focused,
         }
     }
 
@@ -702,6 +710,24 @@ mod tests {
 
     fn path(name: &str) -> PathBuf {
         PathBuf::from(format!("/vault/{name}.md"))
+    }
+
+    #[test]
+    fn unsaved_notes_only_enter_the_session_after_a_successful_first_save() {
+        let mut layout = EditorLayout::empty();
+        let group = layout.focused();
+        let saved = layout.new_token(path("existing"));
+        layout.add_tab(group, saved);
+        let draft = layout.new_token(PathBuf::new());
+        layout.add_tab(group, draft);
+
+        let snapshot = layout.snapshot();
+        assert_eq!(snapshot.paths, BTreeMap::from([(saved, path("existing"))]));
+        let restored = EditorLayout::restore(snapshot, &BTreeSet::from([path("existing")]));
+        assert_eq!(restored.selected(group), Some(saved));
+        assert_eq!(layout.selected(group), Some(draft));
+        layout.replace_path(draft, path("new"));
+        assert_eq!(layout.snapshot().paths[&draft], path("new"));
     }
 
     #[test]

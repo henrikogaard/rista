@@ -1,6 +1,10 @@
 # Advanced search
 
-Project search accepts independent terms joined with implicit `AND`; uppercase
+Choose **Search vault contents** from the sidebar, the Edit menu or either
+picker to search across notes. Use **Find in note** for the active document
+and **Quick switcher** to open a file or folder by name.
+
+Vault search accepts independent terms joined with implicit `AND`. Uppercase
 `OR` has lower precedence. Parentheses group terms, and prefix `-` excludes a
 term or group. Double quotes search a phrase (`"planning meeting"`); backslash
 escapes a quote. A safe regular expression is written between slashes, for
@@ -25,9 +29,10 @@ content, task, and tag searches read supported Markdown and `.base` files.
 `line:`, `block:`, `section:`, and `task:` groups require all terms to match
 within one corresponding region.
 
+Choose **Bookmark search** to save the query, case setting and sort order
+for the current vault.
+
 In a note, use a `query` fence for a read-only preview of the first six
 matching files and their match counts. For example, `task-todo:review`
 lists files with outstanding reviews. For individual checkboxes, columns
 or sorted lists, see [structured reports](structured-reports.md).
-
-Saved-search bookmarks are deferred to follow-up issue #281.
