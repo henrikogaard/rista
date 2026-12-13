@@ -93,7 +93,7 @@ fn gallery_install_update_revert_remove_and_reopen_preserve_custom_palettes() {
     assert_ne!(fs::read(&installed).unwrap(), baseline);
     assert!(change(&root, &update, Change::Remove).is_err());
     fs::remove_file(incoming).unwrap();
-    let offline = theme::load_catalog(&themes, None);
+    let offline = theme::load_catalog(&themes);
     assert_eq!(
         offline.sources["Tidepool Night"]["colors"]["primary.background"],
         "#FFD195"
@@ -104,7 +104,7 @@ fn gallery_install_update_revert_remove_and_reopen_preserve_custom_palettes() {
     change(&root, &tide(&root), Change::Remove).unwrap();
     assert!(!installed.exists());
     assert_eq!(fs::read_to_string(custom).unwrap(), original);
-    assert!(!theme::load_catalog(&themes, None)
+    assert!(!theme::load_catalog(&themes)
         .sources
         .contains_key("Tidepool Day"));
     fs::remove_dir_all(root).unwrap();
@@ -166,8 +166,7 @@ fn gallery_blocks_stale_updates_and_preserves_valid_or_broken_edits() {
     let edit = original.replace("#7FE5D4", "#ABCDEF");
     fs::write(&file, &edit).unwrap();
     assert_eq!(
-        theme::load_catalog(&themes, None).sources["Tidepool Night"]["colors"]
-            ["primary.background"],
+        theme::load_catalog(&themes).sources["Tidepool Night"]["colors"]["primary.background"],
         "#ABCDEF"
     );
     let changed = tide(&root);
@@ -182,8 +181,7 @@ fn gallery_blocks_stale_updates_and_preserves_valid_or_broken_edits() {
     fs::write(&file, "{").unwrap();
     assert!(change(&root, &changed, Change::Restore).is_err());
     assert_eq!(
-        theme::load_catalog(&themes, None).sources["Tidepool Night"]["colors"]
-            ["primary.background"],
+        theme::load_catalog(&themes).sources["Tidepool Night"]["colors"]["primary.background"],
         "#7FE5D4"
     );
     let first = themes.join("gallery/tidepool-1.backup");
@@ -228,7 +226,7 @@ fn gallery_never_claims_personal_names_files_or_unrelated_receipts() {
     let reviewed = tide(&root);
     let baseline = fs::read(&copy).unwrap();
     fs::write(&custom, collision).unwrap();
-    let catalog = theme::load_catalog(&themes, None);
+    let catalog = theme::load_catalog(&themes);
     assert_eq!(catalog.sources["Tidepool Day"]["colors"], json!({}));
     assert!(!catalog.sources.contains_key("Tidepool Night"));
     fs::write(

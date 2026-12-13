@@ -382,10 +382,14 @@ pub fn themes_dir() -> std::path::PathBuf {
 }
 
 pub fn install_themes(cx: &mut App) {
-    cx.set_global(load_catalog(&themes_dir(), None));
+    cx.set_global(load_catalog(&themes_dir()));
 }
 
-fn load_catalog(dir: &std::path::Path, excluding: Option<&str>) -> ThemeCatalog {
+pub(crate) fn load_catalog(directory: &std::path::Path) -> ThemeCatalog {
+    load_catalog_excluding(directory, None)
+}
+
+fn load_catalog_excluding(dir: &std::path::Path, excluding: Option<&str>) -> ThemeCatalog {
     let mut sources = std::collections::HashMap::new();
     let mut remember = |set: &serde_json::Value| {
         for variant in set["themes"].as_array().into_iter().flatten() {

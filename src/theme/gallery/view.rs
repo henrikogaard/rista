@@ -196,7 +196,7 @@ impl Browser {
         };
         let name = variant["name"].as_str().unwrap().to_owned();
         let root = config_dir();
-        let catalog = theme::load_catalog(&root.join("themes"), None);
+        let catalog = theme::load_catalog(&root.join("themes"));
         if !browse(&root).items.contains(item) || catalog.sources.get(&name) != Some(variant) {
             self.status = Some(self.lang.text(
                 "Palette changed or name in use. Reopen the gallery.",

@@ -18,12 +18,12 @@ pub(crate) struct Overrides {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub bindings: Bindings,
     #[serde(flatten)]
-    values: BTreeMap<String, Value>,
+    pub(crate) values: BTreeMap<String, Value>,
 }
 
 // Only fields on this list AND in the current Settings schema participate.
 // Keep the keymap separate: a null binding means explicitly unbound.
-const FIELDS: &[(&str, &str, &str)] = &[
+pub(crate) const FIELDS: &[(&str, &str, &str)] = &[
     ("appearance", "Appearance", "Utseende"),
     ("dark_theme", "Dark palette", "Mørk palett"),
     ("light_theme", "Light palette", "Lys palett"),

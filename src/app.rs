@@ -81,6 +81,8 @@ mod panel_navigation;
 mod performance;
 #[path = "preset_picker.rs"]
 mod preset_picker;
+#[path = "profile_transfer/mod.rs"]
+mod profile_transfer;
 #[path = "prose_review.rs"]
 mod prose_review;
 #[path = "replace.rs"]
@@ -614,6 +616,7 @@ pub(crate) enum PaletteCmd {
     OpenFile,
     OpenFolder,
     ImportCollection,
+    TransferPreferences,
     RecentVaults,
     DailyNote,
     WeeklyNote,
@@ -766,6 +769,7 @@ impl PaletteCmd {
         Self::OpenFile,
         Self::OpenFolder,
         Self::ImportCollection,
+        Self::TransferPreferences,
         Self::RecentVaults,
         Self::NewFolder,
         Self::Save,
@@ -901,6 +905,7 @@ impl PaletteCmd {
             OpenFile => "open_file",
             OpenFolder => "open_folder",
             ImportCollection => "import_collection",
+            TransferPreferences => "transfer_preferences",
             RecentVaults => "open_recent_vault",
             NewFolder => "new_folder",
             Save => "save",
@@ -1041,6 +1046,7 @@ impl PaletteCmd {
             OpenFile => "Åpne fil…",
             OpenFolder => "Åpne mappe…",
             ImportCollection => "Importer notatsamling…",
+            TransferPreferences => "Overfør innstillinger…",
             RecentVaults => "Åpne nylig brukt hvelv…",
             NewFolder => "Ny mappe",
             Save => "Lagre",
@@ -1227,6 +1233,20 @@ impl PaletteCmd {
                 assets::IconName::FolderOpen,
                 "Import note collection…",
                 &["notion", "bear", "apple notes", "markdown", "migration"],
+            ),
+            TransferPreferences => (
+                assets::IconName::FolderOpen,
+                "Transfer preferences…",
+                &[
+                    "profile",
+                    "settings",
+                    "import",
+                    "export",
+                    "restore",
+                    "profil",
+                    "eksport",
+                    "gjenopprett",
+                ],
             ),
             RecentVaults => (
                 assets::IconName::FolderOpen,
@@ -9022,6 +9042,9 @@ impl Workspace {
                 window,
                 cx,
             ),
+            PaletteCmd::TransferPreferences => {
+                self.defer_dialog(Self::transfer_preferences, window, cx)
+            }
             PaletteCmd::RecentVaults => self.defer_dialog(Self::show_recent_vaults, window, cx),
             PaletteCmd::DailyNote => self.on_open_daily(&OpenDailyNote, window, cx),
             PaletteCmd::WeeklyNote => self.open_period_today(Period::Week, window, cx),

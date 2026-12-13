@@ -364,7 +364,10 @@ pub(super) fn change(root: &Path, item: &Item, action: Change) -> Result<(), Fai
         previous,
     });
     if let Some(r) = &next {
-        if collides(&r.current, &theme::load_catalog(&themes, Some(id))) {
+        if collides(
+            &r.current,
+            &theme::load_catalog_excluding(&themes, Some(id)),
+        ) {
             return Err(Collision);
         }
     }
