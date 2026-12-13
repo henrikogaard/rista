@@ -135,10 +135,7 @@ pub fn split(text: &str) -> (&str, Option<Plan>) {
 pub fn reminder_count(tasks: &[crate::properties::VaultTask], now: NaiveDateTime) -> usize {
     tasks
         .iter()
-        .filter(|task| {
-            task.text.contains("@due(")
-                && split(&task.text).1.is_some_and(|plan| plan.reminding(now))
-        })
+        .filter(|task| task.plan.is_some_and(|plan| plan.reminding(now)))
         .count()
 }
 
@@ -235,6 +232,7 @@ mod tests {
             .into_iter()
             .map(|(line, text)| VaultTask {
                 path: path.into(),
+                plan: split(&text).1,
                 line,
                 text,
             })

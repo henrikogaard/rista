@@ -15,6 +15,7 @@ This index covers the native Rust/GPUI application shipped as Rísta v0.1.0. The
 - [Vim mode](vim-mode.md) — the optional modal editing command subset and limitations.
 - [Command-line interface](cli.md) — local commands, URL actions, and installation.
 - [JSON Canvas](canvas.md) — native boards, supported controls, preservation, and current limitations.
+- [Task agenda](task-agenda.md) — checkbox dates, priorities, repeats, reminders, moves and Undo.
 - [Folder pages](folder-pages.md) — portable dashboard metadata, layouts, pins, and filters.
 - [Vault settings import](vault-settings-import.md) — read-only preview and explicit import of compatible vault preferences.
 - [Extensions and terminal](extensions.md) — JSON API v1, local tool launchers, and process permissions.

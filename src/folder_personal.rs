@@ -267,12 +267,18 @@ impl Workspace {
             }
             Section::Today => {
                 let daily = today.filter(|p| p.starts_with(path))?;
-                rows.extend(vault.note_tasks(daily).iter().take(5).map(|(line, text)| {
-                    (
-                        daily.to_owned(),
-                        Some((*line, folder::inline_plain_text(text))),
-                    )
-                }));
+                rows.extend(
+                    vault
+                        .note_tasks(daily)
+                        .iter()
+                        .take(5)
+                        .map(|(line, text, _)| {
+                            (
+                                daily.to_owned(),
+                                Some((*line, folder::inline_plain_text(text))),
+                            )
+                        }),
+                );
                 assets::IconName::Square
             }
             Section::Tasks => {

@@ -117,6 +117,7 @@ impl Workspace {
                 .find(|(n, _)| *n == line)
                 .map(|(_, text)| VaultTask {
                     path: doc.path.clone(),
+                    plan: task_plan::split(&text).1,
                     line,
                     text,
                 })
@@ -594,7 +595,7 @@ impl Render for Agenda {
             .tasks
             .iter()
             .filter_map(|task| {
-                let plan = task_plan::split(&task.text).1;
+                let plan = task.plan;
                 if !self.filter.includes(plan, now) {
                     return None;
                 }

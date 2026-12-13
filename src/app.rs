@@ -5580,7 +5580,15 @@ impl Workspace {
             (
                 doc.path.clone(),
                 doc.is_read_only() || doc.is_canvas || doc.conflict,
-                doc.selected_task_lines(cx),
+                if self.settings.view_mode == ViewMode::Live {
+                    let active = self.live_task_line(cx);
+                    properties::open_task_lines(&doc.editor.read(cx).value())
+                        .into_iter()
+                        .filter(|(line, text)| Some(*line) == active && !text.is_empty())
+                        .collect()
+                } else {
+                    doc.selected_task_lines(cx)
+                },
             )
         };
         if self.vault.read(cx).root.is_none() {
@@ -5610,34 +5618,25 @@ impl Workspace {
         let language = self.settings.language;
         let today = chrono::Local::now().date_naive();
         let view = cx.entity();
-        // `picked` is rescanned on commit: the editor may have changed
-        // while the picker was open, and the dirty note is saved first.
-        let pick = {
+        // Capture the tasks the user chose. mark_migrated rechecks the
+        // original line and text after flushing, even if the caret moved.
+        let pick = move |choice: schedule_tasks::Choice, window: &mut Window, cx: &mut App| {
             let view = view.clone();
-            let path = path.clone();
-            let doc = doc.clone();
-            move |choice: schedule_tasks::Choice, window: &mut Window, cx: &mut App| {
-                let view = view.clone();
-                let path = path.clone();
-                let doc = doc.clone();
-                window.defer(cx, move |window, cx| {
-                    let (period, date) = choice.target(today);
-                    let picked = doc
-                        .read(cx)
-                        .selected_task_lines(cx)
-                        .into_iter()
-                        .map(|(line, text)| daily_carryover::Candidate {
-                            date: today,
-                            path: path.clone(),
-                            line,
-                            text,
-                        })
-                        .collect::<Vec<_>>();
-                    view.update(cx, |this, cx| {
-                        this.commit_task_move(period, date, true, picked, window, cx)
-                    });
+            let picked = tasks
+                .iter()
+                .map(|(line, text)| daily_carryover::Candidate {
+                    date: today,
+                    path: path.clone(),
+                    line: *line,
+                    text: text.clone(),
+                })
+                .collect::<Vec<_>>();
+            window.defer(cx, move |window, cx| {
+                let (period, date) = choice.target(today);
+                view.update(cx, |this, cx| {
+                    this.commit_task_move(period, date, true, picked, window, cx)
                 });
-            }
+            });
         };
         let body = cx
             .new(|cx| schedule_tasks::ScheduleView::new(today, language, pick.clone(), window, cx));

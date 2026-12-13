@@ -228,6 +228,8 @@ pub struct VaultTask {
     pub line: usize,
     /// Task text after the marker.
     pub text: String,
+    /// Parsed once per note change, shared by the agenda and reminder clock.
+    pub plan: Option<crate::task_plan::Plan>,
 }
 
 /// Follows fenced code blocks line by line. A fence closes only on the same

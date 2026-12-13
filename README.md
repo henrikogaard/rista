@@ -59,6 +59,10 @@ the look and feel of the Mac.
   terminal, Raycast, or Shortcuts. The **Inbox** view lists captures oldest
   first, with **Open**, **Move to…** (links follow the note), and **Done**
   (moves it to the vault trash), each undoable.
+- **[Task agenda](docs/task-agenda.md)** shows today's tasks, overdue dates,
+  upcoming work and local reminders. Use **Edit task due date…** to keep
+  a recurring checkbox in its project note, for example
+  `- [ ] Review drawings @due(2027-01-08 high weekly 09:00)`.
 - **Daily notes** carry yesterday's loose ends forward: **Carry over unfinished
   tasks** lists the open `- [ ]` tasks from the last seven daily notes, copies
   the ones you keep under `## Carried over` in today's note with a link back,
