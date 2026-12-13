@@ -12,6 +12,7 @@ Use this checklist for each release candidate. It is a procedure, not a record t
 - [ ] Build a local ad-hoc package with `VERSION=X.Y.Z scripts/bundle-macos.sh`. This does not notarize the app.
 - [ ] Confirm the local output includes `Rista-X.Y.Z.zip`, `Rista-X.Y.Z.dmg`, and `SHA256SUMS`; appcast generation requires `SPARKLE_PRIVATE_ED_KEY`.
 - [ ] Verify `codesign --verify --deep --strict 'dist/Rista.app'`.
+- [ ] Verify **Rísta → Desktop Capture** and **Share → Rísta** from a text selection and a supported Finder file. Confirm the shortcut starts off, works with the editor closed when enabled, and stops after quitting the helper.
 - [ ] Confirm ZIP/DMG bundle filename and `CFBundleName` are ASCII `Rista.app` / `Rista`, while `CFBundleDisplayName` remains `Rísta`. Sparkle's exact path comparison can fail when an accented filename is normalized differently by LaunchServices.
 - [ ] Confirm the bundle includes `Contents/Resources/LICENSE` with the correct copyright holder, and its iconset displays clearly at small and large sizes.
 - [ ] Verify checksums with `(cd dist && shasum -a 256 -c SHA256SUMS)`.
@@ -39,7 +40,7 @@ Never print, paste, or commit secret values. The workflow imports the Developer 
 
 - [ ] Confirm `NOTARIZE=1` is used only with a real Developer ID Application identity and App Store Connect API key.
 - [ ] Confirm the notary service authenticates before the expensive build begins.
-- [ ] Sign inside-out: Sparkle `Installer.xpc` and `Downloader.xpc` with their existing entitlements, `Autoupdate`, `Updater.app`, `Sparkle.framework`, then `Rista.app`. Do not use `codesign --deep` to sign.
+- [ ] Sign Sparkle `Installer.xpc` and `Downloader.xpc` with their existing entitlements, then `Autoupdate`, `Updater.app`, `Sparkle.framework`, `RistaCapture.app`, and `RistaShare.appex` with its sandbox entitlement. Sign `Rista.app` last. Do not use `codesign --deep` to sign.
 - [ ] Use hardened runtime and a secure timestamp for every Mach-O signed with the Developer ID identity.
 - [ ] Submit the app ZIP and require notary status `Accepted`; on failure preserve the submission result and fetch the notary log when available.
 - [ ] Staple and validate the app, then require `spctl --assess --type execute`.

@@ -22,8 +22,6 @@ const OFF_LINE_MARKER_FADE: f32 = 0.80;
 const BLOCK_FADE: f32 = 0.45;
 /// Text of a completed `- [x]` task.
 const DONE_FADE: f32 = 0.4;
-/// Focus mode: whole blocks away from the cursor.
-const FOCUS_FADE: f32 = 0.6;
 
 fn line_span_at(text: &str, offset: usize) -> Range<usize> {
     let clamped = offset.min(text.len());
@@ -555,46 +553,12 @@ fn highlights(
     }
 }
 
-/// Root-child holding `cursor` — the one block that stays lit in focus
-/// mode. Falls to the next block when the caret sits on an empty line,
-/// else the last block at EOF.
-fn focus_zone(children: &[mdast::Node], cursor: usize) -> Option<(usize, &mdast::Node)> {
-    children
-        .iter()
-        .enumerate()
-        .find(|(_, c)| {
-            node_range(c)
-                .map(|r| r.start <= cursor && cursor <= r.end)
-                .unwrap_or(false)
-        })
-        .or_else(|| {
-            children
-                .iter()
-                .enumerate()
-                .find(|(_, c)| node_range(c).map(|r| r.start > cursor).unwrap_or(false))
-        })
-        .or_else(|| children.iter().enumerate().next_back())
-}
-
-/// All decorations for `text`, styled against the active theme. When
-/// `cursor` is given (focus mode), only the block under the caret gets
-/// the full treatment — every other top-level block fades wholesale.
-#[allow(dead_code)]
-pub fn markdown_decorations(
-    text: &str,
-    theme: &component::Theme,
-    cursor: Option<usize>,
-) -> Vec<TextDecoration> {
-    markdown_decorations_with_caret(text, theme, cursor, None)
-}
-
 /// Cursor-aware decorations: when `active_caret` is supplied, syntax affixes
 /// (`**`, `# `, `[[`, `]]`, etc.) fade strongly off the active line and reveal
 /// crisply on the line currently holding the caret.
 pub fn markdown_decorations_with_caret(
     text: &str,
     theme: &component::Theme,
-    cursor: Option<usize>,
     active_caret: Option<usize>,
 ) -> Vec<TextDecoration> {
     let active_line = active_caret.map(|offset| line_span_at(text, offset));
@@ -610,43 +574,11 @@ pub fn markdown_decorations_with_caret(
     };
     let mut out = Vec::new();
     if let Ok(root) = markdown::to_mdast(text, &options) {
-        match cursor {
-            Some(cursor) => {
-                let children = root.children().cloned().unwrap_or_default();
-                let zone = focus_zone(&children, cursor).map(|(ix, _)| ix);
-                for (ix, child) in children.into_iter().enumerate() {
-                    if Some(ix) == zone {
-                        if let Some(range) = node_range(&child) {
-                            // The lit block: full passes inside its span.
-                            let zone_text = &text[range.clone()];
-                            task_markers(zone_text, range.start, &mut out, accent);
-                            wikilinks(
-                                zone_text,
-                                range.start,
-                                &mut out,
-                                accent,
-                                active_line.as_ref(),
-                            );
-                        }
-                        walk(&child, text, &mut out, theme, active_line.as_ref());
-                    } else if let Some(range) = node_range(&child) {
-                        mark(&mut out, range, fade(FOCUS_FADE));
-                    }
-                }
-            }
-            None => {
-                // Task markers first: the line pass owns `[ ]`/`[x]`
-                // styling, so the ListItem affix fade in `walk` carves
-                // those brackets out — combining same-property
-                // decorations resolves nondeterministically, so passes
-                // must never emit overlapping fades/colors.
-                task_markers(text, 0, &mut out, accent);
-                // `[[wikilink]]` spans live inside mdast Text nodes —
-                // one textual pass covers them wherever they appear.
-                wikilinks(text, 0, &mut out, accent, active_line.as_ref());
-                walk(&root, text, &mut out, theme, active_line.as_ref());
-            }
-        }
+        // Task markers own the list brackets. Keep syntax and emphasis
+        // stable while the independent sentence focus layer moves.
+        task_markers(text, 0, &mut out, accent);
+        wikilinks(text, 0, &mut out, accent, active_line.as_ref());
+        walk(&root, text, &mut out, theme, active_line.as_ref());
     }
     // Color-only — safe under either mode's fades.
     tags(text, 0, &mut out, accent);

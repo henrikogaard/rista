@@ -1379,6 +1379,14 @@ impl AgentPanel {
 }
 
 impl Workspace {
+    pub(crate) fn show_agent_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_settings(window, cx);
+        let panel = self.agent_panel.clone();
+        window.defer(cx, move |window, cx| {
+            panel.update(cx, |panel, cx| panel.show_setup(window, cx));
+        });
+    }
+
     pub(crate) fn stop_agent_process(&mut self, cx: &mut Context<Self>) {
         self.agent_panel.update(cx, |panel, cx| panel.stop(cx));
     }
@@ -1882,9 +1890,7 @@ impl Render for AgentPanel {
                                 move |_, _, cx| {
                                     if let Some(workspace) = workspace.upgrade() {
                                         workspace.update(cx, |workspace, cx| {
-                                            workspace.settings.agent_open = false;
-                                            workspace.persist_settings(cx);
-                                            cx.notify();
+                                            workspace.hide_panel(Panel::Agent, cx);
                                         });
                                     }
                                 }

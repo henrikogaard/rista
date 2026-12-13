@@ -1,11 +1,15 @@
-use base64::Engine as _;
+//! One offline rendering pass for standalone HTML, macOS printing and editable Word documents.
+mod assets;
+mod docx;
+
+use crate::{
+    mermaid::DiagramTheme,
+    settings::Language,
+    style_snippets::{ResolvedStyle, Typography},
+};
 use gpui_kit::{component::ActiveTheme, App, Hsla};
 use markdown::mdast::Node;
-use std::{
-    io::Read,
-    path::{Path, PathBuf},
-};
-use unicode_normalization::UnicodeNormalization as _;
+use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "macos")]
 #[path = "pdf_export_macos.rs"]
@@ -21,7 +25,6 @@ pub enum Paper {
 }
 
 impl Paper {
-    #[cfg(any(target_os = "macos", test))]
     pub fn points(self) -> (f64, f64) {
         match self {
             Self::A4 => (595.276, 841.89),
@@ -30,8 +33,26 @@ impl Paper {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    Pdf,
+    Html,
+    Docx,
+}
+
+impl Format {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Pdf => "pdf",
+            Self::Html => "html",
+            Self::Docx => "docx",
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Options {
+    pub format: Format,
     pub paper: Paper,
     pub margin_mm: f64,
     pub active_theme: bool,
@@ -40,6 +61,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            format: Format::Pdf,
             paper: Paper::A4,
             margin_mm: 20.,
             active_theme: false,
@@ -57,8 +79,7 @@ impl Options {
 pub enum ExportError {
     TooLarge,
     Invalid,
-    Image,
-    Math,
+    Exists,
     Unsupported,
     Render,
     Write,
@@ -72,16 +93,12 @@ impl ExportError {
                 "Notatet eller bildene er for store til å eksporteres.",
             ),
             Self::Invalid => language.text(
-                "The note could not be prepared for PDF export.",
-                "Notatet kunne ikke klargjøres for PDF-eksport.",
+                "The note could not be prepared for export.",
+                "Notatet kunne ikke klargjøres for eksport.",
             ),
-            Self::Image => language.text(
-                "An image could not be embedded. Use local PNG, JPEG, GIF or WebP images.",
-                "Et bilde kunne ikke bygges inn. Bruk lokale PNG-, JPEG-, GIF- eller WebP-bilder.",
-            ),
-            Self::Math => language.text(
-                "A math expression could not be rendered. Correct it before exporting.",
-                "Et matematikkuttrykk kunne ikke gjengis. Rett det før eksport.",
+            Self::Exists => language.text(
+                "File already exists. Export again with a new name.",
+                "Filen finnes allerede. Eksporter på nytt med et annet navn.",
             ),
             Self::Unsupported => language.text(
                 "PDF export is currently available on macOS only.",
@@ -92,8 +109,8 @@ impl ExportError {
                 "PDF-gjengivelsen mislyktes eller tok for lang tid. Målfilen ble ikke endret.",
             ),
             Self::Write => language.text(
-                "The PDF could not be saved. Check the destination and permissions.",
-                "PDF-filen kunne ikke lagres. Kontroller målmappen og tilgangene.",
+                "The export could not be saved. Check the destination and permissions.",
+                "Eksporten kunne ikke lagres. Kontroller målmappen og tilgangene.",
             ),
         }
     }
@@ -101,7 +118,9 @@ impl ExportError {
 
 #[derive(Clone)]
 pub struct Style {
-    font: String,
+    typography: Typography,
+    diagram: DiagramTheme,
+    language: Language,
     size: f32,
     foreground: Hsla,
     background: Hsla,
@@ -111,29 +130,51 @@ pub struct Style {
 }
 
 impl Style {
-    pub fn new(settings: &crate::settings::Settings, active: bool, cx: &App) -> Self {
+    pub fn new(
+        settings: &crate::settings::Settings,
+        note: &ResolvedStyle,
+        active: bool,
+        cx: &App,
+    ) -> Self {
         let mut theme = cx.theme().clone();
         if !active {
             theme.apply_config(&theme.light_theme.clone());
         }
+        let color = |key: &str, default| {
+            note.colors
+                .get(key)
+                .filter(|_| active)
+                .copied()
+                .unwrap_or(default)
+        };
         Self {
-            font: font_family(&settings.editor_font_family).to_owned(),
-            size: settings.editor_font_size.clamp(8., 48.),
-            foreground: theme.foreground,
-            background: theme.background,
-            muted: theme.muted,
-            border: theme.border,
-            accent: theme.primary,
+            size: settings.note_metrics(&note.typography).size,
+            typography: note.typography.clone(),
+            language: settings.language,
+            diagram: DiagramTheme::from_theme(&theme, active && theme.is_dark()),
+            foreground: color("foreground", theme.foreground),
+            background: color("background", theme.background),
+            muted: color("muted.background", theme.muted),
+            border: color("border", theme.border),
+            accent: color("link", theme.link),
         }
     }
-}
 
-pub fn font_family(requested: &str) -> &str {
-    #[cfg(target_os = "macos")]
-    if !native::font_is_available(requested) {
-        return "Menlo";
+    fn heading(&self, level: usize) -> (f32, u16) {
+        let t = &self.typography;
+        let size = t
+            .heading_sizes
+            .as_ref()
+            .and_then(|v| v.get(level - 1).copied().flatten());
+        let weight = t
+            .heading_weights
+            .as_ref()
+            .and_then(|v| v.get(level - 1).copied().flatten());
+        (
+            size.unwrap_or(self.size * [2., 1.5, 1.25, 1.1, 1., 0.9][level - 1]),
+            weight.unwrap_or(600),
+        )
     }
-    requested
 }
 
 fn escape(value: &str) -> String {
@@ -167,12 +208,20 @@ pub fn save(path: &Path, bytes: &[u8]) -> Result<(), ExportError> {
     use std::io::Write;
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    if !bytes.starts_with(b"%PDF-") || bytes.len() > 128 * 1024 * 1024 {
+    if bytes.len() > 128 * 1024 * 1024 {
+        return Err(ExportError::TooLarge);
+    }
+    if !match crate::file_preview::extension(path).as_str() {
+        "pdf" => bytes.starts_with(b"%PDF-"),
+        "html" => bytes.starts_with(b"<!doctype html>"),
+        "docx" => bytes.starts_with(b"PK\x03\x04"),
+        _ => false,
+    } {
         return Err(ExportError::Render);
     }
     let parent = path.parent().ok_or(ExportError::Write)?;
     let temporary = parent.join(format!(
-        ".rista-pdf-{}-{}.tmp",
+        ".rista-export-{}-{}.tmp",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
@@ -184,96 +233,146 @@ pub fn save(path: &Path, bytes: &[u8]) -> Result<(), ExportError> {
         options.mode(0o600);
     }
     let mut file = options.open(&temporary).map_err(|_| ExportError::Write)?;
+    // Publish only the finished file. A concurrent creator or dangling symlink wins.
     let result = file
         .write_all(bytes)
         .and_then(|_| file.sync_all())
         .and_then(|_| {
             drop(file);
-            std::fs::rename(&temporary, path)
+            std::fs::hard_link(&temporary, path)
         });
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temporary);
-    }
-    result.map_err(|_| ExportError::Write)
+    let _ = std::fs::remove_file(&temporary);
+    result.map_err(|error| match error.kind() {
+        std::io::ErrorKind::AlreadyExists => ExportError::Exists,
+        _ => ExportError::Write,
+    })
 }
 
-pub fn html(
+#[derive(Debug, PartialEq)]
+pub enum Output {
+    Print(String),
+    File(Vec<u8>),
+}
+
+pub fn prepare(
     text: &str,
     path: &Path,
     root: Option<&Path>,
     files: &[PathBuf],
     style: &Style,
-) -> Result<String, ExportError> {
+    options: Options,
+) -> Result<Output, ExportError> {
+    if !options.valid() {
+        return Err(ExportError::Invalid);
+    }
     if text.len() > 2 * 1024 * 1024 {
         return Err(ExportError::TooLarge);
     }
-    let mut options = markdown::ParseOptions::gfm();
-    options.constructs.frontmatter = true;
-    options.constructs.math_flow = true;
-    options.constructs.math_text = true;
-    let ast = markdown::to_mdast(text, &options).map_err(|_| ExportError::Invalid)?;
+    let text = text.trim_start_matches('\u{feff}');
+    let start = crate::properties::frontmatter_span(text).map_or(0, |span| span.end);
+    let text = visible_text(&text[start..]);
+    let mut parser = markdown::ParseOptions::gfm();
+    parser.constructs.frontmatter = start == 0;
+    parser.constructs.math_flow = true;
+    parser.constructs.math_text = true;
+    let ast = markdown::to_mdast(&text, &parser).map_err(|_| ExportError::Invalid)?;
     let mut renderer = Renderer {
-        path,
-        root,
-        files,
+        assets: assets::Assets::new(path, root, files),
+        options,
+        media: Vec::new(),
         style,
         bytes: 0,
         definitions: std::collections::HashMap::new(),
+        anchors: std::collections::HashMap::new(),
     };
-    renderer.definitions(&ast);
+    renderer.definitions(&ast, 0)?;
     let body = renderer.node(&ast, 0)?;
+    if options.format == Format::Docx {
+        return docx::document(&body, renderer.media, style, options).map(Output::File);
+    }
     let title = escape(
         path.file_stem()
             .unwrap_or_default()
             .to_string_lossy()
             .as_ref(),
     );
-    Ok(format!(
-        r#"<!doctype html><html><head><meta charset="utf-8">
+    let t = &style.typography;
+    let font = |value: Option<&str>| {
+        value
+            .filter(|v| !v.starts_with('.'))
+            .map(|v| format!("'{}',", css_string(v)))
+            .unwrap_or_default()
+    };
+    let headings: String = (1..=6)
+        .map(|level| {
+            let (size, weight) = style.heading(level);
+            format!("h{level}{{font-size:{size}px;font-weight:{weight}}}")
+        })
+        .collect();
+    let html = format!(
+        r#"<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>{title}</title><style>
 :root{{color-scheme:light}}*{{box-sizing:border-box}}
 html,body{{margin:0;padding:0;background:{background};color:{foreground};-webkit-print-color-adjust:exact}}
-body{{font-family:'{font}',monospace;font-size:{size}px;line-height:1.55;overflow-wrap:anywhere}}
-h1,h2,h3,h4,h5,h6{{line-height:1.2;break-after:avoid;margin:1.2em 0 .5em}}h1{{font-size:2em}}h2{{font-size:1.5em}}
-p{{margin:.6em 0;orphans:3;widows:3}}pre{{white-space:pre-wrap;overflow-wrap:anywhere;background:{muted};padding:.8em;border-radius:4px}}
-code{{font-family:inherit;font-size:.9em}}blockquote{{border-left:3px solid {border};padding:.3em 1em;margin:1em 0}}.callout{{background:{muted}}}
+body{{font-family:{font}system-ui,sans-serif;font-size:{size}px;line-height:{leading};letter-spacing:{tracking}px;overflow-wrap:anywhere}}
+@media screen{{body{{max-width:48rem;margin:2rem auto;padding:0 1rem}}}}
+h1,h2,h3,h4,h5,h6{{font-family:{heading}system-ui,sans-serif;line-height:1.2;break-after:avoid;page-break-after:avoid;margin:1.2em 0 .5em}}{headings}
+p{{margin:{gap}px 0;orphans:3;widows:3}}pre{{white-space:pre-wrap;overflow-wrap:anywhere;background:{muted};padding:.8em;border-radius:4px}}
+code{{font-family:{code}monospace;font-size:{code_size}px}}blockquote{{border-left:3px solid {border};padding:.3em 1em;margin:1em 0}}.callout{{background:{muted}}}
 table,thead,tbody{{display:block}}table{{width:100%;margin:1em 0}}thead{{break-after:avoid;page-break-after:avoid}}
 tr{{display:flex;break-inside:avoid;page-break-inside:avoid}}
 th,td{{display:block;flex:1;min-width:0;border:1px solid {border};padding:.4em;text-align:left;overflow-wrap:anywhere}}th{{background:{muted}}}
-img{{max-width:100%;height:auto;break-inside:avoid}}.math{{vertical-align:middle}}.display-math{{text-align:center;margin:1em 0;break-inside:avoid}}
-a{{color:{accent};text-decoration:underline}}hr{{border:0;border-top:1px solid {border}}}li{{margin:.2em 0}}
+img{{max-width:100%;height:auto;break-inside:avoid;page-break-inside:avoid}}.math{{vertical-align:middle}}.display-math{{text-align:center;margin:1em 0;break-inside:avoid}}
+a{{color:{accent};text-decoration:underline}}hr{{border:0;border-top:1px solid {border}}}li{{margin:{list_gap}px 0}}li>p:first-child{{margin:0}}
 </style></head><body>{body}</body></html>"#,
         background = css_color(style.background),
         foreground = css_color(style.foreground),
-        font = css_string(&style.font),
+        font = font(t.body_font.as_deref()),
+        heading = font(t.heading_font.as_deref().or(t.body_font.as_deref())),
+        leading = t.line_height.unwrap_or(1.5),
+        tracking = t.letter_spacing.unwrap_or(0.),
+        gap = t.paragraph_spacing.unwrap_or(style.size * 0.6),
+        list_gap = t.list_spacing.unwrap_or(style.size * 0.2),
+        code = font(t.code_font.as_deref()),
+        code_size = t.code_size.unwrap_or(style.size),
         size = style.size,
         muted = css_color(style.muted),
         border = css_color(style.border),
         accent = css_color(style.accent)
-    ))
+    );
+    Ok(if options.format == Format::Pdf {
+        Output::Print(html)
+    } else {
+        Output::File(html.into_bytes())
+    })
 }
 
 struct Renderer<'a> {
-    path: &'a Path,
-    root: Option<&'a Path>,
-    files: &'a [PathBuf],
+    assets: assets::Assets<'a>,
+    media: Vec<Vec<u8>>,
+    options: Options,
     style: &'a Style,
     bytes: usize,
     definitions: std::collections::HashMap<String, String>,
+    anchors: std::collections::HashMap<String, usize>,
 }
 
 impl Renderer<'_> {
-    fn definitions(&mut self, node: &Node) {
+    fn definitions(&mut self, node: &Node, depth: usize) -> Result<(), ExportError> {
+        if depth > 128 {
+            return Err(ExportError::TooLarge);
+        }
         if let Node::Definition(value) = node {
             self.definitions
                 .insert(value.identifier.clone(), value.url.clone());
         }
         if let Some(children) = node.children() {
             for child in children {
-                self.definitions(child);
+                self.definitions(child, depth + 1)?;
             }
         }
+        Ok(())
     }
 
     fn children(&mut self, node: &Node, depth: usize) -> Result<String, ExportError> {
@@ -281,6 +380,10 @@ impl Renderer<'_> {
         if let Some(children) = node.children() {
             for child in children {
                 out.push_str(&self.node(child, depth + 1)?);
+                // A short link reference can repeat a long URL many times.
+                if out.len() > 128 * 1024 * 1024 {
+                    return Err(ExportError::TooLarge);
+                }
             }
         }
         Ok(out)
@@ -294,16 +397,34 @@ impl Renderer<'_> {
         Ok(match node {
             Node::Text(v) => self.wiki_text(&v.value)?,
             Node::InlineCode(v) => wrap("code", escape(&v.value)),
-            Node::Code(v) => wrap("pre", wrap("code", escape(&v.value))),
+            Node::Code(v) => {
+                if v.lang.as_deref() == Some("mermaid") {
+                    if let Ok(diagram) = crate::mermaid::render(&v.value, &self.style.diagram, 2.) {
+                        return self.picture(
+                            diagram.image.bytes(),
+                            &v.value,
+                            diagram.width,
+                            diagram.height,
+                            false,
+                        );
+                    }
+                }
+                wrap("pre", wrap("code", escape(&v.value)))
+            }
+            Node::Html(v) if v.value.trim_start().starts_with("<!--") => String::new(),
             Node::Html(v) => escape(&v.value),
             Node::Yaml(_) | Node::Toml(_) | Node::Definition(_) => String::new(),
-            Node::Heading(v) => wrap(&format!("h{}", v.depth), self.children(node, depth)?),
+            Node::Heading(v) => {
+                let body = self.children(node, depth)?;
+                let id = self.heading_id(&body);
+                format!(r#"<h{0} id="{id}">{body}</h{0}>"#, v.depth)
+            }
             Node::Paragraph(_) => wrap("p", self.children(node, depth)?),
             Node::Emphasis(_) => wrap("em", self.children(node, depth)?),
             Node::Strong(_) => wrap("strong", self.children(node, depth)?),
             Node::Delete(_) => wrap("del", self.children(node, depth)?),
-            Node::Break(_) => "<br>".into(),
-            Node::ThematicBreak(_) => "<hr>".into(),
+            Node::Break(_) => "<br/>".into(),
+            Node::ThematicBreak(_) => "<hr/>".into(),
             Node::Blockquote(_) => {
                 let mut body = self.children(node, depth)?;
                 if let Some(rest) = body.strip_prefix("<p>[!") {
@@ -335,7 +456,9 @@ impl Renderer<'_> {
                     .checked
                     .map(|checked| if checked { "☑ " } else { "☐ " })
                     .unwrap_or("");
-                wrap("li", format!("{mark}{}", self.children(node, depth)?))
+                let mut body = self.children(node, depth)?;
+                body.insert_str(if body.starts_with("<p>") { 3 } else { 0 }, mark);
+                wrap("li", body)
             }
             Node::Table(v) => {
                 let mut body = String::from("<table>");
@@ -358,14 +481,14 @@ impl Renderer<'_> {
                 body.push_str("</tbody></table>");
                 body
             }
-            Node::Image(v) => self.image(&v.url, &v.alt)?,
+            Node::Image(v) => self.image(&v.url, &v.alt, false)?,
             Node::ImageReference(v) => {
                 let url = self
                     .definitions
                     .get(&v.identifier)
                     .cloned()
-                    .ok_or(ExportError::Image)?;
-                self.image(&url, &v.alt)?
+                    .unwrap_or_default();
+                self.image(&url, &v.alt, false)?
             }
             Node::Link(v) => Self::link(&v.url, self.children(node, depth)?),
             Node::LinkReference(v) => {
@@ -385,10 +508,43 @@ impl Renderer<'_> {
         })
     }
 
+    fn heading_id(&mut self, body: &str) -> String {
+        // Link targets and embed paths are private even in a heading's fragment ID.
+        let base = if body.contains(['<', '&']) {
+            let xml = format!("<h>{body}</h>");
+            let text = resvg::usvg::roxmltree::Document::parse(&xml)
+                .map(|doc| {
+                    doc.descendants()
+                        .filter(|n| n.is_text())
+                        .filter_map(|n| n.text())
+                        .collect::<String>()
+                })
+                .unwrap_or_default();
+            anchor(&text)
+        } else {
+            anchor(body)
+        };
+        let base = if base.is_empty() {
+            "section".to_owned()
+        } else {
+            base
+        };
+        let mut id = base.clone();
+        while self.anchors.contains_key(&id) {
+            let index = self.anchors.get_mut(&base).unwrap();
+            *index += 1;
+            id = format!("{base}-{index}");
+        }
+        self.anchors.insert(id.clone(), 0);
+        id
+    }
+
     fn link(url: &str, body: String) -> String {
-        if url.starts_with('#')
-            || url::Url::parse(url)
-                .is_ok_and(|url| matches!(url.scheme(), "http" | "https" | "mailto"))
+        if let Some(fragment) = url.strip_prefix('#') {
+            let fragment = crate::vault::percent_decode(fragment);
+            format!("<a href=\"#{}\">{body}</a>", anchor(&fragment))
+        } else if url::Url::parse(url)
+            .is_ok_and(|url| matches!(url.scheme(), "http" | "https" | "mailto"))
         {
             format!("<a href=\"{}\">{body}</a>", escape(url))
         } else {
@@ -399,111 +555,115 @@ impl Renderer<'_> {
     fn wiki_text(&mut self, text: &str) -> Result<String, ExportError> {
         let mut out = String::new();
         let mut rest = text;
-        while let Some(start) = rest.find("![[") {
-            out.push_str(&escape(&rest[..start]));
-            let Some(end) = rest[start + 3..].find("]]") else {
-                out.push_str(&escape(&rest[start..]));
-                return Ok(out);
+        while let Some((before, after)) = rest.split_once("[[") {
+            let Some((inner, next)) = after.split_once("]]") else {
+                break;
             };
-            let inner = &rest[start + 3..start + 3 + end];
-            let target = inner.split('|').next().unwrap_or(inner);
-            out.push_str(&self.image(target, target)?);
-            rest = &rest[start + 3 + end + 2..];
+            let (target, suffix) = inner.split_once('|').unwrap_or((inner, ""));
+            let target = target.trim();
+            if let Some(before) = before.strip_suffix('!') {
+                out.push_str(&escape(before));
+                out.push_str(&self.image(target, suffix.trim(), true)?);
+            } else {
+                out.push_str(&escape(before));
+                let label = if suffix.is_empty() {
+                    target.trim_start_matches('#')
+                } else {
+                    suffix.trim()
+                };
+                out.push_str(&Self::link(
+                    if target.starts_with('#') { target } else { "" },
+                    escape(label),
+                ));
+            }
+            rest = next;
         }
         out.push_str(&escape(rest));
         Ok(out)
     }
+}
 
-    fn image(&mut self, target: &str, alt: &str) -> Result<String, ExportError> {
-        if target.starts_with("//") {
-            return Err(ExportError::Image);
+fn anchor(text: &str) -> String {
+    text.to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("-")
+        .chars()
+        .filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+        .collect()
+}
+
+// Strip private %% regions before Markdown parsing, including commands or images inside them.
+// Backticks and fences have the same literal treatment as in Preview.
+fn visible_text(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains("%%") {
+        return text.into();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut comment = false;
+    let mut fence = None;
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        if !comment && (trimmed.starts_with("```") || trimmed.starts_with("~~~")) {
+            let marker = &trimmed[..3];
+            fence = match fence {
+                None => Some(marker),
+                Some(m) if m == marker => None,
+                other => other,
+            };
+            out.push_str(line);
+            continue;
         }
-        if let Ok(url) = url::Url::parse(target) {
-            if url.scheme() != "file" {
-                return Err(ExportError::Image);
+        if fence.is_some() {
+            out.push_str(line);
+            continue;
+        }
+        let mut inline = false;
+        let mut chars = line.chars().peekable();
+        while let Some(c) = chars.next() {
+            if !inline && c == '%' && chars.next_if_eq(&'%').is_some() {
+                comment = !comment;
+            } else if !comment {
+                out.push(c);
+                if c == '\\' {
+                    out.extend(chars.next());
+                } else if c == '`' {
+                    inline = !inline;
+                    while chars.next_if_eq(&'`').is_some() {
+                        out.push(c)
+                    }
+                }
             }
         }
-        let base = url::Url::from_directory_path(self.path.parent().ok_or(ExportError::Image)?)
-            .map_err(|_| ExportError::Image)?;
-        let path = base
-            .join(target)
-            .ok()
-            .and_then(|url| url.to_file_path().ok())
-            .filter(|p| p.is_file())
-            .or_else(|| {
-                self.root
-                    .map(|root| root.join(target))
-                    .filter(|p| p.is_file())
-            })
-            .or_else(|| {
-                let name = Path::new(target)
-                    .file_name()?
-                    .to_string_lossy()
-                    .nfc()
-                    .collect::<String>()
-                    .to_lowercase();
-                self.files
-                    .iter()
-                    .find(|p| {
-                        p.file_name().is_some_and(|n| {
-                            n.to_string_lossy().nfc().collect::<String>().to_lowercase() == name
-                        })
-                    })
-                    .cloned()
-            })
-            .ok_or(ExportError::Image)?;
-        let mime = match crate::file_preview::extension(&path).as_str() {
-            "png" => "image/png",
-            "jpg" | "jpeg" => "image/jpeg",
-            "gif" => "image/gif",
-            "webp" => "image/webp",
-            _ => return Err(ExportError::Image),
-        };
-        let mut bytes = Vec::new();
-        let file = std::fs::File::open(path).map_err(|_| ExportError::Image)?;
-        if !file.metadata().map_err(|_| ExportError::Image)?.is_file() {
-            return Err(ExportError::Image);
-        }
-        file.take(16 * 1024 * 1024 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| ExportError::Image)?;
-        if bytes.len() > 16 * 1024 * 1024 {
-            return Err(ExportError::TooLarge);
-        }
-        self.bytes += bytes.len();
-        if self.bytes > 64 * 1024 * 1024 {
-            return Err(ExportError::TooLarge);
-        }
-        Ok(format!(
-            "<img alt=\"{}\" src=\"data:{mime};base64,{}\">",
-            escape(alt),
-            base64::engine::general_purpose::STANDARD.encode(bytes)
-        ))
     }
-
-    fn math(&mut self, latex: &str, inline: bool) -> Result<String, ExportError> {
-        let math = crate::math::render(
-            latex,
-            self.style.size * crate::math::SCALE,
-            2.,
-            self.style.foreground,
-            inline,
-        )
-        .map_err(|_| ExportError::Math)?;
-        self.bytes += math.image.bytes().len();
-        if self.bytes > 64 * 1024 * 1024 {
-            return Err(ExportError::TooLarge);
-        }
-        Ok(format!("<img class=\"math\" alt=\"{}\" width=\"{}\" height=\"{}\" src=\"data:image/png;base64,{}\">", escape(latex), math.width, math.height, base64::engine::general_purpose::STANDARD.encode(math.image.bytes())))
-    }
+    out.into()
 }
+
+#[cfg(test)]
+mod reference;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn style() -> Style {
+    fn html(
+        text: &str,
+        path: &Path,
+        root: Option<&Path>,
+        files: &[PathBuf],
+        style: &Style,
+    ) -> Result<String, ExportError> {
+        let Output::Print(html) = prepare(text, path, root, files, style, Options::default())?
+        else {
+            unreachable!()
+        };
+        Ok(html)
+    }
+
+    pub(super) fn style() -> Style {
         Style {
-            font: "SF Mono".into(),
+            typography: Typography::default(),
+            diagram: DiagramTheme::from_theme(&Default::default(), false),
+            language: Language::English,
             size: 14.,
             foreground: gpui_kit::rgb(0x222222).into(),
             background: gpui_kit::rgb(0xffffff).into(),
@@ -517,7 +677,7 @@ mod tests {
         let source = "---\ntitle: private metadata\n---\n# Heading\n\n**Strong** and $x^2$.\n\n> [!NOTE] Callout\n> Body\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n```rust\nfn main() {}\n```\n\n<script>alert(1)</script>";
         let out = html(source, Path::new("/vault/Note.md"), None, &[], &style()).unwrap();
         for expected in [
-            "<h1>Heading</h1>",
+            r#"<h1 id="heading">Heading</h1>"#,
             "<strong>Strong</strong>",
             "<table>",
             "<th>A</th>",
@@ -534,16 +694,16 @@ mod tests {
     }
     #[test]
     fn pdf_export_rejects_remote_assets_and_invalid_margins() {
-        assert_eq!(
-            html(
-                "![remote](https://example.org/image.png)",
-                Path::new("/vault/Note.md"),
-                None,
-                &[],
-                &style()
-            ),
-            Err(ExportError::Image)
-        );
+        let html = html(
+            "![remote](https://example.org/image.png)",
+            Path::new("/vault/Note.md"),
+            None,
+            &[],
+            &style(),
+        )
+        .unwrap();
+        assert!(html.contains("remote"));
+        assert!(!html.contains("example.org") && !html.contains("<img"));
         for margin_mm in [f64::NAN, f64::INFINITY, 0., 51.] {
             assert!(!Options {
                 margin_mm,
@@ -598,6 +758,9 @@ mod tests {
         std::fs::write(&target, b"original").unwrap();
         assert_eq!(save(&target, b"not PDF"), Err(ExportError::Render));
         assert_eq!(std::fs::read(&target).unwrap(), b"original");
+        assert!(save(&target, b"%PDF-test").is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"original");
+        let target = dir.join("New.pdf");
         save(&target, b"%PDF-test").unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"%PDF-test");
         std::fs::remove_dir_all(dir).unwrap();

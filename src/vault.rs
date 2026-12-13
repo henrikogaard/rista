@@ -223,6 +223,8 @@ impl Vault {
         self.all_items.clear();
         self.search_paths = Arc::new(Vec::new());
         self.notes.clear();
+        self.tasks.clear();
+        self.tags.clear();
         self.attachments.borrow_mut().clear();
         self.by_rel.clear();
         self.by_stem.clear();
@@ -338,6 +340,16 @@ impl Vault {
     ) {
         self.expanded = folders.into_iter().collect();
         self.filter_tree(cx);
+    }
+
+    pub(crate) fn contains_file(&self, path: &Path) -> bool {
+        self.known_paths.contains(path)
+    }
+
+    pub(crate) fn note_tasks(&self, path: &Path) -> &[NoteTask] {
+        self.content_cache
+            .get(path)
+            .map_or(&[], |(_, note)| note.tasks.as_slice())
     }
 
     pub fn explorer_paths(&self) -> Vec<PathBuf> {
@@ -495,11 +507,12 @@ impl Vault {
             for tag in &content.tags {
                 *counts.entry(tag.clone()).or_default() += 1;
             }
-            for (line, text) in &content.tasks {
+            for (line, text, plan) in &content.tasks {
                 tasks.push(crate::properties::VaultTask {
                     path: note.clone(),
                     line: *line,
                     text: text.clone(),
+                    plan: *plan,
                 });
             }
             for alias in &content.aliases {
@@ -1269,14 +1282,16 @@ pub(crate) fn content_stamp(path: &Path) -> Option<ContentStamp> {
 /// once per change for the backlink scan.
 type CanvasRefs = (Vec<String>, Vec<(String, bool)>);
 
+/// Open checkbox with its 1-based source line, text and optional due date.
+type NoteTask = (usize, String, Option<crate::task_plan::Plan>);
+
 /// Parsed per-note content the vault reuses across refreshes.
 #[derive(Default)]
 struct NoteContent {
     aliases: Vec<String>,
     /// Deduplicated bare tags (frontmatter + inline).
     tags: Vec<String>,
-    /// Open tasks as `(1-based line, text)`.
-    tasks: Vec<(usize, String)>,
+    tasks: Vec<NoteTask>,
     /// Local destinations and their syntax, in body order.
     link_targets: Vec<(String, bool)>,
     /// Frontmatter `(key, value)` pairs for the property schema.
@@ -1294,11 +1309,17 @@ fn parse_note_content(text: &str, is_canvas: bool) -> NoteContent {
             Err(_) => (Vec::new(), Vec::new()),
         });
     } else {
-        content.aliases = crate::properties::frontmatter_aliases(text);
-        content.tags = crate::properties::note_tags(text);
-        content.tasks = crate::properties::open_task_lines(text);
+        content.tasks = crate::properties::open_task_lines(text)
+            .into_iter()
+            .map(|(line, text)| {
+                let plan = crate::task_plan::split(&text).1;
+                (line, text, plan)
+            })
+            .collect();
         content.link_targets = local_link_targets(text);
         content.properties = crate::properties::properties(text);
+        content.aliases = crate::properties::aliases_from_properties(&content.properties);
+        content.tags = crate::properties::note_tags(text, &content.properties);
     }
     content
 }
@@ -1391,6 +1412,15 @@ fn backlinks_from_cache(
 }
 
 pub(crate) fn local_link_targets(text: &str) -> Vec<(String, bool)> {
+    let mut options = markdown::ParseOptions::gfm();
+    options.constructs.frontmatter = true;
+    let Ok(root) = markdown::to_mdast(text, &options) else {
+        return Vec::new();
+    };
+    local_targets_in(&root)
+}
+
+pub(crate) fn local_targets_in(root: &markdown::mdast::Node) -> Vec<(String, bool)> {
     use markdown::mdast::Node;
     fn definitions(node: &Node, out: &mut std::collections::HashMap<String, String>) {
         if let Node::Definition(def) = node {
@@ -1435,15 +1465,10 @@ pub(crate) fn local_link_targets(text: &str) -> Vec<(String, bool)> {
             walk(child, defs, out);
         }
     }
-    let mut options = markdown::ParseOptions::gfm();
-    options.constructs.frontmatter = true;
-    let Ok(root) = markdown::to_mdast(text, &options) else {
-        return Vec::new();
-    };
     let mut defs = std::collections::HashMap::new();
-    definitions(&root, &mut defs);
+    definitions(root, &mut defs);
     let mut out = Vec::new();
-    walk(&root, &defs, &mut out);
+    walk(root, &defs, &mut out);
     out
 }
 
@@ -1548,6 +1573,46 @@ mod content_index_tests {
     }
 
     #[test]
+    fn task_plans_follow_external_edits_moves_and_a_fresh_cache() {
+        let root = temp_root("task-plans");
+        let tpl = root.join("templates");
+        let old = root.join("a.md");
+        let moved = root.join("b.md");
+        let mut cache = HashMap::new();
+        let mut tasks = Vec::new();
+        let now = chrono::NaiveDate::from_ymd_opt(2027, 1, 1)
+            .unwrap()
+            .and_hms_opt(9, 0, 0)
+            .unwrap();
+        let mut check = |path: &PathBuf, expected, reopen| {
+            if reopen {
+                cache.clear();
+            }
+            let notes = std::slice::from_ref(path);
+            assert!(Vault::refresh_watched_content(&mut cache, notes, &tpl));
+            Vault::aggregate_content(
+                notes,
+                &cache,
+                &mut Vec::new(),
+                &mut tasks,
+                &mut HashMap::new(),
+            );
+            assert_eq!(tasks.len(), 1);
+            assert_eq!(tasks[0].path, *path);
+            assert_eq!(crate::task_plan::reminder_count(&tasks, now), expected);
+        };
+        std::fs::write(&old, "- [ ] Call @due(2027-01-01 08:00)").unwrap();
+        check(&old, 1, false);
+        std::fs::write(&old, "- [ ] Call @due(2027-01-01 10:00)").unwrap();
+        check(&old, 0, false);
+        std::fs::rename(&old, &moved).unwrap();
+        std::fs::write(&moved, "Note\n- [ ] Call @due(2027-01-01 08:00)").unwrap();
+        check(&moved, 1, false);
+        check(&moved, 1, true);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn template_edit_reports_a_change_so_the_epoch_advances() {
         let root = temp_root("template-epoch");
         let tpl = root.join("templates");
@@ -1611,6 +1676,15 @@ mod content_index_tests {
     }
 
     #[test]
+    fn index_preserves_first_alias_key_and_deduplicates_scalar_tags() {
+        let text = "---\nalias: West, East\naliases: [South]\ntags: rain, fog\n---\n#rain #wind";
+        let content = parse_note_content(text, false);
+        assert_eq!(content.aliases, ["West", "East"]);
+        assert_eq!(content.tags, ["fog", "rain", "wind"]);
+        assert_eq!(content.properties, crate::properties::properties(text));
+    }
+
+    #[test]
     fn parse_note_content_collects_tags_tasks_aliases_and_wiki_links() {
         let text = "---\ntags: [a, b]\naliases: [Zeta]\n---\n- [ ] open\n- [x] done\n#inline and [[Link]]\n";
         let content = parse_note_content(text, false);
@@ -1619,7 +1693,7 @@ mod content_index_tests {
             vec!["a".to_string(), "b".to_string(), "inline".to_string()]
         );
         assert_eq!(content.aliases, vec!["Zeta".to_string()]);
-        assert_eq!(content.tasks, vec![(5, "open".to_string())]);
+        assert_eq!(content.tasks, vec![(5, "open".to_string(), None)]);
         assert_eq!(content.link_targets, vec![("Link".to_string(), true)]);
         assert!(content.canvas_refs.is_none());
     }
@@ -1640,13 +1714,13 @@ mod content_index_tests {
         let mut cache: HashMap<PathBuf, (ContentStamp, NoteContent)> = HashMap::new();
         let a = NoteContent {
             tags: vec!["x".to_string()],
-            tasks: vec![(2, "one".to_string())],
+            tasks: vec![(2, "one".to_string(), None)],
             aliases: vec!["Ali".to_string()],
             ..NoteContent::default()
         };
         let b = NoteContent {
             tags: vec!["x".to_string(), "y".to_string()],
-            tasks: vec![(1, "two".to_string())],
+            tasks: vec![(1, "two".to_string(), None)],
             aliases: vec!["ali".to_string()],
             ..NoteContent::default()
         };
@@ -1825,6 +1899,11 @@ mod content_index_tests {
 #[cfg(test)]
 mod link_diagnostics_tests {
     use std::path::PathBuf;
+
+    #[test]
+    fn literal_percent_before_unicode_is_not_an_escape() {
+        assert_eq!(super::percent_decode("100%雪%20❄.md"), "100%雪 ❄.md");
+    }
 
     #[test]
     fn relative_link_targets_round_trip_for_unicode_paths() {

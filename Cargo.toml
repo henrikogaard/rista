@@ -22,8 +22,14 @@ unicode-normalization = "0.1.25"
 directories = "6"
 chrono = "0.4"
 smol = "2"
+# GPUI's Platform trait exposes both types in its public signatures.
+futures-channel = "0.3"
+smallvec = "1"
 anyhow = "1"
 base64 = "0.22"
+# Already used by GPUI. Validate and flatten local images and checksum DOCX parts.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+crc32fast = "1"
 ureq = "3.4.2"
 lsp-types = { version = "0.97.0", features = ["proposed"] }
 url = "2"
@@ -54,6 +60,8 @@ merman = { version = "=0.8.0", default-features = false, features = [
 resvg = { version = "0.45", default-features = false, features = ["text", "system-fonts"] }
 
 [features]
+# Opt-in native window regression run, driven by scripts/dev/performance.py.
+perf-probe = []
 # Links vendor/sparkle/Sparkle.framework and enables the Sparkle updater
 # (macOS .app builds via scripts/bundle-macos.sh).
 sparkle = []

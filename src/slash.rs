@@ -176,9 +176,8 @@ impl CompletionProvider for VaultCompletions {
                 .into_iter()
                 .filter_map(|path| {
                     let name = path.file_stem()?.to_string_lossy().to_string();
-                    let text = std::fs::read_to_string(&path).ok()?;
-                    let ctx = crate::templater::TemplateCtx::new(&title, now);
-                    Some((name, crate::templater::expand(&text, &ctx).text))
+                    let text = crate::app::template_snippet(root, &path, &title, now)?;
+                    Some((name, text))
                 })
                 .collect()
         };
