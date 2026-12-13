@@ -99,7 +99,12 @@ The Unix app instance and CLI writers coordinate through a private local
 socket and process lock. If a running app cannot confirm a forwarded write,
 the CLI reports an error and does not retry the disk write. File writes refuse
 dirty or conflicted editor buffers rather than saving or discarding them.
-Non-Unix builds report that coordinated writes are unsupported.
+
+On Windows, the editor and command-line writers take an exclusive lock for
+the current settings profile. Quit Rísta before running a write command or
+opening a file or URL from another process. A second launch cannot forward
+requests to a running window. Use **Open file** or **Open folder** in that
+window instead. Read-only commands still read the saved files.
 
 ## Install the command
 
@@ -112,5 +117,8 @@ the destination already points to this app. A stale symlink left after moving
 the app is refused; remove it manually before installing again. Development
 executables cannot be installed this way.
 
-CLI and URL behavior is currently tested on macOS only. URL scheme registration
-in a packaged installation has not yet been verified.
+The Linux candidate installs `/usr/bin/rista`. The Windows candidate installs
+`%LOCALAPPDATA%\Programs\Rista\rista.exe` by default and leaves PATH alone.
+See [native desktop checks](native-desktop.md) for installation, optional
+`rista:` handling and the limits of the available evidence. Test URL
+registration separately from invoking the binary with a URL argument.
