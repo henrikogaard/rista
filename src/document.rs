@@ -4162,17 +4162,7 @@ impl Document {
             && spellcheck::target_matches(&text, self.revision, revision, start, end, original)
     }
 
-    /// Apply live-editing settings onto this editor.
-    pub fn apply_settings(
-        &mut self,
-        settings: &Settings,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.enabled_style_snippets != settings.enabled_style_snippets {
-            self.enabled_style_snippets = settings.enabled_style_snippets.clone();
-            self.refresh_style(cx);
-        }
+    pub(crate) fn refresh_canvas_settings(&self, settings: &Settings, cx: &mut Context<Self>) {
         if let Some(canvas) = &self.canvas_view {
             let style = self.resolved_style.clone();
             let enabled_style_snippets = self.enabled_style_snippets.clone();
@@ -4186,6 +4176,20 @@ impl Document {
                 )
             });
         }
+    }
+
+    /// Apply live-editing settings onto this editor.
+    pub fn apply_settings(
+        &mut self,
+        settings: &Settings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.enabled_style_snippets != settings.enabled_style_snippets {
+            self.enabled_style_snippets = settings.enabled_style_snippets.clone();
+            self.refresh_style(cx);
+        }
+        self.refresh_canvas_settings(settings, cx);
         if let Some(pdf) = &self.pdf {
             pdf.update(cx, |pdf, cx| {
                 pdf.set_language(settings.language, window, cx)

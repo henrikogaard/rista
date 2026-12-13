@@ -18,8 +18,12 @@ impl Workspace {
         if self.settings.properties_visibility != self.settings_baseline.properties_visibility {
             for doc in &self.docs {
                 doc.entity.update(cx, |doc, cx| {
-                    doc.callout_folds = preview::CalloutFolds::default();
-                    doc.refresh_preview_style(cx);
+                    if doc.is_canvas {
+                        doc.refresh_canvas_settings(&self.settings, cx);
+                    } else {
+                        doc.callout_folds = preview::CalloutFolds::default();
+                        doc.refresh_preview_style(cx);
+                    }
                 });
             }
         }
