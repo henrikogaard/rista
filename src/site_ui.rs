@@ -437,6 +437,12 @@ impl SiteDialog {
                     page.omitted_embeds
                 ));
             }
+            for target in &page.omitted_targets {
+                row = row.child(format!(
+                    "{} · {target}",
+                    l.text("Omitted link", "Utelatt lenke")
+                ));
+            }
             for href in &entry.broken {
                 row = row.child(format!(
                     "{} · {href}",

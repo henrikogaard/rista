@@ -50,10 +50,7 @@ fn inventory(root: &Path, filters: &IgnoreFilters) -> Result<Vec<PathBuf>, Error
     if incomplete {
         return Err(Error::Source);
     }
-    Ok(files
-        .into_iter()
-        .filter(|p| is_markdown(p) || crate::vault::is_image_file(p))
-        .collect())
+    Ok(files)
 }
 
 impl Selection {
@@ -67,6 +64,7 @@ impl Selection {
         let files = inventory(root, filters)?;
         let mut notes = self.notes.clone();
         for path in paths {
+            let path = path.components().as_path();
             if path.is_symlink() {
                 return Err(Error::Selection);
             }
@@ -176,6 +174,7 @@ impl Site {
             };
             included.insert(path, name);
         }
+        let inventory = publish::Inventory::new(Some(root), &files, &included);
         let mut pages = BTreeMap::new();
         let mut bytes = 0;
         for source in &selection.notes {
@@ -185,11 +184,24 @@ impl Site {
                 return Err(Error::Conflict(name.clone()));
             }
             let mut text = String::new();
-            let file = fs::File::open(&path).map_err(|_| Error::Source)?;
+            let mut options = fs::OpenOptions::new();
+            options.read(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+            }
+            let file = options.open(&path).map_err(|_| Error::Source)?;
+            if !file.metadata().is_ok_and(|m| m.is_file())
+                || path.canonicalize().ok().as_ref() != Some(&path)
+            {
+                return Err(Error::Source);
+            }
             file.take(2 * 1024 * 1024 + 1)
                 .read_to_string(&mut text)
                 .map_err(|_| Error::Source)?;
-            let page = publish::render(&text, &path, Some(root), &files, style, &included)
+            let page = inventory
+                .render(&text, &path, style)
                 .map_err(|e| Error::Render(source.clone(), e))?;
             bytes += page.html.len();
             if bytes > MAX_BYTES {
@@ -210,16 +222,12 @@ impl Site {
             root: root.to_owned(),
             pages,
         };
-        site.finish(selection.every_page, language, bytes)?;
+        site.finish(selection.every_page, language)?;
         Ok(site)
     }
 
-    fn finish(
-        &mut self,
-        every_page: bool,
-        language: Language,
-        mut bytes: usize,
-    ) -> Result<(), Error> {
+    fn finish(&mut self, every_page: bool, language: Language) -> Result<(), Error> {
+        let mut bytes = 0;
         let mut anchors = HashMap::new();
         let mut list = String::new();
         for (name, entry) in &self.pages {
@@ -270,15 +278,15 @@ impl Site {
                 ));
             }
             nav.push_str("</nav><hr>");
-            bytes += nav.len();
-            if bytes > MAX_BYTES {
-                return Err(Error::Limit);
-            }
             page.html = page
                 .html
                 .replacen("<html>", &format!(r#"<html lang="{lang}">"#), 1)
                 .replacen("<body>", &format!("<body>{nav}<main>"), 1)
                 .replacen("</body>", "</main></body>", 1);
+            bytes += page.html.len();
+            if bytes > MAX_BYTES {
+                return Err(Error::Limit);
+            }
         }
         Ok(())
     }

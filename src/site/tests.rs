@@ -58,6 +58,7 @@ fn only_selected_pages_and_assets_leave_the_vault() {
     let home = &site.pages["index.html"];
     assert_eq!(home.page.assets.len(), 1);
     assert_eq!(home.page.omitted_links, 3);
+    assert_eq!(home.page.omitted_targets, ["Log", "Private", "Missing"]);
     assert_eq!(home.page.omitted_embeds, 1);
     assert_eq!(home.broken, ["#yesterday"]);
     assert!(!home.page.html.contains("href=\"#yesterday\""));
@@ -218,6 +219,7 @@ fn symlinks_cannot_redirect_source_or_destination() {
     fs::write(&outside, "PRIVATE").unwrap();
     symlink(&output, config.join("out")).unwrap();
     assert!(Destination::inspect(&site, &config.join("out"), &config).is_err());
+    assert!(Destination::inspect(&site, &config.join("out/"), &config).is_err());
     let ready = Destination::inspect(&site, &output, &config).unwrap();
     symlink(&outside, output.join("index.html")).unwrap();
     assert!(ready.write(&site).is_err());
@@ -232,4 +234,64 @@ fn symlinks_cannot_redirect_source_or_destination() {
         Language::English
     )
     .is_err());
+}
+
+#[test]
+#[cfg(unix)]
+fn same_path_replacements_cannot_inherit_ownership() {
+    let (_dir, root, output, config) = garden();
+    let site = build(&root, &selection(&root));
+    let before = Destination::inspect(&site, &output, &config).unwrap();
+    fs::rename(&output, output.with_file_name("original")).unwrap();
+    fs::create_dir(&output).unwrap();
+    assert!(before.write(&site).is_err());
+    assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
+    Destination::inspect(&site, &output, &config)
+        .unwrap()
+        .write(&site)
+        .unwrap();
+    let index = output.join("index.html");
+    fs::rename(&index, output.join("saved")).unwrap();
+    fs::copy(output.join("saved"), &index).unwrap();
+    assert!(Destination::inspect(&site, &output, &config).is_err());
+}
+
+#[test]
+fn sharing_the_vault_index_keeps_the_same_html() {
+    use std::time::Instant;
+    let root = Path::new("/vault");
+    let files: Vec<_> = (0..1000)
+        .map(|i| root.join(format!("note-{i}.md")))
+        .collect();
+    let included = files
+        .iter()
+        .take(24)
+        .enumerate()
+        .map(|(i, path)| (path.clone(), format!("page-{i}.html")))
+        .collect();
+    let style = style();
+    let text = "# Title\n\n[[note-1]] [two](note-2.md) [[note-42]]";
+    let start = Instant::now();
+    let individual: Vec<_> = files
+        .iter()
+        .take(24)
+        .map(|path| {
+            publish::render(text, path, Some(root), &files, &style, &included)
+                .unwrap()
+                .html
+        })
+        .collect();
+    let separate = start.elapsed();
+    let start = Instant::now();
+    let inventory = publish::Inventory::new(Some(root), &files, &included);
+    for (path, expected) in files.iter().zip(individual) {
+        let page = inventory.render(text, path, &style).unwrap();
+        assert_eq!(page.html, expected);
+        assert_eq!(page.omitted_targets, ["note-42"]);
+        assert!(!page.html.contains("note-42"));
+    }
+    eprintln!(
+        "24 pages from 1000 notes, per-page index {separate:?}, shared index {:?}",
+        start.elapsed()
+    );
 }

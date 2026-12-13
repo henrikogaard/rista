@@ -43,7 +43,8 @@ relative path. Two notes named `Log.md` keep distinct, stable links. A move or
 rename changes the URL. Update references before rebuilding.
 
 Use the same vault, destination and local app profile. A private receipt in
-the app settings folder records output names and SHA-256 hashes. Rísta lists
+the app settings folder records output names, file identities on Unix and
+SHA-256 hashes. Rísta lists
 previous pages missing from the new selection for explicit removal. An edited
 page, a symbolic link or a conflicting file blocks the rebuild. Resolve the
 conflict or choose a fresh folder. Unrelated files stay in place. Check the
@@ -96,4 +97,6 @@ printf 'keep' > "$run/Site/other.html"
   is absent. Editing the ferry HTML should block another rebuild.
 
 Record the revision, environment and observed results with the run. The focused
-tests use copies of the same files and temporary local destinations.
+tests use copies of the same files and temporary local destinations. Run
+`cargo test --locked site:: -- --nocapture` to compare one shared index with
+24 separate indexes for 1,000 notes and check that each page is identical.
