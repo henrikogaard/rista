@@ -291,6 +291,7 @@ pub struct Workspace {
     /// must not append a new history entry.
     nav_suppress: bool,
     sidebar_details_scroll: ScrollHandle,
+    panel_resize: Option<(Panel, f32)>,
     /// Whether the sidebar's Starred group is expanded.
     starred_open: bool,
     bookmark_drop_target: Option<DropTarget>,
@@ -620,6 +621,7 @@ pub(crate) enum PaletteCmd {
     SourceMode,
     SplitMode,
     PreviewMode,
+    ArrangePanels,
     ToggleSidebar,
     ToggleZen,
     ProjectSearch,
@@ -739,6 +741,7 @@ impl PaletteCmd {
         Self::SourceMode,
         Self::SplitMode,
         Self::PreviewMode,
+        Self::ArrangePanels,
         Self::ToggleSidebar,
         Self::ToggleZen,
         Self::ProjectSearch,
@@ -858,6 +861,7 @@ impl PaletteCmd {
             SourceMode => "view_source",
             SplitMode => "view_split",
             PreviewMode => "view_preview",
+            ArrangePanels => "arrange_panels",
             ToggleSidebar => "toggle_sidebar",
             ToggleZen => "toggle_zen",
             ProjectSearch => "open_project_search",
@@ -982,6 +986,7 @@ impl PaletteCmd {
             SourceMode => "Kildemodus",
             SplitMode => "Delt visning",
             PreviewMode => "Forhåndsvisning",
+            ArrangePanels => "Ordne paneler…",
             ToggleSidebar => "Veksle sidepanel",
             ToggleZen => "Veksle fokusmodus",
             ProjectSearch => "Søk i prosjektet",
@@ -1260,6 +1265,21 @@ impl PaletteCmd {
                 &["mode", "side by side"],
             ),
             PreviewMode => (assets::IconName::Eye, "View: preview", &["reading", "mode"]),
+            ArrangePanels => (
+                assets::IconName::SlidersHorizontal,
+                "Arrange panels…",
+                &[
+                    "sidebar",
+                    "inspector",
+                    "calendar",
+                    "restore",
+                    "reset",
+                    "layout",
+                    "sidepanel",
+                    "kalender",
+                    "inspektør",
+                ],
+            ),
             ToggleSidebar => (
                 assets::IconName::PanelLeft,
                 "Toggle sidebar",
@@ -1788,6 +1808,7 @@ impl Workspace {
             nav_pos: 0,
             nav_suppress: false,
             sidebar_details_scroll: ScrollHandle::new(),
+            panel_resize: None,
             starred_open: settings.panes.starred,
             bookmark_drop_target: None,
             dragged_bookmark: None,
@@ -3886,7 +3907,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.toggle_panel(Panel::Agent, cx) {
+        if self.settings.toolbar_layout.show_developer_tools && self.toggle_panel(Panel::Agent, cx)
+        {
             self.agent_panel
                 .update(cx, |panel, cx| panel.focus_composer(window, cx));
         }
@@ -8921,6 +8943,7 @@ impl Workspace {
             PaletteCmd::SourceMode => self.set_view_mode(ViewMode::Source, window, cx),
             PaletteCmd::SplitMode => self.set_view_mode(ViewMode::Split, window, cx),
             PaletteCmd::PreviewMode => self.set_view_mode(ViewMode::Preview, window, cx),
+            PaletteCmd::ArrangePanels => self.defer_dialog(Self::arrange_panels, window, cx),
             PaletteCmd::ToggleSidebar => self.on_toggle_sidebar(&ToggleSidebar, window, cx),
             PaletteCmd::ToggleZen => self.on_toggle_zen(&ToggleZen, window, cx),
             PaletteCmd::ProjectSearch => self.defer_dialog(
@@ -13110,11 +13133,7 @@ impl Workspace {
                             }))
                     },
                 ));
-                this.child(
-                    gpui_kit::component::scroll::ScrollableElement::overflow_y_scrollbar(
-                        rows.max_h(px(180.)),
-                    ),
-                )
+                this.child(rows)
             })
             .when(self.outline_open && headings.is_empty(), |this| {
                 this.child(
@@ -13122,7 +13141,10 @@ impl Workspace {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child("No headings in this note"),
+                            .child(self.tr(
+                                "No headings in this note",
+                                "Ingen overskrifter i dette notatet",
+                            )),
                     ),
                 )
             })
@@ -13338,13 +13360,7 @@ impl Workspace {
                         );
                     }
                 }
-                this.child(
-                    gpui_kit::component::scroll::ScrollableElement::overflow_y_scrollbar(
-                        // Two-line rows (name + context snippet) need
-                        // more than the old one-line 160px budget.
-                        rows.max_h(px(240.)),
-                    ),
-                )
+                this.child(rows)
             })
     }
 
@@ -13464,11 +13480,7 @@ impl Workspace {
                                 ),
                         );
                 }
-                this.child(
-                    gpui_kit::component::scroll::ScrollableElement::overflow_y_scrollbar(
-                        rows.max_h(px(160.)),
-                    ),
-                )
+                this.child(rows)
             })
     }
 
@@ -13950,11 +13962,7 @@ impl Workspace {
                                     },
                                 ))
                         }));
-                this.child(
-                    gpui_kit::component::scroll::ScrollableElement::overflow_y_scrollbar(
-                        rows.max_h(px(200.)),
-                    ),
-                )
+                this.child(rows)
             })
             .when(self.tasks_open && tasks.is_empty(), |this| {
                 this.child(
@@ -13962,7 +13970,7 @@ impl Workspace {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child("No open tasks"),
+                            .child(self.tr("No open tasks", "Ingen åpne oppgaver")),
                     ),
                 )
             })
@@ -14130,21 +14138,14 @@ impl Workspace {
                             })
                     },
                 ));
-                this.child(
-                    gpui_kit::component::scroll::ScrollableElement::overflow_y_scrollbar(
-                        rows.max_h(px(200.)),
-                    ),
-                )
+                this.child(rows)
             })
             .when(self.tags_open && tags.is_empty(), |this| {
-                this.child(
-                    div().w_full().px_2().pb_1().child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child("No tags in this vault"),
+                this.child(div().w_full().px_2().pb_1().child(
+                    div().text_xs().text_color(theme.muted_foreground).child(
+                        self.tr("No tags in this vault", "Ingen emneknagger i dette hvelvet"),
                     ),
-                )
+                ))
             })
     }
 
@@ -14287,7 +14288,11 @@ impl Workspace {
     }
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let ui = Metrics::get(cx);
+        let layout = &self.settings.panel_layout;
+        let ui = layout.density.map_or_else(
+            || Metrics::get(cx),
+            |density| density.metrics(self.settings.ui_font_size),
+        );
         let theme = cx.theme().colors;
         let view = cx.entity();
         let (tree_state, vault_root, filter_active) = {
@@ -14318,7 +14323,7 @@ impl Workspace {
         let show_controls =
             self.explorer_search_open || filter_active || !self.move_undo.is_empty();
 
-        v_flex()
+        let header = v_flex()
             .size_full()
             // ── Vault Identity Header (aligned flush with sidebar sections; drop zone for vault root) ──
             .child(
@@ -14354,7 +14359,9 @@ impl Workspace {
                     })
                     .child(
                         h_flex()
-                            .id("sidebar-vault-switcher").named_action(self.tr("Switch vault", "Bytt hvelv"), theme.ring).aria_value(vault_name.clone())
+                            .id("sidebar-vault-switcher")
+                            .named_action(self.tr("Switch vault", "Bytt hvelv"), theme.ring)
+                            .aria_value(vault_name.clone())
                             .flex_1()
                             .min_w_0()
                             .gap_2()
@@ -14407,80 +14414,134 @@ impl Workspace {
                             ),
                     )
                     .child(
-                        ui.tool("sidebar-quick-search", assets::IconName::Search, shortcut_tip(self.tr("Quick open", "Hurtigåpning"), "quick_open", cx))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.on_quick_open(&QuickOpen, window, cx);
-                            })),
-                    ),
-            )
-            // ── Workspace Quick-Action Strip ──
-            .child(
-                v_flex()
-                    .w_full()
-                    .flex_shrink_0()
-                    .pb_1()
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .min_h(ui.row)
-                            .flex_shrink_0()
-                            .px(ui.inset)
-                            .items_center()
-                            .justify_between()
-                            .child(ui.section(self.tr("Workspace", "Arbeidsområde"), cx)),
+                        ui.tool(
+                            "sidebar-arrange",
+                            assets::IconName::SlidersHorizontal,
+                            self.tr("Arrange panels", "Ordne paneler"),
+                        )
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.arrange_panels(window, cx)),
+                        ),
                     )
                     .child(
-                        h_flex()
-                            .w_full()
-                            .px(ui.gap)
-                            .pb_1()
-                            .justify_between()
-                            .items_center()
-                            .child(
-                                ui.choice(rail_tool("vault-home", assets::IconName::House, self.tr("Home dashboard", "Hjem-oversikt")), home_active, cx)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        if let Some(root) = this.vault.read(cx).root.clone() {
-                                            this.open_folder_page(root, window, cx);
-                                        }
-                                    })),
-                            )
-                            .child(
-                                rail_tool("workspace-daily-note", assets::IconName::CalendarDays, self.tr("Today's daily note", "Dagens notat"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.on_open_daily(&OpenDailyNote, window, cx);
-                                    })),
-                            )
-                            .child(
-                                rail_tool("workspace-inbox", assets::IconName::Inbox, self.tr("Inbox", "Innboks")).when(inbox_count > 0, |btn| btn.label(inbox_count.to_string()))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.on_open_inbox(&OpenInbox, window, cx);
-                                    })),
-                            )
-                            .child(
-                                rail_tool("workspace-tasks", assets::IconName::ListTodo, self.tr("Tasks", "Oppgaver"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.tasks_open = true;
-                                        this.settings.panes.tasks = true;
-                                        this.show_panel(Panel::Tasks, cx);
-                                    })),
-                            )
-                            .child(
-                                ui.choice(rail_tool("workspace-graph", assets::IconName::Waypoints, self.tr("Graph view", "Grafvisning")), self.graph.is_some(), cx)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.on_open_graph(&OpenGraph, window, cx);
-                                    })),
-                            )
-                            .child(
-                                rail_tool("workspace-capture", assets::IconName::SquarePen, self.tr("Quick capture", "Hurtignotat"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.on_quick_capture(&QuickCapture, window, cx);
-                                    })),
-                            ),
+                        ui.tool(
+                            "sidebar-quick-search",
+                            assets::IconName::Search,
+                            shortcut_tip(self.tr("Quick open", "Hurtigåpning"), "quick_open", cx),
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.on_quick_open(&QuickOpen, window, cx);
+                        })),
                     ),
-            )
-            // ── Pinned / Bookmarks ──
-            .child(self.render_starred(cx))
-            // ── Notes Section Header ──
+            );
+        let mut navigation = Some(
+            v_flex()
+                .w_full()
+                .flex_shrink_0()
+                .pb_1()
+                .child(
+                    h_flex()
+                        .w_full()
+                        .min_h(ui.row)
+                        .flex_shrink_0()
+                        .px(ui.inset)
+                        .items_center()
+                        .justify_between()
+                        .child(ui.section(self.tr("Workspace", "Arbeidsområde"), cx)),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .px(ui.gap)
+                        .pb_1()
+                        .justify_between()
+                        .items_center()
+                        .child(
+                            ui.choice(
+                                rail_tool(
+                                    "vault-home",
+                                    assets::IconName::House,
+                                    self.tr("Home dashboard", "Hjem-oversikt"),
+                                ),
+                                home_active,
+                                cx,
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    if let Some(root) = this.vault.read(cx).root.clone() {
+                                        this.open_folder_page(root, window, cx);
+                                    }
+                                },
+                            )),
+                        )
+                        .child(
+                            rail_tool(
+                                "workspace-daily-note",
+                                assets::IconName::CalendarDays,
+                                self.tr("Today's daily note", "Dagens notat"),
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.on_open_daily(&OpenDailyNote, window, cx);
+                                },
+                            )),
+                        )
+                        .child(
+                            rail_tool(
+                                "workspace-inbox",
+                                assets::IconName::Inbox,
+                                self.tr("Inbox", "Innboks"),
+                            )
+                            .when(inbox_count > 0, |btn| btn.label(inbox_count.to_string()))
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.on_open_inbox(&OpenInbox, window, cx);
+                                },
+                            )),
+                        )
+                        .child(
+                            rail_tool(
+                                "workspace-tasks",
+                                assets::IconName::ListTodo,
+                                self.tr("Tasks", "Oppgaver"),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.tasks_open = true;
+                                this.settings.panes.tasks = true;
+                                this.show_panel(Panel::Tasks, cx);
+                            })),
+                        )
+                        .child(
+                            ui.choice(
+                                rail_tool(
+                                    "workspace-graph",
+                                    assets::IconName::Waypoints,
+                                    self.tr("Graph view", "Grafvisning"),
+                                ),
+                                self.graph.is_some(),
+                                cx,
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.on_open_graph(&OpenGraph, window, cx);
+                                },
+                            )),
+                        )
+                        .child(
+                            rail_tool(
+                                "workspace-capture",
+                                assets::IconName::SquarePen,
+                                self.tr("Quick capture", "Hurtignotat"),
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.on_quick_capture(&QuickCapture, window, cx);
+                                },
+                            )),
+                        ),
+                ),
+        );
+        let mut notes = Some(v_flex().flex_1().min_h_0()
             .child(
                 h_flex()
                     .w_full()
@@ -14570,14 +14631,14 @@ impl Workspace {
                                         let folder_count = is_folder
                                             .then(|| folder_note_count(item))
                                             .filter(|&n| n > 0);
-                                        let folder_icon_color = if depth == 0 {
+                                        let folder_icon_color = if depth == 0 && this.settings.panel_layout.folder_colors {
                                             folder_accent_color(item.label.as_ref(), theme)
                                         } else {
                                             theme.muted_foreground
                                         };
                                         let file_icon: Option<(assets::IconName, Hsla)> = if is_folder
                                         {
-                                            Some((
+                                            this.settings.panel_layout.folder_icons.then_some((
                                                 if entry.is_expanded() {
                                                     assets::IconName::FolderOpen
                                                 } else {
@@ -14911,9 +14972,19 @@ impl Workspace {
                     )
                     .py_0p5()
                     .vertical_scrollbar(&tree_scroll),
-            )
-            // ── Docked Mini-Calendar at Sidebar Bottom ──
-            .child(self.render_calendar_pane(cx))
+            ));
+        header.children(
+            layout
+                .sections
+                .iter()
+                .filter(|&&s| layout.visible(s))
+                .map(|section| match section {
+                    Section::Navigation => navigation.take().unwrap().into_any_element(),
+                    Section::Pinned => self.render_starred(cx).into_any_element(),
+                    Section::Notes => notes.take().unwrap().into_any_element(),
+                    Section::Calendar => self.render_calendar_pane(cx).into_any_element(),
+                }),
+        )
     }
 
     fn render_tab_bar(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -17420,7 +17491,7 @@ impl Render for Workspace {
         let dock_visible = !previewing
             && !self.zen
             && (self.settings.graph_dock_open
-                || self.settings.agent_open
+                || (self.settings.toolbar_layout.show_developer_tools && self.settings.agent_open)
                 || self.settings.inspector_open);
         let background = cx.theme().background;
 
@@ -17580,16 +17651,7 @@ impl Render for Workspace {
                     .into_any_element()
             } else {
                 let workspace_view = cx.entity();
-                let dock_view = workspace_view.clone();
                 let epoch = self.layout_epoch;
-                let dock_names = [
-                    ("graph", self.settings.graph_dock_open),
-                    ("agent", self.settings.agent_open),
-                    ("inspector", self.settings.inspector_open),
-                ]
-                .into_iter()
-                .filter_map(|(name, visible)| visible.then_some(name))
-                .collect::<Vec<_>>();
                 let panel_group_id = SharedString::from(format!(
                     "workspace-{sidebar_visible}-{dock_visible}-{epoch}"
                 ));
@@ -17736,123 +17798,10 @@ impl Render for Workspace {
                                 .size(px(dock_width))
                                 .size_range(px(220.)..px(520.))
                                 .child(
-                                    div().size_full().child(
-                                        canvas_panels(
-                                            SharedString::from(format!(
-                                                "right-dock-{}",
-                                                dock_names.join("-")
-                                            )),
-                                            Axis::Vertical,
-                                        )
-                                        .when(self.settings.graph_dock_open, |panes| {
-                                            panes.child(
-                                                resizable_panel()
-                                                    .when(
-                                                        self.settings.agent_open
-                                                            || self.settings.inspector_open,
-                                                        |panel| panel.size(px(220.)),
-                                                    )
-                                                    .when_some(
-                                                        self.saved_dock_height("graph"),
-                                                        |panel, height| panel.size(height),
-                                                    )
-                                                    .size_range(px(150.)..Pixels::MAX)
-                                                    .child(
-                                                        div().size_full().p(gutter).child(
-                                                            self.render_graph_dock_panel(cx),
-                                                        ),
-                                                    ),
-                                            )
-                                        })
-                                        .when(self.settings.agent_open, |panes| {
-                                            panes.child(
-                                                resizable_panel()
-                                                    .when(self.settings.inspector_open, |panel| {
-                                                        panel.size(px(300.))
-                                                    })
-                                                    .when_some(
-                                                        self.saved_dock_height("agent"),
-                                                        |panel, height| panel.size(height),
-                                                    )
-                                                    .size_range(px(220.)..Pixels::MAX)
-                                                    .child(
-                                                        div().size_full().p(gutter).child(
-                                                            div()
-                                                                .size_full()
-                                                                .bg(cx.theme().group_box)
-                                                                .rounded(cx.theme().radius_lg)
-                                                                .overflow_hidden()
-                                                                // Cached so streamed agent output
-                                                                // redraws only this panel.
-                                                                .child(
-                                                                    self.agent_panel
-                                                                        .clone()
-                                                                        .cached(
-                                                                        StyleRefinement::default()
-                                                                            .size_full(),
-                                                                    ),
-                                                                ),
-                                                        ),
-                                                    ),
-                                            )
-                                        })
-                                        .when(self.settings.inspector_open, |panes| {
-                                            panes.child(
-                                                resizable_panel()
-                                                    .when_some(
-                                                        self.saved_dock_height("inspector"),
-                                                        |panel, height| panel.size(height),
-                                                    )
-                                                    .size_range(px(170.)..Pixels::MAX)
-                                                    .child(
-                                                        div().size_full().p(gutter).child(
-                                                            div()
-                                                                .size_full()
-                                                                .bg(cx.theme().group_box)
-                                                                .rounded(cx.theme().radius_lg)
-                                                                .overflow_hidden()
-                                                                .child(self.render_inspector(cx)),
-                                                        ),
-                                                    ),
-                                            )
-                                        })
-                                        .on_resize(
-                                            move |state, _, cx| {
-                                                let heights = state
-                                                    .read(cx)
-                                                    .sizes()
-                                                    .iter()
-                                                    .copied()
-                                                    .map(f32::from)
-                                                    .collect::<Vec<_>>();
-                                                dock_view.update(cx, |this, cx| {
-                                                    if this.layout_epoch != epoch
-                                                        || this.restoring_session
-                                                    {
-                                                        return;
-                                                    }
-                                                    let mut changed = false;
-                                                    for (name, height) in
-                                                        dock_names.iter().zip(heights)
-                                                    {
-                                                        if height.is_finite()
-                                                            && height > 0.
-                                                            && this.settings.dock_heights.get(*name)
-                                                                != Some(&height)
-                                                        {
-                                                            this.settings
-                                                                .dock_heights
-                                                                .insert((*name).into(), height);
-                                                            changed = true;
-                                                        }
-                                                    }
-                                                    if changed {
-                                                        this.persist_settings(cx);
-                                                    }
-                                                });
-                                            },
-                                        ),
-                                    ),
+                                    div()
+                                        .size_full()
+                                        .p(gutter)
+                                        .child(self.render_panel_dock(cx)),
                                 ),
                         )
                     })
@@ -17873,7 +17822,11 @@ impl Render for Workspace {
                                 }
                                 let dock_visible = !workspace.zen
                                     && (workspace.settings.graph_dock_open
-                                        || workspace.settings.agent_open
+                                        || (workspace
+                                            .settings
+                                            .toolbar_layout
+                                            .show_developer_tools
+                                            && workspace.settings.agent_open)
                                         || workspace.settings.inspector_open);
                                 let mut resized = false;
                                 if let Some(width) = dock_width.filter(|width| {

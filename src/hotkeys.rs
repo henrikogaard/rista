@@ -1139,6 +1139,30 @@ mod tests {
     }
 
     #[test]
+    fn hiding_tools_filters_native_menus_and_remapped_actions_without_losing_bindings() {
+        let config = parse_config(r#"{"version":1,"bindings":{"toggle_agent_panel":"cmd-alt-8","open_command_palette":"cmd-alt-9"}}"#).unwrap();
+        let defaults = test_bindings();
+        let resolve = || resolve_bindings(&[], &defaults, &[], &config, &mapper()).unwrap();
+        let mut visible = resolve();
+        let bound = |bindings: &[KeyBinding], key: &str| {
+            bindings
+                .iter()
+                .any(|b| binding_sequence(b) == parse_keystrokes(key).unwrap())
+        };
+        assert!(bound(&visible, "cmd-alt-8"));
+        visible.retain(|binding| !super::developer_action(binding.action()));
+        assert!(!bound(&visible, "cmd-alt-8"));
+        assert!(bound(&visible, "cmd-alt-9"));
+        assert!(bound(&resolve(), "cmd-alt-8"));
+        for show in [false, true] {
+            let menus = crate::menus(crate::settings::Language::English, show);
+            assert_eq!(menus.iter().flat_map(|m| &m.items).any(|item| {
+                matches!(item, gpui_kit::MenuItem::Action { action, .. } if super::developer_action(action.as_ref()))
+            }), show);
+        }
+    }
+
+    #[test]
     fn hotkey_registry_has_unique_snake_case_ids() {
         let commands = commands();
         let mut ids = commands
