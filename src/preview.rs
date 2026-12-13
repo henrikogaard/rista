@@ -521,6 +521,26 @@ mod navigation_tests {
     };
 
     #[test]
+    fn list_gap_preserves_relative_indentation_when_reparsing_items() {
+        for (source, column, task, expected) in [
+            ("- Parent\n    - Child", 0, false, "Parent\n  - Child"),
+            (
+                "10. Parent\n\n    next\n\n        code",
+                0,
+                false,
+                "Parent\n\nnext\n\n    code",
+            ),
+            ("- [x] Done\n    - Child", 0, true, "Done\n  - Child"),
+            ("+ A\r\n    B\r\nC", 2, false, "A\r\nB\r\nC"),
+            ("* A\n\t- B", 0, false, "A\n  - B"),
+            ("-     code\n      more", 0, false, "    code\n    more"),
+        ] {
+            let body = super::list_item_body(source, column, task).unwrap();
+            assert_eq!(body, expected, "{source:?}");
+        }
+    }
+
+    #[test]
     fn image_resize_source_map_tracks_duplicate_images_after_rewrites() {
         let source = "---\nbanner: '![[skip.png]]'\n---\n#tag ø ![[pic.png|60]] ![[pic.png|60]] ![alt|50](https://example.invalid/pic(1).png \"a ) title\")\n`![[code.png]]` \\![[escaped.png]] %% ![[hidden.png]] %%\n```\n![[fenced.png]]\n```\n";
         let marks = super::MarkColors {
@@ -4389,15 +4409,53 @@ struct TaskList {
     items: Vec<TaskItem>,
 }
 
-fn strip_item_marker(src: &str) -> &str {
-    let t = src.trim_start();
-    let marker = t.trim_start_matches(|c: char| c.is_ascii_digit());
-    let rest = if marker.len() == t.len() {
-        t.strip_prefix(['-', '*', '+'])
+// node_source starts at the marker. Subsequent lines still include the
+// original indentation, so remove the item's prefix before reparsing.
+fn list_item_body(src: &str, column: usize, task: bool) -> Option<String> {
+    let digits = src.trim_start_matches(|c: char| c.is_ascii_digit());
+    let rest = if digits.len() == src.len() {
+        src.strip_prefix(['-', '*', '+'])?
     } else {
-        marker.strip_prefix(['.', ')'])
+        digits.strip_prefix(['.', ')'])?
     };
-    rest.unwrap_or(t).trim_start_matches([' ', '\t'])
+    let marker_end = column + src.len() - rest.len();
+    let mut padding = 0;
+    for byte in rest.bytes() {
+        match byte {
+            b' ' => padding += 1,
+            b'\t' => padding += 4 - (marker_end + padding) % 4,
+            _ => break,
+        }
+    }
+    // CommonMark treats five or more spaces as one space and indented code.
+    let padding = if (1..=4).contains(&padding) {
+        padding
+    } else {
+        1
+    };
+    let mut body = String::with_capacity(rest.len());
+    for (i, line) in rest.split_inclusive('\n').enumerate() {
+        let mut pos = if i == 0 { marker_end } else { 0 };
+        let mut text = line;
+        while pos < marker_end + padding {
+            match text.as_bytes().first() {
+                Some(b' ') => pos += 1,
+                Some(b'\t') => pos += 4 - pos % 4,
+                _ => break,
+            }
+            text = &text[1..];
+        }
+        if i == 0 && task {
+            // A checkbox is content, not part of the continuation indent.
+            text = text.split_once(']')?.1.trim_start_matches([' ', '\t']);
+        }
+        body.extend(std::iter::repeat_n(
+            ' ',
+            pos.saturating_sub(marker_end + padding),
+        ));
+        body.push_str(text);
+    }
+    Some(body)
 }
 
 struct TaskListPlugin {
@@ -4438,19 +4496,9 @@ impl MarkdownPlugin for TaskListPlugin {
                 continue;
             };
             let src = cx.node_source(child)?;
-            let line = child.position().map(|p| p.start.line).unwrap_or(0);
-            let body = if item.checked.is_some() {
-                src.find(']')
-                    .map(|i| src[i + 1..].trim_start_matches(' ').to_string())
-                    .unwrap_or_else(|| src.to_string())
-            } else {
-                let body = strip_item_marker(src);
-                // Never recursively render an unparsed list marker.
-                if body.len() >= src.trim_start().len() {
-                    return None;
-                }
-                body.to_string()
-            };
+            let start = &child.position()?.start;
+            let line = start.line;
+            let body = list_item_body(src, start.column - 1, item.checked.is_some())?;
             items.push(TaskItem {
                 checked: item.checked,
                 line,
