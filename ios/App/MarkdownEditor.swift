@@ -20,6 +20,7 @@ struct MarkdownEditor: UIViewRepresentable {
         view.smartInsertDeleteType = .no
         view.autocorrectionType = .no
         view.keyboardDismissMode = .interactive
+        view.contentInsetAdjustmentBehavior = .always
         view.textContainerInset = UIEdgeInsets(top: 14, left: 13, bottom: 24, right: 13)
         view.accessibilityLabel = String(localized: "Markdown source")
         view.delegate = context.coordinator
@@ -39,7 +40,11 @@ struct MarkdownEditor: UIViewRepresentable {
         if changed {
             view.text = text
             view.selectedRange = NSRange(location: min(max(caret, 0), text.utf16.count), length: 0)
-            view.scrollRangeToVisible(view.selectedRange)
+            if view.selectedRange.location == 0 {
+                view.setContentOffset(CGPoint(x: 0, y: -view.adjustedContentInset.top), animated: false)
+            } else {
+                view.scrollRangeToVisible(view.selectedRange)
+            }
         }
         tablet?.apply(to: view, changed: changed)
     }
