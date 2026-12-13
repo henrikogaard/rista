@@ -98,6 +98,8 @@ mod toolbars;
 use toolbars::shortcut_tip;
 #[path = "sections.rs"]
 mod sections;
+#[path = "site_ui.rs"]
+mod site_ui;
 #[path = "template_dialog.rs"]
 mod template_dialog;
 #[path = "template_workflows.rs"]
@@ -730,6 +732,7 @@ pub(crate) enum PaletteCmd {
     Settings,
     WritingTypography,
     AssessVault,
+    ExportSite,
     ImportVaultSettings,
     ToggleTheme,
     ThemeGallery,
@@ -872,6 +875,7 @@ impl PaletteCmd {
         Self::Settings,
         Self::WritingTypography,
         Self::AssessVault,
+        Self::ExportSite,
         Self::ImportVaultSettings,
         Self::CloseFolder,
         Self::Quit,
@@ -1009,6 +1013,7 @@ impl PaletteCmd {
             Settings => "open_settings",
             WritingTypography => "writing_typography",
             AssessVault => "assess_vault",
+            ExportSite => "export_site",
             ImportVaultSettings => "import_vault_settings",
             CloseFolder => "close_folder",
             Quit => "quit",
@@ -1151,6 +1156,7 @@ impl PaletteCmd {
             Settings => "Innstillinger",
             WritingTypography => "Skrift og sideoppsett…",
             AssessVault => "Sjekk hvelvkompatibilitet…",
+            ExportSite => "Eksporter statisk nettsted…",
             ImportVaultSettings => "Importer hvelvinnstillinger…",
             CloseFolder => "Lukk mappe",
             Quit => "Avslutt",
@@ -1856,6 +1862,19 @@ impl PaletteCmd {
                 assets::IconName::Settings,
                 "Settings…",
                 &["preferences", "theme"],
+            ),
+            ExportSite => (
+                assets::IconName::FolderOpen,
+                "Export static site…",
+                &[
+                    "website",
+                    "html",
+                    "garden",
+                    "publish",
+                    "nettsted",
+                    "hage",
+                    "eksporter",
+                ],
             ),
             AssessVault => (
                 assets::IconName::FolderSearch,
@@ -9393,6 +9412,7 @@ impl Workspace {
                 cx,
             ),
             PaletteCmd::AssessVault => self.show_vault_settings_import(false, true, window, cx),
+            PaletteCmd::ExportSite => self.defer_dialog(Self::open_site_export, window, cx),
             PaletteCmd::ImportVaultSettings => {
                 self.show_vault_settings_import(false, false, window, cx)
             }

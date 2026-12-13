@@ -50,57 +50,87 @@ pub(crate) fn render(
     style: &Style,
     included: &HashMap<PathBuf, String>,
 ) -> Result<Page, ExportError> {
-    let mut page = Page::default();
-    let mut index = Index::default();
-    let mut images = HashSet::new();
-    if let Some(root) = root {
-        for file in files {
-            let Ok(relative) = file.strip_prefix(root) else {
-                continue;
-            };
-            if relative
-                .components()
-                .any(|p| p.as_os_str().to_string_lossy().starts_with('.'))
-            {
-                continue;
-            }
-            if crate::vault::is_image_file(file) {
-                images.insert(file.as_path());
-            } else if !included.is_empty() && crate::cli::is_markdown(file) {
-                index.add(root, file, &[]);
+    Inventory::new(root, files, included).render(text, path, style)
+}
+
+/// Build the resolver once per snapshot, even for a garden of many pages.
+pub(crate) struct Inventory<'a> {
+    root: Option<&'a Path>,
+    files: &'a [PathBuf],
+    included: &'a HashMap<PathBuf, String>,
+    images: HashSet<&'a Path>,
+    index: Index,
+}
+
+impl<'a> Inventory<'a> {
+    pub fn new(
+        root: Option<&'a Path>,
+        files: &'a [PathBuf],
+        included: &'a HashMap<PathBuf, String>,
+    ) -> Self {
+        let mut index = Index::default();
+        let mut images = HashSet::new();
+        if let Some(root) = root {
+            for file in files {
+                let Ok(relative) = file.strip_prefix(root) else {
+                    continue;
+                };
+                if relative
+                    .components()
+                    .any(|p| p.as_os_str().to_string_lossy().starts_with('.'))
+                {
+                    continue;
+                }
+                if crate::vault::is_image_file(file) {
+                    images.insert(file.as_path());
+                } else if !included.is_empty() && crate::cli::is_markdown(file) {
+                    index.add(root, file, &[]);
+                }
             }
         }
+        Self {
+            root,
+            files,
+            included,
+            images,
+            index,
+        }
     }
-    let review = Review {
-        page: &mut page,
-        path,
-        root,
-        images,
-        included,
-        index,
-        wiki: Vec::new(),
-        link_bytes: 0,
-    };
-    let options = Options {
-        format: Format::Html,
-        ..Default::default()
-    };
-    let Output::File(bytes) =
-        export::prepare_inner(text, path, root, files, style, options, Some(review))?
-    else {
-        return Err(ExportError::Invalid);
-    };
-    page.html = String::from_utf8(bytes).map_err(|_| ExportError::Invalid)?;
-    Ok(page)
+
+    pub fn render(&self, text: &str, path: &Path, style: &Style) -> Result<Page, ExportError> {
+        let mut page = Page::default();
+        let review = Review {
+            page: &mut page,
+            path,
+            inventory: self,
+            wiki: Vec::new(),
+            link_bytes: 0,
+        };
+        let options = Options {
+            format: Format::Html,
+            ..Default::default()
+        };
+        let Output::File(bytes) = export::prepare_inner(
+            text,
+            path,
+            self.root,
+            self.files,
+            style,
+            options,
+            Some(review),
+        )?
+        else {
+            return Err(ExportError::Invalid);
+        };
+        page.html = String::from_utf8(bytes).map_err(|_| ExportError::Invalid)?;
+        Ok(page)
+    }
 }
 
 pub(crate) struct Review<'a> {
     pub page: &'a mut Page,
     path: &'a Path,
-    root: Option<&'a Path>,
-    images: HashSet<&'a Path>,
-    included: &'a HashMap<PathBuf, String>,
-    index: Index,
+    inventory: &'a Inventory<'a>,
     link_bytes: usize,
     pub wiki: Vec<String>,
 }
@@ -122,6 +152,7 @@ impl Review<'_> {
         });
         if LOCAL.is_match(text)
             || self
+                .inventory
                 .root
                 .or_else(|| self.path.parent())
                 .and_then(Path::to_str)
@@ -133,7 +164,7 @@ impl Review<'_> {
     }
 
     pub fn allows_image(&self, path: &Path) -> bool {
-        self.root.is_none() || self.images.contains(path)
+        self.inventory.root.is_none() || self.inventory.images.contains(path)
     }
 
     // Markdown may split a wiki target across emphasis, autolinks or table cells.
@@ -184,10 +215,14 @@ impl Review<'_> {
             if file.is_empty() || file.starts_with('/') || file.contains([':', '\\']) {
                 return None;
             }
-            let [path] = self.index.resolve(self.root?, self.path, &file, wiki) else {
+            let [path] = self
+                .inventory
+                .index
+                .resolve(self.inventory.root?, self.path, &file, wiki)
+            else {
                 return None;
             };
-            let name = self.included.get(path)?;
+            let name = self.inventory.included.get(path)?;
             if name.starts_with('.')
                 || name.contains(['/', '\\', ':', '?', '#'])
                 || !name.ends_with(".html")

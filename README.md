@@ -83,6 +83,8 @@ links and tasks are written. Press `⌘1` to return to Live.
   rail** to browse by keyboard or **Toggle heading rail** to hide or show it.
 - Link and image completion with `[[` and `![[`, and gentle warnings for
   links that point nowhere.
+- [Build a static site](docs/static-site.md) from selected notes, check links
+  in a local preview and export the reviewed pages to a folder.
 - [Export the current note](docs/document-export.md) as a PDF on macOS, a
   standalone HTML page or an editable Word document with local images.
 - Tabs that behave like a code editor's: single-click to preview, double-click or
