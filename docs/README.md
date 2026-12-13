@@ -34,6 +34,7 @@ records what shipped in each release, including the four modes in 0.4.0.
 - [Workspace design](workspace-design.md) — density, controls and the light and dark visual reference.
 - [Workspace presets](workspace-presets.md) — preview, customize and restore per-vault arrangements without replacing tabs.
 - [Import note collections / Importer notatsamlinger](collection-import.md) — local Markdown exports from Notion, Bear and Apple Notes.
+- [Publish one note](publish-note.md) — review the exact local HTML, update a page or withdraw it.
 - [Static site / Statisk nettsted](static-site.md) — select pages, preview a garden offline and rebuild a local folder.
 - [Template workflows / Maler og regler](template-workflows.md) — preview a note and manage folder or periodic rules.
 - [Vault settings import](vault-settings-import.md) — read-only preview and explicit import of compatible vault preferences.
