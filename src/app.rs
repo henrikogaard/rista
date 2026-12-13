@@ -64,6 +64,8 @@ mod discovery;
 mod explorer_panel;
 #[path = "export_ui.rs"]
 mod export_ui;
+#[path = "recovery_panel.rs"]
+mod external_file_recovery;
 #[path = "folder_dashboard.rs"]
 mod folder_dashboard;
 #[path = "history_view.rs"]
@@ -83,8 +85,6 @@ mod performance;
 mod preset_picker;
 #[path = "prose_review.rs"]
 mod prose_review;
-#[path = "recovery_panel.rs"]
-mod recovery_panel;
 #[path = "replace.rs"]
 mod replace;
 #[path = "saved_workspaces.rs"]
