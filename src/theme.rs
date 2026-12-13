@@ -7,6 +7,8 @@
 use gpui_kit::component::theme::{Theme, ThemeConfig, ThemeMode, ThemeSet};
 use gpui_kit::*;
 
+pub(crate) mod studio;
+
 pub const NIGHT_THEME_NAME: &str = "Graphite Night";
 pub const DAY_THEME_NAME: &str = "Graphite Day";
 
@@ -52,7 +54,7 @@ const RISTA_THEMES: &str = r##"{
         "list.active.border": "#6fd8c8",
         "list.hover.background": "#191d26",
         "muted.background": "#161a21",
-        "muted.foreground": "#82899a",
+        "muted.foreground": "#a6adbc",
         "primary.background": "#6fd8c8",
         "primary.foreground": "#0c1916",
         "primary.hover.background": "#8ae0d2",
@@ -151,7 +153,7 @@ const RISTA_THEMES: &str = r##"{
         "list.active.border": "#5b7fa3",
         "list.hover.background": "#e8e5dc",
         "muted.background": "#e9e6dd",
-        "muted.foreground": "#727887",
+        "muted.foreground": "#606574",
         "primary.background": "#5b7fa3",
         "primary.foreground": "#f6f4ef",
         "primary.hover.background": "#6b8db0",
@@ -218,18 +220,18 @@ const RISTA_THEMES: &str = r##"{
 const RISTA_PALETTES: &str = r##"[
   {"name":"Fjord Night","mode":"dark","canvas":"#0d121b","surface":"#141c29","popover":"#1a2535","muted":"#202d40","border":"#2c3b50","accent":"#92bcf4","selection":"#293f60","on_accent":"#101d30"},
   {"name":"Fjord Day","mode":"light","canvas":"#edf3fa","surface":"#f9fbfe","popover":"#ffffff","muted":"#e0eaf7","border":"#ccd9eb","accent":"#315f9d","selection":"#cdddf4","on_accent":"#ffffff"},
-  {"name":"Gruvbox Night","mode":"dark","canvas":"#1d2021","surface":"#282828","popover":"#3c3836","muted":"#3c3836","border":"#504945","accent":"#fabd2f","selection":"#504945","on_accent":"#282828","foreground":"#ebdbb2","secondary":"#d5c4a1","muted_foreground":"#a89984","red":"#fb4934","green":"#b8bb26","yellow":"#fabd2f","blue":"#83a598","magenta":"#d3869b","cyan":"#8ec07c","orange":"#fe8019"},
+  {"name":"Gruvbox Night","mode":"dark","canvas":"#1d2021","surface":"#282828","popover":"#3c3836","muted":"#3c3836","border":"#504945","accent":"#fabd2f","selection":"#504945","on_accent":"#282828","foreground":"#ebdbb2","secondary":"#d5c4a1","muted_foreground":"#b2a18c","red":"#fb4934","green":"#b8bb26","yellow":"#fabd2f","blue":"#83a598","magenta":"#d3869b","cyan":"#8ec07c","orange":"#fe8019"},
   {"name":"Gruvbox Day","mode":"light","canvas":"#f2e5bc","surface":"#fbf1c7","popover":"#f9f5d7","muted":"#ebdbb2","border":"#d5c4a1","accent":"#9d6a00","selection":"#d5c4a1","on_accent":"#ffffff","foreground":"#3c3836","secondary":"#504945","muted_foreground":"#665c54","red":"#9d0006","green":"#79740e","yellow":"#b57614","blue":"#076678","magenta":"#8f3f71","cyan":"#427b58","orange":"#af3a03"},
   {"name":"Nord Night","mode":"dark","canvas":"#242933","surface":"#2e3440","popover":"#3b4252","muted":"#3b4252","border":"#434c5e","accent":"#88c0d0","selection":"#434c5e","on_accent":"#2e3440","foreground":"#eceff4","secondary":"#e5e9f0","muted_foreground":"#a5b1c2","red":"#bf616a","green":"#a3be8c","yellow":"#ebcb8b","blue":"#81a1c1","magenta":"#b48ead","cyan":"#8fbcbb","orange":"#d08770"},
-  {"name":"Nord Day","mode":"light","canvas":"#e5e9f0","surface":"#eceff4","popover":"#ffffff","muted":"#d8dee9","border":"#bbc5d5","accent":"#466b94","selection":"#cbd5e3","on_accent":"#ffffff","foreground":"#2e3440","secondary":"#3b4252","muted_foreground":"#59677c","red":"#a33b48","green":"#4f6b35","yellow":"#8c651c","blue":"#466b94","magenta":"#825f85","cyan":"#327273","orange":"#a65638"},
-  {"name":"Solarized Night","mode":"dark","canvas":"#00212b","surface":"#002b36","popover":"#073642","muted":"#073642","border":"#27535e","accent":"#2aa198","selection":"#164956","on_accent":"#002b36","foreground":"#93a1a1","secondary":"#93a1a1","muted_foreground":"#839496","red":"#dc322f","green":"#859900","yellow":"#b58900","blue":"#268bd2","magenta":"#d33682","cyan":"#2aa198","orange":"#cb4b16"},
-  {"name":"Solarized Day","mode":"light","canvas":"#eee8d5","surface":"#fdf6e3","popover":"#fffaf0","muted":"#eee8d5","border":"#cfc8b7","accent":"#007d75","selection":"#d8e1d8","on_accent":"#ffffff","foreground":"#586e75","secondary":"#586e75","muted_foreground":"#657b83","red":"#c32a28","green":"#667b00","yellow":"#946b00","blue":"#006eaf","magenta":"#b52b70","cyan":"#007d75","orange":"#af4011"},
+  {"name":"Nord Day","mode":"light","canvas":"#e5e9f0","surface":"#eceff4","popover":"#ffffff","muted":"#d8dee9","border":"#bbc5d5","accent":"#466b94","selection":"#cbd5e3","on_accent":"#ffffff","foreground":"#2e3440","secondary":"#3b4252","muted_foreground":"#536176","red":"#a33b48","green":"#4f6b35","yellow":"#8c651c","blue":"#466b94","magenta":"#825f85","cyan":"#327273","orange":"#a65638"},
+  {"name":"Solarized Night","mode":"dark","canvas":"#00212b","surface":"#002b36","popover":"#073642","muted":"#073642","border":"#27535e","accent":"#2aa198","selection":"#164956","on_accent":"#002b36","foreground":"#93a1a1","secondary":"#93a1a1","muted_foreground":"#8c9c9e","red":"#dc322f","green":"#859900","yellow":"#b58900","blue":"#268bd2","magenta":"#d33682","cyan":"#2aa198","orange":"#cb4b16"},
+  {"name":"Solarized Day","mode":"light","canvas":"#eee8d5","surface":"#fdf6e3","popover":"#fffaf0","muted":"#eee8d5","border":"#cfc8b7","accent":"#007d75","selection":"#d8e1d8","on_accent":"#ffffff","foreground":"#41575e","secondary":"#4b6269","muted_foreground":"#536970","red":"#c32a28","green":"#667b00","yellow":"#946b00","blue":"#006eaf","magenta":"#b52b70","cyan":"#007d75","orange":"#af4011"},
   {"name":"Catppuccin Night","mode":"dark","canvas":"#11111b","surface":"#1e1e2e","popover":"#313244","muted":"#313244","border":"#45475a","accent":"#cba6f7","selection":"#45475a","on_accent":"#1e1e2e","foreground":"#cdd6f4","secondary":"#bac2de","muted_foreground":"#a6adc8","red":"#f38ba8","green":"#a6e3a1","yellow":"#f9e2af","blue":"#89b4fa","magenta":"#f5c2e7","cyan":"#94e2d5","orange":"#fab387"},
-  {"name":"Catppuccin Day","mode":"light","canvas":"#dce0e8","surface":"#eff1f5","popover":"#ffffff","muted":"#e6e9ef","border":"#bcc0cc","accent":"#8839ef","selection":"#ccd0da","on_accent":"#ffffff","foreground":"#4c4f69","secondary":"#5c5f77","muted_foreground":"#6c6f85","red":"#d20f39","green":"#407515","yellow":"#91610a","blue":"#1e66f5","magenta":"#a92bbb","cyan":"#087e91","orange":"#ba4806"},
+  {"name":"Catppuccin Day","mode":"light","canvas":"#dce0e8","surface":"#eff1f5","popover":"#ffffff","muted":"#e6e9ef","border":"#bcc0cc","accent":"#8839ef","selection":"#ccd0da","on_accent":"#ffffff","foreground":"#4c4f69","secondary":"#5c5f77","muted_foreground":"#5e6177","red":"#d20f39","green":"#407515","yellow":"#91610a","blue":"#1e66f5","magenta":"#a92bbb","cyan":"#087e91","orange":"#ba4806"},
   {"name":"Rose Night","mode":"dark","canvas":"#181216","surface":"#211a20","popover":"#2b212a","muted":"#342630","border":"#493440","accent":"#e5a1b5","selection":"#50303d","on_accent":"#2d1520"},
   {"name":"Rose Day","mode":"light","canvas":"#faf1f3","surface":"#fffafb","popover":"#ffffff","muted":"#f1e2e7","border":"#e4cdd5","accent":"#994963","selection":"#efd1dc","on_accent":"#ffffff"},
-  {"name":"Graphite Night","mode":"dark","canvas":"#161618","surface":"#1e1e20","popover":"#2a2a2c","muted":"#2c2c2e","border":"#38383a","accent":"#f5f5f7","selection":"#3a3a3c","on_accent":"#1d1d1f","colors":{"foreground":"#e5e5ea","popover.foreground":"#e5e5ea","sidebar.foreground":"#d1d1d6","tab.active.foreground":"#f5f5f7","group_box.foreground":"#d1d1d6","secondary.foreground":"#d1d1d6","accent.foreground":"#d1d1d6","muted.foreground":"#8e8e93","input.background":"#1a1a1c","list.even.background":"#1b1b1d","primary.hover.background":"#ffffff","primary.active.background":"#d1d1d6","scrollbar.thumb.background":"#48484aaa","danger.background":"#ff453a","danger.foreground":"#ffffff","danger.hover.background":"#ff6961","warning.background":"#ffd60a","warning.foreground":"#1d1d1f","success.background":"#30d158","success.foreground":"#1d1d1f","base.red":"#ff453a","base.yellow":"#ffd60a","base.blue":"#0a84ff","base.green":"#30d158","base.magenta":"#bf5af2","base.cyan":"#64d2ff","base.orange":"#ff9f0a"},"highlight":{"editor.foreground":"#e5e5ea","editor.active_line.background":"#2c2c2e80","editor.line_number":"#48484a","editor.active_line_number":"#8e8e93","editor.invisible":"#3a3a3c66","warning":"#ffd60a","error":"#ff453a","success":"#30d158"},"syntax":{"comment":"#6c6c70","string":"#c7c7cc","number":"#d1d1d6","function":"#f5f5f7","type":"#d1d1d6","operator":"#aeaeb2","property":"#e5e5ea","constant":"#d1d1d6","punctuation":"#8e8e93","link_text":"#f5f5f7","link_uri":"#8e8e93","emphasis":"#e5e5ea","emphasis.strong":"#ffffff","title":"#ffffff","hint":"#8e8e93","predictive":"#48484a"}},
-  {"name":"Graphite Day","mode":"light","canvas":"#f5f5f7","surface":"#ffffff","popover":"#ffffff","muted":"#ededf0","border":"#d2d2d7","accent":"#1d1d1f","selection":"#dcdce0","on_accent":"#ffffff","colors":{"foreground":"#1d1d1f","popover.foreground":"#1d1d1f","sidebar.foreground":"#3a3a3c","tab.active.foreground":"#1d1d1f","group_box.foreground":"#3a3a3c","secondary.foreground":"#3a3a3c","accent.foreground":"#3a3a3c","muted.foreground":"#6e6e73","input.background":"#ffffff","list.even.background":"#fafafa","primary.hover.background":"#3a3a3c","primary.active.background":"#000000","scrollbar.thumb.background":"#c7c7ccaa","danger.background":"#d70015","danger.foreground":"#ffffff","danger.hover.background":"#e5332a","warning.background":"#b25000","warning.foreground":"#ffffff","success.background":"#248a3d","success.foreground":"#ffffff","base.red":"#d70015","base.yellow":"#9a6700","base.blue":"#0066cc","base.green":"#248a3d","base.magenta":"#8944ab","base.cyan":"#0071a4","base.orange":"#c93400"},"highlight":{"editor.foreground":"#1d1d1f","editor.active_line.background":"#f5f5f7","editor.line_number":"#c7c7cc","editor.active_line_number":"#6e6e73","editor.invisible":"#d1d1d666","warning":"#b25000","error":"#d70015","success":"#248a3d"},"syntax":{"comment":"#8e8e93","string":"#3a3a3c","number":"#48484a","function":"#1d1d1f","type":"#48484a","operator":"#6e6e73","property":"#1d1d1f","constant":"#48484a","punctuation":"#8e8e93","link_text":"#1d1d1f","link_uri":"#8e8e93","emphasis":"#3a3a3c","emphasis.strong":"#000000","title":"#000000","hint":"#8e8e93","predictive":"#c7c7cc"}},
+  {"name":"Graphite Night","mode":"dark","canvas":"#161618","surface":"#1e1e20","popover":"#2a2a2c","muted":"#2c2c2e","border":"#38383a","accent":"#f5f5f7","selection":"#69696b","on_accent":"#1d1d1f","colors":{"foreground":"#ededf0","popover.foreground":"#e5e5ea","sidebar.foreground":"#d1d1d6","tab.active.foreground":"#f5f5f7","group_box.foreground":"#d1d1d6","secondary.foreground":"#d1d1d6","accent.foreground":"#d1d1d6","muted.foreground":"#a1a1a6","input.background":"#1a1a1c","list.even.background":"#1b1b1d","primary.hover.background":"#ffffff","primary.active.background":"#d1d1d6","scrollbar.thumb.background":"#48484aaa","danger.background":"#ff453a","danger.foreground":"#ffffff","danger.hover.background":"#ff6961","warning.background":"#ffd60a","warning.foreground":"#1d1d1f","success.background":"#30d158","success.foreground":"#1d1d1f","base.red":"#ff453a","base.yellow":"#ffd60a","base.blue":"#0a84ff","base.green":"#30d158","base.magenta":"#bf5af2","base.cyan":"#64d2ff","base.orange":"#ff9f0a"},"highlight":{"editor.foreground":"#ededf0","editor.active_line.background":"#2c2c2e80","editor.line_number":"#48484a","editor.active_line_number":"#8e8e93","editor.invisible":"#3a3a3c66","warning":"#ffd60a","error":"#ff453a","success":"#30d158"},"syntax":{"comment":"#6c6c70","string":"#c7c7cc","number":"#d1d1d6","function":"#f5f5f7","type":"#d1d1d6","operator":"#aeaeb2","property":"#e5e5ea","constant":"#d1d1d6","punctuation":"#8e8e93","link_text":"#f5f5f7","link_uri":"#8e8e93","emphasis":"#e5e5ea","emphasis.strong":"#ffffff","title":"#ffffff","hint":"#a1a1a6","predictive":"#48484a"}},
+  {"name":"Graphite Day","mode":"light","canvas":"#f5f5f7","surface":"#ffffff","popover":"#ffffff","muted":"#ededf0","border":"#d2d2d7","accent":"#1d1d1f","selection":"#89898e","on_accent":"#ffffff","colors":{"foreground":"#1d1d1f","popover.foreground":"#1d1d1f","sidebar.foreground":"#3a3a3c","tab.active.foreground":"#1d1d1f","group_box.foreground":"#3a3a3c","secondary.foreground":"#3a3a3c","accent.foreground":"#3a3a3c","muted.foreground":"#626267","input.background":"#ffffff","list.even.background":"#fafafa","primary.hover.background":"#3a3a3c","primary.active.background":"#000000","scrollbar.thumb.background":"#c7c7ccaa","danger.background":"#d70015","danger.foreground":"#ffffff","danger.hover.background":"#e5332a","warning.background":"#b25000","warning.foreground":"#ffffff","success.background":"#248a3d","success.foreground":"#ffffff","base.red":"#d70015","base.yellow":"#9a6700","base.blue":"#0066cc","base.green":"#248a3d","base.magenta":"#8944ab","base.cyan":"#0071a4","base.orange":"#c93400"},"highlight":{"editor.foreground":"#1d1d1f","editor.active_line.background":"#f5f5f7","editor.line_number":"#c7c7cc","editor.active_line_number":"#6e6e73","editor.invisible":"#d1d1d666","warning":"#b25000","error":"#d70015","success":"#248a3d"},"syntax":{"comment":"#8e8e93","string":"#3a3a3c","number":"#48484a","function":"#1d1d1f","type":"#48484a","operator":"#6e6e73","property":"#1d1d1f","constant":"#48484a","punctuation":"#8e8e93","link_text":"#1d1d1f","link_uri":"#8e8e93","emphasis":"#3a3a3c","emphasis.strong":"#000000","title":"#000000","hint":"#626267","predictive":"#c7c7cc"}},
   {"name":"Mono Night","mode":"dark","canvas":"#000000","surface":"#0a0a0a","popover":"#1c1c1e","muted":"#1c1c1e","border":"#2c2c2e","accent":"#ffffff","selection":"#333336","on_accent":"#000000","colors":{"foreground":"#f2f2f7","popover.foreground":"#f2f2f7","sidebar.foreground":"#d1d1d6","tab.active.foreground":"#ffffff","group_box.foreground":"#d1d1d6","secondary.foreground":"#d1d1d6","accent.foreground":"#d1d1d6","muted.foreground":"#8e8e93","input.background":"#000000","list.even.background":"#0d0d0d","primary.hover.background":"#e5e5ea","primary.active.background":"#d1d1d6","scrollbar.thumb.background":"#3a3a3caa","danger.background":"#ff453a","danger.foreground":"#ffffff","danger.hover.background":"#ff6961","warning.background":"#ffd60a","warning.foreground":"#000000","success.background":"#30d158","success.foreground":"#000000","base.red":"#ff453a","base.yellow":"#ffd60a","base.blue":"#0a84ff","base.green":"#30d158","base.magenta":"#bf5af2","base.cyan":"#64d2ff","base.orange":"#ff9f0a"},"highlight":{"editor.foreground":"#f2f2f7","editor.active_line.background":"#1c1c1e80","editor.line_number":"#3a3a3c","editor.active_line_number":"#8e8e93","editor.invisible":"#2c2c2e66","warning":"#ffd60a","error":"#ff453a","success":"#30d158"},"syntax":{"comment":"#636366","string":"#c7c7cc","number":"#d1d1d6","function":"#ffffff","type":"#d1d1d6","operator":"#aeaeb2","property":"#f2f2f7","constant":"#d1d1d6","punctuation":"#8e8e93","link_text":"#ffffff","link_uri":"#8e8e93","emphasis":"#f2f2f7","emphasis.strong":"#ffffff","title":"#ffffff","hint":"#8e8e93","predictive":"#3a3a3c"}},
   {"name":"Mono Day","mode":"light","canvas":"#fafafa","surface":"#ffffff","popover":"#ffffff","muted":"#f2f2f2","border":"#e0e0e0","accent":"#000000","selection":"#e3e3e3","on_accent":"#ffffff","colors":{"foreground":"#111111","popover.foreground":"#111111","sidebar.foreground":"#333333","tab.active.foreground":"#000000","group_box.foreground":"#333333","secondary.foreground":"#333333","accent.foreground":"#333333","muted.foreground":"#6e6e73","input.background":"#ffffff","list.even.background":"#fcfcfc","primary.hover.background":"#333333","primary.active.background":"#1d1d1f","scrollbar.thumb.background":"#c7c7ccaa","danger.background":"#d70015","danger.foreground":"#ffffff","danger.hover.background":"#e5332a","warning.background":"#b25000","warning.foreground":"#ffffff","success.background":"#248a3d","success.foreground":"#ffffff","base.red":"#d70015","base.yellow":"#9a6700","base.blue":"#0066cc","base.green":"#248a3d","base.magenta":"#8944ab","base.cyan":"#0071a4","base.orange":"#c93400"},"highlight":{"editor.foreground":"#111111","editor.active_line.background":"#f7f7f7","editor.line_number":"#c7c7cc","editor.active_line_number":"#6e6e73","editor.invisible":"#d1d1d666","warning":"#b25000","error":"#d70015","success":"#248a3d"},"syntax":{"comment":"#8e8e93","string":"#333333","number":"#48484a","function":"#111111","type":"#48484a","operator":"#6e6e73","property":"#111111","constant":"#48484a","punctuation":"#8e8e93","link_text":"#000000","link_uri":"#8e8e93","emphasis":"#333333","emphasis.strong":"#000000","title":"#000000","hint":"#8e8e93","predictive":"#c7c7cc"}}
 ]"##;
@@ -369,6 +371,8 @@ pub fn builtin_json() -> serde_json::Value {
 pub struct ThemeCatalog {
     pub themes: Vec<std::rc::Rc<ThemeConfig>>,
     pub errors: Vec<String>,
+    // Keep unknown JSON keys when duplicating a theme in the visual editor.
+    pub sources: std::collections::HashMap<String, serde_json::Value>,
 }
 impl Global for ThemeCatalog {}
 
@@ -377,7 +381,17 @@ pub fn themes_dir() -> std::path::PathBuf {
 }
 
 pub fn install_themes(cx: &mut App) {
-    let set: ThemeSet = serde_json::from_value(builtin_json()).expect("bundled themes must parse");
+    let mut sources = std::collections::HashMap::new();
+    let mut remember = |set: &serde_json::Value| {
+        for variant in set["themes"].as_array().into_iter().flatten() {
+            if let Some(name) = variant["name"].as_str() {
+                sources.insert(name.to_owned(), variant.clone());
+            }
+        }
+    };
+    let builtins = builtin_json();
+    remember(&builtins);
+    let set: ThemeSet = serde_json::from_value(builtins).expect("bundled themes must parse");
     let mut themes: Vec<_> = set.themes.into_iter().map(std::rc::Rc::new).collect();
     let mut errors = Vec::new();
     if let Ok(entries) = std::fs::read_dir(themes_dir()) {
@@ -390,14 +404,15 @@ pub fn install_themes(cx: &mut App) {
         for path in paths {
             let loaded = std::fs::read_to_string(&path)
                 .map_err(anyhow::Error::from)
-                .and_then(|raw| parse_custom(&raw));
+                .and_then(|raw| parse_with_source(&raw));
             match loaded {
-                Ok(set)
+                Ok((set, raw))
                     if set
                         .themes
                         .iter()
                         .all(|candidate| !themes.iter().any(|t| t.name == candidate.name)) =>
                 {
+                    remember(&raw);
                     themes.extend(set.themes.into_iter().map(std::rc::Rc::new));
                 }
                 _ => errors.push(
@@ -409,19 +424,32 @@ pub fn install_themes(cx: &mut App) {
             }
         }
     }
-    cx.set_global(ThemeCatalog { themes, errors });
+    cx.set_global(ThemeCatalog {
+        themes,
+        errors,
+        sources,
+    });
 }
 
-fn parse_custom(raw: &str) -> anyhow::Result<ThemeSet> {
+pub(crate) fn parse_custom(raw: &str) -> anyhow::Result<ThemeSet> {
+    parse_with_source(raw).map(|(set, _)| set)
+}
+
+pub(crate) fn parse_with_source(raw: &str) -> anyhow::Result<(ThemeSet, serde_json::Value)> {
     let json: serde_json::Value = serde_json::from_str(raw)?;
     for theme in json["themes"].as_array().into_iter().flatten() {
-        for value in theme["colors"]
+        for (role, value) in theme["colors"]
             .as_object()
             .into_iter()
-            .flat_map(|colors| colors.values())
+            .flat_map(|colors| colors.iter())
         {
             if let Some(color) = value.as_str() {
-                anyhow::ensure!(valid_hex(color), "Invalid colour");
+                anyhow::ensure!(
+                    valid_hex(color),
+                    "Invalid colour for {role}. Use #RRGGBB or #RRGGBBAA."
+                );
+            } else if matches!(role.as_str(), "rista.tag" | "rista.code" | "rista.callout") {
+                anyhow::bail!("Expected a hex colour for {role}");
             }
         }
     }
@@ -434,13 +462,22 @@ fn parse_custom(raw: &str) -> anyhow::Result<ThemeSet> {
             "Invalid name"
         );
     }
-    Ok(set)
+    Ok((set, json))
 }
 
-fn valid_hex(color: &str) -> bool {
+pub(crate) fn valid_hex(color: &str) -> bool {
     color
         .strip_prefix('#')
         .is_some_and(|hex| matches!(hex.len(), 6 | 8) && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+pub fn note_color(role: &str, cx: &App) -> Option<Hsla> {
+    use gpui_kit::component::{ActiveTheme, Colorize};
+    let variant = cx
+        .try_global::<ThemeCatalog>()?
+        .sources
+        .get(cx.theme().theme_name().as_ref())?;
+    Hsla::parse_hex(variant["colors"][role].as_str()?).ok()
 }
 
 pub fn theme_names(mode: ThemeMode, cx: &App) -> Vec<String> {
@@ -460,7 +497,11 @@ pub fn theme_names(mode: ThemeMode, cx: &App) -> Vec<String> {
     names
 }
 
-fn selected_theme(catalog: &ThemeCatalog, name: &str, mode: ThemeMode) -> std::rc::Rc<ThemeConfig> {
+pub(crate) fn selected_theme(
+    catalog: &ThemeCatalog,
+    name: &str,
+    mode: ThemeMode,
+) -> std::rc::Rc<ThemeConfig> {
     let name = match name {
         "Rísta Night" => "Slate Night",
         "Rísta Day" => "Slate Day",
@@ -485,6 +526,76 @@ fn selected_theme(catalog: &ThemeCatalog, name: &str, mode: ThemeMode) -> std::r
         .or_else(|| catalog.themes.first())
         .expect("theme catalog must not be empty")
         .clone()
+}
+
+// GPUI's component theme is an app global. Prepare each root before the
+// component plugin reads font size or builds overlays. Changing mode here
+// would refresh every window recursively, so swap cached snapshots only.
+struct WindowTheme;
+#[derive(Clone)]
+pub(crate) struct Snapshot(std::rc::Rc<Theme>);
+impl Global for Snapshot {}
+
+impl Snapshot {
+    pub(crate) fn capture(settings: &crate::settings::Settings, cx: &mut App) -> Self {
+        apply(settings, cx);
+        crate::apply_ui_settings(settings, cx);
+        let snapshot = Self(std::rc::Rc::new(Theme::global(cx).clone()));
+        cx.set_global(snapshot.clone());
+        snapshot
+    }
+
+    pub(crate) fn install(&self, cx: &mut App) {
+        if cx
+            .try_global::<Self>()
+            .is_some_and(|other| std::rc::Rc::ptr_eq(&self.0, &other.0))
+        {
+            return;
+        }
+        *Theme::global_mut(cx) = self.0.as_ref().clone();
+        Theme::sync_base(cx);
+        cx.set_global(self.clone());
+    }
+}
+
+pub(crate) fn register_window_theme(cx: &mut App) {
+    gpui_kit::base::Root::register_plugin(cx, |_, _| WindowTheme);
+}
+
+impl gpui_kit::base::RootPlugin for WindowTheme {
+    fn prepare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = cx
+            .global::<crate::windows::WindowManager>()
+            .records
+            .iter()
+            .find(|record| record.window.window_id() == window.window_handle().window_id())
+            .and_then(|record| record.workspace.upgrade())
+        else {
+            return;
+        };
+        let snapshot = workspace.read(cx).window_theme.clone();
+        snapshot.install(cx);
+        if !window.is_window_active() {
+            // A background repaint must not change the palette read by the
+            // next keyboard or document event in the foreground window.
+            cx.defer(|cx| {
+                if let Some(active) = cx
+                    .global::<crate::windows::WindowManager>()
+                    .active()
+                    .and_then(|record| record.workspace.upgrade())
+                {
+                    let snapshot = active.read(cx).window_theme.clone();
+                    snapshot.install(cx);
+                }
+            });
+        }
+    }
+}
+
+impl Render for WindowTheme {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
 }
 
 pub fn apply(settings: &crate::settings::Settings, cx: &mut App) {
@@ -536,7 +647,7 @@ pub fn create_custom(
     };
     let catalog = cx.global::<ThemeCatalog>();
     let selected = selected_theme(catalog, name, mode);
-    let mut theme = selected.as_ref().clone();
+    let mut variant = catalog.sources[selected.name.as_ref()].clone();
     std::fs::create_dir_all(themes_dir())?;
     for index in 1..10000 {
         let path = themes_dir().join(format!("custom-{index}.json"));
@@ -553,13 +664,9 @@ pub fn create_custom(
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(err) => return Err(err.into()),
         };
-        theme.name = name.into();
-        theme.is_default = false;
-        let set = ThemeSet {
-            name: "Custom".into(),
-            themes: vec![theme],
-            ..Default::default()
-        };
+        variant["name"] = name.into();
+        variant["is_default"] = false.into();
+        let set = serde_json::json!({"name": "Custom", "themes": [variant]});
         file.write_all(serde_json::to_string_pretty(&set)?.as_bytes())?;
         return Ok(path);
     }
@@ -602,6 +709,56 @@ mod tests {
                 ))
             })
             .collect()
+    }
+
+    #[test]
+    fn workspace_contrast_for_labels_focus_and_graphite_selection() {
+        fn luminance(hex: &str) -> f64 {
+            let channel = |offset| {
+                let c = u8::from_str_radix(&hex[offset..offset + 2], 16).unwrap() as f64 / 255.;
+                if c <= 0.04045 {
+                    c / 12.92
+                } else {
+                    ((c + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5)
+        }
+
+        let set = builtin_json();
+        for theme in set["themes"].as_array().unwrap() {
+            let name = theme["name"].as_str().unwrap();
+            let colors = &theme["colors"];
+            let check = |fg: &serde_json::Value, bg: &serde_json::Value, minimum| {
+                let a = luminance(fg.as_str().unwrap());
+                let b = luminance(bg.as_str().unwrap());
+                let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                assert!(ratio >= minimum, "{name} {fg} on {bg} = {ratio:.2}");
+            };
+            for surface in [
+                "background",
+                "group_box.background",
+                "popover.background",
+                "muted.background",
+                "sidebar.background",
+                "accent.background",
+            ] {
+                check(&colors["foreground"], &colors[surface], 4.5);
+                check(&colors["muted.foreground"], &colors[surface], 4.5);
+                check(&colors["ring"], &colors[surface], 3.);
+            }
+            if !name.starts_with("Graphite ") {
+                continue;
+            }
+            let editor = &theme["highlight"]["editor.background"];
+            check(&theme["highlight"]["syntax"]["hint"]["color"], editor, 4.5);
+            check(&colors["selection"], editor, 3.);
+            check(
+                &theme["highlight"]["editor.foreground"],
+                &colors["selection"],
+                4.5,
+            );
+        }
     }
 
     #[test]
@@ -781,6 +938,7 @@ mod tests {
         let catalog = super::ThemeCatalog {
             themes: set.themes.into_iter().map(std::rc::Rc::new).collect(),
             errors: Vec::new(),
+            sources: Default::default(),
         };
         assert_eq!(
             super::selected_theme(&catalog, "Rísta Night", ThemeMode::Dark)
@@ -808,6 +966,7 @@ mod tests {
                 .unwrap()
                 .clone()],
             errors: Vec::new(),
+            sources: Default::default(),
         };
         assert_eq!(
             super::selected_theme(&incomplete, "Missing", ThemeMode::Light)
