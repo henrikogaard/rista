@@ -240,6 +240,19 @@ impl Index {
     }
 
     fn resolve(&self, root: &Path, note: &Path, raw: &str, wiki: bool) -> &[PathBuf] {
+        // Absolute covers identify one indexed file. Never fall back to a basename.
+        if Path::new(raw).is_absolute() {
+            return Path::new(raw)
+                .strip_prefix(root)
+                .ok()
+                .and_then(|path| {
+                    self.file(
+                        &path.to_string_lossy().replace('\\', "/").to_lowercase(),
+                        false,
+                    )
+                })
+                .unwrap_or_default();
+        }
         let relative = is_relative_link_path(raw);
         let key = raw.to_lowercase();
         let pdf = wiki && key.ends_with(".pdf");
@@ -419,7 +432,9 @@ impl<'a> MovePaths<'a> {
             }
             // A bare wiki name may need qualification if this move introduces
             // a duplicate. Preserve aliases that still resolve, even on rename.
-            let mut value = if wiki && !is_relative_link_path(&path) {
+            let mut value = if Path::new(&path).is_absolute() {
+                mapped.to_str().ok_or(Error::InvalidPath)?.to_owned()
+            } else if wiki && !is_relative_link_path(&path) {
                 let full = mapped
                     .strip_prefix(self.root)
                     .map_err(|_| Error::InvalidPath)?
@@ -457,15 +472,20 @@ impl<'a> MovePaths<'a> {
             }
             value = match kind {
                 LinkKind::Markdown => encode_path(&value, body, text[..span.start].ends_with('<')),
-                LinkKind::Quoted('\'') => value.replace('\'', "''"),
-                LinkKind::Quoted(_) => value.replace('\\', "\\\\").replace('"', "\\\""),
-                LinkKind::PlainCover
+                LinkKind::Quoted('\'') | LinkKind::Cover(Some('\'')) => value.replace('\'', "''"),
+                LinkKind::Quoted(_) | LinkKind::Cover(Some(_)) => {
+                    value.replace('\\', "\\\\").replace('"', "\\\"")
+                }
+                LinkKind::Cover(None)
                     if value.contains([',', '{', '}'])
+                        || value
+                            .strip_prefix(['-', '?'])
+                            .is_some_and(|rest| rest.starts_with(char::is_whitespace))
                         || value.starts_with(['!', '&', '*', '%', '@', '\'', '"', '`']) =>
                 {
                     format!("'{}'", value.replace('\'', "''"))
                 }
-                LinkKind::Wiki | LinkKind::PlainCover => value,
+                LinkKind::Wiki | LinkKind::Cover(None) => value,
                 LinkKind::FileUrl => unreachable!(),
             };
             if value == body {
@@ -522,7 +542,7 @@ enum LinkKind {
     Markdown,
     Wiki,
     Quoted(char),
-    PlainCover,
+    Cover(Option<char>),
     FileUrl,
 }
 
@@ -580,7 +600,7 @@ pub(crate) fn markdown_targets(
             .unwrap()
             .trim();
         if body.is_empty()
-            || body.starts_with(['/', '\\'])
+            || (body.starts_with(['/', '\\']) && !matches!(kind, LinkKind::Cover(_)))
             || (body.contains(':') && (wiki || !body.starts_with("file:")))
         {
             continue;
@@ -600,13 +620,18 @@ pub(crate) fn markdown_targets(
                 relative.to_string_lossy().into_owned()
             }
             LinkKind::Markdown => percent_decode(&links::markdown_unescape(body)),
-            LinkKind::Quoted(quote) => {
+            LinkKind::Quoted(quote) | LinkKind::Cover(Some(quote)) => {
                 serde_yaml::from_str::<String>(&format!("{quote}{body}{quote}"))
                     .map_err(|_| Error::InvalidFrontmatter)?
             }
-            LinkKind::Wiki | LinkKind::PlainCover => body.to_string(),
+            LinkKind::Wiki | LinkKind::Cover(None) => body.to_string(),
             LinkKind::FileUrl => unreachable!(),
         };
+        if Path::new(&path).is_absolute()
+            && !(matches!(kind, LinkKind::Cover(_)) && Path::new(&path).starts_with(root))
+        {
+            continue;
+        }
         let start = span.start + raw.len() - raw.trim_start().len();
         targets.push(Target {
             span: start..start + body.len(),
@@ -686,11 +711,12 @@ fn image_properties(
                         continue;
                     }
                     let start = at.saturating_sub(raw.find(name).unwrap());
-                    let kind = match yaml[..start].trim_end().chars().next_back() {
-                        Some(c @ ('\'' | '"')) => LinkKind::Quoted(c),
-                        _ => LinkKind::PlainCover,
-                    };
-                    spans.push((range, kind));
+                    let quote = yaml[..start]
+                        .trim_end()
+                        .chars()
+                        .next_back()
+                        .filter(|c| matches!(c, '\'' | '"'));
+                    spans.push((range, LinkKind::Cover(quote)));
                     found = true;
                     break 'candidate;
                 }
@@ -1047,6 +1073,77 @@ mod tests {
         assert_eq!(f.undo(&plan), Err(Error::ExternalChange));
         assert_eq!(f.read("new.png"), "different");
         assert_eq!(f.read("occupied.png"), "keep");
+    }
+
+    #[test]
+    fn attachment_cover_yaml_indicators_stay_scalar_after_a_move() {
+        use crate::attachments::{scan, Usage};
+        for name in ["- it's.png", "? foo.png"] {
+            let f = Fixture::new();
+            f.write("photo.png", "image");
+            let original = "---\r\ncover: photo.png # keep\r\n---\r\n";
+            f.write("note.md", original);
+            let plan = f.plan("photo.png", name, &[]).unwrap();
+            plan.apply(&f.0).unwrap();
+            let note = f.read("note.md");
+            let yaml = crate::properties::frontmatter_yaml(&note).unwrap();
+            let parsed: serde_yaml::Mapping = serde_yaml::from_str(&yaml).unwrap();
+            assert_eq!(parsed["cover"].as_str(), Some(name));
+            assert!(note.contains(" # keep\r\n"));
+            assert_eq!(
+                scan(&f.0, &Default::default()).files[0].usage(),
+                Usage::Used
+            );
+            f.undo(&plan).unwrap();
+            assert_eq!(f.read("note.md"), original);
+        }
+    }
+
+    #[test]
+    fn attachment_cover_absolute_paths_stay_in_the_vault_and_undo_exactly() {
+        use crate::attachments::scan;
+        let f = Fixture::new();
+        let photo = f.write("assets/old.png", "image");
+        f.write("other/old.png", "other");
+        let outside = format!("{}-sibling/assets/old.png", f.0.display());
+        let note = |image: &Path| {
+            let quoted = image.display().to_string().replace('\'', "''");
+            format!(
+                "---\ncover: {} # keep\nbanner: '{quoted}'\n---\n",
+                image.display()
+            )
+        };
+        let original = note(&photo);
+        let album = f.write("notes/album.md", &original);
+        let external = format!("---\nicon: {outside}\n---\n![external]({outside})\n");
+        f.write("outside.md", &external);
+        let check = |path: &Path| {
+            let inventory = scan(&f.0, &Default::default());
+            assert!(!inventory.incomplete);
+            assert_eq!(f.read("outside.md"), external);
+            for image in &inventory.files {
+                // The inventory lists the first matching line in each referring note.
+                if image.path == path {
+                    assert_eq!(image.references.len(), 1);
+                    assert_eq!(image.references[0].note, album);
+                    assert_eq!(image.references[0].line, 2);
+                } else {
+                    assert!(image.references.is_empty());
+                }
+            }
+            assert!(inventory.files.iter().any(|image| image.path == path));
+        };
+        check(&photo);
+        let plan = f
+            .plan("assets/old.png", "media/June's trip.png", &[])
+            .unwrap();
+        plan.apply(&f.0).unwrap();
+        let moved = f.0.join("media/June's trip.png");
+        assert_eq!(f.read("notes/album.md"), note(&moved));
+        check(&moved);
+        f.undo(&plan).unwrap();
+        assert_eq!(f.read("notes/album.md"), original);
+        check(&photo);
     }
 
     #[test]
