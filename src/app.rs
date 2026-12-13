@@ -2921,7 +2921,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let language = self.settings.language;
+        let mut detail = String::new();
         let (title, action) = match &request.command {
+            crate::cli::Command::Edit(edit) => {
+                let (title, action, description) = edit.confirmation(language);
+                detail = format!("\n{description}");
+                (title, action)
+            }
             crate::cli::Command::New { .. } => (
                 language.text("Create this note?", "Opprette dette notatet?"),
                 language.text("Create", "Opprett"),
@@ -2943,7 +2949,7 @@ impl Workspace {
             ),
             _ => return,
         };
-        let destination_display = destination.display().to_string();
+        let destination_display = format!("{}{detail}", destination.display());
         let description = if language == crate::settings::Language::Norwegian {
             format!("Den forespurte handlingen påvirker:\n{destination_display}")
         } else {

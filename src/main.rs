@@ -198,8 +198,21 @@ fn open_paths(paths: Vec<std::path::PathBuf>, cx: &mut App) {
 }
 
 fn main() {
-    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
-    let startup = if args == ["--desktop-capture"] {
+    let mut args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    let json = args.first().is_some_and(|arg| arg == "--json");
+    let startup = if json {
+        args.remove(0);
+        cli::parse_argv(args).and_then(|startup| {
+            if matches!(startup, cli::Startup::Headless(_)) {
+                Ok(startup)
+            } else {
+                Err(cli::CliError::new(
+                    "Use --json with a headless command. Run 'rista --help'.",
+                    "Bruk --json med en kommando uten vindu. Kjør «rista --help».",
+                ))
+            }
+        })
+    } else if args == ["--desktop-capture"] {
         cli::desktop::read_request(&mut std::io::stdin().lock())
     } else {
         cli::parse_argv(args)
@@ -208,8 +221,7 @@ fn main() {
         Ok(startup) => startup,
         Err(error) => {
             let settings = settings::Settings::load();
-            eprintln!("{}", error.message(cli::settings_language(&settings)));
-            std::process::exit(2);
+            error.report(cli::settings_language(&settings), json, 2);
         }
     };
     let startup = match startup {
@@ -225,11 +237,7 @@ fn main() {
         cli::Startup::Headless(mut request) => {
             let settings = settings::Settings::load();
             let result = if cli::is_read_only(&request.command) {
-                cli::run_read_only(&request.command).map(|lines| {
-                    for line in lines {
-                        println!("{line}");
-                    }
-                })
+                cli::run_read_only(&request.command, json)
             } else {
                 cli::execute_write_coordinated(
                     &mut request,
@@ -237,15 +245,12 @@ fn main() {
                     chrono::Local::now().naive_local(),
                     &mut std::io::stdin().lock(),
                 )
-                .map(|lines| {
-                    for line in lines {
-                        println!("{line}");
-                    }
-                })
+                .and_then(|paths| cli::format_paths(paths, json))
             };
-            if let Err(error) = result {
-                eprintln!("{}", error.message(cli::settings_language(&settings)));
-                std::process::exit(1);
+            let lines = result
+                .unwrap_or_else(|error| error.report(cli::settings_language(&settings), json, 1));
+            for line in lines {
+                println!("{line}");
             }
             return;
         }
@@ -468,8 +473,24 @@ fn dispatch_cli_requests(requests: Vec<cli::CliRequest>, cx: &mut App) -> cli::C
                     windows::open_cli_search(vault, query, cx)?;
                     Ok(Vec::new())
                 }
+                cli::Command::Query { vault, .. } | cli::Command::Tasks { vault, .. } => {
+                    let lines = cli::run_read_only(&request.command, false)?;
+                    let language = cx.global::<windows::WindowManager>().settings.language;
+                    let title = if matches!(request.command, cli::Command::Tasks { .. }) {
+                        language.text("Open tasks", "Åpne oppgaver")
+                    } else {
+                        language.text("Matching notes", "Notattreff")
+                    };
+                    windows::show_cli_results(
+                        Some(vault),
+                        format!("{title} ({})", lines.len()),
+                        lines,
+                        cx,
+                    )?;
+                    Ok(Vec::new())
+                }
                 cli::Command::Links { vault, .. } | cli::Command::Backlinks { vault, .. } => {
-                    let lines = cli::run_read_only(&request.command)?;
+                    let lines = cli::run_read_only(&request.command, false)?;
                     let language = cx.global::<windows::WindowManager>().settings.language;
                     let count = lines.len();
                     let title = match (&request.command, language) {
@@ -489,6 +510,7 @@ fn dispatch_cli_requests(requests: Vec<cli::CliRequest>, cx: &mut App) -> cli::C
                 }
                 cli::Command::DesktopCapture(_) => windows::execute_cli_write(request.clone(), cx),
                 cli::Command::New { .. }
+                | cli::Command::Edit(_)
                 | cli::Command::Daily { .. }
                 | cli::Command::Append { .. }
                 | cli::Command::Inbox { .. } => {
