@@ -426,7 +426,7 @@ impl Document {
         });
 
         let mut this = Self {
-            preview_blocks: preview::navigation_blocks(&preview_text),
+            preview_blocks: preview::navigation_blocks(&preview_text, &preview_line_offsets),
             preview_locations: Vec::new(),
             mapped_preview: None,
             preview_line_offsets,
@@ -1105,7 +1105,7 @@ impl Document {
         );
         self.preview_line_offsets = offsets;
         self.image_preview.refresh(&raw, self.revision, image_spans);
-        self.preview_blocks = preview::navigation_blocks(&text);
+        self.preview_blocks = preview::navigation_blocks(&text, &self.preview_line_offsets);
         self.mapped_preview = None;
         self.banner = preview::banner_spec(&raw, &doc_dir, &*resolver);
         self.stats = word_stats(&raw);
