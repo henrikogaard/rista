@@ -131,16 +131,18 @@ impl Metrics {
                 let line = *line;
                 let jump = jump.clone();
                 let width = match level {
-                    1 => px(14.),
-                    2 => px(10.),
-                    _ => px(6.),
+                    1 => px(10.),
+                    2 => px(7.),
+                    _ => px(4.),
                 };
                 h_flex()
                     .id(("heading", line))
                     .named_action(label.clone(), theme.ring)
-                    .size(self.target)
+                    .w(px(24.))
+                    .h(self.target)
                     .flex_none()
-                    .justify_center()
+                    .justify_end()
+                    .pr(px(4.))
                     .items_center()
                     .cursor_pointer()
                     .rounded(cx.theme().radius)

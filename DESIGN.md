@@ -21,8 +21,9 @@ Regenerate after editing `src/theme.rs` (see "Generating token exports").
 1. **Dark first.** Graphite Night is the default; Day is a full peer, not an inversion.
 2. **Quiet chrome.** Borderless pane cards and toolbar controls; canvas gutters
    separate the panes. Resize grips appear only on hover or drag. No gradients.
-3. **Compact density.** Small type, tight spacing, no wasted vertical space.
-   Default UI text 13px, editor 14px, chrome labels 11–12px.
+3. **Compact by default.** Choose Compact, Comfortable or Spacious under
+   Appearance. See the [workspace reference](docs/workspace-design.md) for
+   spacing, control states and rendered examples.
 4. **Semantic tokens only.** Never hardcode a color in Rust UI code —
    read `cx.theme()` values. New colors go in the theme packs.
 5. **Files stay files.** No cloud, accounts, sync UI, or telemetry affordances.
@@ -50,12 +51,12 @@ Palette intent per token group (values in `design/tokens.json`):
 | Token | Night | Day | Role |
 |---|---|---|---|
 | `background` | `#161618` | `#f5f5f7` | Canvas |
-| `foreground` | `#e5e5ea` | `#1d1d1f` | Primary text |
+| `foreground` | `#ededf0` | `#1d1d1f` | Primary text |
 | `accent.background` | `#2c2c2e` | `#ededf0` | Interactive fills |
 | `ring` / `caret` | `#f5f5f7` | `#1d1d1f` | Focus + cursor |
 | `primary.background` | `#f5f5f7` | `#1d1d1f` | Primary action |
 | `sidebar.background` | `#1e1e20` | `#ffffff` | Vault rail |
-| `muted.foreground` | `#8e8e93` | `#6e6e73` | Secondary text |
+| `muted.foreground` | `#a1a1a6` | `#626267` | Secondary text |
 | `success` / `warning` / `danger` | muted green/amber/red | — | Semantic only |
 
 Graphite is the default monochrome palette; Slate retains the original
@@ -85,14 +86,14 @@ Syntax colours live under `highlight.syntax`; retain that nested object.
 
 ## Typography
 
-- UI: system font (SF on macOS), 11–13px. Section labels uppercase, semibold, muted.
-- Editor: monospace stack (SF Mono default), 14px default, configurable 12–22.
-  An uninstalled family falls back to Menlo; on macOS SF Mono is only
-  available to apps that install it.
-- Preview: headings weight 600+, tight leading; body text is the UI size
-  plus 3px (16px by default) at the golden-ratio line height (about 1.6).
-- Readable line length is on by default: editor and preview text sit in a
-  centred 720px column. The `wide` cssclass lifts it for one note.
+- Keep interface labels compact and distinguish headings with size and weight.
+  Source uses a configurable monospace family. Terminal preferences are separate.
+- Keep rendered text and the focused paragraph aligned. Compare wraps, line
+  spacing, caret position and scroll position at small and large sizes, including
+  with a custom line height. Change pane width as well as window width.
+- Readable line length is on by default. The nominal cap is 720 px before
+  pane padding. A note can opt out with `cssclasses: [wide]` or opt in with
+  `narrow` or `readable`. Snippets can supply another width.
 - Wikilinks keep the surrounding text size and carry a faint underline that
   strengthens on hover, so they read as links in monochrome palettes too.
 - Style snippets can supply a shared theme-color overlay and note-scoped
@@ -105,7 +106,7 @@ Syntax colours live under `highlight.syntax`; retain that nested object.
 - Base spacing unit 4px; standard gaps 8/12/16px (`gap_2/3/4`).
 - Radius follows `radius` (8px) / `radius.lg` (12px) — no custom radii.
 - Sidebar default 260px, resizable 200–420px. Split panes ≥ 280px each.
-- Files and document headers are 44px high; pane gutters are 8px.
+- Compact pane headers start at 40px, with an 8px gutter between panes.
 - Sidebar detail sections scroll within at most 45% of the pane height so the
   file tree retains room. Each section keeps its own collapse control.
 
@@ -122,7 +123,8 @@ Syntax colours live under `highlight.syntax`; retain that nested object.
 - **Command palette** — centered `Command` dialog, Commands then Notes sections.
 - **Dialogs** — `open_dialog` for palette/search; `open_alert_dialog` for
   destructive confirms; `open_sheet_at(Placement::Right)` for settings.
-- **Status bar** — relative path, word count, view mode. Text only, no chrome.
+- **Status bar** — use a quiet row for the path, position, selection, word
+  count and view mode. Keep graph, agent, tools and terminal actions grouped.
 - **Terminal** — independent rounded canvas below the editor, matching its
   surface and gutters. The resize grip appears only on hover or drag.
 - **Zen mode** — hides everything but editor+preview.

@@ -12799,19 +12799,19 @@ impl Workspace {
                     .gap_1p5()
                     .items_center()
                     .child(
-                        Button::new("toggle-sidebar")
-                            .toggled(sidebar_visible)
-                            .ghost()
-                            .xsmall()
-                            .named_icon(self.tr("Toggle sidebar", "Vis/skjul sidepanel"))
-                            .icon(if collapsed {
+                        ui.tool(
+                            "toggle-sidebar",
+                            if collapsed {
                                 assets::IconName::PanelLeftOpen
                             } else {
                                 assets::IconName::PanelLeftClose
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.on_toggle_sidebar(&ToggleSidebar, window, cx);
-                            })),
+                            },
+                            self.tr("Toggle sidebar", "Vis/skjul sidepanel"),
+                        )
+                        .toggled(sidebar_visible)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.on_toggle_sidebar(&ToggleSidebar, window, cx);
+                        })),
                     )
                     // When the sidebar is collapsed, keep the vault switcher accessible here.
                     .when(vault_open && !sidebar_visible, |this| {
@@ -15085,7 +15085,7 @@ impl Workspace {
                             .id("properties-empty")
                             .w_full()
                             .when(readable, |el| el.max_w(px(readable_width)).mx_auto())
-                            .px(ui.margin)
+                            .px_6()
                             .py_1()
                             .mt_1()
                             .cursor_pointer()
@@ -15163,8 +15163,8 @@ impl Workspace {
                             .w_full()
                             .h_full()
                             .when(readable, |this| this.max_w(px(readable_width)).mx_auto())
-                            .px(ui.margin)
-                            .py(ui.inset),
+                            .px_6()
+                            .py_4(),
                     )
                     .when(show_toc_rail, |container| {
                         container.child(ui.outline_rail(&headings, cx, move |line, window, cx| {
@@ -15233,7 +15233,16 @@ impl Workspace {
                             .when_some(sizes.map(|sizes| px(sizes[0])), |panel, size| {
                                 panel.size(size)
                             })
-                            .child(div().size_full().min_w_0().min_h_0().child(first)),
+                            .child(
+                                div()
+                                    .size_full()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .when(*axis == Axis::Horizontal, |el| el.border_r_1())
+                                    .when(*axis == Axis::Vertical, |el| el.border_b_1())
+                                    .border_color(cx.theme().border)
+                                    .child(first),
+                            ),
                     )
                     .child(
                         resizable_panel()
@@ -16486,14 +16495,14 @@ impl Workspace {
         Some(
             h_flex()
                 .w_full()
-                .flex_shrink_0()
                 .min_h(ui.header)
                 .flex_wrap()
+                .flex_shrink_0()
                 .when(readable && !split, |this| {
                     this.max_w(px(readable_width)).mx_auto()
                 })
-                .px(ui.margin)
-                .pt_1()
+                .px_6()
+                .pt_2()
                 .gap_x(ui.gap)
                 .gap_y(px(4.))
                 .items_center()
@@ -16509,15 +16518,14 @@ impl Workspace {
     /// handler (⌘V arrives as the action, not a raw key event — the menu's
     /// key equivalent intercepts it on macOS).
     fn editor_container(&self, doc: &Entity<Document>, cx: &mut Context<Self>) -> Div {
-        let ui = Metrics::get(cx);
         let context_doc = doc.clone();
         let note_style = doc.read(cx).resolved_style.clone();
         let undo_doc = doc.clone();
         let redo_doc = doc.clone();
         div()
             .size_full()
-            .px(ui.margin - px(8.))
-            .py(ui.inset)
+            .px_3()
+            .py_4()
             .when_some(
                 note_style.colors.get("background").copied(),
                 |this, color| this.bg(color),
@@ -17431,6 +17439,11 @@ impl Workspace {
             ViewMode::Preview => self.tr("Preview", "Forhåndsvisning"),
         };
 
+        let panel_button = |id: &'static str, icon, label: &'static str| {
+            ui.tool(id, icon, label)
+                .when(!compact, |button| button.label(label))
+        };
+
         StatusBar::new()
             .px(ui.inset)
             .min_h(ui.row)
@@ -17549,22 +17562,26 @@ impl Workspace {
                         self.settings.view_mode == ViewMode::Split && text_doc,
                         |bar| {
                             bar.child(
-                                Button::new("preview-follow-source")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(assets::IconName::Link)
-                                    .selected(self.settings.preview_follows_source)
-                                    .toggled(self.settings.preview_follows_source)
-                                    .named_icon(self.tr(
-                                        "Preview follows source scrolling",
-                                        "Forhåndsvisning følger rulling i kilden",
-                                    ))
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                ui.choice(
+                                    ui.tool(
+                                        "preview-follow-source",
+                                        assets::IconName::Link,
+                                        self.tr(
+                                            "Preview follows source scrolling",
+                                            "Forhåndsvisning følger rulling i kilden",
+                                        ),
+                                    ),
+                                    self.settings.preview_follows_source,
+                                    cx,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
                                         this.settings.preview_follows_source =
                                             !this.settings.preview_follows_source;
                                         this.persist_settings(cx);
                                         cx.notify();
-                                    })),
+                                    },
+                                )),
                             )
                         },
                     )
@@ -17575,6 +17592,7 @@ impl Workspace {
                                 Button::new("link-diagnostics")
                                     .ghost()
                                     .xsmall()
+                                    .min_h(ui.target)
                                     .icon(assets::IconName::TriangleAlert)
                                     .label(format!(
                                         "{} {}",
@@ -17593,58 +17611,56 @@ impl Workspace {
                         },
                     )
                     .child(
-                        Button::new("workspace-local-graph")
-                            .ghost()
-                            .xsmall()
-                            .icon(assets::IconName::Waypoints)
-                            .when(!compact, |button| {
-                                button.label(self.tr("Local graph", "Lokal graf"))
-                            })
-                            .named_icon(self.tr("Local graph", "Lokal graf"))
-                            .selected(self.settings.graph_dock_open)
-                            .toggled(self.settings.graph_dock_open)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.on_toggle_local_graph_panel(&ToggleLocalGraphPanel, window, cx)
-                            })),
+                        ui.choice(
+                            panel_button(
+                                "workspace-local-graph",
+                                assets::IconName::Waypoints,
+                                self.tr("Local graph", "Lokal graf"),
+                            ),
+                            self.settings.graph_dock_open,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.on_toggle_local_graph_panel(&ToggleLocalGraphPanel, window, cx)
+                        })),
                     )
                     .child(
-                        Button::new("workspace-agent")
-                            .ghost()
-                            .xsmall()
-                            .icon(assets::IconName::MessageSquareQuote)
-                            .when(!compact, |button| button.label(self.tr("Agent", "Agent")))
-                            .named_icon(self.tr("Agent", "Agent"))
-                            .selected(self.settings.agent_open)
-                            .toggled(self.settings.agent_open)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.on_toggle_agent_panel(&ToggleAgentPanel, window, cx)
-                            })),
+                        ui.choice(
+                            panel_button(
+                                "workspace-agent",
+                                assets::IconName::MessageSquareQuote,
+                                self.tr("Agent", "Agent"),
+                            ),
+                            self.settings.agent_open,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.on_toggle_agent_panel(&ToggleAgentPanel, window, cx)
+                        })),
                     )
                     .child(
-                        Button::new("workspace-tools")
-                            .ghost()
-                            .xsmall()
-                            .icon(assets::IconName::Blocks)
-                            .when(!compact, |button| button.label(self.tr("Tools", "Verktøy")))
-                            .named_icon(self.tr("Tools", "Verktøy"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.on_open_tools(&OpenTools, window, cx)
-                            })),
+                        panel_button(
+                            "workspace-tools",
+                            assets::IconName::Blocks,
+                            self.tr("Tools", "Verktøy"),
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.on_open_tools(&OpenTools, window, cx)
+                        })),
                     )
                     .child(
-                        Button::new("workspace-terminal")
-                            .ghost()
-                            .xsmall()
-                            .icon(assets::IconName::Terminal)
-                            .when(!compact, |button| {
-                                button.label(self.tr("Terminal", "Terminal"))
-                            })
-                            .named_icon(self.tr("Terminal", "Terminal"))
-                            .selected(self.terminal_visible)
-                            .toggled(self.terminal_visible)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.on_toggle_terminal(&ToggleTerminal, window, cx)
-                            })),
+                        ui.choice(
+                            panel_button(
+                                "workspace-terminal",
+                                assets::IconName::Terminal,
+                                self.tr("Terminal", "Terminal"),
+                            ),
+                            self.terminal_visible,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.on_toggle_terminal(&ToggleTerminal, window, cx)
+                        })),
                     ),
             )
     }

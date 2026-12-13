@@ -18,6 +18,7 @@ This index covers the native Rust/GPUI application shipped as Rísta v0.1.0. The
 - [JSON Canvas](canvas.md) — native boards, supported controls, preservation, and current limitations.
 - [Settings](settings.md) — search preferences and shortcuts, preview changes and restore defaults.
 - [Folder pages](folder-pages.md) — portable dashboard metadata, layouts, pins, and filters.
+- [Workspace design](workspace-design.md) — density, controls and the light and dark visual reference.
 - [Vault settings import](vault-settings-import.md) — read-only preview and explicit import of compatible vault preferences.
 - [Extensions and terminal](extensions.md) — JSON API v1, local tool launchers, and process permissions.
 - [Release checklist](RELEASE-CHECKLIST.md) — per-candidate release checks; items are intentionally not marked complete.
