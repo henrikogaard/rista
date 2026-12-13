@@ -696,19 +696,57 @@ impl Workspace {
         );
     }
 
-    pub(super) fn sibling_button(
-        &self,
-        id: usize,
-        folder: PathBuf,
-        cx: &mut Context<Self>,
-    ) -> Button {
-        Button::new(("browse-siblings", id))
-            .ghost()
-            .xsmall()
-            .icon(assets::IconName::ChevronDown)
-            .named_icon(self.tr("Browse this folder", "Bla i denne mappen"))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.open_siblings(folder.clone(), window, cx)
-            }))
+    /// A folder name opens the page. The adjacent chevron browses its children.
+    /// Both targets share one background, outer radius and straight divider.
+    pub(super) fn folder_crumb(&self, id: usize, folder: PathBuf, cx: &mut Context<Self>) -> Div {
+        let ui = Metrics::get(cx);
+        let theme = cx.theme().colors;
+        let target = folder.clone();
+        let name = folder
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let open = format!("{} {name}", self.tr("Open folder", "Åpne mappe"));
+        let browse = format!("{} {name}", self.tr("Browse folder", "Bla i mappe"));
+        let segment = |id: ElementId, label: String| {
+            h_flex()
+                .id(id)
+                .named_action(label, theme.ring)
+                .h(ui.target)
+                .min_w(ui.target)
+                .items_center()
+                .justify_center()
+                .text_color(theme.foreground)
+                .cursor_pointer()
+                .hover(move |style| style.bg(theme.border))
+        };
+        let radius = cx.theme().radius;
+        h_flex()
+            .flex_none()
+            .h(ui.target)
+            .items_center()
+            .rounded(radius)
+            .bg(theme.muted)
+            .child(
+                segment(("open-folder-crumb", id).into(), open)
+                    .rounded_l(radius)
+                    .px(ui.gap)
+                    .text_size(ui.label)
+                    .child(div().max_w(px(152.)).truncate().child(name))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_folder_page(target.clone(), window, cx)
+                    })),
+            )
+            .child(div().w(px(1.)).h_full().bg(theme.border))
+            .child(
+                segment(("browse-siblings", id).into(), browse)
+                    .rounded_r(radius)
+                    .w(ui.target)
+                    .child(Icon::new(assets::IconName::ChevronDown).with_size(ui.icon))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_siblings(folder.clone(), window, cx)
+                    })),
+            )
     }
 }

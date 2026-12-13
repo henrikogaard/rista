@@ -122,12 +122,13 @@ impl Workspace {
                 DropTarget::After(id)
             }
         };
+        let ui = Metrics::get(cx);
         let row = div()
             .id(("bookmark-row", id))
             .named_action(title.clone(), theme.ring)
             .when(is_group, |row| row.aria_expanded(!collapsed))
             .mx_2()
-            .min_h(px(26.))
+            .min_h(ui.row)
             .px_2()
             .pl(px(8. + depth as f32 * 14.))
             .py_0p5()
@@ -242,7 +243,7 @@ impl Workspace {
                                 } else {
                                     Self::bookmark_icon(item)
                                 })
-                                .size_3p5()
+                                .with_size(ui.icon)
                                 .text_color(if missing {
                                     theme.danger
                                 } else {
@@ -253,7 +254,7 @@ impl Workspace {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_xs()
+                                    .text_size(ui.label)
                                     .truncate()
                                     .text_color(if missing {
                                         theme.danger
@@ -265,7 +266,7 @@ impl Workspace {
                             .when(missing, |this| {
                                 this.child(
                                     div()
-                                        .text_xs()
+                                        .text_size(ui.label)
                                         .text_color(theme.danger)
                                         .child(self.tr("Missing", "Mangler")),
                                 )
@@ -273,8 +274,8 @@ impl Workspace {
                             .when(is_group, |this| {
                                 this.child(
                                     div()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground.opacity(0.65))
+                                        .text_size(ui.label)
+                                        .text_color(theme.muted_foreground)
                                         .child(format!(
                                             "{}",
                                             match &item.kind {
@@ -312,11 +313,13 @@ impl Workspace {
         let muted_foreground = cx.theme().muted_foreground;
         let view = cx.entity();
         let count = Self::bookmark_count(&self.settings.bookmarks.items);
-        let menu_button = Button::new("bookmark-actions")
-            .ghost()
-            .xsmall()
-            .icon(assets::IconName::Plus)
-            .named_icon(self.tr("Bookmark actions", "Bokmerkehandlinger"))
+        let ui = Metrics::get(cx);
+        let menu_button = ui
+            .tool(
+                "bookmark-actions",
+                assets::IconName::Plus,
+                self.tr("Bookmark actions", "Bokmerkehandlinger"),
+            )
             .on_click(cx.listener(|this, _, window, cx| {
                 this.show_bookmark_actions(window, cx);
             }));
@@ -326,9 +329,8 @@ impl Workspace {
             .child(
                 h_flex()
                     .w_full()
-                    .px_3()
-                    .pt_1p5()
-                    .pb_1()
+                    .px(ui.inset)
+                    .min_h(ui.row)
                     .gap_1()
                     .items_center()
                     .child(
@@ -337,18 +339,14 @@ impl Workspace {
                             .named_action(self.tr("Pinned", "Festet"), cx.theme().ring)
                             .aria_expanded(self.starred_open)
                             .flex_grow(1.)
+                            .flex()
+                            .items_center()
                             .cursor_pointer()
                             .child(
                                 h_flex()
                                     .gap_1()
                                     .items_center()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_medium()
-                                            .text_color(muted_foreground.opacity(0.8))
-                                            .child(self.tr("Pinned", "Festet")),
-                                    )
+                                    .child(ui.section(self.tr("Pinned", "Festet"), cx))
                                     .when(count > 0, |row| {
                                         row.child(
                                             div()

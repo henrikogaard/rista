@@ -24,8 +24,9 @@ Regenerate after editing `src/theme.rs` (see "Generating token exports").
    independently, including secondary text, focus and selected controls.
 2. **Quiet chrome.** Borderless pane cards and toolbar controls; canvas gutters
    separate the panes. Resize grips appear only on hover or drag. No gradients.
-3. **Compact density.** Small type, tight spacing, no wasted vertical space.
-   Default UI text 13px, editor 14px, chrome labels 11–12px.
+3. **Compact by default.** Choose Compact, Comfortable or Spacious under
+   Appearance. See the [workspace reference](docs/workspace-design.md) for
+   spacing, control states and rendered examples.
 4. **Semantic tokens only.** Never hardcode a color in Rust UI code —
    read `cx.theme()` values. New colors go in the theme packs.
 5. **Files stay files.** No cloud, accounts, sync UI, or telemetry affordances.
@@ -53,12 +54,12 @@ Palette intent per token group (values in `design/tokens.json`):
 | Token | Night | Day | Role |
 |---|---|---|---|
 | `background` | `#161618` | `#f5f5f7` | Canvas |
-| `foreground` | `#e5e5ea` | `#1d1d1f` | Primary text |
+| `foreground` | `#ededf0` | `#1d1d1f` | Primary text |
 | `accent.background` | `#2c2c2e` | `#ededf0` | Interactive fills |
 | `ring` / `caret` | `#f5f5f7` | `#1d1d1f` | Focus + cursor |
 | `primary.background` | `#f5f5f7` | `#1d1d1f` | Primary action |
 | `sidebar.background` | `#1e1e20` | `#ffffff` | Vault rail |
-| `muted.foreground` | `#8e8e93` | `#6e6e73` | Secondary text |
+| `muted.foreground` | `#a1a1a6` | `#626267` | Secondary text |
 | `success` / `warning` / `danger` | muted green/amber/red | — | Semantic only |
 
 Graphite is the default monochrome palette; Slate retains the original
@@ -108,7 +109,7 @@ Syntax colours live under `highlight.syntax`; retain that nested object.
 - Base spacing unit 4px; standard gaps 8/12/16px (`gap_2/3/4`).
 - Radius follows `radius` (8px) / `radius.lg` (12px) — no custom radii.
 - Sidebar default 260px, resizable 200–420px. Split panes ≥ 280px each.
-- Files and document headers are 44px high; pane gutters are 8px.
+- Compact pane headers start at 40px, with an 8px gutter between panes.
 - Sidebar detail sections scroll within at most 45% of the pane height so the
   file tree retains room. Each section keeps its own collapse control.
 

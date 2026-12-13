@@ -33,7 +33,7 @@
   --rista-list-active-border: #6fd8c8;
   --rista-list-hover-background: #191d26;
   --rista-muted-background: #161a21;
-  --rista-muted-foreground: #82899a;
+  --rista-muted-foreground: #a6adbc;
   --rista-primary-background: #6fd8c8;
   --rista-primary-foreground: #0c1916;
   --rista-primary-hover-background: #8ae0d2;
@@ -122,7 +122,7 @@
   --rista-list-active-border: #5b7fa3;
   --rista-list-hover-background: #e8e5dc;
   --rista-muted-background: #e9e6dd;
-  --rista-muted-foreground: #727887;
+  --rista-muted-foreground: #606574;
   --rista-primary-background: #5b7fa3;
   --rista-primary-foreground: #f6f4ef;
   --rista-primary-hover-background: #6b8db0;
@@ -211,7 +211,7 @@
   --rista-list-active-border: #92bcf4;
   --rista-list-hover-background: #202d40;
   --rista-muted-background: #202d40;
-  --rista-muted-foreground: #82899a;
+  --rista-muted-foreground: #a6adbc;
   --rista-primary-background: #92bcf4;
   --rista-primary-foreground: #101d30;
   --rista-primary-hover-background: #92bcf4;
@@ -300,7 +300,7 @@
   --rista-list-active-border: #315f9d;
   --rista-list-hover-background: #e0eaf7;
   --rista-muted-background: #e0eaf7;
-  --rista-muted-foreground: #727887;
+  --rista-muted-foreground: #606574;
   --rista-primary-background: #315f9d;
   --rista-primary-foreground: #ffffff;
   --rista-primary-hover-background: #315f9d;
@@ -389,7 +389,7 @@
   --rista-list-active-border: #fabd2f;
   --rista-list-hover-background: #3c3836;
   --rista-muted-background: #3c3836;
-  --rista-muted-foreground: #a89984;
+  --rista-muted-foreground: #b2a18c;
   --rista-primary-background: #fabd2f;
   --rista-primary-foreground: #282828;
   --rista-primary-hover-background: #fabd2f;
@@ -426,7 +426,7 @@
   --rista-highlight-warning: #fabd2f;
   --rista-highlight-error: #fb4934;
   --rista-highlight-success: #b8bb26;
-  --rista-syntax-comment: #a89984;
+  --rista-syntax-comment: #b2a18c;
   --rista-syntax-keyword: #fabd2f;
   --rista-syntax-string: #b8bb26;
   --rista-syntax-number: #fabd2f;
@@ -437,12 +437,12 @@
   --rista-syntax-constant: #fe8019;
   --rista-syntax-punctuation: #d5c4a1;
   --rista-syntax-link_text: #fabd2f;
-  --rista-syntax-link_uri: #a89984;
+  --rista-syntax-link_uri: #b2a18c;
   --rista-syntax-emphasis: #fabd2f;
   --rista-syntax-emphasis-strong: #ebdbb2;
   --rista-syntax-title: #fabd2f;
-  --rista-syntax-hint: #a89984;
-  --rista-syntax-predictive: #a89984;
+  --rista-syntax-hint: #b2a18c;
+  --rista-syntax-predictive: #b2a18c;
 }
 
 [data-rista-theme="gruvbox-day"] {
@@ -656,7 +656,7 @@
   --rista-list-active-border: #466b94;
   --rista-list-hover-background: #d8dee9;
   --rista-muted-background: #d8dee9;
-  --rista-muted-foreground: #59677c;
+  --rista-muted-foreground: #536176;
   --rista-primary-background: #466b94;
   --rista-primary-foreground: #ffffff;
   --rista-primary-hover-background: #466b94;
@@ -693,7 +693,7 @@
   --rista-highlight-warning: #8c651c;
   --rista-highlight-error: #a33b48;
   --rista-highlight-success: #4f6b35;
-  --rista-syntax-comment: #59677c;
+  --rista-syntax-comment: #536176;
   --rista-syntax-keyword: #466b94;
   --rista-syntax-string: #4f6b35;
   --rista-syntax-number: #8c651c;
@@ -704,12 +704,12 @@
   --rista-syntax-constant: #a65638;
   --rista-syntax-punctuation: #3b4252;
   --rista-syntax-link_text: #466b94;
-  --rista-syntax-link_uri: #59677c;
+  --rista-syntax-link_uri: #536176;
   --rista-syntax-emphasis: #8c651c;
   --rista-syntax-emphasis-strong: #2e3440;
   --rista-syntax-title: #466b94;
-  --rista-syntax-hint: #59677c;
-  --rista-syntax-predictive: #59677c;
+  --rista-syntax-hint: #536176;
+  --rista-syntax-predictive: #536176;
 }
 
 [data-rista-theme="solarized-night"] {
@@ -745,7 +745,7 @@
   --rista-list-active-border: #2aa198;
   --rista-list-hover-background: #073642;
   --rista-muted-background: #073642;
-  --rista-muted-foreground: #839496;
+  --rista-muted-foreground: #8c9c9e;
   --rista-primary-background: #2aa198;
   --rista-primary-foreground: #002b36;
   --rista-primary-hover-background: #2aa198;
@@ -782,7 +782,7 @@
   --rista-highlight-warning: #b58900;
   --rista-highlight-error: #dc322f;
   --rista-highlight-success: #859900;
-  --rista-syntax-comment: #839496;
+  --rista-syntax-comment: #8c9c9e;
   --rista-syntax-keyword: #2aa198;
   --rista-syntax-string: #859900;
   --rista-syntax-number: #b58900;
@@ -793,39 +793,39 @@
   --rista-syntax-constant: #cb4b16;
   --rista-syntax-punctuation: #93a1a1;
   --rista-syntax-link_text: #2aa198;
-  --rista-syntax-link_uri: #839496;
+  --rista-syntax-link_uri: #8c9c9e;
   --rista-syntax-emphasis: #b58900;
   --rista-syntax-emphasis-strong: #93a1a1;
   --rista-syntax-title: #2aa198;
-  --rista-syntax-hint: #839496;
-  --rista-syntax-predictive: #839496;
+  --rista-syntax-hint: #8c9c9e;
+  --rista-syntax-predictive: #8c9c9e;
 }
 
 [data-rista-theme="solarized-day"] {
   --rista-background: #eee8d5;
-  --rista-foreground: #586e75;
+  --rista-foreground: #41575e;
   --rista-border: #cfc8b7;
   --rista-ring: #007d75;
   --rista-caret: #007d75;
   --rista-selection: #d8e1d8;
   --rista-accent-background: #eee8d5;
-  --rista-accent-foreground: #586e75;
+  --rista-accent-foreground: #4b6269;
   --rista-title_bar-background: #eee8d5;
   --rista-title_bar-border: #eee8d5;
   --rista-tab-background: #f6f4ef00;
   --rista-tab-active-background: #eee8d5;
-  --rista-tab-active-foreground: #586e75;
+  --rista-tab-active-foreground: #41575e;
   --rista-tab_bar-background: #fdf6e3;
   --rista-popover-background: #fffaf0;
-  --rista-popover-foreground: #586e75;
+  --rista-popover-foreground: #41575e;
   --rista-popover-border: #cfc8b7;
   --rista-sidebar-background: #fdf6e3;
-  --rista-sidebar-foreground: #586e75;
+  --rista-sidebar-foreground: #4b6269;
   --rista-sidebar-border: #cfc8b7;
   --rista-status_bar-background: #eee8d5;
   --rista-status_bar-border: #eee8d5;
   --rista-group_box-background: #fdf6e3;
-  --rista-group_box-foreground: #586e75;
+  --rista-group_box-foreground: #4b6269;
   --rista-input-border: #cfc8b7;
   --rista-input-background: #fdf6e3;
   --rista-list-head-background: #fdf6e3;
@@ -834,13 +834,13 @@
   --rista-list-active-border: #007d75;
   --rista-list-hover-background: #eee8d5;
   --rista-muted-background: #eee8d5;
-  --rista-muted-foreground: #657b83;
+  --rista-muted-foreground: #536970;
   --rista-primary-background: #007d75;
   --rista-primary-foreground: #ffffff;
   --rista-primary-hover-background: #007d75;
   --rista-primary-active-background: #007d75;
   --rista-secondary-background: #eee8d5;
-  --rista-secondary-foreground: #586e75;
+  --rista-secondary-foreground: #4b6269;
   --rista-secondary-hover-background: #cfc8b7;
   --rista-secondary-active-background: #d8e1d8;
   --rista-danger-background: #c32a28;
@@ -861,7 +861,7 @@
   --rista-base-magenta: #b52b70;
   --rista-base-cyan: #007d75;
   --rista-base-orange: #af4011;
-  --rista-highlight-editor-foreground: #586e75;
+  --rista-highlight-editor-foreground: #41575e;
   --rista-highlight-editor-background: #fdf6e3;
   --rista-highlight-editor-active_line-background: #eee8d5;
   --rista-highlight-editor-line_number: #cfc8b7;
@@ -871,23 +871,23 @@
   --rista-highlight-warning: #946b00;
   --rista-highlight-error: #c32a28;
   --rista-highlight-success: #667b00;
-  --rista-syntax-comment: #657b83;
+  --rista-syntax-comment: #536970;
   --rista-syntax-keyword: #007d75;
   --rista-syntax-string: #667b00;
   --rista-syntax-number: #946b00;
   --rista-syntax-function: #006eaf;
   --rista-syntax-type: #007d75;
-  --rista-syntax-operator: #586e75;
+  --rista-syntax-operator: #4b6269;
   --rista-syntax-property: #007d75;
   --rista-syntax-constant: #af4011;
-  --rista-syntax-punctuation: #586e75;
+  --rista-syntax-punctuation: #4b6269;
   --rista-syntax-link_text: #007d75;
-  --rista-syntax-link_uri: #657b83;
+  --rista-syntax-link_uri: #536970;
   --rista-syntax-emphasis: #946b00;
-  --rista-syntax-emphasis-strong: #586e75;
+  --rista-syntax-emphasis-strong: #41575e;
   --rista-syntax-title: #007d75;
-  --rista-syntax-hint: #657b83;
-  --rista-syntax-predictive: #657b83;
+  --rista-syntax-hint: #536970;
+  --rista-syntax-predictive: #536970;
 }
 
 [data-rista-theme="catppuccin-night"] {
@@ -1012,7 +1012,7 @@
   --rista-list-active-border: #8839ef;
   --rista-list-hover-background: #e6e9ef;
   --rista-muted-background: #e6e9ef;
-  --rista-muted-foreground: #6c6f85;
+  --rista-muted-foreground: #5e6177;
   --rista-primary-background: #8839ef;
   --rista-primary-foreground: #ffffff;
   --rista-primary-hover-background: #8839ef;
@@ -1049,7 +1049,7 @@
   --rista-highlight-warning: #91610a;
   --rista-highlight-error: #d20f39;
   --rista-highlight-success: #407515;
-  --rista-syntax-comment: #6c6f85;
+  --rista-syntax-comment: #5e6177;
   --rista-syntax-keyword: #8839ef;
   --rista-syntax-string: #407515;
   --rista-syntax-number: #91610a;
@@ -1060,12 +1060,12 @@
   --rista-syntax-constant: #ba4806;
   --rista-syntax-punctuation: #5c5f77;
   --rista-syntax-link_text: #8839ef;
-  --rista-syntax-link_uri: #6c6f85;
+  --rista-syntax-link_uri: #5e6177;
   --rista-syntax-emphasis: #91610a;
   --rista-syntax-emphasis-strong: #4c4f69;
   --rista-syntax-title: #8839ef;
-  --rista-syntax-hint: #6c6f85;
-  --rista-syntax-predictive: #6c6f85;
+  --rista-syntax-hint: #5e6177;
+  --rista-syntax-predictive: #5e6177;
 }
 
 [data-rista-theme="rose-night"] {
@@ -1101,7 +1101,7 @@
   --rista-list-active-border: #e5a1b5;
   --rista-list-hover-background: #342630;
   --rista-muted-background: #342630;
-  --rista-muted-foreground: #82899a;
+  --rista-muted-foreground: #a6adbc;
   --rista-primary-background: #e5a1b5;
   --rista-primary-foreground: #2d1520;
   --rista-primary-hover-background: #e5a1b5;
@@ -1190,7 +1190,7 @@
   --rista-list-active-border: #994963;
   --rista-list-hover-background: #f1e2e7;
   --rista-muted-background: #f1e2e7;
-  --rista-muted-foreground: #727887;
+  --rista-muted-foreground: #606574;
   --rista-primary-background: #994963;
   --rista-primary-foreground: #ffffff;
   --rista-primary-hover-background: #994963;

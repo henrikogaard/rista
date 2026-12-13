@@ -342,29 +342,13 @@ impl Workspace {
             .gap_1()
             .items_center()
             .children(crumbs.into_iter().enumerate().map(|(ix, target)| {
-                let siblings = target.clone();
                 h_flex()
                     .gap_1()
                     .items_center()
                     .when(ix > 0, |row| {
                         row.child(div().text_color(cx.theme().muted_foreground).child("›"))
                     })
-                    .child(
-                        Button::new(("folder-crumb", ix))
-                            .ghost()
-                            .xsmall()
-                            .label(
-                                target
-                                    .file_name()
-                                    .unwrap_or_default()
-                                    .to_string_lossy()
-                                    .to_string(),
-                            )
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_folder_page(target.clone(), window, cx)
-                            })),
-                    )
-                    .child(self.sibling_button(ix, siblings, cx))
+                    .child(self.folder_crumb(ix, target, cx))
             }))
     }
 
@@ -373,6 +357,7 @@ impl Workspace {
         page: &FolderPage,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let ui = Metrics::get(cx);
         if self.is_inbox_page(page, cx) {
             return self.render_inbox_page(page, cx);
         }
@@ -385,9 +370,9 @@ impl Workspace {
         let mut content = v_flex()
             .w_full()
             .max_w(px(1060.))
-            .gap_6()
-            .px_6()
-            .py_6()
+            .gap(ui.inset)
+            .px(ui.margin)
+            .py(ui.margin)
             .child(
                 h_flex()
                     .gap_3()
@@ -397,7 +382,15 @@ impl Workspace {
                         assets::IconName::FolderOpen,
                         cx,
                     ))
-                    .child(div().text_2xl().font_semibold().child(title)),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_2xl()
+                            .font_semibold()
+                            .child(title),
+                    ),
             )
             .when(!page.metadata.description.is_empty(), |d| {
                 d.child(
@@ -409,11 +402,12 @@ impl Workspace {
             })
             .child(
                 h_flex()
-                    .gap_2()
+                    .gap(ui.gap)
                     .flex_wrap()
                     .child(
                         Button::new("folder-new-note")
                             .ghost()
+                            .min_h(ui.target)
                             .small()
                             .icon(assets::IconName::FilePlus)
                             .label(self.tr("New note", "Nytt notat"))
@@ -428,6 +422,7 @@ impl Workspace {
                     .child(
                         Button::new("folder-new-folder")
                             .ghost()
+                            .min_h(ui.target)
                             .small()
                             .icon(assets::IconName::FolderPlus)
                             .label(self.tr("New folder", "Ny mappe"))
@@ -460,6 +455,7 @@ impl Workspace {
                     .child(
                         Button::new("folder-introduction")
                             .ghost()
+                            .min_h(ui.target)
                             .small()
                             .icon(assets::IconName::SquarePen)
                             .label(self.tr("Customize page", "Tilpass side"))
@@ -546,8 +542,8 @@ impl Workspace {
                 if contents.entries.is_empty() {
                     content = content.child(
                         v_flex()
-                            .gap_2()
-                            .py_6()
+                            .gap(ui.gap)
+                            .py(ui.margin)
                             .child(div().font_medium().child(
                                 self.tr("A place for your next idea", "Et sted for din neste idé"),
                             ))
@@ -615,15 +611,13 @@ impl Workspace {
                     }
                     let count = entries.len();
                     let range = folder::page_range(count, page.pages[section]);
-                    let mut group = v_flex().w_full().gap_2().child(
+                    let mut group = v_flex().w_full().gap(ui.gap).child(
                         h_flex()
                             .justify_between()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(self.tr(en, nb))
+                            .child(ui.section(self.tr(en, nb), cx))
                             .child(self.folder_pagination(page, section, count, cx)),
                     );
-                    let mut rows = h_flex().w_full().items_stretch().flex_wrap().gap_2();
+                    let mut rows = h_flex().w_full().items_stretch().flex_wrap().gap(ui.gap);
                     for entry in &entries[range] {
                         rows = rows.child(self.folder_card(entry, page, is_pinned, cx));
                     }
@@ -636,13 +630,16 @@ impl Workspace {
                         .iter()
                         .any(|e| e.metadata.matches(&query, &page.config))
                 {
-                    content =
-                        content.child(div().py_6().text_sm().text_color(muted_foreground).child(
-                            self.tr(
+                    content = content.child(
+                        div()
+                            .py(ui.margin)
+                            .text_sm()
+                            .text_color(muted_foreground)
+                            .child(self.tr(
                                 "No matching pages. Clear search or filters.",
                                 "Ingen treff. Tøm søk eller filtre.",
-                            ),
-                        ));
+                            )),
+                    );
                 }
                 let tasks: Vec<_> = self
                     .vault
@@ -661,7 +658,7 @@ impl Workspace {
                     content = content.child(
                         v_flex()
                             .items_start()
-                            .gap_2()
+                            .gap(ui.gap)
                             .child(
                                 div()
                                     .text_xs()
@@ -714,27 +711,31 @@ impl Workspace {
     }
 
     fn folder_view_picker(&self, cx: &mut Context<Self>) -> Div {
-        h_flex().px_4().py_1().gap_2().children(
+        let ui = Metrics::get(cx);
+        h_flex().px(ui.inset).py_1().gap(ui.gap).children(
             [(false, "Dashboard", "Oversikt"), (true, "Files", "Filer")]
                 .into_iter()
                 .enumerate()
                 .map(|(ix, (files, en, nb))| {
-                    Button::new(("folder-view", ix))
-                        .ghost()
-                        .small()
-                        .label(self.tr(en, nb))
-                        .selected(self.settings.folder_file_list == files)
-                        .toggled(self.settings.folder_file_list == files)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.settings.folder_file_list = files;
-                            this.persist_settings(cx);
-                            cx.notify();
-                        }))
+                    ui.choice(
+                        Button::new(("folder-view", ix))
+                            .ghost()
+                            .small()
+                            .label(self.tr(en, nb)),
+                        self.settings.folder_file_list == files,
+                        cx,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.settings.folder_file_list = files;
+                        this.persist_settings(cx);
+                        cx.notify();
+                    }))
                 }),
         )
     }
 
     fn render_folder_files(&self, page: &FolderPage, cx: &mut Context<Self>) -> AnyElement {
+        let ui = Metrics::get(cx);
         let query = self.folder_search.read(cx).value().to_lowercase();
         let filter = self.vault.read(cx).explorer_filter;
         let mut entries: Vec<_> = page
@@ -857,7 +858,7 @@ impl Workspace {
                     .named_action(entry.name.clone(), cx.theme().ring)
                     .w_full()
                     .px_2()
-                    .h_8()
+                    .min_h(ui.row)
                     .gap_3()
                     .items_center()
                     .text_sm()
@@ -1065,7 +1066,8 @@ impl Workspace {
     }
 
     fn folder_controls(&self, page: &FolderPage, cx: &mut Context<Self>) -> AnyElement {
-        let mut controls = h_flex().w_full().gap_2().flex_wrap().child(
+        let ui = Metrics::get(cx);
+        let mut controls = h_flex().w_full().gap(ui.gap).flex_wrap().child(
             div().w(px(220.)).child(
                 Input::new(&self.folder_search)
                     .aria_label(self.tr("Search this folder", "Søk i denne mappen"))
@@ -1093,25 +1095,28 @@ impl Workspace {
             ),
         ] {
             controls = controls.child(
-                Button::new(en)
-                    .ghost()
-                    .small()
-                    .icon(icon)
-                    .label(self.tr(en, nb))
-                    .selected(page.config.layout == layout)
-                    .toggled(page.config.layout == layout)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(page) = &this.folder {
-                            let mut config = page.config.clone();
-                            config.layout = layout;
-                            this.save_folder_view(config, window, cx);
-                        }
-                    })),
+                ui.choice(
+                    Button::new(en)
+                        .ghost()
+                        .small()
+                        .icon(icon)
+                        .label(self.tr(en, nb)),
+                    page.config.layout == layout,
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if let Some(page) = &this.folder {
+                        let mut config = page.config.clone();
+                        config.layout = layout;
+                        this.save_folder_view(config, window, cx);
+                    }
+                })),
             );
         }
         controls = controls.child(
             Button::new("folder-sort")
                 .ghost()
+                .min_h(ui.target)
                 .small()
                 .icon(assets::IconName::ArrowDownWideNarrow)
                 .label(match page.config.sort {
@@ -1155,32 +1160,34 @@ impl Workspace {
                 page.config.status == value
             };
             filters = filters.child(
-                Button::new(("folder-filter", ix))
-                    .ghost()
-                    .xsmall()
-                    .label(if is_tag {
-                        format!("#{value}")
-                    } else {
-                        value.clone()
-                    })
-                    .selected(selected)
-                    .toggled(selected)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(page) = &this.folder {
-                            let mut config = page.config.clone();
-                            let field = if is_tag {
-                                &mut config.tag
-                            } else {
-                                &mut config.status
-                            };
-                            *field = if *field == value {
-                                String::new()
-                            } else {
-                                value.clone()
-                            };
-                            this.save_folder_view(config, window, cx);
-                        }
-                    })),
+                ui.choice(
+                    Button::new(("folder-filter", ix))
+                        .ghost()
+                        .xsmall()
+                        .label(if is_tag {
+                            format!("#{value}")
+                        } else {
+                            value.clone()
+                        }),
+                    selected,
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if let Some(page) = &this.folder {
+                        let mut config = page.config.clone();
+                        let field = if is_tag {
+                            &mut config.tag
+                        } else {
+                            &mut config.status
+                        };
+                        *field = if *field == value {
+                            String::new()
+                        } else {
+                            value.clone()
+                        };
+                        this.save_folder_view(config, window, cx);
+                    }
+                })),
             );
         }
         if !page.config.tag.is_empty() || !page.config.status.is_empty() {
@@ -1200,7 +1207,7 @@ impl Workspace {
             );
         }
         v_flex()
-            .gap_2()
+            .gap(ui.gap)
             .child(controls)
             .child(filters)
             .into_any_element()
@@ -1283,6 +1290,7 @@ impl Workspace {
         pinned: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let ui = Metrics::get(cx);
         let kind = card.kind;
         let target = card.path.clone();
         let icon = match kind {
@@ -1342,7 +1350,11 @@ impl Workspace {
                     })),
             );
         }
-        let mut body = v_flex().gap_2().p_3().text_sm().child(header);
+        let mut body = v_flex()
+            .gap(ui.gap)
+            .p(ui.inset)
+            .text_size(ui.label)
+            .child(header);
         if !list && !card.metadata.description.is_empty() {
             body = body.child(
                 div()
@@ -1462,6 +1474,7 @@ impl Workspace {
     }
 
     pub(super) fn render_inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let ui = Metrics::get(cx);
         let properties = self
             .active_doc()
             .map(|d| crate::properties::properties(d.read(cx).editor.read(cx).value().as_ref()))
@@ -1469,11 +1482,7 @@ impl Workspace {
         v_flex()
             .size_full()
             .child(
-                h_flex()
-                    .h_10()
-                    .px_3()
-                    .justify_between()
-                    .items_center()
+                ui.header()
                     .child(
                         div()
                             .text_sm()
@@ -1481,16 +1490,16 @@ impl Workspace {
                             .child(self.tr("Inspector", "Inspektør")),
                     )
                     .child(
-                        Button::new("close-inspector")
-                            .ghost()
-                            .xsmall()
-                            .icon(assets::IconName::X)
-                            .named_icon(self.tr("Hide inspector", "Skjul inspektør"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.settings.inspector_open = false;
-                                this.persist_settings(cx);
-                                cx.notify();
-                            })),
+                        ui.tool(
+                            "close-inspector",
+                            assets::IconName::X,
+                            self.tr("Hide inspector", "Skjul inspektør"),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.settings.inspector_open = false;
+                            this.persist_settings(cx);
+                            cx.notify();
+                        })),
                     ),
             )
             .child(
@@ -1504,24 +1513,22 @@ impl Workspace {
                     .child(
                         v_flex()
                             .w_full()
-                            .px_2()
-                            .py_2()
+                            .px(ui.gap)
+                            .py(ui.gap)
                             .when(self.active_doc().is_some(), |column| {
                                 column.child(
                                     v_flex()
-                                        .gap_2()
+                                        .gap(ui.gap)
                                         .px_2()
-                                        .pb_3()
+                                        .pb(ui.inset)
                                         .child(
                                             h_flex()
                                                 .justify_between()
                                                 .items_center()
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(cx.theme().muted_foreground)
-                                                        .child(self.tr("Properties", "Egenskaper")),
-                                                )
+                                                .child(ui.section(
+                                                    self.tr("Properties", "Egenskaper"),
+                                                    cx,
+                                                ))
                                                 .child(
                                                     Button::new("inspector-properties")
                                                         .ghost()
@@ -1540,8 +1547,8 @@ impl Workspace {
                                         )
                                         .children(properties.into_iter().map(|(key, value)| {
                                             h_flex()
-                                                .gap_2()
-                                                .text_xs()
+                                                .gap(ui.gap)
+                                                .text_size(ui.label)
                                                 .child(
                                                     div()
                                                         .w(px(88.))

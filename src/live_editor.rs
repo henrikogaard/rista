@@ -2464,6 +2464,7 @@ impl Render for LiveView {
         let show_toc_rail = headings.len() >= 2;
         let view_entity = cx.entity();
 
+        let ui = crate::workspace_design::Metrics::get(cx);
         let mut column = v_flex()
             .line_height(relative(metrics.line_height))
             .w_full()
@@ -2552,9 +2553,12 @@ impl Render for LiveView {
                         .rounded(px(6.))
                         .hover(|row| row.bg(theme.muted.opacity(0.3)))
                         .child(
-                            div().text_xs().text_color(theme.muted_foreground).child(
-                                settings_language.text("+ Add property", "+ Legg til egenskap"),
-                            ),
+                            div()
+                                .text_size(ui.label)
+                                .text_color(theme.muted_foreground)
+                                .child(
+                                    settings_language.text("+ Add property", "+ Legg til egenskap"),
+                                ),
                         )
                         .on_click({
                             let ws = self.workspace.clone();
@@ -2597,6 +2601,15 @@ impl Render for LiveView {
         // ── Live Blocks (matched strictly by byte span; never duplicated) ──
         let empty_line_h = (body_font_size * metrics.line_height).round();
         for (slot_ix, slot) in slots.iter().enumerate() {
+            // A section break belongs to its heading, including while editing it.
+            let kind = match slot {
+                RenderSlot::Active { kind, .. } => Some(kind),
+                RenderSlot::Block { index, .. } => Some(&parsed.blocks[*index].kind),
+                RenderSlot::EmptyLine { .. } => None,
+            };
+            if slot_ix > 0 && matches!(kind, Some(BlockKind::Heading(_))) {
+                column = column.child(div().h(ui.gap).flex_none());
+            }
             let (block_ix, collapsed_count) = match slot {
                 RenderSlot::Active { kind, .. } => {
                     let active = self.render_active_block(
@@ -2935,48 +2948,11 @@ impl Render for LiveView {
                     )
                     .vertical_scrollbar(&self.scroll)
                     .when(show_toc_rail, |container| {
-                        container.child(
-                            v_flex()
-                                .id("live-toc-rail")
-                                .absolute()
-                                .top(px(28.))
-                                .right(px(10.))
-                                .gap(px(5.))
-                                .items_end()
-                                .py_2()
-                                .px_1()
-                                .children(headings.iter().take(24).enumerate().map(
-                                    |(ix, (line, level, _))| {
-                                        let line = *line;
-                                        let width = match level {
-                                            1 => px(16.),
-                                            2 => px(12.),
-                                            _ => px(8.),
-                                        };
-                                        let is_first = ix == 0;
-                                        let live_view = view_entity.clone();
-                                        div()
-                                            .id(("live-toc-tick", ix))
-                                            .h(px(6.))
-                                            .flex()
-                                            .items_center()
-                                            .cursor_pointer()
-                                            .on_click(move |_, window, cx| {
-                                                cx.stop_propagation();
-                                                live_view.update(cx, |this, cx| {
-                                                    this.focus_block_for_line(line, window, cx);
-                                                });
-                                            })
-                                            .child(div().w(width).h(px(2.)).rounded(px(1.)).bg(
-                                                if is_first {
-                                                    theme.red.opacity(0.85)
-                                                } else {
-                                                    theme.muted_foreground.opacity(0.32)
-                                                },
-                                            ))
-                                    },
-                                )),
-                        )
+                        container.child(ui.outline_rail(&headings, cx, move |line, window, cx| {
+                            view_entity.update(cx, |this, cx| {
+                                this.focus_block_for_line(line, window, cx);
+                            });
+                        }))
                     }),
             )
             .when(mentions_count > 0, |this| {

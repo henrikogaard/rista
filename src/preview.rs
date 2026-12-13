@@ -1585,6 +1585,7 @@ impl MarkdownPlugin for PropertiesPlugin {
                 usize,
             )>()
             .expect("properties node data");
+        let ui = crate::workspace_design::Metrics::get(cx);
         let theme = cx.theme();
         if entries.is_empty() {
             return div().into_any_element();
@@ -1628,7 +1629,7 @@ impl MarkdownPlugin for PropertiesPlugin {
                     .flex_none()
                     .gap_1()
                     .items_center()
-                    .text_xs()
+                    .text_size(ui.label)
                     .text_color(theme.muted_foreground)
                     .truncate()
                     .child({
@@ -1670,7 +1671,7 @@ impl MarkdownPlugin for PropertiesPlugin {
                         icon_cell
                     })
                     .child(k.clone());
-                let mut value_cell = div().flex_1().text_xs().truncate();
+                let mut value_cell = div().flex_1().text_size(ui.label).truncate();
                 match links {
                     // All-link values render as accent chips that open
                     // the note — the key cell keeps the edit click.
@@ -1760,7 +1761,7 @@ impl MarkdownPlugin for PropertiesPlugin {
                                     .child(div().text_color(theme.muted_foreground).child(","));
                             }
                         }
-                        value_cell = div().flex_1().text_xs().child(chips);
+                        value_cell = div().flex_1().text_size(ui.label).child(chips);
                         if let Some(workspace) = edit_ctx.clone() {
                             let k = k.clone();
                             let edit = edit.clone();
@@ -1830,7 +1831,7 @@ impl MarkdownPlugin for PropertiesPlugin {
                                 }
                                 chips = chips.child(chip);
                             }
-                            value_cell = div().flex_1().text_xs().child(chips);
+                            value_cell = div().flex_1().text_size(ui.label).child(chips);
                         } else if *kind == assets::IconName::SquareCheck {
                             // Bool props get the ☐/☑ glyph .base cells use —
                             // the row's toggle-on-click stays the same.
@@ -1845,9 +1846,10 @@ impl MarkdownPlugin for PropertiesPlugin {
                 let mut row = h_flex()
                     .id(("property-row", ix))
                     .w_full()
-                    .px_3()
+                    .px(ui.inset)
+                    .min_h(ui.target)
                     .py_1()
-                    .gap_2()
+                    .gap(ui.gap)
                     .border_t_1()
                     .border_color(theme.border.opacity(0.5))
                     .child(key_cell)
@@ -1893,7 +1895,8 @@ impl MarkdownPlugin for PropertiesPlugin {
                             theme.ring,
                         )
                         .w_full()
-                        .px_3()
+                        .px(ui.inset)
+                        .min_h(ui.target)
                         .py_1()
                         .border_t_1()
                         .border_color(theme.border.opacity(0.5))
@@ -1901,7 +1904,7 @@ impl MarkdownPlugin for PropertiesPlugin {
                         .hover(|row| row.bg(theme.accent.opacity(0.4)))
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(ui.label)
                                 .text_color(theme.muted_foreground)
                                 .child(language.text("+ Add property", "+ Legg til egenskap")),
                         )
@@ -1918,11 +1921,11 @@ impl MarkdownPlugin for PropertiesPlugin {
         }
         v_flex()
             .w_full()
-            .my_2()
+            .mb(ui.gap)
             .bg(theme.background.opacity(0.45))
             .border_1()
             .border_color(theme.border.opacity(0.65))
-            .rounded(px(8.))
+            .rounded(theme.radius)
             .overflow_hidden()
             .child(
                 h_flex()
@@ -1931,9 +1934,10 @@ impl MarkdownPlugin for PropertiesPlugin {
                     .aria_expanded(!folded)
                     .aria_value(entries.len().to_string())
                     .w_full()
-                    .px_3()
-                    .py_1p5()
-                    .gap_2()
+                    .px(ui.inset)
+                    .min_h(ui.row)
+                    .py_1()
+                    .gap(ui.gap)
                     .items_center()
                     .cursor_pointer()
                     .on_click(move |_, window, _cx| {
@@ -1951,14 +1955,14 @@ impl MarkdownPlugin for PropertiesPlugin {
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(ui.label)
                             .font_semibold()
                             .text_color(theme.muted_foreground)
                             .child(language.text("Properties", "Egenskaper")),
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(ui.label)
                             .text_color(theme.muted_foreground)
                             .child(format!("{}", entries.len())),
                     ),

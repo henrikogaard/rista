@@ -12,6 +12,7 @@ use the top row for system controls, hold Fn when pressing F6.
 | Find a note | ⌘⇧F opens project search. Type a query, use the arrows and press Return to open a result. Escape dismisses the search and restores focus. |
 | Work in two panes | Press ⌘K and choose **Split pane right** or **Del felt til høyre**. Press ⌘⌥← or ⌘⌥→ to move between panes. |
 | Change appearance | Press ⌘, and use Tab or Shift-Tab to reach Dark, Light or System. Space selects a choice. Escape closes Settings and restores focus. |
+| Change workspace density | Press ⌘, then Tab to Compact, Comfortable or Spacious. Space applies the choice to all open windows. |
 
 The selected tab has a bottom rule, the active pane has a top rule when
 split, and the selected file has a line on the left. A tab's accessible name
@@ -20,11 +21,11 @@ tab close targets reserve at least 24 × 24 logical pixels.
 
 ## Default Graphite contrast
 
-The Rust test `graphite_contrast_for_labels_hints_focus_and_selection`
+The Rust test `workspace_contrast_for_labels_focus_and_graphite_selection`
 computes relative luminance from the sRGB theme tokens. Each ratio below
 uses the lighter luminance plus 0.05 divided by the darker luminance plus
 0.05. The first two rows show the lowest ratio across the canvas, group
-box, popover and muted surfaces.
+box, sidebar, popover, muted and accent surfaces.
 
 | Pair | Night | Day |
 | --- | ---: | ---: |
