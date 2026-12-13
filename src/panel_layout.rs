@@ -301,12 +301,35 @@ impl PanelLayout {
     }
 }
 
+/// Leave room for the page when both sides are open. Reduce only the
+/// surplus over each panel's minimum and retain the requested widths on disk.
+pub fn fit_widths(window: f32, sidebar: f32, dock: f32) -> (f32, f32) {
+    let surplus = sidebar + dock - 420.;
+    let available = (window - 720.).max(0.);
+    if surplus <= available {
+        return (sidebar, dock);
+    }
+    let ratio = available / surplus;
+    (
+        200. + (sidebar - 200.) * ratio,
+        220. + (dock - 220.) * ratio,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::editor_layout::{Axis, EditorLayout, Node};
     use crate::windows::{apply_session, update_session, with_local_settings};
     use Panel::*;
+
+    #[test]
+    fn narrow_layout_shares_the_available_space_above_both_minimums() {
+        assert_eq!(fit_widths(720., 420., 520.), (200., 220.));
+        assert_eq!(fit_widths(720., 200., 220.), (200., 220.));
+        assert_eq!(fit_widths(800., 260., 320.), (230., 270.));
+        assert_eq!(fit_widths(1280., 420., 520.), (420., 520.));
+    }
 
     #[test]
     fn hiding_a_tab_keeps_its_slot_and_selection_survives_reopening() {

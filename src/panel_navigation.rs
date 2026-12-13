@@ -6,7 +6,7 @@ use gpui_kit::base::{resize_handle, HandleEdge};
 use std::cell::Cell;
 
 impl Workspace {
-    pub(super) fn sync_panel_disclosures(&mut self) {
+    pub(super) fn sync_panel_state(&mut self, cx: &mut Context<Self>) {
         let panes = &self.settings.panes;
         self.starred_open = panes.starred;
         self.tags_open = panes.tags;
@@ -15,9 +15,17 @@ impl Workspace {
         self.backlinks_open = panes.backlinks;
         self.outgoing_open = panes.outgoing;
         self.cal_open = panes.calendar;
+        if self.settings.properties_visibility != self.settings_baseline.properties_visibility {
+            for doc in &self.docs {
+                doc.entity.update(cx, |doc, cx| {
+                    doc.callout_folds = preview::CalloutFolds::default();
+                    doc.refresh_preview_style(cx);
+                });
+            }
+        }
     }
 
-    pub(super) fn restore_vault_panels(&mut self, root: &Path, cx: &App) {
+    pub(super) fn restore_vault_panels(&mut self, root: &Path, cx: &mut Context<Self>) {
         let catalog = &cx
             .global::<crate::windows::WindowManager>()
             .settings
@@ -32,7 +40,7 @@ impl Workspace {
             }
             defaults.apply(&mut self.settings);
         }
-        self.sync_panel_disclosures();
+        self.sync_panel_state(cx);
         self.layout_epoch = self.layout_epoch.wrapping_add(1);
     }
 
@@ -46,15 +54,7 @@ impl Workspace {
             self.layout_epoch = self.layout_epoch.wrapping_add(1);
         }
         self.settings.panel_layout = layout;
-        self.sync_panel_disclosures();
-        if self.settings.properties_visibility != self.settings_baseline.properties_visibility {
-            for doc in &self.docs {
-                doc.entity.update(cx, |doc, cx| {
-                    doc.callout_folds = preview::CalloutFolds::default();
-                    doc.refresh_preview_style(cx);
-                });
-            }
-        }
+        self.sync_panel_state(cx);
         self.persist_settings(cx);
         cx.notify();
     }
@@ -267,6 +267,14 @@ impl Workspace {
             )
     }
 
+    fn finish_panel_resize(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some((panel, height)) = self.panel_resize.take() {
+            self.settings.dock_heights.insert(panel.id().into(), height);
+            self.persist_settings(cx);
+            cx.notify();
+        }
+    }
+
     pub(super) fn render_panel_dock(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let ui = Metrics::get(cx);
         let groups = self
@@ -316,13 +324,10 @@ impl Workspace {
                     .gap_1()
                     .overflow_y_scroll()
                     .track_scroll(&self.sidebar_details_scroll)
-                    .capture_any_mouse_up(cx.listener(|this, _, _, cx| {
-                        if let Some((panel, h)) = this.panel_resize.take() {
-                            this.settings.dock_heights.insert(panel.id().into(), h);
-                            this.persist_settings(cx);
-                            cx.notify();
-                        }
-                    }))
+                    // The resize handle occludes its parent. It counts as an
+                    // outside release even if the pointer is still in the dock.
+                    .capture_any_mouse_up(cx.listener(Self::finish_panel_resize))
+                    .on_mouse_up_out(MouseButton::Left, cx.listener(Self::finish_panel_resize))
                     .when(groups.is_empty(), |column| {
                         column.child(
                             Button::new("restore-inspector")
