@@ -172,7 +172,8 @@ impl Browser {
             Theme::update(cx, |t| t.apply_config(&Rc::new(config)));
             crate::apply_ui_settings(ws.settings(), cx);
             ws.window_theme = theme::Snapshot::current(Some(v), cx);
-            refresh_note(ws, cx);
+            ws.retheme_previews(cx);
+            cx.notify();
         });
         self.confirm_remove = false;
         self.preview = true;
@@ -184,7 +185,8 @@ impl Browser {
         if std::mem::take(&mut self.preview) {
             let _ = self.workspace.update(cx, |ws, cx| {
                 ws.window_theme = theme::Snapshot::capture(ws.settings(), cx);
-                refresh_note(ws, cx);
+                ws.retheme_previews(cx);
+                cx.notify();
             });
         }
     }
@@ -252,13 +254,6 @@ impl Browser {
         });
         cx.notify();
     }
-}
-
-fn refresh_note(ws: &Workspace, cx: &mut Context<Workspace>) {
-    if let Some(doc) = ws.active_doc() {
-        doc.update(cx, |doc, cx| doc.refresh_preview_style(cx));
-    }
-    cx.notify();
 }
 
 fn side_name(side: usize, l: Language) -> &'static str {

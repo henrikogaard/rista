@@ -8612,7 +8612,7 @@ impl Workspace {
 
     /// Re-render open previews after a theme change — colored highlights
     /// bake theme colors into the preview markup.
-    fn retheme_previews(&self, cx: &mut Context<Self>) {
+    pub(crate) fn retheme_previews(&self, cx: &mut Context<Self>) {
         for doc in &self.docs {
             doc.entity.update(cx, |doc, cx| {
                 doc.refresh_preview_style(cx);
