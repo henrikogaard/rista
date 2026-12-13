@@ -94,3 +94,26 @@ fn grants_require_the_same_vault_source_and_manifest_even_without_a_version_bump
     state.set(root, &item, choices);
     assert!(!state.choices(root, &item).enabled());
 }
+
+#[test]
+fn documented_examples_use_separate_compatible_apis() {
+    let example = |doc: &'static str| {
+        doc.split_once("```json\n")
+            .unwrap()
+            .1
+            .split_once("\n```")
+            .unwrap()
+            .0
+            .as_bytes()
+    };
+    let minimal = parse(example(include_str!("../../docs/plugin-api.md"))).unwrap();
+    assert_eq!(minimal.permissions, [Capability::Message]);
+    assert!(minimal.settings.is_empty() && minimal.views.is_empty());
+    let legacy = example(include_str!("../../docs/extensions.md"));
+    assert!(parse(legacy).is_err());
+    let super::super::Package::Legacy(tool) = super::super::parse_package(legacy).unwrap() else {
+        panic!("legacy tool changed API")
+    };
+    assert_eq!(tool.commands[0].program, "/usr/bin/stat");
+    assert_eq!(tool.agents.len(), 1);
+}

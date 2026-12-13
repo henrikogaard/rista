@@ -1,5 +1,9 @@
 # Local extensions and terminal tools (API v1)
 
+For native commands, editor actions, settings and panels, see the
+[plugin API v2 guide / Utvidelser med API v2](plugin-api.md). Start with
+`RISTA_SAFE_MODE=1` to skip third-party manifests of both versions.
+
 Rísta reads declarative JSON extensions without recompiling. Extensions can add
 commands to **Tools** and the command palette, and configure external agents for
 the native Agent panel. Commands launch an installed executable in the native
