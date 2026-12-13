@@ -64,6 +64,9 @@ mod inbox_panel;
 mod note_find;
 #[path = "pdf_export_ui.rs"]
 mod pdf_export_ui;
+#[cfg(feature = "perf-probe")]
+#[path = "performance.rs"]
+mod performance;
 #[path = "replace.rs"]
 mod replace;
 #[path = "saved_workspaces.rs"]
@@ -1923,6 +1926,8 @@ impl Workspace {
             );
         }
 
+        #[cfg(feature = "perf-probe")]
+        performance::start(&this, window, cx);
         let workspace = cx.entity();
         window.on_window_should_close(cx, move |window, cx| {
             if cx.global::<crate::windows::WindowManager>().quitting {
@@ -2021,6 +2026,8 @@ impl Workspace {
         self.inbox_undo.clear();
         self.explorer_search
             .update(cx, |input, cx| input.set_value("", window, cx));
+        #[cfg(feature = "perf-probe")]
+        let index_start = std::time::Instant::now();
         self.vault.update(cx, |vault, cx| {
             vault.tree_sort = self.settings.tree_sort;
             vault.show_other_files = self.settings.show_other_files;
@@ -2037,6 +2044,10 @@ impl Workspace {
                 cx,
             );
         });
+        #[cfg(feature = "perf-probe")]
+        if std::env::var_os("RISTA_PERF_NOTES").is_some() {
+            performance::metric("index", index_start);
+        }
         self.terminals.clear();
         self.active_terminal = None;
         self.terminal_visible = false;
