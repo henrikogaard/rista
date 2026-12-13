@@ -468,6 +468,7 @@ impl Workspace {
         self.clear_file_menu();
         self.pending_editor_focus = None;
         self.nav_stack.clear();
+        self.nav_sections.clear();
         self.nav_pos = 0;
         self.nav_suppress = false;
         if let Some(root) = &session.last_vault {

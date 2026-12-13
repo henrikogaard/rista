@@ -66,8 +66,11 @@ pub struct SettingsView {
     _subscriptions: Vec<Subscription>,
 }
 
-const FONT_SIZES: &[&str] = &["12", "13", "14", "15", "16", "17", "18", "20", "22"];
-const UI_SIZES: &[&str] = &["11", "12", "13", "14"];
+const FONT_SIZES: &[&str] = &[
+    "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25",
+    "26", "27", "28",
+];
+const UI_SIZES: &[&str] = &["11", "12", "13", "14", "15", "16"];
 const TAB_SIZES: &[&str] = &["2", "4", "8"];
 
 impl SettingsView {
@@ -115,18 +118,18 @@ impl SettingsView {
         let light_theme_select =
             Self::theme_select(ThemeMode::Light, &settings.light_theme, window, cx);
 
-        let font_ix = EDITOR_FONTS
+        let mut families = cx.text_system().all_font_names();
+        families.extend(EDITOR_FONTS.iter().map(|name| name.to_string()));
+        families.push(settings.editor_font_family.clone());
+        families.sort();
+        families.dedup();
+        let font_ix = families
             .iter()
             .position(|f| *f == settings.editor_font_family)
             .unwrap_or(0);
         let font_select = cx.new(|cx| {
             SelectState::new(
-                SearchableVec::new(
-                    EDITOR_FONTS
-                        .iter()
-                        .map(|s| s.to_string())
-                        .collect::<Vec<_>>(),
-                ),
+                SearchableVec::new(families),
                 Some(IndexPath::new(font_ix)),
                 window,
                 cx,
@@ -135,7 +138,7 @@ impl SettingsView {
         let size_ix = FONT_SIZES
             .iter()
             .position(|s| s.parse::<f32>().ok() == Some(settings.editor_font_size))
-            .unwrap_or(2);
+            .unwrap_or(4);
         let font_size_select = cx.new(|cx| {
             SelectState::new(
                 SearchableVec::new(FONT_SIZES.iter().map(|s| s.to_string()).collect::<Vec<_>>()),
@@ -240,6 +243,9 @@ impl SettingsView {
             window,
             |_this, _state, _event: &InputEvent, _window, cx| cx.notify(),
         ));
+        // A pair created in another window is available here too, even if
+        // this vault keeps its own light and dark selections.
+        subs.push(cx.observe_global_in::<theme::ThemeCatalog>(window, Self::refresh_palettes));
         for (period, dir_input, format_input) in &periodic_inputs {
             let period = *period;
             subs.push(cx.subscribe_in(
@@ -704,8 +710,35 @@ impl SettingsView {
         })
     }
 
+    pub(crate) fn studio_settings(&self, cx: &App) -> Option<Settings> {
+        Some(self.workspace.upgrade()?.read(cx).settings().clone())
+    }
+
+    pub(crate) fn use_pair(
+        &mut self,
+        dark: String,
+        light: String,
+        appearance: Appearance,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_setting(
+            cx,
+            |settings| {
+                settings.dark_theme = dark;
+                settings.light_theme = light;
+                settings.appearance = appearance;
+            },
+            window,
+        );
+    }
+
     fn reload_themes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         theme::install_themes(cx);
+        self.update_setting(cx, |_| {}, window);
+    }
+
+    fn refresh_palettes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ws) = self.workspace.upgrade() else {
             return;
         };
@@ -729,9 +762,17 @@ impl SettingsView {
                 select.set_selected_index(Some(IndexPath::new(index)), window, cx);
             });
         }
-        ws.update(cx, |ws, cx| ws.apply_settings(settings, window, cx));
-        self.settings_cache = ws.read(cx).settings().clone();
         cx.notify();
+    }
+
+    fn shortcut_root(&self, cx: &App) -> Option<std::path::PathBuf> {
+        self.workspace
+            .upgrade()?
+            .read(cx)
+            .vault_entity()
+            .read(cx)
+            .root
+            .clone()
     }
 
     fn apply_hotkey_result(&mut self, result: Result<(), HotkeyNotice>, cx: &mut Context<Self>) {
@@ -803,7 +844,8 @@ impl SettingsView {
             return;
         }
         let shortcut = event.keystroke.unparse();
-        let result = hotkeys::set_binding(&mut *cx, &id, Some(shortcut));
+        let root = self.shortcut_root(cx);
+        let result = hotkeys::set_binding(cx, root.as_deref(), &id, Some(shortcut));
         self.recording = None;
         self.apply_hotkey_result(result, cx);
     }
@@ -928,7 +970,8 @@ impl SettingsView {
                                     .small()
                                     .ghost()
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        let result = hotkeys::reset_all(&mut *cx);
+                                        let root = this.shortcut_root(cx);
+                                        let result = hotkeys::reset_all(cx, root.as_deref());
                                         this.apply_hotkey_result(result, cx);
                                     })),
                             )
@@ -938,7 +981,8 @@ impl SettingsView {
                                     .small()
                                     .ghost()
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        hotkeys::reload(&mut *cx);
+                                        hotkeys::reload(cx);
+                                        hotkeys::activate(this.shortcut_root(cx).as_deref(), cx);
                                         this.hotkey_notice = None;
                                         this.sync_hotkey_warning(cx);
                                         cx.notify();
@@ -961,9 +1005,23 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> gpui_kit::Div {
         let id = spec.id.to_string();
-        let current = hotkeys::shortcut(cx, spec.id);
+        let root = self.shortcut_root(cx);
+        let current = hotkeys::shortcut_for(cx, root.as_deref(), spec.id);
+        let source = if hotkeys::scoped_binding(cx, root.as_deref(), spec.id).is_some() {
+            language.text("Vault", "Hvelv")
+        } else {
+            language.text("App", "App")
+        };
         let current_label = Self::shortcut_label(current.as_deref(), unbound);
-        let default_label = Self::shortcut_label(spec.default, unbound);
+        let inherited = hotkeys::shortcut_for(cx, None, spec.id);
+        let default_label = Self::shortcut_label(
+            if root.is_some() {
+                inherited.as_deref()
+            } else {
+                spec.default
+            },
+            unbound,
+        );
         let recording = self.recording.as_deref() == Some(spec.id);
         let record_text = if recording {
             language.text("Press a shortcut…", "Trykk en snarvei…")
@@ -994,7 +1052,7 @@ impl SettingsView {
                         div()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child(language.text("Current", "Nåværende")),
+                            .child(source),
                     )
                     .child(current_label)
                     .child(
@@ -1002,7 +1060,7 @@ impl SettingsView {
                             .ml_2()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child(language.text("Default", "Standard")),
+                            .child(language.text("After reset", "Etter tilbakestilling")),
                     )
                     .child(default_label),
             )
@@ -1036,7 +1094,9 @@ impl SettingsView {
                             .small()
                             .ghost()
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                let result = hotkeys::set_binding(&mut *cx, &unbind_id, None);
+                                let root = this.shortcut_root(cx);
+                                let result =
+                                    hotkeys::set_binding(cx, root.as_deref(), &unbind_id, None);
                                 this.apply_hotkey_result(result, cx);
                             })),
                     )
@@ -1051,7 +1111,8 @@ impl SettingsView {
                             .small()
                             .ghost()
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                let result = hotkeys::reset_command(&mut *cx, &reset_id);
+                                let root = this.shortcut_root(cx);
+                                let result = hotkeys::reset_command(cx, root.as_deref(), &reset_id);
                                 this.apply_hotkey_result(result, cx);
                             })),
                     ),
@@ -1253,6 +1314,7 @@ impl SettingsView {
                         h_flex()
                             .flex_wrap()
                             .gap_2()
+                            .child(theme::studio::entry(cx.weak_entity(), settings.language))
                             .child(
                                 Button::new("create-theme")
                                     .small()
@@ -1392,8 +1454,8 @@ impl SettingsView {
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
                             .child(settings.language.text(
-                                "Global switches apply to all notes; cssclasses can select a valid snippet for one note independently.",
-                                "Globale brytere gjelder alle notater; cssclasses kan velge et gyldig utdrag for ett notat uavhengig.",
+                                "These switches follow the current scope. A note can also select a snippet through cssclasses.",
+                                "Bryterne gjelder valgt område. Et notat kan også velge et stilutdrag med cssclasses.",
                             )),
                     )
                     .children(
@@ -1499,7 +1561,8 @@ impl SettingsView {
                         cx,
                         source_font,
                         Select::new(&self.font_select).accessibility_label(source_font).w(px(180.)),
-                    )),
+                    ))
+                    .child(crate::typography::entry(self.workspace.clone(), settings.language)),
                 Setting::Language => v_flex().gap_2()
                     .child(Self::row(
                         cx,
@@ -1523,7 +1586,8 @@ impl SettingsView {
                                     window,
                                 );
                             })),
-                    )),
+                    ))
+                    .child(crate::scoped_preferences::button(self.workspace.clone(), settings.language, cx)),
                 Setting::NoteSize => v_flex().gap_2()
                     .child(Self::row(
                         cx,
@@ -1997,4 +2061,16 @@ fn is_vault_relative(dir: &str) -> bool {
                 std::path::Component::ParentDir | std::path::Component::Prefix(_)
             )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FONT_SIZES;
+
+    #[test]
+    fn note_zoom_sizes_can_all_be_selected() {
+        for size in 10..=28 {
+            assert!(FONT_SIZES.contains(&size.to_string().as_str()), "{size} px");
+        }
+    }
 }

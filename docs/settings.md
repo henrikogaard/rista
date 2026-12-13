@@ -29,8 +29,11 @@ such as a new shortcut or attachment folder, in place. Closing Settings
 with Escape or the close button keeps your choices and returns focus to
 the workspace.
 
-View mode applies to the active pane. When a control shows a scope,
-it tells you where the change applies.
+View mode applies to the active pane. With a vault open, appearance and
+shortcut changes apply to that vault. **Vault preferences** shows the source
+of each value. See [inheritance and reset](vault-settings-import.md#inheritance-and-reset)
+for app defaults and vault overrides. Language applies across vaults.
+
 **Files and attachments** and **Daily notes and templates** use
 paths relative to each vault. Leave a note folder empty to use the vault
 root. Press Return or leave a text field to save a valid entry.

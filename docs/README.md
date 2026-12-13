@@ -1,42 +1,58 @@
 # Documentation
 
-- [Style snippets](style-snippets.md)
-
-This index covers the native Rust/GPUI application shipped as Rísta v0.1.0. The former renderer-era material is preserved under [`archive/pre-gpui/`](archive/pre-gpui/README.md) as history, not active instructions.
+Start with [your first note](../README.md#start-writing) or
+[open Coast Journal](rendered-checks.md), a self-contained sample vault.
+The guides describe the native Rust and GPUI app. The [changelog](../CHANGELOG.md)
+records what shipped in each release, including the four modes in 0.4.0.
 
 ## Current references
 
 - [README](../README.md) — product overview and getting started.
 - [DESIGN.md](../DESIGN.md) — visual system and design tokens.
+- [Style snippets](style-snippets.md) — typography, readable width and colours for one note or all notes.
 - [CHANGELOG.md](../CHANGELOG.md) — native release history.
 - [AGENTS.md](../AGENTS.md) — repository and engineering guidance.
 - [Architecture](ARCHITECTURE.md) — current runtime structure and file behavior.
+- [Theme editor](theme-editor.md) — preview, save and exchange a pair of palettes.
+- [Structured reports](structured-reports.md) — Bases and Dataview compatibility, task queries and examples.
 - [Advanced search](advanced-search.md) — query operators, scopes, and embedded query blocks.
+- [Sentence focus](sentence-focus.md) — dimming, typewriter scrolling and Zen.
 - [Vim mode](vim-mode.md) — the optional modal editing command subset and limitations.
+- [Writing typography](typography.md) — fonts, heading levels, spacing, page layout and reusable styles.
+- [Note text size and zoom](note-zoom.md) — sizing, wrapping and style overrides in Live, Source, Preview and Split.
 - [Command-line interface](cli.md) — local commands, URL actions, and installation.
 - [Keyboard and VoiceOver](accessibility.md) — writing, navigation, focus, and macOS test evidence.
+- [Desktop Capture on macOS](desktop-capture.md) — share text, links and attachments or capture from the menu bar.
+- [Web clipper · Nettutklipp](web-clipper.md) — browser setup, local handoff, image limits and cancellation.
 - [JSON Canvas](canvas.md) — native boards, supported controls, preservation, and current limitations.
 - [Writing goals and statistics](writing-goals.md) — local document and session targets, selections and Zen mode. Includes Norwegian.
 - [Settings](settings.md) — search preferences and shortcuts, preview changes and restore defaults.
+- [Task agenda](task-agenda.md) — checkbox dates, priorities, repeats, reminders, moves and Undo.
 - [Folder pages](folder-pages.md) — portable dashboard metadata, layouts, pins, and filters.
+- [Template workflows / Maler og regler](template-workflows.md) — preview a note and manage folder or periodic rules.
+- [Import note collections / Importer notatsamlinger](collection-import.md) — local Markdown exports from Notion, Bear and Apple Notes.
 - [Workspace design](workspace-design.md) — density, controls and the light and dark visual reference.
 - [Workspace presets](workspace-presets.md) — preview, customize and restore per-vault arrangements without replacing tabs.
 - [Vault settings import](vault-settings-import.md) — read-only preview and explicit import of compatible vault preferences.
 - [Extensions and terminal](extensions.md) — JSON API v1, local tool launchers, and process permissions.
 - [Release checklist](RELEASE-CHECKLIST.md) — per-candidate release checks; items are intentionally not marked complete.
+- [Performance checks](performance.md) — synthetic vaults, native editor measurements and regression limits.
 - [Test cases](TEST-CASES.md) — manual regression checklist; items are intentionally not marked complete.
-- [Product roadmap](PRODUCT-ROADMAP.md) — unvalidated gaps and decisions, without dates or delivery promises.
+- [Product roadmap](PRODUCT-ROADMAP.md) — the six milestones, their scope and remaining verification.
 
-There is no active project board, next-sprint plan, or architecture plan. Use the consolidated roadmap for open work rather than creating parallel planning documents.
+For UI changes, [run the rendered checks](rendered-checks.md#start-a-repeatable-check)
+and keep the results with the tested revision. See the
+[screenshot record](rendered-checks.md#screenshot-record) for the README captures.
 
 ## Legacy document inventory
 
-All 21 pre-existing tracked Markdown documents were assessed. The table records their disposition.
+The table records the original migration to the native app. The
+[pre-GPUI archive](archive/pre-gpui/README.md) preserves the previous renderer's history.
 
 | Previous path | Disposition |
 | --- | --- |
 | `AGENTS.md` | Retained and updated as active repository guidance. |
-| `CHANGELOG.md` | Former renderer-era log moved to `docs/archive/pre-gpui/CHANGELOG.md`; a native v0.1.0 changelog now occupies the root path. |
+| `CHANGELOG.md` | Former log moved to `docs/archive/pre-gpui/CHANGELOG.md`. The root changelog covers native releases. |
 | `DESIGN.md` | Retained as the design-system document. |
 | `README.md` | Retained as the root product overview. |
 | `WORKLOG.md` | Moved to `docs/archive/pre-gpui/WORKLOG.md`. |

@@ -65,7 +65,7 @@ pub fn heading(norwegian: bool) -> &'static str {
 
 /// `text` split before a trailing block anchor: `("Call Ada", " ^call")`.
 /// The anchor part is empty when there is none.
-fn split_block_anchor(text: &str) -> (&str, &str) {
+pub(crate) fn split_block_anchor(text: &str) -> (&str, &str) {
     let trimmed = text.trim_end();
     if let Some(at) = trimmed.rfind(" ^") {
         let id = &trimmed[at + 2..];
@@ -159,6 +159,11 @@ pub fn display_text(text: &str) -> String {
 /// A trailing block anchor stays with the source line, so the copy drops it.
 pub fn carried_line(text: &str, source_link: &str) -> String {
     let (text, _) = split_block_anchor(text);
+    let (title, plan) = crate::task_plan::split(text);
+    if plan.is_some() {
+        let suffix = text[title.len()..].trim_start();
+        return format!("- [ ] {title} ([[{source_link}]]) {suffix}");
+    }
     format!("- [ ] {text} ([[{source_link}]])")
 }
 
@@ -745,6 +750,17 @@ mod tests {
         assert_eq!(
             open_tasks(note),
             vec![(2, "one".to_string()), (8, "nested".to_string())]
+        );
+    }
+
+    #[test]
+    fn carried_line_keeps_due_suffix_after_the_backlink() {
+        assert_eq!(
+            carried_line(
+                "Call Ada @due(2026-12-31 high weekly 08:00) ^call",
+                "Project"
+            ),
+            "- [ ] Call Ada ([[Project]]) @due(2026-12-31 high weekly 08:00)"
         );
     }
 

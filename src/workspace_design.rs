@@ -4,7 +4,7 @@ use crate::accessibility::{ActionExt, IconButtonExt};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, Sizable};
+use gpui_kit::component::{h_flex, ActiveTheme, Icon, Sizable};
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 
@@ -109,56 +109,6 @@ impl Metrics {
                     .border_b_2()
                     .border_color(cx.theme().ring)
             })
-    }
-
-    /// Each navigation mark fits inside the page margin. Keep the same
-    /// destination and accessible name in Live and Preview.
-    pub fn outline_rail(
-        self,
-        headings: &[(usize, usize, String)],
-        cx: &App,
-        jump: impl Fn(usize, &mut Window, &mut App) + Clone + 'static,
-    ) -> Stateful<Div> {
-        let theme = cx.theme().colors;
-        v_flex()
-            .id("outline-rail")
-            .absolute()
-            .right_0()
-            .top(self.inset)
-            .max_h(relative(0.85))
-            .overflow_y_scroll()
-            .children(headings.iter().take(24).map(|(line, level, label)| {
-                let line = *line;
-                let jump = jump.clone();
-                let width = match level {
-                    1 => px(10.),
-                    2 => px(7.),
-                    _ => px(4.),
-                };
-                h_flex()
-                    .id(("heading", line))
-                    .named_action(label.clone(), theme.ring)
-                    .w(px(24.))
-                    .h(self.target)
-                    .flex_none()
-                    .justify_end()
-                    .pr(px(4.))
-                    .items_center()
-                    .cursor_pointer()
-                    .rounded(cx.theme().radius)
-                    .hover(move |style| style.bg(theme.muted))
-                    .on_click(move |_, window, cx| {
-                        cx.stop_propagation();
-                        jump(line, window, cx)
-                    })
-                    .child(
-                        div()
-                            .w(width)
-                            .h(px(2.))
-                            .rounded_full()
-                            .bg(theme.muted_foreground),
-                    )
-            }))
     }
 
     pub fn disclosure(

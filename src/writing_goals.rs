@@ -84,14 +84,14 @@ impl Workspace {
                         } else {
                             proposed.writing_goals.remove(&path);
                         }
-                        if crate::windows::publish_checked(
-                            this.window_id,
+                        let latest = &cx.global::<crate::windows::WindowManager>().settings;
+                        let (merged, _) = crate::windows::merge_preferences(
                             &this.settings_baseline,
                             &proposed,
-                            cx,
-                        )
-                        .is_err()
-                        {
+                            latest,
+                            None,
+                        );
+                        if crate::windows::save_preferences(merged, cx).is_err() {
                             error.set(Some(lang.text(
                                 "Could not save the goal. Try again.",
                                 "Kunne ikke lagre målet. Prøv igjen.",

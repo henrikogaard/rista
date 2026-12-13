@@ -66,6 +66,10 @@ rista/
 │   ├── main.rs            # Bootstrap, menus, key bindings, file URLs, reopen
 │   ├── app.rs             # Workspace, tabs, vault UI, and interactions
 │   ├── document.rs        # Editor, dirty baseline, conflicts, autosave/preview
+│   ├── live_editor.rs     # Live Markdown blocks, focused editor and toolbar
+│   ├── editor_layout.rs   # Pane groups, tabs and view modes
+│   ├── windows.rs         # Window management and session persistence
+│   ├── hotkeys.rs         # Commands, default bindings and user overrides
 │   ├── vault.rs           # Indexes, aliases, and filesystem watcher
 │   ├── preview.rs         # Markdown preview and MarkdownPlugin pipeline
 │   ├── bases.rs           # .base queries, formulas, views, relations, rollups
@@ -87,7 +91,7 @@ rista/
 └── docs/README.md         # Active documentation index and legacy inventory
 ```
 
-On macOS, settings are stored at `~/Library/Application Support/no.ogard.rista/settings.json`. Runtime preferences include theme, source, split, and preview modes.
+On macOS, settings are stored at `~/Library/Application Support/no.ogard.rista/settings.json`. Pane modes are Live (default), Source, Split and Preview.
 
 See [docs/README.md](docs/README.md) for current references and the disposition of superseded documents.
 
@@ -133,6 +137,7 @@ The verified bindings are macOS command-key shortcuts. Linux and Windows mapping
 | Save | `⌘S` |
 | Save as | `⌘⇧S` |
 | Toggle sidebar | `⌘B` |
+| Live / Source / Split / Preview | `⌘1` / `⌘2` / `⌘3` / `⌘4` |
 | Find in note | `⌘F` |
 | Project search | `⌘⇧F` |
 | Command palette | `⌘K` |
@@ -143,8 +148,10 @@ The verified bindings are macOS command-key shortcuts. Linux and Windows mapping
 | Open vault | `⌘⇧O` |
 | Zen mode | `⌘⇧Enter` |
 
-Bindings live in `main.rs` (`cx.bind_keys`); actions in `src/actions.rs`;
-handlers are `Workspace::on_*` methods in `app.rs`.
+Default shortcuts and overrides live in `src/hotkeys.rs`. Bootstrap and
+focus-specific bindings live in `src/main.rs`. Trace actions from
+`src/actions.rs` to workspace handlers in `src/app.rs`. For rendered changes
+use [Coast Journal](docs/rendered-checks.md) and the relevant test cases.
 
 ## Running locally
 

@@ -8,6 +8,7 @@ use crate::bookmarks::{BookmarkKind, DropTarget};
 use crate::daily_carryover::{self, CarryoverView, GoToDateView};
 use crate::document::{Document, DocumentEvent, ImageResolver};
 use crate::editor_layout::{Axis, EditorLayout, GroupId, Node, PaneMode, TabToken};
+use crate::hotkeys;
 use crate::panel_layout::{Panel, PanelLayout, Section};
 use crate::preview;
 use crate::properties;
@@ -49,10 +50,14 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::SystemTime;
 
+#[path = "agenda.rs"]
+mod agenda;
 #[path = "agent_panel.rs"]
 mod agent_panel;
 #[path = "bookmarks_panel.rs"]
 mod bookmarks_panel;
+#[path = "discovery.rs"]
+mod discovery;
 #[path = "explorer_panel.rs"]
 mod explorer_panel;
 #[path = "folder_dashboard.rs"]
@@ -61,10 +66,17 @@ mod folder_dashboard;
 mod history_view;
 #[path = "inbox_panel.rs"]
 mod inbox_panel;
+#[path = "migration_panel.rs"]
+mod migration_panel;
+#[path = "note_find.rs"]
+mod note_find;
 #[path = "panel_navigation.rs"]
 mod panel_navigation;
 #[path = "pdf_export_ui.rs"]
 mod pdf_export_ui;
+#[cfg(feature = "perf-probe")]
+#[path = "performance.rs"]
+mod performance;
 #[path = "preset_picker.rs"]
 mod preset_picker;
 #[path = "replace.rs"]
@@ -74,8 +86,21 @@ mod saved_workspaces;
 #[path = "toolbars.rs"]
 mod toolbars;
 use toolbars::shortcut_tip;
+#[path = "sections.rs"]
+mod sections;
+#[path = "template_dialog.rs"]
+mod template_dialog;
+#[path = "template_workflows.rs"]
+mod template_workflows;
+use template_workflows::{Problem as TemplateProblem, Rule as TemplateRule};
 #[path = "tools_panel.rs"]
 mod tools_panel;
+#[path = "web_clip_panel.rs"]
+mod web_clip_panel;
+#[path = "welcome.rs"]
+mod welcome;
+#[path = "writing_focus.rs"]
+mod writing_focus;
 #[path = "writing_goals.rs"]
 mod writing_goals;
 
@@ -122,13 +147,6 @@ fn tab_label(title: &str, dirty: bool, pinned: bool, preview: bool, language: La
     }
     label
 }
-
-/// Text column width when readable line length is on (editor and preview).
-const READABLE_WIDTH: f32 = 720.;
-
-/// Preview body text sits this many points above the UI size: chrome stays
-/// compact while notes read at a comfortable size (16 pt by default).
-const PREVIEW_BODY_STEP: f32 = 1.5;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct FileMetadataSnapshot {
@@ -233,6 +251,7 @@ pub struct Workspace {
     window_id: u64,
     vault: Entity<Vault>,
     search_service: SearchService,
+    note_find: Option<note_find::NoteFind>,
     docs: Vec<OpenDoc>,
     doc_tokens: Vec<TabToken>,
     layout: EditorLayout,
@@ -243,7 +262,7 @@ pub struct Workspace {
     folder_search: Entity<InputState>,
     explorer_search: Entity<InputState>,
     explorer_search_open: bool,
-    move_undo: Vec<(PathBuf, PathBuf)>,
+    move_undo: Vec<Rc<crate::vault_move::MovePlan>>,
     inbox_undo: Vec<crate::inbox::InboxUndo>,
     terminals: Vec<tools_panel::TerminalTab>,
     active_terminal: Option<usize>,
@@ -251,6 +270,7 @@ pub struct Workspace {
     terminal_visible: bool,
     settings: Settings,
     settings_baseline: Settings,
+    pub(crate) window_theme: theme::Snapshot,
     zen: bool,
     palette_state: Entity<CommandState>,
     palette_sections: Vec<Vec<PaletteEntry>>,
@@ -280,14 +300,13 @@ pub struct Workspace {
     /// Right mouse-down handler (the strip-level context menu reads it
     /// when it builds its items on the next frame).
     tab_menu_token: Option<TabToken>,
-    /// Focus mode: dim every editor block except the one under the
-    /// caret. Toggled via the palette; applies to all open docs.
-    focus_mode: bool,
-    typewriter_mode: bool,
+    zen_origin: Option<writing_focus::Origin>,
+    typewriter_origin: Option<writing_focus::Origin>,
     /// Back/forward navigation: paths in visit order, `nav_pos` = the
     /// current entry. Recorded on every `open_document` activation and
     /// truncated past `nav_pos` like a browser history.
     nav_stack: Vec<PathBuf>,
+    nav_sections: HashMap<usize, sections::Location>,
     nav_pos: usize,
     /// Set while back/forward itself activates a doc — that traversal
     /// must not append a new history entry.
@@ -304,14 +323,14 @@ pub struct Workspace {
     /// default,).
     tags_expanded: std::collections::BTreeSet<String>,
     tasks_open: bool,
+    reminders_due: usize,
     outline_open: bool,
     backlinks_open: bool,
     outgoing_open: bool,
     cal_open: bool,
     /// Month the sidebar calendar is showing (year, month 1-12).
     cal_month: (i32, u32),
-    /// Wikilink hover preview — target + anchor point, rendered as a
-    /// floating card over the workspace (the page preview).
+    /// Shared by tree rows, wikilinks, footnotes and base rows.
     peek: Option<(PeekKind, gpui::Point<gpui::Pixels>)>,
     file_menu: Option<(Entity<PopupMenu>, gpui::Point<gpui::Pixels>)>,
     file_menu_sub: Option<Subscription>,
@@ -372,6 +391,7 @@ struct OpenDoc {
     base: Option<Entity<bases::BaseView>>,
     /// Present for Markdown documents — block-level Live Preview (WYSIWYG) view.
     live: Option<Entity<crate::live_editor::LiveView>>,
+    sections: sections::Sections,
     _sub: Subscription,
     _focus_sub: Subscription,
 }
@@ -427,15 +447,6 @@ impl Focusable for Workspace {
     }
 }
 
-/// What a template-picker click does.
-#[derive(Clone)]
-enum TemplatePick {
-    Insert(Entity<Document>),
-    NewNote,
-    /// Set the template new notes in this folder start from.
-    Folder(PathBuf),
-}
-
 /// A template to expand for the note at `path`. `frontmatter` is the
 /// text `tp.frontmatter` reads (the template itself when `None`).
 struct TemplateJob {
@@ -476,9 +487,10 @@ pub(super) fn note_preview_snippet(path: &Path) -> Option<String> {
     }
     let stem = path.file_stem().and_then(|s| s.to_str());
     let file = std::fs::File::open(path).ok()?;
-    let mut buf = String::new();
-    let _ = file.take(1536).read_to_string(&mut buf);
-    extract_note_preview_snippet(&buf, stem)
+    let mut buf = Vec::new();
+    file.take(1536).read_to_end(&mut buf).ok()?;
+    // A byte limit can split the last UTF-8 character without invalidating the first line.
+    extract_note_preview_snippet(&String::from_utf8_lossy(&buf), stem)
 }
 
 fn extract_note_preview_snippet(raw: &str, note_stem: Option<&str>) -> Option<String> {
@@ -597,6 +609,7 @@ pub(crate) enum PaletteCmd {
     NewFolder,
     OpenFile,
     OpenFolder,
+    ImportCollection,
     RecentVaults,
     DailyNote,
     WeeklyNote,
@@ -606,9 +619,12 @@ pub(crate) enum PaletteCmd {
     PrevPeriodic,
     NextPeriodic,
     NewFromTemplate,
+    TemplateWorkflows,
     AppendDaily,
     CarryOverTasks,
     ScheduleTask,
+    TaskAgenda,
+    EditTaskDate,
     GoToDate,
     QuickCapture,
     Inbox,
@@ -626,6 +642,7 @@ pub(crate) enum PaletteCmd {
     ArrangePanels,
     ToggleSidebar,
     ToggleZen,
+    QuickSwitcher,
     ProjectSearch,
     MoveLineUp,
     MoveLineDown,
@@ -669,6 +686,9 @@ pub(crate) enum PaletteCmd {
     BrowseTags,
     Backlinks,
     Outline,
+    FocusRail,
+    ToggleRail,
+    WritingFocus,
     ToggleFocus,
     WritingGoals,
     ToggleTypewriter,
@@ -692,6 +712,8 @@ pub(crate) enum PaletteCmd {
     ExportHtml,
     ExportPdf,
     Settings,
+    WritingTypography,
+    AssessVault,
     ImportVaultSettings,
     ToggleTheme,
     Quit,
@@ -716,6 +738,7 @@ impl PaletteCmd {
         Self::NewCanvas,
         Self::NewUniqueNote,
         Self::NewFromTemplate,
+        Self::TemplateWorkflows,
         Self::NewBase,
         Self::DailyNote,
         Self::WeeklyNote,
@@ -727,11 +750,14 @@ impl PaletteCmd {
         Self::AppendDaily,
         Self::CarryOverTasks,
         Self::ScheduleTask,
+        Self::TaskAgenda,
+        Self::EditTaskDate,
         Self::GoToDate,
         Self::QuickCapture,
         Self::Inbox,
         Self::OpenFile,
         Self::OpenFolder,
+        Self::ImportCollection,
         Self::RecentVaults,
         Self::NewFolder,
         Self::Save,
@@ -747,6 +773,7 @@ impl PaletteCmd {
         Self::ArrangePanels,
         Self::ToggleSidebar,
         Self::ToggleZen,
+        Self::QuickSwitcher,
         Self::ProjectSearch,
         Self::Graph,
         Self::LocalGraph,
@@ -794,6 +821,9 @@ impl PaletteCmd {
         Self::BrowseTags,
         Self::Backlinks,
         Self::Outline,
+        Self::FocusRail,
+        Self::ToggleRail,
+        Self::WritingFocus,
         Self::ToggleFocus,
         Self::WritingGoals,
         Self::ToggleTypewriter,
@@ -817,6 +847,8 @@ impl PaletteCmd {
         Self::ExportPdf,
         Self::ToggleTheme,
         Self::Settings,
+        Self::WritingTypography,
+        Self::AssessVault,
         Self::ImportVaultSettings,
         Self::CloseFolder,
         Self::Quit,
@@ -837,6 +869,7 @@ impl PaletteCmd {
             NewCanvas => "new_canvas",
             NewUniqueNote => "new_unique_note",
             NewFromTemplate => "new_from_template",
+            TemplateWorkflows => "template_workflows",
             NewBase => "new_base",
             DailyNote => "open_daily_note",
             WeeklyNote => "open_weekly_note",
@@ -848,11 +881,14 @@ impl PaletteCmd {
             AppendDaily => "append_daily_note",
             CarryOverTasks => "carry_over_tasks",
             ScheduleTask => "schedule_task",
+            TaskAgenda => "task_agenda",
+            EditTaskDate => "edit_task_date",
             GoToDate => "go_to_date",
             QuickCapture => "quick_capture",
             Inbox => "open_inbox",
             OpenFile => "open_file",
             OpenFolder => "open_folder",
+            ImportCollection => "import_collection",
             RecentVaults => "open_recent_vault",
             NewFolder => "new_folder",
             Save => "save",
@@ -868,6 +904,7 @@ impl PaletteCmd {
             ArrangePanels => "arrange_panels",
             ToggleSidebar => "toggle_sidebar",
             ToggleZen => "toggle_zen",
+            QuickSwitcher => "quick_open",
             ProjectSearch => "open_project_search",
             Graph => "open_graph",
             LocalGraph => "open_local_graph",
@@ -915,6 +952,9 @@ impl PaletteCmd {
             BrowseTags => "browse_tags",
             Backlinks => "open_backlinks",
             Outline => "open_outline",
+            FocusRail => "focus_heading_rail",
+            ToggleRail => "toggle_heading_rail",
+            WritingFocus => "writing_focus",
             ToggleFocus => "toggle_focus_mode",
             WritingGoals => "writing_goals",
             ToggleTypewriter => "toggle_typewriter_mode",
@@ -938,6 +978,8 @@ impl PaletteCmd {
             ExportPdf => "export_pdf",
             ToggleTheme => "toggle_theme",
             Settings => "open_settings",
+            WritingTypography => "writing_typography",
+            AssessVault => "assess_vault",
             ImportVaultSettings => "import_vault_settings",
             CloseFolder => "close_folder",
             Quit => "quit",
@@ -963,6 +1005,7 @@ impl PaletteCmd {
             NewCanvas => "Nytt lerret",
             NewUniqueNote => "Nytt unikt notat",
             NewFromTemplate => "Nytt notat fra mal",
+            TemplateWorkflows => "Forhåndsvis maler og regler…",
             NewBase => "Ny base",
             DailyNote => "Åpne dagsnotat",
             WeeklyNote => "Åpne ukenotat",
@@ -974,11 +1017,14 @@ impl PaletteCmd {
             AppendDaily => "Legg til i dagsnotat",
             CarryOverTasks => "Overfør uferdige oppgaver",
             ScheduleTask => "Planlegg oppgave…",
+            TaskAgenda => "Oppgaveagenda",
+            EditTaskDate => "Rediger frist for oppgave…",
             GoToDate => "Gå til dato…",
             QuickCapture => "Hurtignotat",
             Inbox => "Innboks",
             OpenFile => "Åpne fil…",
             OpenFolder => "Åpne mappe…",
+            ImportCollection => "Importer notatsamling…",
             RecentVaults => "Åpne nylig brukt hvelv…",
             NewFolder => "Ny mappe",
             Save => "Lagre",
@@ -993,8 +1039,9 @@ impl PaletteCmd {
             PreviewMode => "Forhåndsvisning",
             ArrangePanels => "Ordne paneler…",
             ToggleSidebar => "Veksle sidepanel",
-            ToggleZen => "Veksle fokusmodus",
-            ProjectSearch => "Søk i prosjektet",
+            ToggleZen => "Veksle Zen-modus",
+            QuickSwitcher => "Hurtigåpning · Filer og mapper",
+            ProjectSearch => "Søk i hvelvets innhold",
             Graph => "Åpne graf",
             LocalGraph => "Åpne lokal graf",
             LinkHealth => "Lenkehelse…",
@@ -1041,7 +1088,10 @@ impl PaletteCmd {
             BrowseTags => "Bla gjennom emneknagger",
             Backlinks => "Åpne tilbakekoblinger",
             Outline => "Åpne disposisjon",
-            ToggleFocus => "Veksle fokusmodus",
+            FocusRail => "Fokuser på overskriftslisten",
+            ToggleRail => "Vis eller skjul overskriftslisten",
+            WritingFocus => "Skrivefokus…",
+            ToggleFocus => "Veksle setningsfokus",
             WritingGoals => "Skrivemål…",
             ToggleTypewriter => "Veksle skrivemaskinmodus",
             GoBack => "Gå tilbake",
@@ -1064,6 +1114,8 @@ impl PaletteCmd {
             ExportPdf => "Eksporter notat som PDF…",
             ToggleTheme => "Veksle tema",
             Settings => "Innstillinger",
+            WritingTypography => "Skrift og sideoppsett…",
+            AssessVault => "Sjekk hvelvkompatibilitet…",
             ImportVaultSettings => "Importer hvelvinnstillinger…",
             CloseFolder => "Lukk mappe",
             Quit => "Avslutt",
@@ -1151,6 +1203,11 @@ impl PaletteCmd {
                 "Open folder…",
                 &["vault", "workspace"],
             ),
+            ImportCollection => (
+                assets::IconName::FolderOpen,
+                "Import note collection…",
+                &["notion", "bear", "apple notes", "markdown", "migration"],
+            ),
             RecentVaults => (
                 assets::IconName::FolderOpen,
                 "Open recent vault…",
@@ -1191,6 +1248,13 @@ impl PaletteCmd {
                 "Next daily/periodic note",
                 &["next", "tomorrow", "week", "month", "periodic"],
             ),
+            TemplateWorkflows => (
+                assets::IconName::LayoutTemplate,
+                "Preview templates and rules…",
+                &[
+                    "template", "workflow", "folder", "periodic", "defaults", "mal", "regler",
+                ],
+            ),
             NewFromTemplate => (
                 assets::IconName::LayoutTemplate,
                 "New note from template…",
@@ -1205,6 +1269,33 @@ impl PaletteCmd {
                 assets::IconName::CalendarDays,
                 "Carry over unfinished tasks",
                 &["daily", "todo", "migrate", "yesterday", "overfør"],
+            ),
+            TaskAgenda => (
+                assets::IconName::CalendarDays,
+                "Task agenda",
+                &[
+                    "today",
+                    "overdue",
+                    "upcoming",
+                    "reminders",
+                    "oppgaver",
+                    "forfalt",
+                    "påminnelser",
+                ],
+            ),
+            EditTaskDate => (
+                assets::IconName::Calendar,
+                "Edit task due date…",
+                &[
+                    "reschedule",
+                    "priority",
+                    "repeat",
+                    "reminder",
+                    "frist",
+                    "prioritet",
+                    "gjenta",
+                    "påminnelse",
+                ],
             ),
             ScheduleTask => (
                 assets::IconName::CalendarDays,
@@ -1296,10 +1387,21 @@ impl PaletteCmd {
                 "Toggle zen mode",
                 &["focus", "distraction"],
             ),
+            QuickSwitcher => (
+                assets::IconName::FolderSearch,
+                "Quick switcher · Files and folders",
+                &["quick open", "open note", "åpne notat", "åpne raskt"],
+            ),
             ProjectSearch => (
                 assets::IconName::Search,
-                "Find in project…",
-                &["grep", "search"],
+                "Search vault contents",
+                &[
+                    "grep",
+                    "search",
+                    "find in project",
+                    "search project",
+                    "søk i prosjektet",
+                ],
             ),
             MoveLineUp => (
                 assets::IconName::ArrowUp,
@@ -1506,10 +1608,32 @@ impl PaletteCmd {
                 "Document outline…",
                 &["outline", "headings", "sections", "toc", "jump"],
             ),
+            FocusRail => (
+                assets::IconName::List,
+                "Focus heading rail",
+                &["outline", "headings", "minimap", "overskrifter"],
+            ),
+            ToggleRail => (
+                assets::IconName::List,
+                "Toggle heading rail",
+                &["show", "hide", "minimap", "overskrifter"],
+            ),
+            WritingFocus => (
+                assets::IconName::Frame,
+                "Writing focus…",
+                &[
+                    "dimming",
+                    "strength",
+                    "zen",
+                    "sentence",
+                    "typewriter",
+                    "demping",
+                ],
+            ),
             ToggleFocus => (
                 assets::IconName::Frame,
-                "Toggle focus mode",
-                &["focus", "dim", "paragraph", "distraction", "writing"],
+                "Toggle sentence focus",
+                &["focus mode", "dim", "paragraph", "distraction", "writing"],
             ),
             WritingGoals => (
                 assets::IconName::SquarePen,
@@ -1632,10 +1756,36 @@ impl PaletteCmd {
                 "Export note as PDF…",
                 &["export", "pdf", "print", "share", "save"],
             ),
+            WritingTypography => (
+                assets::IconName::Type,
+                "Writing typography…",
+                &[
+                    "font",
+                    "spacing",
+                    "headings",
+                    "margin",
+                    "width",
+                    "skrift",
+                    "typografi",
+                ],
+            ),
             Settings => (
                 assets::IconName::Settings,
                 "Settings…",
                 &["preferences", "theme"],
+            ),
+            AssessVault => (
+                assets::IconName::FolderSearch,
+                "Check vault compatibility…",
+                &[
+                    "obsidian",
+                    "migration",
+                    "assess",
+                    "plugins",
+                    "dataview",
+                    "sjekk",
+                    "hvelv",
+                ],
             ),
             ImportVaultSettings => (
                 assets::IconName::FolderOpen,
@@ -1686,8 +1836,7 @@ impl Workspace {
         let appearance_sub = window.observe_window_appearance(move |_, cx| {
             let _ = workspace.update(cx, |this, cx| {
                 if this.settings.appearance == Appearance::System {
-                    theme::apply(&this.settings, cx);
-                    crate::apply_ui_settings(&this.settings, cx);
+                    this.window_theme = theme::Snapshot::capture(&this.settings, cx);
                     this.retheme_previews(cx);
                     cx.notify();
                 }
@@ -1696,33 +1845,52 @@ impl Workspace {
         let shared_settings_sub = cx.observe_global_in::<crate::windows::SharedPreferences>(
             window,
             |this, window, cx| {
+                let root = this.vault.read(cx).root.clone();
                 let shared = cx
                     .global::<crate::windows::SharedPreferences>()
                     .settings
-                    .clone();
+                    .clone()
+                    .for_vault(root.as_deref());
+                if window.is_window_active() {
+                    crate::hotkeys::activate(root.as_deref(), cx);
+                    this.sync_hotkey_warning(cx);
+                }
                 let (settings, changed) = crate::windows::merge_shared_settings(
                     &this.settings_baseline,
                     &shared,
                     &this.settings,
                 );
                 if changed {
-                    this.settings_baseline = shared;
-                    let settings = crate::windows::with_local_settings(settings, &this.settings);
+                    let settings = crate::windows::with_caller_facade(settings, &this.settings);
+                    this.settings_baseline = settings.clone();
                     this.apply_settings_inner(settings, window, cx, false);
+                } else {
+                    // Shortcut-only changes are not part of the projection.
+                    this.settings_view.update(cx, |_, cx| cx.notify());
+                    cx.notify();
                 }
             },
         );
+        // Reloading a palette can change its colours without changing its name.
+        // Rebuild each window from its own vault preferences in that case too.
+        let refresh_theme = |this: &mut Self, cx: &mut Context<Self>| {
+            this.window_theme = theme::Snapshot::capture(&this.settings, cx);
+            this.retheme_previews(cx);
+            this.settings_view.update(cx, |_, cx| cx.notify());
+            cx.notify();
+        };
+        let theme_catalog_sub = cx.observe_global::<theme::ThemeCatalog>(refresh_theme);
         let style_catalog_sub =
-            cx.observe_global::<crate::style_snippets::StyleSnippetCatalog>(|this, cx| {
-                theme::apply(&this.settings, cx);
-                crate::apply_ui_settings(&this.settings, cx);
-                this.retheme_previews(cx);
-                this.settings_view.update(cx, |_, cx| cx.notify());
-                cx.notify();
-            });
+            cx.observe_global::<crate::style_snippets::StyleSnippetCatalog>(refresh_theme);
         let window_id_for_activation = window_id;
-        let activation_sub = cx.observe_window_activation(window, move |_, window, cx| {
+        let activation_sub = cx.observe_window_activation(window, move |this, window, cx| {
             crate::windows::activate_window(window_id_for_activation, window, cx);
+            if window.is_window_active() {
+                this.window_theme.install(cx);
+                let root = this.vault.read(cx).root.clone();
+                crate::hotkeys::activate(root.as_deref(), cx);
+                this.sync_hotkey_warning(cx);
+            }
         });
         let vault = cx.new(Vault::new);
         let palette_state = cx.new(|cx| CommandState::new(window, cx));
@@ -1765,6 +1933,7 @@ impl Workspace {
                 this.explorer_filter_task = Some(cx.spawn(async move |this, cx| {
                     smol::Timer::after(std::time::Duration::from_millis(120)).await;
                     let _ = this.update(cx, |this, cx| {
+                        this.peek = None;
                         this.vault.update(cx, |vault, cx| {
                             vault.explorer_query = query;
                             vault.filter_tree(cx);
@@ -1783,6 +1952,7 @@ impl Workspace {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
 
+        Self::start_reminder_clock(cx);
         let vault_sub = cx.subscribe(&vault, |this, _v, event: &VaultEvent, cx| {
             this.on_vault_event(event, cx);
         });
@@ -1791,6 +1961,7 @@ impl Workspace {
             window_id,
             vault,
             search_service: SearchService::new(),
+            note_find: None,
             docs: Vec::new(),
             doc_tokens: Vec::new(),
             layout: EditorLayout::empty(),
@@ -1822,9 +1993,10 @@ impl Workspace {
             recent: Vec::new(),
             closed_tabs: Vec::new(),
             tab_menu_token: None,
-            focus_mode: settings.focus_mode,
-            typewriter_mode: settings.typewriter_mode,
+            zen_origin: None,
+            typewriter_origin: None,
             nav_stack: Vec::new(),
+            nav_sections: HashMap::new(),
             nav_pos: 0,
             nav_suppress: false,
             sidebar_details_scroll: ScrollHandle::new(),
@@ -1835,6 +2007,7 @@ impl Workspace {
             tags_open: settings.panes.tags,
             tags_expanded: Default::default(),
             tasks_open: settings.panes.tasks,
+            reminders_due: 0,
             outline_open: settings.panes.outline,
             backlinks_open: settings.panes.backlinks,
             outgoing_open: settings.panes.outgoing,
@@ -1865,6 +2038,7 @@ impl Workspace {
             titlebar_left_x: Rc::new(std::cell::Cell::new(None)),
             measured_tab_inset: None,
             focus_handle,
+            window_theme: theme::Snapshot::capture(&settings, cx),
             settings_baseline: settings.clone(),
             settings,
             _subscriptions: vec![
@@ -1874,6 +2048,7 @@ impl Workspace {
                 explorer_sub,
                 shared_settings_sub,
                 activation_sub,
+                theme_catalog_sub,
                 style_catalog_sub,
             ],
         };
@@ -1984,6 +2159,18 @@ impl Workspace {
         );
         this.restoring_session = false;
         this.persist_tabs(cx);
+        // The first window can paint before macOS reports activation. Apply
+        // its vault keys before a control under the pointer queues a tooltip.
+        if window.is_window_active()
+            || cx
+                .global::<crate::windows::WindowManager>()
+                .records
+                .is_empty()
+        {
+            let root = this.vault.read(cx).root.clone();
+            crate::hotkeys::activate(root.as_deref(), cx);
+            this.sync_hotkey_warning(cx);
+        }
         this.sync_graph_active(cx);
         this.focus_active_pane_after_mount(window, cx);
         this.queue_vault_settings_offer(window, cx);
@@ -1997,6 +2184,8 @@ impl Workspace {
             );
         }
 
+        #[cfg(feature = "perf-probe")]
+        performance::start(&this, window, cx);
         let workspace = cx.entity();
         window.on_window_should_close(cx, move |window, cx| {
             if cx.global::<crate::windows::WindowManager>().quitting {
@@ -2045,29 +2234,71 @@ impl Workspace {
     // Vault plumbing
     // ------------------------------------------------------------------
 
+    fn select_preferences(
+        &mut self,
+        root: Option<&Path>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let app = cx
+            .global::<crate::windows::WindowManager>()
+            .settings
+            .clone();
+        let settings = crate::windows::with_caller_facade(app.for_vault(root), &self.settings);
+        self.settings_baseline = settings.clone();
+        // The outgoing documents are closed. Stage the new values before
+        // applying them so folder and filter changes never rescan the old vault.
+        self.settings.clone_from(&settings);
+        self.apply_settings_inner(settings, window, cx, false);
+        if window.is_window_active() {
+            crate::hotkeys::activate(root, cx);
+            self.sync_hotkey_warning(cx);
+        }
+    }
+
     fn open_vault_at(
         &mut self,
         root: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if let Err(err) = self.save_all(cx) {
-            self.note_status(format!("Could not switch folders: {err}"), cx);
-            return false;
-        }
-        self.agent_panel
-            .update(cx, |panel, cx| panel.vault_changed(cx));
         let root = match root.canonicalize() {
             Ok(root) if root.is_dir() => root,
             Ok(_) => {
-                self.note_status("That path is not a folder", cx);
+                self.note_status(
+                    self.tr("That path is not a folder.", "Stien er ikke en mappe."),
+                    cx,
+                );
                 return false;
             }
-            Err(err) => {
-                self.note_status(format!("Could not open folder: {err}"), cx);
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                self.note_status(
+                    self.tr(
+                        "Folder missing. Choose Open vault to locate it.",
+                        "Finner ikke mappen. Velg Åpne hvelv for å finne den.",
+                    ),
+                    cx,
+                );
+                return false;
+            }
+            Err(_) => {
+                self.note_status(
+                    self.tr("Cannot access this folder.", "Får ikke tilgang til mappen."),
+                    cx,
+                );
                 return false;
             }
         };
+        if self.save_all(cx).is_err() {
+            self.note_status(
+                self.tr(
+                    "Save your changes before switching vaults.",
+                    "Lagre endringene før du bytter hvelv.",
+                ),
+                cx,
+            );
+            return false;
+        }
         if !self.docs.iter().any(|open| {
             open.entity
                 .read(cx)
@@ -2084,17 +2315,23 @@ impl Workspace {
                 return false;
             }
         }
+        self.agent_panel
+            .update(cx, |panel, cx| panel.vault_changed(cx));
         self.close_all_docs(window, cx);
         self.clear_file_menu();
         self.graph = None;
         self.graph_dock = None;
         self.nav_stack.clear();
+        self.nav_sections.clear();
         self.nav_pos = 0;
         self.nav_suppress = false;
         self.move_undo.clear();
         self.inbox_undo.clear();
+        self.select_preferences(Some(&root), window, cx);
         self.explorer_search
             .update(cx, |input, cx| input.set_value("", window, cx));
+        #[cfg(feature = "perf-probe")]
+        let index_start = std::time::Instant::now();
         self.vault.update(cx, |vault, cx| {
             vault.tree_sort = self.settings.tree_sort;
             vault.show_other_files = self.settings.show_other_files;
@@ -2111,6 +2348,10 @@ impl Workspace {
                 cx,
             );
         });
+        #[cfg(feature = "perf-probe")]
+        if std::env::var_os("RISTA_PERF_NOTES").is_some() {
+            performance::metric("index", index_start);
+        }
         self.terminals.clear();
         self.active_terminal = None;
         self.terminal_visible = false;
@@ -2140,6 +2381,7 @@ impl Workspace {
         self.clear_file_menu();
         self.graph = None;
         self.nav_stack.clear();
+        self.nav_sections.clear();
         self.nav_pos = 0;
         self.nav_suppress = false;
         self.vault.update(cx, |vault, cx| vault.close(cx));
@@ -2147,6 +2389,7 @@ impl Workspace {
         self.active_terminal = None;
         self.terminal_visible = false;
         self.settings.last_vault = None;
+        self.select_preferences(None, window, cx);
         self.persist_settings(cx);
         cx.notify();
         true
@@ -2330,7 +2573,7 @@ impl Workspace {
                         let path = path.clone();
                         window.on_next_frame(move |window, cx| {
                             view.update(cx, |this, cx| {
-                                this.show_template_picker(TemplatePick::Folder(path), window, cx);
+                                this.show_template_workflows(Some(path), window, cx);
                             });
                         });
                     }
@@ -2776,8 +3019,17 @@ impl Workspace {
     ) {
         for tab in &self.docs {
             if same_canonical_path(&tab.entity.read(cx).path, destination) {
-                tab.entity
-                    .update(cx, |document, cx| document.check_external(window, cx));
+                tab.entity.update(cx, |document, cx| {
+                    let selection = document.editor.read(cx).selected_range();
+                    document.check_external(window, cx);
+                    document.editor.update(cx, |editor, cx| {
+                        if editor.selected_range() != selection
+                            && editor.value().get(selection.clone()).is_some()
+                        {
+                            editor.set_selected_range(selection, cx);
+                        }
+                    });
+                });
             }
         }
     }
@@ -2862,6 +3114,13 @@ impl Workspace {
     }
 
     fn on_vault_event(&mut self, event: &VaultEvent, cx: &mut Context<Self>) {
+        // Removed or recycled tree rows can't send a final hover-out.
+        if matches!(
+            event,
+            VaultEvent::TreeExpansion | VaultEvent::Files { changed: None }
+        ) {
+            self.dismiss_peek(cx);
+        }
         if matches!(event, VaultEvent::TreeExpansion) {
             let vault = self.vault.read(cx);
             if let Some(root) = &vault.root {
@@ -2883,6 +3142,7 @@ impl Workspace {
                 cx.notify();
             }
             VaultEvent::Files { changed } => {
+                self.refresh_reminders(cx);
                 self.merge_fs_check(changed.clone());
                 match changed {
                     Some(paths) => self.search_service.invalidate(paths.iter().cloned()),
@@ -2934,10 +3194,8 @@ impl Workspace {
     // Documents
     // ------------------------------------------------------------------
 
-    /// ⌘F when a `.base` view is rendered (Preview/Split) filters its
-    /// rows — otherwise the action is re-dispatched to the note editor
-    /// so its find bar opens even when the workspace held focus. In
-    /// Source the YAML editor's own binding handles it first.
+    /// Structured views keep their own filters. Markdown always searches
+    /// the document, including when focus is outside an editor.
     fn on_find(&mut self, _: &input::Search, window: &mut Window, cx: &mut Context<Self>) {
         // Graph open → ⌘F is the node filter, not the note find bar.
         if let Some(graph) = self.graph.clone() {
@@ -2959,7 +3217,11 @@ impl Workspace {
             return;
         }
         if self.panel_active(Panel::Graph) {
-            if let Some(graph) = self.graph_dock.clone() {
+            if let Some(graph) = self
+                .graph_dock
+                .clone()
+                .filter(|graph| graph.read(cx).focus_handle(cx).contains_focused(window, cx))
+            {
                 graph.update(cx, |g, cx| g.focus_filter(window, cx));
                 return;
             }
@@ -2974,34 +3236,19 @@ impl Workspace {
                 return;
             }
         }
-        // In Preview the editor is unmounted — forwarding would bounce
-        // the action straight back here, so stop instead.
-        if self.settings.view_mode == ViewMode::Preview {
-            return;
-        }
-        if self.settings.view_mode == ViewMode::Live {
-            self.set_view_mode(ViewMode::Source, window, cx);
-            window.defer(cx, |window, cx| {
-                window.dispatch_action(input::Search.boxed_clone(), cx);
-            });
-            return;
-        }
-        if let Some(doc) = self.active_doc().cloned() {
-            doc.update(cx, |doc, cx| {
-                doc.editor.update(cx, |editor, cx| editor.focus(window, cx))
-            });
-            window.dispatch_action(input::Search.boxed_clone(), cx);
-        }
+        self.open_note_find(window, cx);
     }
 
-    fn active_doc(&self) -> Option<&Entity<Document>> {
+    pub(crate) fn active_doc(&self) -> Option<&Entity<Document>> {
         self.active
             .and_then(|i| self.docs.get(i))
             .map(|d| &d.entity)
     }
 
     pub(crate) fn active_document_path(&self, cx: &App) -> Option<PathBuf> {
-        self.active_doc().map(|doc| doc.read(cx).path.clone())
+        self.active_doc()
+            .filter(|doc| !doc.read(cx).is_untitled())
+            .map(|doc| doc.read(cx).path.clone())
     }
 
     pub(crate) fn prepare_tab_window_move(
@@ -3209,66 +3456,30 @@ impl Workspace {
         }
     }
 
-    /// Sidebar Tasks-pane checkbox → mark the task done (`- [x]`).
-    /// Goes through the editor when the note is open (undoable,
-    /// autosaves); flips the marker on disk for closed notes.
-    fn complete_task(
-        &mut self,
-        path: PathBuf,
-        line: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(doc) = self
-            .docs
-            .iter()
-            .find(|d| d.entity.read(cx).path == path)
-            .map(|d| d.entity.clone())
-        {
-            doc.update(cx, |doc, cx| doc.toggle_task(line, window, cx));
-            return;
-        }
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            return;
-        };
-        let out: String = text
-            .split_inclusive('\n')
-            .enumerate()
-            .map(|(i, l)| {
-                if i + 1 == line {
-                    l.replacen("[ ]", "[x]", 1)
-                } else {
-                    l.to_string()
-                }
-            })
-            .collect();
-        if std::fs::write(&path, out).is_ok() {
-            self.note_status("Task completed", cx);
+    pub fn peek_at(&mut self, kind: PeekKind, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if update_hover_preview(&mut self.peek, kind, event, cx.has_active_drag()) {
+            cx.notify();
         }
     }
 
-    /// Preview wikilink hover → anchor the peek card at `pos`. Repeat
-    /// moves over the same link update silently — the card stays
-    /// anchored where the hover started, like the page preview.
-    pub fn peek_at(
+    fn dismiss_peek(&mut self, cx: &mut Context<Self>) {
+        if self.peek.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn peek_wikilink(
         &mut self,
-        kind: PeekKind,
-        pos: gpui::Point<gpui::Pixels>,
+        path: PathBuf,
+        event: &MouseMoveEvent,
         cx: &mut Context<Self>,
     ) {
-        match &mut self.peek {
-            Some((k, at)) if *k == kind => *at = pos,
-            _ => {
-                self.peek = Some((kind, pos));
-                cx.notify();
-            }
-        }
+        self.peek_at(PeekKind::Wikilink(path), event, cx);
     }
 
     pub fn hide_peek(&mut self, kind: &PeekKind, cx: &mut Context<Self>) {
         if self.peek.as_ref().is_some_and(|(k, _)| k == kind) {
-            self.peek = None;
-            cx.notify();
+            self.dismiss_peek(cx);
         }
     }
 
@@ -3280,19 +3491,13 @@ impl Workspace {
             Some((PeekKind::Footnote(l, _), _)) if l == label
         );
         if hit {
-            self.peek = None;
-            cx.notify();
+            self.dismiss_peek(cx);
         }
     }
 
     /// Footnote-ref hover → peek card showing the `[^label]:` body
     /// read from the active document.
-    pub fn peek_footnote(
-        &mut self,
-        label: String,
-        pos: gpui::Point<gpui::Pixels>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn peek_footnote(&mut self, label: String, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         let body = self
             .active_doc()
             .map(|doc| doc.read(cx).editor.read(cx).value().to_string())
@@ -3306,7 +3511,7 @@ impl Workspace {
                     .unwrap_or_default()
             })
             .unwrap_or_default();
-        self.peek_at(PeekKind::Footnote(label, body), pos, cx);
+        self.peek_at(PeekKind::Footnote(label, body), event, cx);
     }
 
     pub(crate) fn queue_preview_history_pub(
@@ -3347,6 +3552,8 @@ impl Workspace {
         };
         if path.is_dir() {
             self.open_vault_at(path, window, cx);
+        } else if path.is_file() && crate::web_clip::is_clip(&path) {
+            self.open_web_clip(path, window, cx);
         } else if path.is_file() {
             self.open_document(path.clone(), window, cx);
         } else {
@@ -3382,6 +3589,9 @@ impl Workspace {
                     format!("Mappen '{}' ble ikke åpnet", path.display()),
                 ))
             }
+        } else if path.is_file() && crate::web_clip::is_clip(&path) {
+            self.open_web_clip(path, window, cx);
+            Ok(())
         } else if path.is_file() {
             self.open_document(path.clone(), window, cx);
             if self.docs.iter().any(|doc| doc.entity.read(cx).path == path) {
@@ -3421,7 +3631,8 @@ impl Workspace {
                             .iter()
                             .filter_map(|doc| {
                                 let doc = doc.entity.read(cx);
-                                doc.vault_root.is_none().then(|| doc.path.clone())
+                                (doc.vault_root.is_none() && !doc.is_untitled())
+                                    .then(|| doc.path.clone())
                             })
                             .collect();
                         observed.retain(|path, _| standalone_paths.contains(path));
@@ -3531,6 +3742,17 @@ impl Workspace {
         self.recent.insert(0, path.clone());
         self.recent.truncate(12);
         self.record_nav(&path);
+        self.attach_document(initial, preview, window, cx);
+    }
+
+    fn attach_document(
+        &mut self,
+        initial: crate::document::InitialDocument,
+        preview: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let path = initial.path.clone();
         let vault_root = self
             .vault
             .read(cx)
@@ -3539,6 +3761,8 @@ impl Workspace {
             .filter(|root| path.starts_with(root));
         let resolver: ImageResolver = if vault_root.is_some() {
             self.vault.read(cx).image_resolver()
+        } else if path.as_os_str().is_empty() {
+            Rc::new(|_| None)
         } else {
             let parent = path.parent().map(Path::to_path_buf).unwrap_or_default();
             std::rc::Rc::new(move |reference| {
@@ -3587,7 +3811,8 @@ impl Workspace {
                     this.status_note = None;
                     cx.notify();
                 }
-                DocumentEvent::Selection | DocumentEvent::Statistics => cx.notify(),
+                DocumentEvent::Selection => this.source_position(changed_doc, false, cx),
+                DocumentEvent::Statistics => cx.notify(),
                 DocumentEvent::ComposerHistoryConflict => {
                     this.note_status(
                         this.tr(
@@ -3609,6 +3834,11 @@ impl Workspace {
                     cx,
                 ),
                 DocumentEvent::SourceScrolled => {
+                    let view = cx.weak_entity();
+                    let source = changed_doc.clone();
+                    window.on_next_frame(move |_, cx| {
+                        let _ = view.update(cx, |ws, cx| ws.source_position(&source, true, cx));
+                    });
                     let follows_in_group = this
                         .docs
                         .iter()
@@ -3701,10 +3931,7 @@ impl Workspace {
                 )
             })
         });
-        doc.update(cx, |doc, cx| doc.set_focus_mode(self.focus_mode, cx));
-        doc.update(cx, |doc, cx| {
-            doc.set_typewriter_mode(self.typewriter_mode, cx)
-        });
+        doc.update(cx, |doc, cx| doc.set_writing_modes(&self.settings, cx));
         let preview_group = self.layout.focused();
         let replacement = preview
             .then(|| {
@@ -3749,7 +3976,9 @@ impl Workspace {
                 )
             })
         });
+        let sections = sections::Sections::new(&doc, window, cx);
         let opened = OpenDoc {
+            sections,
             entity: doc.clone(),
             preview,
             base,
@@ -3775,7 +4004,7 @@ impl Workspace {
         self.graph = None;
         self.persist_tabs(cx);
         self.reveal_active_file(cx);
-        if is_standalone {
+        if is_standalone && !doc.read(cx).is_untitled() {
             self.start_standalone_fs_check(cx);
         }
         // Keep actions dispatchable until the new editor has mounted.
@@ -3797,6 +4026,7 @@ impl Workspace {
             return;
         }
         self.nav_stack.truncate(self.nav_pos + 1);
+        self.nav_sections.retain(|ix, _| *ix <= self.nav_pos);
         if self.nav_stack.last().map(|p| p == path).unwrap_or(false) {
             self.nav_pos = self.nav_stack.len() - 1;
             return;
@@ -3810,10 +4040,7 @@ impl Workspace {
             return;
         }
         self.nav_pos -= 1;
-        let path = self.nav_stack[self.nav_pos].clone();
-        self.nav_suppress = true;
-        self.open_document(path, window, cx);
-        self.nav_suppress = false;
+        self.visit_history(window, cx);
     }
 
     fn nav_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3821,10 +4048,7 @@ impl Workspace {
             return;
         }
         self.nav_pos += 1;
-        let path = self.nav_stack[self.nav_pos].clone();
-        self.nav_suppress = true;
-        self.open_document(path, window, cx);
-        self.nav_suppress = false;
+        self.visit_history(window, cx);
     }
 
     fn on_navigate_back(&mut self, _: &NavigateBack, window: &mut Window, cx: &mut Context<Self>) {
@@ -3984,10 +4208,7 @@ impl Workspace {
 
     /// Point an open graph's halo at the currently active doc.
     fn sync_graph_active(&mut self, cx: &mut Context<Self>) {
-        let path = self
-            .active
-            .and_then(|i| self.docs.get(i))
-            .map(|d| d.entity.read(cx).path.clone());
+        let path = self.active_document_path(cx);
         if let Some(graph) = self.graph.clone() {
             // Cached view — notify so the active-note halo moves.
             graph.update(cx, |g, cx| {
@@ -4031,6 +4252,7 @@ impl Workspace {
     /// restore-on-launch list. Also keeps an open graph's active-note
     /// halo in step — this runs after every tab mutation.
     pub(crate) fn persist_tabs(&mut self, cx: &mut Context<Self>) {
+        self.peek = None;
         self.sync_active_facade();
         self.settings.active_folder = self.folder.as_ref().map(|p| p.path.clone());
         self.sync_graph_active(cx);
@@ -4048,16 +4270,32 @@ impl Workspace {
                     .iter()
                     .position(|candidate| *candidate == token)
                     .and_then(|ix| self.docs.get(ix))
+                    .filter(|doc| !doc.entity.read(cx).is_untitled())
                     .map(|doc| doc.entity.read(cx).path.display().to_string())
             })
             .collect();
         self.settings.active_tab = self
-            .active
-            .and_then(|i| self.docs.get(i))
-            .map(|d| d.entity.read(cx).path.display().to_string());
+            .active_document_path(cx)
+            .map(|path| path.display().to_string());
         self.settings.editor_session = Some(self.layout.snapshot());
         if self.restoring_session {
             return;
+        }
+        // The selected tab remains in the layout behind a folder or graph.
+        // Neither that tab nor the order in which a session hydrates is a visit.
+        if self.folder.is_none() && self.graph.is_none() {
+            if let (Some(root), Some(path)) = (
+                self.vault.read(cx).root.as_ref(),
+                self.settings.active_tab.as_deref().map(Path::new),
+            ) {
+                if path.starts_with(root) && crate::folder::home::is_note(path) {
+                    self.settings
+                        .homes
+                        .entry(root.clone())
+                        .or_default()
+                        .remember(path);
+                }
+            }
         }
         self.persist_settings(cx);
     }
@@ -4140,6 +4378,16 @@ impl Workspace {
             return;
         };
         let path = doc.entity.read(cx).path.display().to_string();
+        if path.is_empty() {
+            self.note_status(
+                self.tr(
+                    "Save the note before pinning it.",
+                    "Lagre notatet før du fester det.",
+                ),
+                cx,
+            );
+            return;
+        }
         if let Some(ix) = self.settings.pinned_tabs.iter().position(|p| *p == path) {
             self.settings.pinned_tabs.remove(ix);
             self.note_status("Tab unpinned", cx);
@@ -4295,7 +4543,14 @@ impl Workspace {
                 self.tr("Discard unsaved changes to", "Forkast ulagrede endringer i"),
                 title
             );
-            let description = self.tr("Saving failed or the file changed on disk. Cancel to keep your edits.", "Lagring mislyktes eller filen ble endret på disken. Avbryt for å beholde endringene dine.");
+            let description = if target.read(cx).is_untitled() {
+                self.tr(
+                    "This note has no file yet. Cancel to keep writing or save it.",
+                    "Notatet er ikke lagret ennå. Avbryt for å skrive videre eller lagre det.",
+                )
+            } else {
+                self.tr("Saving failed or the file changed on disk. Cancel to keep your edits.", "Lagring mislyktes eller filen ble endret på disken. Avbryt for å beholde endringene dine.")
+            };
             let discard = self.tr("Close without saving", "Lukk uten å lagre");
             window.open_alert_dialog(cx, move |dialog, _window, _cx| {
                 let target = target.clone();
@@ -4387,7 +4642,9 @@ impl Workspace {
         if let Some(token) = token {
             self.layout.close(token);
         }
-        self.closed_tabs.push(path);
+        if !path.as_os_str().is_empty() {
+            self.closed_tabs.push(path);
+        }
         if let Some(active) = self.active {
             if active >= self.docs.len() {
                 self.active = self.docs.len().checked_sub(1);
@@ -4701,7 +4958,16 @@ impl Workspace {
 
     fn on_new_file(&mut self, _: &NewFile, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.vault.read(cx).root.clone() else {
-            self.on_open_folder(&OpenFolder, window, cx);
+            self.peek = None;
+            if self.settings.view_mode == ViewMode::Preview {
+                self.layout.set_mode(self.layout.focused(), PaneMode::Live);
+            }
+            self.attach_document(
+                crate::document::InitialDocument::default(),
+                false,
+                window,
+                cx,
+            );
             return;
         };
         let view = cx.entity().downgrade();
@@ -4872,7 +5138,7 @@ impl Workspace {
             &format!("{stamp}.md"),
         );
         let template = root.join(&self.settings.templates_dir).join("unique.md");
-        self.create_note(path, Some(template), now, window, cx);
+        self.create_note(path, template.exists().then_some(template), now, window, cx);
     }
 
     /// Palette "New base" — a starter `.base` at the vault root,
@@ -4910,7 +5176,7 @@ impl Workspace {
     ) {
         let mut name = "Untitled.md".to_string();
         let mut n = 1;
-        while dir.join(&name).exists() {
+        while dir.join(&name).symlink_metadata().is_ok() {
             n += 1;
             name = format!("Untitled {}.md", n);
         }
@@ -4930,9 +5196,14 @@ impl Workspace {
             }
             body.push_str("---\n\n");
         }
-        if std::fs::write(&path, body.as_bytes()).is_ok() {
+        if create_note_file(&path, body.as_bytes()).is_ok() {
             self.vault.update(cx, |vault, cx| vault.refresh(cx));
             self.open_document(path, window, cx);
+        } else {
+            self.note_status(
+                self.tr("Could not create the note.", "Kunne ikke opprette notatet."),
+                cx,
+            );
         }
     }
 
@@ -4951,8 +5222,9 @@ impl Workspace {
         cx.notify();
     }
 
-    fn on_new_folder(&mut self, _: &NewFolder, _window: &mut Window, cx: &mut Context<Self>) {
+    fn on_new_folder(&mut self, _: &NewFolder, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.vault.read(cx).root.clone() else {
+            self.prompt_new_vault(false, window, cx);
             return;
         };
         let mut name = "New folder".to_string();
@@ -4971,7 +5243,7 @@ impl Workspace {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Open a folder as a vault".into()),
+            prompt: Some(self.tr("Open vault", "Åpne hvelv").into()),
         });
         cx.spawn_in(window, async move |view, window| {
             if let Ok(Ok(Some(paths))) = receiver.await {
@@ -5089,15 +5361,20 @@ impl Workspace {
     /// `<dir>/<format>.md` for the `period` note holding `date` — the
     /// format setting is Moment syntax (`YYYY-MM-DD`, `gggg-[W]ww`).
     fn period_path(&self, period: Period, date: NaiveDate, cx: &App) -> Option<PathBuf> {
-        let root = self.vault.read(cx).root.clone()?;
+        let root = self.vault.read(cx).root.as_ref()?;
+        let relative = self.period_relative(period, date)?;
+        crate::vault_settings_import::checked_vault_path(root, &relative)
+    }
+
+    fn period_relative(&self, period: Period, date: NaiveDate) -> Option<String> {
         let (dir, format) = self.settings.period(period);
-        let name = crate::bases::format_moment(date.and_hms_opt(0, 0, 0)?, format);
+        let name = crate::settings::period_filename(date, format);
         let relative = if dir.is_empty() {
-            format!("{name}.md")
+            name
         } else {
-            format!("{dir}/{name}.md")
+            format!("{dir}/{name}")
         };
-        crate::vault_settings_import::checked_vault_path(&root, &relative)
+        Some(relative)
     }
 
     /// The period and a date of the note at `path`, when it is a
@@ -5150,69 +5427,24 @@ impl Workspace {
         self.open_daily_at(chrono::Local::now().date_naive(), window, cx);
     }
 
-    /// Initial content for a daily note created without asking —
-    /// `<templates_dir>/<template>` with prompts left at their defaults,
-    /// else a plain heading.
+    /// Non-interactive variant used by capture and scheduling.
     fn template_seed(
         &self,
         path: &Path,
         period: Period,
         date: chrono::NaiveDateTime,
         cx: &App,
-    ) -> Result<String, ()> {
-        let heading = || {
-            Ok(format!(
-                "# {}\n\n",
-                path.file_stem().unwrap_or_default().to_string_lossy()
-            ))
-        };
-        let Some(template_path) = self.vault.read(cx).root.as_ref().and_then(|root| {
-            let selected = self.settings.period_templates.get(period.name());
-            let template_path = match selected {
-                Some(selected) if selected.is_empty() => None,
-                Some(selected) => crate::vault_settings_import::checked_vault_path(root, selected),
-                None => {
-                    let folder = self.settings.templates_dir.trim_matches('/');
-                    let filename = format!("{}.md", period.name());
-                    let relative = if folder.is_empty() {
-                        filename
-                    } else {
-                        format!("{folder}/{filename}")
-                    };
-                    crate::vault_settings_import::checked_vault_path(root, &relative)
-                }
-            };
-            template_path
-        }) else {
-            return heading();
-        };
-        let Ok(mut file) = std::fs::File::open(template_path) else {
-            return heading();
-        };
-        let mut bytes = Vec::new();
-        if std::io::Read::take(&mut file, crate::templater::MAX_EXPANSION_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)
-            .is_err()
-            || bytes.len() > crate::templater::MAX_EXPANSION_BYTES
-        {
-            return Err(());
-        }
-        let Ok(template) = String::from_utf8(bytes) else {
-            return heading();
-        };
-        let job = TemplateJob {
-            template,
-            path: path.to_path_buf(),
-            now: date,
-            frontmatter: None,
-            selection: String::new(),
-        };
-        let expanded = self.expand_template_for(&job, &[], cx);
-        if expanded.overflowed {
-            Err(())
-        } else {
-            Ok(expanded.text)
-        }
+    ) -> Result<String, TemplateProblem> {
+        let root = self
+            .vault
+            .read(cx)
+            .root
+            .as_deref()
+            .ok_or(TemplateProblem::Destination)?;
+        let template =
+            TemplateRule::current(&self.settings, Some(period), "").source(root, &self.settings)?;
+        let job = TemplateJob::for_note(root, path.to_owned(), template.as_deref(), date, true)?;
+        Ok(job.expand(root, &[], None)?.text)
     }
 
     pub(crate) fn open_daily_at(
@@ -5243,22 +5475,18 @@ impl Workspace {
             return;
         }
         let when = date.and_time(chrono::Local::now().time());
-        let template = self.vault.read(cx).root.clone().and_then(|root| {
-            match self.settings.period_templates.get(period.name()) {
-                Some(template) if template.is_empty() => None,
-                Some(template) => crate::vault_settings_import::checked_vault_path(&root, template),
-                None => {
-                    let folder = self.settings.templates_dir.trim_matches('/');
-                    let filename = format!("{}.md", period.name());
-                    let relative = if folder.is_empty() {
-                        filename
-                    } else {
-                        format!("{folder}/{filename}")
-                    };
-                    crate::vault_settings_import::checked_vault_path(&root, &relative)
-                }
+        let Some(root) = self.vault.read(cx).root.as_ref() else {
+            return;
+        };
+        let template = match TemplateRule::current(&self.settings, Some(period), "")
+            .source(root, &self.settings)
+        {
+            Ok(template) => template,
+            Err(problem) => {
+                self.note_status(problem.message(self.settings.language), cx);
+                return;
             }
-        });
+        };
         self.create_note(path, template, when, window, cx);
     }
 
@@ -5678,7 +5906,15 @@ impl Workspace {
             (
                 doc.path.clone(),
                 doc.is_read_only() || doc.is_canvas || doc.conflict,
-                doc.selected_task_lines(cx),
+                if self.settings.view_mode == ViewMode::Live {
+                    let active = self.live_task_line(cx);
+                    properties::open_task_lines(&doc.editor.read(cx).value())
+                        .into_iter()
+                        .filter(|(line, text)| Some(*line) == active && !text.is_empty())
+                        .collect()
+                } else {
+                    doc.selected_task_lines(cx)
+                },
             )
         };
         if self.vault.read(cx).root.is_none() {
@@ -5708,34 +5944,25 @@ impl Workspace {
         let language = self.settings.language;
         let today = chrono::Local::now().date_naive();
         let view = cx.entity();
-        // `picked` is rescanned on commit: the editor may have changed
-        // while the picker was open, and the dirty note is saved first.
-        let pick = {
+        // Capture the tasks the user chose. mark_migrated rechecks the
+        // original line and text after flushing, even if the caret moved.
+        let pick = move |choice: schedule_tasks::Choice, window: &mut Window, cx: &mut App| {
             let view = view.clone();
-            let path = path.clone();
-            let doc = doc.clone();
-            move |choice: schedule_tasks::Choice, window: &mut Window, cx: &mut App| {
-                let view = view.clone();
-                let path = path.clone();
-                let doc = doc.clone();
-                window.defer(cx, move |window, cx| {
-                    let (period, date) = choice.target(today);
-                    let picked = doc
-                        .read(cx)
-                        .selected_task_lines(cx)
-                        .into_iter()
-                        .map(|(line, text)| daily_carryover::Candidate {
-                            date: today,
-                            path: path.clone(),
-                            line,
-                            text,
-                        })
-                        .collect::<Vec<_>>();
-                    view.update(cx, |this, cx| {
-                        this.commit_task_move(period, date, true, picked, window, cx)
-                    });
+            let picked = tasks
+                .iter()
+                .map(|(line, text)| daily_carryover::Candidate {
+                    date: today,
+                    path: path.clone(),
+                    line: *line,
+                    text: text.clone(),
+                })
+                .collect::<Vec<_>>();
+            window.defer(cx, move |window, cx| {
+                let (period, date) = choice.target(today);
+                view.update(cx, |this, cx| {
+                    this.commit_task_move(period, date, true, picked, window, cx)
                 });
-            }
+            });
         };
         let body = cx
             .new(|cx| schedule_tasks::ScheduleView::new(today, language, pick.clone(), window, cx));
@@ -5752,12 +5979,18 @@ impl Workspace {
         });
         window.open_dialog(cx, move |dialog, _window, _cx| {
             dialog
-                .named_dialog(language.text("Schedule task", "Planlegg oppgave"), language)
+                .named_dialog(
+                    language.text(
+                        "Move to daily or weekly note",
+                        "Flytt til dags- eller ukenotat",
+                    ),
+                    language,
+                )
                 .w(px(400.))
                 .child(dialog_body.clone())
                 .footer(dialog_footer(
                     language.text("Cancel", "Avbryt"),
-                    ("schedule-confirm", language.text("Schedule", "Planlegg")),
+                    ("schedule-confirm", language.text("Move", "Flytt")),
                     confirm.clone(),
                 ))
                 .on_ok({
@@ -5796,30 +6029,16 @@ impl Workspace {
             cx,
         ) {
             Ok(seed) => seed,
-            Err(()) => {
-                self.note_status(
-                    self.tr(
-                        "Template output exceeded the size limit; the note was not created.",
-                        "Malutdata overskred størrelsesgrensen; notatet ble ikke opprettet.",
-                    ),
-                    cx,
-                );
+            Err(problem) => {
+                self.note_status(problem.message(self.settings.language), cx);
                 return false;
             }
         };
-        if path
-            .parent()
-            .is_some_and(|dir| std::fs::create_dir_all(dir).is_err())
-            || std::fs::write(path, seed).is_err()
-        {
-            self.note_status(
-                if period == Period::Day {
-                    "Could not create daily note"
-                } else {
-                    "Could not create periodic note"
-                },
-                cx,
-            );
+        let Some(root) = self.vault.read(cx).root.as_ref() else {
+            return false;
+        };
+        if let Err(problem) = template_workflows::write(root, path, &seed) {
+            self.note_status(problem.message(self.settings.language), cx);
             return false;
         }
         true
@@ -5865,8 +6084,12 @@ impl Workspace {
         self.close_vault(window, cx);
     }
 
-    fn on_save(&mut self, _: &SaveFile, _window: &mut Window, cx: &mut Context<Self>) {
+    fn on_save(&mut self, _: &SaveFile, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(doc) = self.active_doc().cloned() {
+            if doc.read(cx).is_untitled() {
+                self.on_save_as(&SaveFileAs, window, cx);
+                return;
+            }
             if doc.read(cx).is_read_only() {
                 self.note_status(
                     self.tr(
@@ -5911,13 +6134,17 @@ impl Workspace {
             .path
             .parent()
             .map(|p| p.to_path_buf())
-            .unwrap_or_default();
+            .unwrap_or_else(welcome::default_directory);
+        let first_save = doc.read(cx).is_untitled();
         let name = doc.read(cx).file_name();
         let receiver = cx.prompt_for_new_path(&dir, Some(&name));
         cx.spawn_in(window, async move |view, window| {
             if let Ok(Ok(Some(path))) = receiver.await {
                 let _ = window.update(|_window, cx| {
                     view.update(cx, |this, cx| {
+                        if !this.docs.iter().any(|tab| tab.entity == doc) || first_save != doc.read(cx).is_untitled() {
+                            return;
+                        }
                         let source_path = doc.read(cx).path.clone();
                         if crate::canvas::rejects_canvas_kind_change(
                             &source_path,
@@ -5934,11 +6161,24 @@ impl Workspace {
                             return;
                         }
                         match doc.update(cx, |doc, cx| doc.save_as(path, cx)) {
+                            Err(err) if first_save => {
+                                let message = match err.kind() {
+                                    std::io::ErrorKind::AlreadyExists => this.tr("Name already in use. Choose a new name.", "Navnet er i bruk. Velg et nytt navn."),
+                                    std::io::ErrorKind::InvalidInput => this.tr("Choose a new .md or .markdown file.", "Velg en ny .md- eller .markdown-fil."),
+                                    _ => this.tr("Could not save. Try another folder.", "Kunne ikke lagre. Prøv en annen mappe."),
+                                };
+                                this.note_status(message, cx);
+                            }
                             Err(err) => {
                                 this.note_status(format!("{}: {err}", this.tr("Could not save", "Kunne ikke lagre")), cx);
                             }
                             Ok(()) => {
                                 let saved_path = doc.read(cx).path.clone();
+                                if first_save {
+                                    this.record_nav(&saved_path);
+                                    this.recent.insert(0, saved_path.clone());
+                                    this.recent.truncate(12);
+                                }
                                 let root = this
                                     .vault
                                     .read(cx)
@@ -6355,9 +6595,20 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if let Some(doc) = self.active_doc().cloned() {
-            let toggled = doc.update(cx, |doc, cx| doc.toggle_task_at_cursor(window, cx));
+            let toggled = if self.settings.view_mode == ViewMode::Live {
+                self.live_task_line(cx)
+                    .is_some_and(|line| doc.update(cx, |doc, cx| doc.toggle_task(line, window, cx)))
+            } else {
+                doc.update(cx, |doc, cx| doc.toggle_task_at_cursor(window, cx))
+            };
             if !toggled {
-                self.note_status("No task on this line", cx);
+                self.note_status(
+                    self.tr(
+                        "No editable task on this line",
+                        "Ingen redigerbar oppgave på denne linjen",
+                    ),
+                    cx,
+                );
             }
         }
     }
@@ -6370,6 +6621,12 @@ impl Workspace {
     /// Inline-formatting wrap — `**`, `*`, `~~`, `==` around the
     /// selection or the word under the caret (palette + ⌘I).
     fn wrap(&mut self, marker: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.view_mode == ViewMode::Live {
+            if let Some(live) = self.active.and_then(|ix| self.docs[ix].live.clone()) {
+                live.update(cx, |live, cx| live.apply_inline_wrap(marker, window, cx));
+                return;
+            }
+        }
         if let Some(doc) = self.active_doc().cloned() {
             doc.update(cx, |doc, cx| doc.toggle_wrap(marker, window, cx));
         }
@@ -7860,26 +8117,35 @@ impl Workspace {
         }
     }
 
-    /// ⌘+/⌘−/⌘0 — editor font zoom, clamped to a readable range.
-    fn adjust_editor_font(&mut self, delta: f32, window: &mut Window, cx: &mut Context<Self>) {
-        let mut s = self.settings.clone();
-        s.editor_font_size = (s.editor_font_size + delta).clamp(10.0, 28.0);
-        self.note_status(format!("Editor font {:.0}px", s.editor_font_size), cx);
-        self.apply_settings(s, window, cx);
+    fn set_note_size(&mut self, size: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let size = size.clamp(10., 28.);
+        self.settings.editor_font_size = size;
+        self.settings_view.update(cx, |view, cx| {
+            view.sync_external_settings(&self.settings, window, cx)
+        });
+        self.persist_settings(cx);
+        let pinned = self
+            .active_doc()
+            .and_then(|doc| doc.read(cx).resolved_style.typography.body_size);
+        let label = self.tr("Note text", "Notattekst");
+        let mut status = format!("{label} {size} px");
+        if let Some(size) = pinned {
+            let label = self.tr("This note uses", "Dette notatet bruker");
+            status.push_str(&format!(" · {label} {size} px"));
+        }
+        self.note_status(status, cx);
     }
 
     fn on_zoom_in(&mut self, _: &ZoomIn, w: &mut Window, cx: &mut Context<Self>) {
-        self.adjust_editor_font(1.0, w, cx);
+        self.set_note_size(self.settings.editor_font_size + 1., w, cx);
     }
 
     fn on_zoom_out(&mut self, _: &ZoomOut, w: &mut Window, cx: &mut Context<Self>) {
-        self.adjust_editor_font(-1.0, w, cx);
+        self.set_note_size(self.settings.editor_font_size - 1., w, cx);
     }
 
     fn on_zoom_reset(&mut self, _: &ZoomReset, w: &mut Window, cx: &mut Context<Self>) {
-        let mut s = self.settings.clone();
-        s.editor_font_size = 14.0;
-        self.apply_settings(s, w, cx);
+        self.set_note_size(crate::settings::DEFAULT_NOTE_SIZE, w, cx);
     }
 
     fn on_close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
@@ -8000,52 +8266,16 @@ impl Workspace {
     }
 
     fn on_toggle_sidebar(&mut self, _: &ToggleSidebar, _w: &mut Window, cx: &mut Context<Self>) {
+        self.peek = None;
         self.settings.sidebar_collapsed = !self.settings.sidebar_collapsed;
         self.persist_settings(cx);
         cx.notify();
     }
 
     fn on_toggle_zen(&mut self, _: &ToggleZen, _w: &mut Window, cx: &mut Context<Self>) {
+        self.peek = None;
         self.zen = !self.zen;
-        cx.notify();
-    }
-
-    fn toggle_focus_mode(&mut self, cx: &mut Context<Self>) {
-        self.focus_mode = !self.focus_mode;
-        let on = self.focus_mode;
-        for doc in &self.docs {
-            doc.entity.update(cx, |doc, cx| doc.set_focus_mode(on, cx));
-        }
-        self.settings.focus_mode = on;
-        self.persist_settings(cx);
-        self.note_status(
-            if on {
-                "Focus mode on"
-            } else {
-                "Focus mode off"
-            },
-            cx,
-        );
-        cx.notify();
-    }
-
-    fn toggle_typewriter_mode(&mut self, cx: &mut Context<Self>) {
-        self.typewriter_mode = !self.typewriter_mode;
-        let on = self.typewriter_mode;
-        for doc in &self.docs {
-            doc.entity
-                .update(cx, |doc, cx| doc.set_typewriter_mode(on, cx));
-        }
-        self.settings.typewriter_mode = on;
-        self.persist_settings(cx);
-        self.note_status(
-            if on {
-                "Typewriter mode on"
-            } else {
-                "Typewriter mode off"
-            },
-            cx,
-        );
+        self.zen_changed(_w, cx);
         cx.notify();
     }
 
@@ -8311,7 +8541,7 @@ impl Workspace {
             Appearance::Dark => Appearance::Light,
             _ => Appearance::Dark,
         };
-        theme::apply(&self.settings, cx);
+        self.window_theme = theme::Snapshot::capture(&self.settings, cx);
         self.retheme_previews(cx);
         self.persist_settings(cx);
         cx.notify();
@@ -8398,38 +8628,61 @@ impl Workspace {
     }
 
     fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_palette_for(SharedString::default(), window, cx);
+    }
+
+    fn open_palette_for(
+        &mut self,
+        query: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let developer_tools = self.settings.toolbar_layout.show_developer_tools;
         let commands: Vec<_> = PaletteCmd::ALL
             .iter()
             .copied()
             .filter(|cmd| self.settings.toolbar_layout.allows_command(cmd.id()))
             .collect();
-        let vault_root = self.vault.read(cx).root.clone();
-        let can_create_note = vault_root.is_some();
+        let vault = self.vault.read(cx);
+        let vault_root = vault.root.as_deref();
+        let has_note = self.folder.is_none()
+            && self.graph.is_none()
+            && self
+                .active_doc()
+                .is_some_and(|doc| doc.read(cx).path.extension().is_some_and(|ext| ext == "md"));
+        let commands = discovery::prioritize(&commands, vault.is_open(), has_note);
         let language = self.settings.language;
-        let notes: Vec<PaletteEntry> = self
-            .vault
-            .read(cx)
-            .notes
-            .iter()
-            .cloned()
-            .map(PaletteEntry::File)
-            .collect();
-        // Recently opened notes come first — quick-switcher style —
-        // but only ones still on disk.
-        let recent: Vec<PaletteEntry> = self
+        let active_headings = self.doc_headings(cx);
+        let recent: Vec<_> = self
             .recent
             .iter()
             .filter(|p| p.is_file())
             .cloned()
-            .map(PaletteEntry::File)
             .collect();
-        let active_headings = self.doc_headings(cx);
+        let notes: Vec<_> = vault
+            .notes
+            .iter()
+            .filter(|p| !recent.contains(p))
+            .cloned()
+            .collect();
+        let recent_items: Vec<_> = recent
+            .iter()
+            .map(|path| discovery::path_item(path, vault_root))
+            .collect();
+        let note_items: Vec<_> = notes
+            .iter()
+            .map(|path| discovery::path_item(path, vault_root))
+            .collect();
 
-        // Section order must match the dialog's group order below.
-        self.palette_sections = Vec::new();
+        // CommandState reports the original section and row even after filtering.
+        self.palette_sections = vec![commands
+            .iter()
+            .copied()
+            .map(PaletteEntry::Command)
+            .collect()];
         if !recent.is_empty() {
-            self.palette_sections.push(recent.clone());
+            self.palette_sections
+                .push(recent.into_iter().map(PaletteEntry::File).collect());
         }
         if !active_headings.is_empty() {
             self.palette_sections.push(
@@ -8439,90 +8692,9 @@ impl Workspace {
                     .collect(),
             );
         }
-        self.palette_sections.push(
-            commands
-                .iter()
-                .cloned()
-                .map(PaletteEntry::Command)
-                .collect(),
-        );
-        self.palette_sections.push(notes);
+        self.palette_sections
+            .push(notes.into_iter().map(PaletteEntry::File).collect());
 
-        let file_item = |path: &std::path::Path| {
-            let title_text = path
-                .file_stem()
-                .or_else(|| path.file_name())
-                .map(|f| f.to_string_lossy().to_string())
-                .unwrap_or_default();
-            let folder_hint = vault_root
-                .as_deref()
-                .and_then(|root| path.strip_prefix(root).ok())
-                .and_then(|rel| rel.parent())
-                .map(|p| p.to_string_lossy().to_string())
-                .filter(|s| !s.is_empty());
-            let snippet = note_preview_snippet(path);
-            let label = path
-                .file_name()
-                .map(|f| f.to_string_lossy().to_string())
-                .unwrap_or_else(|| title_text.clone());
-            CommandItem::new()
-                .icon(assets::IconName::File)
-                .label(label)
-                .keywords([path.to_string_lossy().to_string(), title_text.clone()])
-                .child(move |_, cx| {
-                    let theme = cx.theme();
-                    v_flex()
-                        .w_full()
-                        .min_w_0()
-                        .gap_0p5()
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    Icon::new(assets::IconName::File)
-                                        .size_3p5()
-                                        .flex_shrink_0()
-                                        .text_color(theme.muted_foreground),
-                                )
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .truncate()
-                                        .text_color(theme.foreground)
-                                        .child(title_text.clone()),
-                                )
-                                .when_some(folder_hint.clone(), |row, folder| {
-                                    row.child(
-                                        div()
-                                            .ml_auto()
-                                            .text_xs()
-                                            .truncate()
-                                            .text_color(theme.muted_foreground)
-                                            .child(folder),
-                                    )
-                                }),
-                        )
-                        .when_some(snippet.clone(), |col, snip| {
-                            col.child(
-                                div()
-                                    .pl(px(22.))
-                                    .text_xs()
-                                    .truncate()
-                                    .text_color(theme.muted_foreground)
-                                    .child(snip),
-                            )
-                        })
-                })
-        };
-        let recent_items: Vec<CommandItem> = recent
-            .iter()
-            .filter_map(|entry| match entry {
-                PaletteEntry::File(path) => Some(file_item(path)),
-                _ => None,
-            })
-            .collect();
         let heading_items: Vec<CommandItem> = active_headings
             .iter()
             .map(|(line, level, text)| {
@@ -8536,6 +8708,9 @@ impl Workspace {
                     .child(move |_, cx| {
                         let theme = cx.theme();
                         h_flex()
+                            .id("heading-result")
+                            .role(Role::Label)
+                            .aria_value(format!("{display} · {line_label}"))
                             .w_full()
                             .items_center()
                             .gap_2()
@@ -8567,7 +8742,7 @@ impl Workspace {
             .iter()
             .map(|cmd| {
                 let (icon, filter_label, keywords) = cmd.spec();
-                let shortcut_id = cmd.id().to_string();
+                let shortcut_id = cmd.id();
                 let label = crate::hotkeys::command(cmd.id())
                     .map(|spec| spec.label(self.settings.language))
                     .unwrap_or(filter_label)
@@ -8579,28 +8754,32 @@ impl Workspace {
                     .keywords(cmd_keywords)
                     .child(move |_, cx| {
                         let mut row = h_flex()
+                            .id("command-result")
+                            .role(Role::Label)
+                            .aria_value(hotkeys::hint(cx, shortcut_id, &label))
                             .w_full()
                             .items_center()
                             .gap_2()
                             .child(Icon::new(icon).size_4().flex_shrink_0())
                             .child(div().flex_1().min_w_0().truncate().child(label.clone()));
-                        if let Some(shortcut) = crate::hotkeys::shortcut(cx, &shortcut_id) {
+                        if let Some(shortcut) = hotkeys::shortcut(cx, shortcut_id) {
                             let keys = shortcut
                                 .split_whitespace()
                                 .filter_map(|stroke| Keystroke::parse(stroke).ok())
                                 .map(Kbd::new);
                             row = row.child(h_flex().items_center().gap_1().children(keys));
+                        } else if hotkeys::command(shortcut_id)
+                            .is_some_and(|spec| spec.default.is_some())
+                        {
+                            row = row.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(language.text("Unbound", "Ikke tilordnet")),
+                            );
                         }
                         row
                     })
-            })
-            .collect();
-        let notes_section = self.palette_sections.len() - 1;
-        let note_items: Vec<CommandItem> = self.palette_sections[notes_section]
-            .iter()
-            .map(|entry| match entry {
-                PaletteEntry::File(path) => file_item(path),
-                _ => CommandItem::new().label(""),
             })
             .collect();
         let tools = if developer_tools {
@@ -8657,12 +8836,11 @@ impl Workspace {
         let view = cx.entity();
 
         window.open_dialog(cx, move |dialog, _window, _cx| {
-            let empty_view = view.clone();
-            let footer_view = view.clone();
-            let mut palette = Command::new(&state)
-                .placeholder(placeholder)
-                .searchable(true)
-                .filterable(true);
+            let mut palette = Command::new(&state).placeholder(placeholder).group(
+                CommandGroup::new()
+                    .label(commands_label)
+                    .items(command_items.clone()),
+            );
             if !recent_items.is_empty() {
                 palette = palette.group(
                     CommandGroup::new()
@@ -8680,11 +8858,6 @@ impl Workspace {
             palette = palette
                 .group(
                     CommandGroup::new()
-                        .label(commands_label)
-                        .items(command_items.clone()),
-                )
-                .group(
-                    CommandGroup::new()
                         .label(notes_label)
                         .items(note_items.clone()),
                 )
@@ -8700,112 +8873,17 @@ impl Workspace {
                         .label(settings_label)
                         .items(setting_items.clone()),
                 )
-                .empty(move |cmd_state, _window, cx| {
-                    let q = cmd_state.query(cx).trim().to_string();
-                    if can_create_note
-                        && !q.is_empty()
-                        && !q.starts_with('#')
-                        && !q.starts_with('>')
-                    {
-                        let target = q.clone();
-                        let ws = empty_view.clone();
-                        return h_flex()
-                            .w_full()
-                            .px_3()
-                            .py_3()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(format!(
-                                        "{} “{}”",
-                                        language.text(
-                                            "No match — create note",
-                                            "Ingen treff — opprett notat"
-                                        ),
-                                        q
-                                    )),
-                            )
-                            .child(
-                                Button::new("palette-create-note-empty")
-                                    .primary()
-                                    .xsmall()
-                                    .icon(assets::IconName::FilePlus)
-                                    .label(language.text("Create note", "Opprett notat"))
-                                    .on_click(move |_, window, cx| {
-                                        window.close_dialog(cx);
-                                        let target = target.clone();
-                                        let ws = ws.clone();
-                                        window.defer(cx, move |window, cx| {
-                                            ws.update(cx, |this, cx| {
-                                                this.open_wikilink(&target, window, cx);
-                                            });
-                                        });
-                                    }),
-                            )
-                            .into_any_element();
-                    }
+                .empty(move |_, _, cx| {
                     div()
                         .w_full()
                         .px_3()
                         .py_4()
-                        .text_xs()
+                        .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child(language.text("No matching results", "Ingen treff"))
-                        .into_any_element()
-                })
-                .footer(move |cmd_state, _window, cx| {
-                    let q = cmd_state.query(cx).trim().to_string();
-                    let has_matches = cmd_state.matched_count() > 0;
-                    let theme = cx.theme();
-                    let show_create = can_create_note
-                        && has_matches
-                        && !q.is_empty()
-                        && !q.starts_with('#')
-                        && !q.starts_with('>');
-                    h_flex()
-                        .w_full()
-                        .px_3()
-                        .py_1p5()
-                        .border_t_1()
-                        .border_color(theme.border.opacity(0.6))
-                        .items_center()
-                        .justify_between()
-                        .child(div().text_xs().text_color(theme.muted_foreground).child(
-                            language.text(
-                                "# headings · > commands · Enter to open",
-                                "# overskrifter · > kommandoer · Enter for å åpne",
-                            ),
+                        .child(language.text(
+                            "No matches. Try another keyword or search the vault.",
+                            "Ingen treff. Prøv et annet søkeord eller søk i hvelvet.",
                         ))
-                        .when(show_create, |row| {
-                            let target = q.clone();
-                            let ws = footer_view.clone();
-                            row.child(
-                                Button::new("palette-create-note-footer")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(assets::IconName::FilePlus)
-                                    .label(format!(
-                                        "{} “{}”",
-                                        language.text("Create", "Opprett"),
-                                        q
-                                    ))
-                                    .on_click(move |_, window, cx| {
-                                        window.close_dialog(cx);
-                                        let target = target.clone();
-                                        let ws = ws.clone();
-                                        window.defer(cx, move |window, cx| {
-                                            ws.update(cx, |this, cx| {
-                                                this.open_wikilink(&target, window, cx);
-                                            });
-                                        });
-                                    }),
-                            )
-                        })
-                        .into_any_element()
                 })
                 .max_h(px(460.));
             dialog
@@ -8813,34 +8891,37 @@ impl Workspace {
                 .overlay_closable(true)
                 .close_button(false)
                 .child(
-                    palette
-                        .on_confirm({
-                            let view = view.clone();
-                            move |index, window, cx| {
-                                window.close_dialog(cx);
-                                view.update(cx, |this, cx| {
-                                    this.refocus(window, cx);
-                                    this.on_palette_pick(index, window, cx);
-                                });
-                            }
-                        })
-                        .on_cancel({
-                            let view = view.clone();
-                            move |window, cx| {
-                                window.close_dialog(cx);
-                                view.update(cx, |this, cx| {
-                                    this.palette_sections.clear();
-                                    cx.notify();
-                                });
-                            }
-                        }),
+                    discovery::Picker::Commands.render(
+                        &view,
+                        &state,
+                        palette
+                            .on_confirm({
+                                let view = view.clone();
+                                move |index, window, cx| {
+                                    window.close_dialog(cx);
+                                    view.update(cx, |this, cx| {
+                                        this.refocus(window, cx);
+                                        this.on_palette_pick(index, window, cx);
+                                    });
+                                }
+                            })
+                            .on_cancel({
+                                let view = view.clone();
+                                move |window, cx| {
+                                    view.update(cx, |this, cx| {
+                                        this.palette_sections.clear();
+                                        this.refocus(window, cx);
+                                    });
+                                }
+                            }),
+                    ),
                 )
         });
 
         let state = self.palette_state.clone();
         window.defer(cx, move |window, cx| {
             state.update(cx, |state, cx| {
-                state.set_query("", window, cx);
+                state.set_query(query, window, cx);
                 state.focus(window, cx);
             });
         });
@@ -8854,24 +8935,7 @@ impl Workspace {
             .cloned();
         match entry {
             Some(PaletteEntry::File(path)) => self.open_document(path, window, cx),
-            Some(PaletteEntry::Heading(line)) => {
-                if self.settings.view_mode == ViewMode::Live {
-                    if let Some(live) = self
-                        .active
-                        .and_then(|i| self.docs.get(i))
-                        .and_then(|d| d.live.clone())
-                    {
-                        live.update(cx, |lv, cx| lv.focus_block_for_line(line, window, cx));
-                        return;
-                    }
-                }
-                if let Some(doc) = self.active_doc().cloned() {
-                    doc.update(cx, |doc, cx| {
-                        doc.jump_to_line(line, window, cx);
-                        doc.reveal_preview_line(line.saturating_sub(1), cx);
-                    });
-                }
-            }
+            Some(PaletteEntry::Heading(line)) => self.jump_section(line, window, cx),
             Some(PaletteEntry::Command(cmd)) => self.run_command(cmd, window, cx),
             Some(PaletteEntry::Tool(tool)) => self.confirm_tool(tool, window, cx),
             Some(PaletteEntry::Setting(target)) => {
@@ -8939,6 +9003,19 @@ impl Workspace {
             PaletteCmd::NewFolder => self.on_new_folder(&NewFolder, window, cx),
             PaletteCmd::OpenFile => self.on_open_file(&OpenFile, window, cx),
             PaletteCmd::OpenFolder => self.on_open_folder(&OpenFolder, window, cx),
+            PaletteCmd::ImportCollection => self.defer_dialog(
+                |this, window, cx| {
+                    let root = this.vault.read(cx).root.clone();
+                    crate::collection_import::open(
+                        this.settings.language,
+                        root.as_deref(),
+                        window,
+                        cx,
+                    );
+                },
+                window,
+                cx,
+            ),
             PaletteCmd::RecentVaults => self.defer_dialog(Self::show_recent_vaults, window, cx),
             PaletteCmd::DailyNote => self.on_open_daily(&OpenDailyNote, window, cx),
             PaletteCmd::WeeklyNote => self.open_period_today(Period::Week, window, cx),
@@ -8947,7 +9024,7 @@ impl Workspace {
             PaletteCmd::YearlyNote => self.open_period_today(Period::Year, window, cx),
             PaletteCmd::PrevPeriodic => self.open_adjacent_period(-1, window, cx),
             PaletteCmd::NextPeriodic => self.open_adjacent_period(1, window, cx),
-            PaletteCmd::NewFromTemplate => {
+            PaletteCmd::NewFromTemplate | PaletteCmd::TemplateWorkflows => {
                 self.defer_dialog(Self::show_new_from_template, window, cx)
             }
             PaletteCmd::QuickCapture => self.defer_dialog(Self::show_quick_capture, window, cx),
@@ -8959,6 +9036,8 @@ impl Workspace {
                 self.defer_dialog(Self::show_carryover_dialog, window, cx)
             }
             PaletteCmd::ScheduleTask => self.defer_dialog(Self::show_schedule_dialog, window, cx),
+            PaletteCmd::TaskAgenda => self.defer_dialog(Self::show_agenda, window, cx),
+            PaletteCmd::EditTaskDate => self.defer_dialog(Self::edit_task_date, window, cx),
             PaletteCmd::GoToDate => self.defer_dialog(Self::show_go_to_date, window, cx),
             PaletteCmd::CloseFolder => {
                 self.close_vault(window, cx);
@@ -8976,6 +9055,11 @@ impl Workspace {
             PaletteCmd::ArrangePanels => self.defer_dialog(Self::arrange_panels, window, cx),
             PaletteCmd::ToggleSidebar => self.on_toggle_sidebar(&ToggleSidebar, window, cx),
             PaletteCmd::ToggleZen => self.on_toggle_zen(&ToggleZen, window, cx),
+            PaletteCmd::QuickSwitcher => self.defer_dialog(
+                |ws, window, cx| ws.on_quick_open(&QuickOpen, window, cx),
+                window,
+                cx,
+            ),
             PaletteCmd::ProjectSearch => self.defer_dialog(
                 |ws, window, cx| ws.on_open_project_search(&OpenProjectSearch, window, cx),
                 window,
@@ -9121,15 +9205,20 @@ impl Workspace {
             PaletteCmd::BrowseTags => self.defer_dialog(Self::show_tags, window, cx),
             PaletteCmd::Backlinks => self.defer_dialog(Self::show_backlinks, window, cx),
             PaletteCmd::Outline => self.defer_dialog(Self::show_outline, window, cx),
-            PaletteCmd::ToggleFocus => self.toggle_focus_mode(cx),
+            PaletteCmd::FocusRail => self.focus_rail(window, cx),
+            PaletteCmd::ToggleRail => self.toggle_rail(window, cx),
+            PaletteCmd::WritingFocus => self.on_writing_focus(&WritingFocus, window, cx),
+            PaletteCmd::ToggleFocus => self.on_toggle_focus(&ToggleSentenceFocus, window, cx),
+            PaletteCmd::ToggleTypewriter => {
+                self.on_toggle_typewriter(&ToggleTypewriter, window, cx)
+            }
             PaletteCmd::WritingGoals => self.defer_dialog(Self::show_writing_goals, window, cx),
-            PaletteCmd::ToggleTypewriter => self.toggle_typewriter_mode(cx),
             PaletteCmd::GoBack => self.nav_back(window, cx),
             PaletteCmd::GoForward => self.nav_forward(window, cx),
             PaletteCmd::FollowLink => self.on_follow_link(&FollowLink, window, cx),
             PaletteCmd::ReopenTab => self.on_reopen_tab(&ReopenTab, window, cx),
             PaletteCmd::ToggleStar => {
-                let path = self.active_doc().map(|d| d.read(cx).path.clone());
+                let path = self.active_document_path(cx);
                 match path {
                     Some(path) => self.toggle_star(path, cx),
                     None => self.note_status("No note open", cx),
@@ -9225,12 +9314,20 @@ impl Workspace {
             }
             PaletteCmd::ExportHtml => self.export_html(window, cx),
             PaletteCmd::ExportPdf => self.export_pdf(window, cx),
+            PaletteCmd::WritingTypography => self.defer_dialog(
+                |_, window, cx| crate::typography::open(cx.entity().downgrade(), window, cx),
+                window,
+                cx,
+            ),
             PaletteCmd::Settings => self.defer_dialog(
                 |ws, window, cx| ws.on_open_settings(&OpenSettings, window, cx),
                 window,
                 cx,
             ),
-            PaletteCmd::ImportVaultSettings => self.show_vault_settings_import(false, window, cx),
+            PaletteCmd::AssessVault => self.show_vault_settings_import(false, true, window, cx),
+            PaletteCmd::ImportVaultSettings => {
+                self.show_vault_settings_import(false, false, window, cx)
+            }
             PaletteCmd::ToggleTheme => self.on_toggle_theme(&ToggleTheme, window, cx),
             PaletteCmd::Quit => window.dispatch_action(Quit.boxed_clone(), cx),
         }
@@ -9374,7 +9471,7 @@ impl Workspace {
                 {
                     return;
                 }
-                this.show_vault_settings_import(true, window, cx);
+                this.show_vault_settings_import(true, false, window, cx);
             });
         });
     }
@@ -9382,14 +9479,15 @@ impl Workspace {
     fn show_vault_settings_import(
         &mut self,
         first_offer: bool,
+        scan: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(root) = self.vault.read(cx).root.clone() else {
             self.note_status(
                 self.tr(
-                    "Open a vault before importing vault settings.",
-                    "Åpne et hvelv før du importerer hvelvinnstillinger.",
+                    "Open a vault to check compatibility or import settings.",
+                    "Åpne et hvelv for å sjekke kompatibilitet eller importere innstillinger.",
                 ),
                 cx,
             );
@@ -9427,176 +9525,12 @@ impl Workspace {
                 return;
             }
         };
-        plan.hotkey_baseline = crate::hotkeys::imported_bindings_snapshot(cx, &plan.hotkeys);
-        if first_offer && !plan.has_sources() {
+        plan.hotkey_baseline =
+            crate::hotkeys::imported_bindings_snapshot(cx, &plan.root, &plan.hotkeys);
+        if first_offer && !plan.has_sources() && !root.join(".obsidian").is_dir() {
             return;
         }
-        self.show_vault_import_preview(plan, first_offer, window, cx);
-    }
-
-    fn show_vault_import_preview(
-        &mut self,
-        plan: crate::vault_settings_import::ImportPlan,
-        first_offer: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let language = self.settings.language;
-        let app_wide = language.text(
-            "Imported preferences and shortcuts apply to the whole app, not only this vault.",
-            "Importerte innstillinger og snarveier gjelder hele appen, ikke bare dette hvelvet.",
-        );
-        let mut rows = Vec::new();
-        if plan.preview.is_empty() {
-            rows.push(
-                language
-                    .text(
-                        "No supported changes were found.",
-                        "Fant ingen støttede endringer.",
-                    )
-                    .to_string(),
-            );
-        } else {
-            for change in &plan.preview {
-                let value = match (change.category, change.value.as_str()) {
-                    (crate::vault_settings_import::ImportCategory::Bookmarks, count) => {
-                        format!("{} {}", count, language.text("items", "elementer"))
-                    }
-                    (crate::vault_settings_import::ImportCategory::Hotkeys, count) => {
-                        format!("{} {}", count, language.text("commands", "kommandoer"))
-                    }
-                    (crate::vault_settings_import::ImportCategory::Links, "shortest") => {
-                        language.text("Shortest", "Korteste").to_string()
-                    }
-                    (crate::vault_settings_import::ImportCategory::Links, "relative") => {
-                        language.text("Relative", "Relativ").to_string()
-                    }
-                    (crate::vault_settings_import::ImportCategory::Links, "absolute") => {
-                        language.text("Absolute", "Absolutt").to_string()
-                    }
-                    (_, "(none)") => language.text("(none)", "(ingen)").to_string(),
-                    (_, value) => value.to_string(),
-                };
-                rows.push(format!(
-                    "{} — {}: {}",
-                    Self::import_category_label(change.category, language),
-                    Self::import_field_label(&change.field, language),
-                    value
-                ));
-            }
-        }
-        if plan.bookmarks_skipped > 0 {
-            rows.push(format!(
-                "{} {}",
-                language.text("Bookmarks skipped:", "Bokmerker som hoppes over:",),
-                plan.bookmarks_skipped
-            ));
-        }
-        for warning in &plan.warnings {
-            rows.push(Self::import_warning_label(warning, language));
-        }
-        if !plan.unsupported_plugins.is_empty() {
-            rows.push(format!(
-                "{} {}",
-                language.text(
-                    "Enabled plugins are not imported:",
-                    "Aktiverte programtillegg importeres ikke:",
-                ),
-                plan.unsupported_plugins.join(", ")
-            ));
-        }
-        let scroll = ScrollHandle::new();
-        let view = cx.entity();
-        let root = plan.root.clone();
-        let plan = std::sync::Arc::new(plan);
-        let title = language.text("Import vault settings…", "Importer hvelvinnstillinger…");
-        let cancel = language.text("Cancel", "Avbryt");
-        let import = language.text("Import", "Importer");
-        let dismiss = {
-            let view = view.clone();
-            let root = root.clone();
-            std::rc::Rc::new(move |window: &mut Window, cx: &mut App| {
-                let view = view.clone();
-                let root = root.clone();
-                if first_offer {
-                    window.defer(cx, move |window, cx| {
-                        view.update(cx, |this, cx| {
-                            this.persist_vault_import_dismissal(&root, window, cx);
-                            this.refocus(window, cx);
-                        });
-                    });
-                } else {
-                    window.defer(cx, move |window, cx| {
-                        view.update(cx, |this, cx| this.refocus(window, cx));
-                    });
-                }
-            })
-        };
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let preview = div()
-                .id("vault-settings-import-preview")
-                .h(px(300.))
-                .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(&scroll)
-                .child(
-                    v_flex()
-                        .w_full()
-                        .gap_2()
-                        .children(rows.iter().cloned().map(|row| div().flex_none().child(row))),
-                )
-                .vertical_scrollbar(&scroll);
-            dialog
-                .title(title)
-                .w(px(520.))
-                .description(app_wide)
-                .confirm()
-                .child(preview)
-                .footer(
-                    h_flex()
-                        .justify_end()
-                        .gap_2()
-                        .child(Button::new("cancel").label(cancel).on_click({
-                            let dismiss = dismiss.clone();
-                            move |_, window, cx| {
-                                window.close_dialog(cx);
-                                dismiss(window, cx);
-                            }
-                        }))
-                        .child(Button::new("import").label(import).primary().on_click({
-                            let view = view.clone();
-                            let plan = plan.clone();
-                            let root = root.clone();
-                            move |_, window, cx| {
-                                window.close_dialog(cx);
-                                window.defer(cx, {
-                                    let view = view.clone();
-                                    let plan = plan.clone();
-                                    let root = root.clone();
-                                    move |window, cx| {
-                                        view.update(cx, |this, cx| {
-                                            this.apply_vault_import_plan(&plan, &root, window, cx);
-                                        });
-                                    }
-                                });
-                            }
-                        })),
-                )
-                .on_ok({
-                    let dismiss = dismiss.clone();
-                    move |_, window, cx| {
-                        dismiss(window, cx);
-                        true
-                    }
-                })
-                .on_cancel({
-                    let dismiss = dismiss.clone();
-                    move |_, window, cx| {
-                        dismiss(window, cx);
-                        true
-                    }
-                })
-        });
+        self.show_vault_import_preview(plan, first_offer, scan, window, cx);
     }
 
     fn import_category_label(
@@ -9639,7 +9573,9 @@ impl Workspace {
             "monthly format" => language.text("Monthly format", "Månedlig format"),
             "quarterly format" => language.text("Quarterly format", "Kvartalsformat"),
             "yearly format" => language.text("Yearly format", "Årlig format"),
-            "attachments directory" => language.text("Attachments folder", "Vedleggsmappe"),
+            "attachmentFolderPath" | "attachments directory" => {
+                language.text("Attachments folder", "Vedleggsmappe")
+            }
             "link format" => language.text("Link format", "Lenkeformat"),
             "bookmarks" => language.text("Bookmarks", "Bokmerker"),
             "ignore filters" => language.text("Ignore filters", "Ignoreringsfiltre"),
@@ -9742,7 +9678,9 @@ impl Workspace {
             );
             return;
         }
-        if crate::hotkeys::imported_bindings_snapshot(cx, &plan.hotkeys) != plan.hotkey_baseline {
+        if crate::hotkeys::imported_bindings_snapshot(cx, &plan.root, &plan.hotkeys)
+            != plan.hotkey_baseline
+        {
             self.show_vault_import_report(
                 language.text(
                     "Shortcuts changed after preview. Nothing was imported; review a new preview.",
@@ -9758,7 +9696,8 @@ impl Workspace {
             .global::<crate::windows::WindowManager>()
             .settings
             .clone();
-        let mut proposed = crate::windows::with_local_settings(latest.clone(), &self.settings);
+        let effective = latest.clone().for_vault(Some(expected_root));
+        let mut proposed = effective.clone();
         if plan.apply_settings(&mut proposed).is_err() {
             self.show_vault_import_report(
                 language.text(
@@ -9771,6 +9710,31 @@ impl Workspace {
             );
             return;
         }
+        let (mut proposed, _) = crate::windows::merge_preferences(
+            &effective,
+            &proposed,
+            &latest,
+            Some(crate::scoped_preferences::Change::Import(expected_root)),
+        );
+        if !plan.hotkeys.is_empty() {
+            let overrides = proposed
+                .vault_preferences
+                .entry(expected_root.to_owned())
+                .or_default();
+            overrides.bindings.extend(plan.hotkeys.clone());
+            if let Err(error) = crate::hotkeys::validate(cx, &overrides.bindings) {
+                self.show_vault_import_report(
+                    language.text(
+                        "Shortcut conflict. Nothing was imported.",
+                        "Snarveiskonflikt. Ingenting ble importert.",
+                    ),
+                    vec![error.message(language)],
+                    window,
+                    cx,
+                );
+                return;
+            }
+        }
         let bookmarks_added = proposed.bookmarks.merge_imported(plan.bookmarks.clone());
         let root_key = expected_root.to_string_lossy().to_string();
         let dismissed_offer_added = if proposed.vault_settings_import_dismissed.contains(&root_key)
@@ -9781,7 +9745,8 @@ impl Workspace {
             true
         };
         let imported_settings_changed = plan.has_settings_changes() || bookmarks_added > 0;
-        let needs_settings_save = imported_settings_changed || dismissed_offer_added;
+        let needs_settings_save =
+            imported_settings_changed || dismissed_offer_added || !plan.hotkeys.is_empty();
         let mut successes: Vec<String> = Vec::new();
         let mut warnings = plan
             .warnings
@@ -9796,16 +9761,14 @@ impl Workspace {
             ));
         }
         if needs_settings_save {
-            match crate::windows::publish_checked(self.window_id, &latest, &proposed, cx) {
-                Ok(saved) => {
-                    self.apply_settings_inner(saved.clone(), window, cx, false);
-                    self.settings_baseline = saved;
-                    if imported_settings_changed {
+            match crate::windows::save_preferences(proposed, cx) {
+                Ok(()) => {
+                    if plan.has_settings_changes() {
                         successes.push(
                             language
                                 .text(
-                                    "Vault preferences and bookmarks were imported.",
-                                    "Hvelvinnstillinger og bokmerker ble importert.",
+                                    "Selected vault settings were applied.",
+                                    "Valgte hvelvinnstillinger ble tatt i bruk.",
                                 )
                                 .to_string(),
                         );
@@ -9840,21 +9803,14 @@ impl Workspace {
             }
         }
         if !plan.hotkeys.is_empty() {
-            match crate::hotkeys::apply_imported_bindings(cx, &plan.hotkeys) {
-                Ok(()) => successes.push(
-                    language
-                        .text("Shortcuts were imported.", "Snarveier ble importert.")
-                        .to_string(),
-                ),
-                Err(error) => warnings.push(format!(
-                    "{}: {}",
-                    language.text(
-                        "Shortcuts were not imported",
-                        "Snarveier ble ikke importert"
-                    ),
-                    error.message(language)
-                )),
-            }
+            successes.push(
+                language
+                    .text(
+                        "Vault shortcuts were imported.",
+                        "Snarveier for hvelvet ble importert.",
+                    )
+                    .to_string(),
+            );
         }
         if !plan.unsupported_plugins.is_empty() {
             warnings.push(format!(
@@ -9887,30 +9843,29 @@ impl Workspace {
         );
     }
 
-    fn persist_vault_import_dismissal(
-        &mut self,
-        root: &Path,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.vault.read(cx).root.as_deref() != Some(root) {
+    fn persist_vault_import_dismissal(&mut self, root: &Path, cx: &mut Context<Self>) {
+        if self
+            .vault
+            .read(cx)
+            .root
+            .as_ref()
+            .and_then(|r| r.canonicalize().ok())
+            .as_deref()
+            != Some(root)
+        {
             return;
         }
         let key = root.to_string_lossy().to_string();
-        if self.settings.vault_settings_import_dismissed.contains(&key) {
-            return;
-        }
-        let latest = cx
+        let mut proposed = cx
             .global::<crate::windows::WindowManager>()
             .settings
             .clone();
-        let mut proposed = crate::windows::with_local_settings(latest.clone(), &self.settings);
+        if proposed.vault_settings_import_dismissed.contains(&key) {
+            return;
+        }
         proposed.vault_settings_import_dismissed.push(key);
-        match crate::windows::publish_checked(self.window_id, &latest, &proposed, cx) {
-            Ok(saved) => {
-                self.apply_settings_inner(saved.clone(), window, cx, false);
-                self.settings_baseline = saved;
-            }
+        match crate::windows::save_preferences(proposed, cx) {
+            Ok(()) => {}
             Err(error) => self.note_status(
                 format!(
                     "{}: {error}",
@@ -9992,6 +9947,18 @@ impl Workspace {
         self.apply_settings_inner(settings, window, cx, true);
     }
 
+    pub(crate) fn apply_typography(
+        &mut self,
+        settings: Settings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings_view.update(cx, |view, cx| {
+            view.sync_external_settings(&settings, window, cx)
+        });
+        self.apply_settings(settings, window, cx);
+    }
+
     fn apply_settings_inner(
         &mut self,
         settings: Settings,
@@ -10012,14 +9979,11 @@ impl Workspace {
         let link_format_changed = self.settings.link_format != settings.link_format;
         let ignore_filters_changed =
             self.settings.user_ignore_filters != settings.user_ignore_filters;
-        let focus_mode_changed = self.focus_mode != settings.focus_mode
-            || self.settings.focus_mode != settings.focus_mode;
-        let typewriter_mode_changed = self.typewriter_mode != settings.typewriter_mode
+        let writing_changed = self.settings.focus_mode != settings.focus_mode
+            || self.settings.focus_dimming != settings.focus_dimming
             || self.settings.typewriter_mode != settings.typewriter_mode;
         let language_changed = self.settings.language != settings.language;
         let starred_changed = self.settings.starred != settings.starred;
-        self.focus_mode = settings.focus_mode;
-        self.typewriter_mode = settings.typewriter_mode;
         self.settings = settings.clone();
         if starred_changed {
             self.vault.update(cx, |vault, cx| {
@@ -10066,22 +10030,18 @@ impl Workspace {
                     Some(self.load_folder_page(page.path.clone(), page.scroll.clone(), cx));
             }
         }
-        theme::apply(&settings, cx);
+        self.window_theme = theme::Snapshot::capture(&settings, cx);
         for tab in &self.terminals {
             tab.terminal
                 .update(cx, |terminal, cx| terminal.apply_settings(&settings, cx));
         }
-        crate::apply_ui_settings(&settings, cx);
         for doc in &self.docs {
             doc.entity.update(cx, |doc, cx| {
                 doc.apply_settings(&settings, window, cx);
-                if focus_mode_changed {
-                    doc.set_focus_mode(settings.focus_mode, cx);
-                }
-                if typewriter_mode_changed {
-                    doc.set_typewriter_mode(settings.typewriter_mode, cx);
-                }
             });
+        }
+        if writing_changed {
+            self.apply_writing_modes(window, cx);
         }
         self.retheme_previews(cx);
         // The agent panel is a cached view that reads settings such as the
@@ -10107,7 +10067,14 @@ impl Workspace {
         if self.restoring_session || cx.global::<crate::windows::WindowManager>().restoring {
             return;
         }
-        crate::windows::publish(self.window_id, &self.settings_baseline, &self.settings, cx);
+        let root = self.vault.read(cx).root.clone();
+        crate::windows::publish(
+            self.window_id,
+            root.as_deref(),
+            &self.settings_baseline,
+            &self.settings,
+            cx,
+        );
         self.settings_baseline = self.settings.clone();
     }
 
@@ -10259,256 +10226,6 @@ impl Workspace {
         self.agent_panel
             .update(cx, |panel, cx| panel.prefill_prompt(prompt, window, cx));
         cx.notify();
-    }
-
-    /// Rename or move `path` to `new_path`, retargeting inbound links and
-    /// the moved note's own relative links. Returns whether it moved.
-    pub(super) fn move_with_links(
-        &mut self,
-        path: PathBuf,
-        new_path: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if new_path == path || new_path.exists() {
-            return false;
-        }
-        if crate::canvas::rejects_canvas_kind_change(&path, &new_path, path.is_dir()) {
-            self.note_status(
-                self.tr(
-                    "Renaming cannot convert between Canvas and text documents.",
-                    "Et nytt filnavn kan ikke konvertere mellom Canvas- og tekstdokumenter.",
-                ),
-                cx,
-            );
-            return false;
-        }
-        let canvas_rewrites = match self.vault.read(cx).root.clone() {
-            Some(root) if path.starts_with(&root) && new_path.starts_with(&root) => {
-                match self.prepare_canvas_move_rewrites(&path, &new_path, cx) {
-                    Ok(rewrites) => rewrites,
-                    Err(_) => {
-                        self.note_status(
-                            self.tr(
-                                "Cannot rename or move because Canvas references have a conflict.",
-                                "Kan ikke gi nytt navn eller flytte fordi Canvas-referanser har en konflikt.",
-                            ),
-                            cx,
-                        );
-                        return false;
-                    }
-                }
-            }
-            _ => Vec::new(),
-        };
-        if let Some(parent) = new_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        // Collect inbound `[[link]]`/`![[embed]]` targets resolving to the
-        // file *before* it moves — resolution uses the pre-rename index.
-        // Notes retarget by stem, other files (images) by full filename.
-        let link_name = if path.extension().and_then(|e| e.to_str()) == Some("md") {
-            new_path
-                .file_stem()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default()
-        } else {
-            new_path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default()
-        };
-        let mut rewrites: Vec<(PathBuf, crate::vault::TextEdits)> = Vec::new();
-        // When the file changed directories, dir-prefixed and
-        // relative links need the new root-relative path, not a
-        // basename swap.
-        let moved = new_path.parent() != path.parent();
-        if path.is_file() {
-            let vault = self.vault.read(cx);
-            let file_name = new_path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
-            let link_rel = new_path
-                .strip_prefix(vault.root.as_deref().unwrap_or(std::path::Path::new("")))
-                .map(|p| p.to_string_lossy().replace('\\', "/"))
-                .unwrap_or_default();
-            let wiki_rel = link_rel.trim_end_matches(".md").to_string();
-            for note in vault
-                .notes
-                .iter()
-                .filter(|note| !crate::canvas::is_canvas(note))
-            {
-                let link_source = if moved && note == &path {
-                    new_path.as_path()
-                } else {
-                    note.as_path()
-                };
-                let text = match self.docs.iter().find(|d| d.entity.read(cx).path == *note) {
-                    Some(doc) => doc.entity.read(cx).editor.read(cx).value().to_string(),
-                    None => match std::fs::read_to_string(note) {
-                        Ok(text) => text,
-                        Err(_) => continue,
-                    },
-                };
-                let mut edits: Vec<_> = vault
-                    .link_spans_to(&text, note, &path)
-                    .into_iter()
-                    .map(|range| {
-                        (
-                            range.clone(),
-                            if moved {
-                                if crate::vault::is_relative_link_path(&text[range.clone()]) {
-                                    vault
-                                        .root
-                                        .as_deref()
-                                        .and_then(|root| {
-                                            crate::vault::relative_link_path_for(
-                                                root,
-                                                link_source,
-                                                &new_path,
-                                            )
-                                        })
-                                        .map(|relative| {
-                                            crate::vault::retarget_link_path(
-                                                &text[range.clone()],
-                                                &relative,
-                                            )
-                                        })
-                                        .unwrap_or_else(|| {
-                                            crate::vault::retarget_link_full(
-                                                &text[range.clone()],
-                                                &wiki_rel,
-                                            )
-                                        })
-                                } else {
-                                    crate::vault::retarget_link_full(
-                                        &text[range.clone()],
-                                        &wiki_rel,
-                                    )
-                                }
-                            } else {
-                                crate::vault::retarget_link(&text[range], &link_name)
-                            },
-                        )
-                    })
-                    .collect();
-                // Markdown `[label](path)` links too — resolved against
-                // the note's own dir, then the vault root.
-                if let Some(from_dir) = note.parent() {
-                    edits.extend(
-                        vault
-                            .md_link_spans_to(&text, from_dir, &path)
-                            .into_iter()
-                            .map(|range| {
-                                (
-                                    range.clone(),
-                                    if moved {
-                                        if crate::vault::is_relative_link_path(&text[range.clone()])
-                                        {
-                                            vault
-                                                .root
-                                                .as_deref()
-                                                .and_then(|root| {
-                                                    crate::vault::relative_markdown_link_path_for(
-                                                        root,
-                                                        link_source,
-                                                        &new_path,
-                                                    )
-                                                })
-                                                .map(|relative| {
-                                                    crate::vault::retarget_md_link_path(
-                                                        &text[range.clone()],
-                                                        &relative,
-                                                    )
-                                                })
-                                                .unwrap_or_else(|| {
-                                                    crate::vault::retarget_md_link_full(
-                                                        &text[range.clone()],
-                                                        &link_rel,
-                                                    )
-                                                })
-                                        } else {
-                                            crate::vault::retarget_md_link_full(
-                                                &text[range.clone()],
-                                                &link_rel,
-                                            )
-                                        }
-                                    } else {
-                                        crate::vault::retarget_md_link(
-                                            &text[range.clone()],
-                                            &file_name,
-                                        )
-                                    },
-                                )
-                            }),
-                    );
-                }
-                if note == &path {
-                    if let Some(root) = vault.root.as_deref() {
-                        edits.extend(crate::vault::relative_link_edits_for_move(
-                            root, &path, &new_path, &text,
-                        ));
-                    }
-                }
-                let edits = crate::vault::non_overlapping_text_edits(edits);
-                if !edits.is_empty() {
-                    rewrites.push((note.clone(), edits));
-                }
-            }
-        }
-        if std::fs::rename(&path, &new_path).is_ok() {
-            self.repoint_moved_entry(&path, &new_path, cx);
-            let canvas_complete = self.apply_canvas_move_rewrites(canvas_rewrites, window, cx);
-            let mut updated = 0;
-            for (note, edits) in rewrites {
-                updated += edits.len();
-                // The renamed file itself lives at `new_path` now.
-                let target = if note == path { &new_path } else { &note };
-                if let Some(doc) = self.docs.iter().find(|d| d.entity.read(cx).path == *target) {
-                    doc.entity
-                        .update(cx, |doc, cx| doc.apply_text_edits(edits, window, cx));
-                } else if let Ok(mut text) = std::fs::read_to_string(target) {
-                    for (range, rep) in edits.into_iter().rev() {
-                        text.replace_range(range, &rep);
-                    }
-                    let _ = std::fs::write(target, text);
-                }
-            }
-            // A move can leave the source folder(s) empty — remove them,
-            // climbing toward the vault root (never past it).
-            if moved {
-                let root = self.vault.read(cx).root.clone();
-                let mut dir = path.parent();
-                while let Some(d) = dir {
-                    if Some(d) == root.as_deref() || std::fs::remove_dir(d).is_err() {
-                        break;
-                    }
-                    dir = d.parent();
-                }
-            }
-            self.note_status(
-                if !canvas_complete {
-                    self.tr(
-                        "Renamed, but some Canvas references were not updated.",
-                        "Fikk nytt navn, men noen Canvas-referanser ble ikke oppdatert.",
-                    )
-                    .to_string()
-                } else if updated > 0 {
-                    format!(
-                        "Renamed — {updated} link{} updated",
-                        if updated == 1 { "" } else { "s" }
-                    )
-                } else {
-                    "Renamed".to_string()
-                },
-                cx,
-            );
-            self.vault.update(cx, |vault, cx| vault.refresh(cx));
-            self.persist_tabs(cx);
-            return true;
-        }
-        false
     }
 
     /// Edit `prop` on the active document — the preview's Properties
@@ -11072,53 +10789,7 @@ impl Workspace {
             );
             return;
         }
-        let Some(root) = self.vault.read(cx).root.clone() else {
-            return;
-        };
-        let rewrites = match self.prepare_canvas_move_rewrites(&src, &dest, cx) {
-            Ok(rewrites) => rewrites,
-            Err(_) => {
-                self.note_status(
-                    self.tr(
-                        "Cannot move this path because Canvas references have a conflict.",
-                        "Kan ikke flytte stien fordi Canvas-referanser har en konflikt.",
-                    ),
-                    cx,
-                );
-                return;
-            }
-        };
-        match crate::explorer::move_entry(&root, &src, &dest) {
-            Ok(()) => {
-                self.repoint_moved_entry(&src, &dest, cx);
-                let complete = self.apply_canvas_move_rewrites(rewrites, window, cx);
-                self.move_undo.push((src, dest));
-                self.note_status(
-                    self.tr(
-                        if complete {
-                            "Moved · Undo available in explorer"
-                        } else {
-                            "Moved, but some Canvas references were not updated."
-                        },
-                        if complete {
-                            "Flyttet · Angre er tilgjengelig i filutforskeren"
-                        } else {
-                            "Flyttet, men noen Canvas-referanser ble ikke oppdatert."
-                        },
-                    ),
-                    cx,
-                );
-            }
-            Err(_) => {
-                self.note_status(
-                    self.tr(
-                        "Could not move. Check the destination and permissions.",
-                        "Kunne ikke flytte. Kontroller målmappen og tilganger.",
-                    ),
-                    cx,
-                );
-            }
-        }
+        self.move_with_links(src, dest, window, cx);
         cx.notify();
     }
 
@@ -11637,253 +11308,106 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Heading navigator for the active note — picks a heading, jumps
-    /// the editor caret to its line (fences skipped so `#` inside code
-    /// blocks doesn't list).
-    /// (line 1-based, level, text) for the active document, skipping
-    /// fenced code — shared by the outline dialog and sidebar pane.
-    fn doc_headings(&self, cx: &App) -> Vec<(usize, usize, String)> {
-        let Some(doc) = self.active_doc() else {
-            return Vec::new();
-        };
-        let raw = doc.read(cx).editor.read(cx).value().to_string();
-        crate::preview::headings(&raw)
+    fn show_new_from_template(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_template_workflows(None, window, cx);
     }
 
-    fn show_outline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Insertion only changes the editor. Creation and rules use the preview.
+    fn show_templates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(doc) = self.active_doc().cloned() else {
-            self.note_status("Open a note first", cx);
+            self.note_status(self.tr("Open a note first", "Åpne et notat først"), cx);
             return;
         };
-        let headings = self.doc_headings(cx);
-        window.open_dialog(cx, move |dialog, _window, cx| {
-            let theme = cx.theme();
+        let Some(root) = self.vault.read(cx).root.clone() else {
+            self.note_status(self.tr("Open a folder first", "Åpne en mappe først"), cx);
+            return;
+        };
+        let language = self.settings.language;
+        let files = template_files(&root, &self.settings.templates_dir);
+        let view = cx.entity();
+        window.open_dialog(cx, move |dialog, _, _| {
             let mut list = v_flex().w_full().py_1();
-            if headings.is_empty() {
-                list = list.child(
-                    div()
-                        .px_3()
-                        .py_2()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child("No headings"),
-                );
+            if files.is_empty() {
+                list = list.child(language.text(
+                    "Add Markdown files to the templates folder.",
+                    "Legg Markdown-filer i malmappen.",
+                ));
             }
-            for (ix, (line, level, text)) in headings.iter().enumerate() {
-                let (line, level, text) = (*line, *level, text.clone());
-                let doc = doc.clone();
+            for (ix, file) in files.iter().enumerate() {
+                let (view, doc, file) = (view.clone(), doc.clone(), file.clone());
                 list = list.child(
-                    div()
-                        .id(("outline-row", ix))
-                        .w_full()
-                        .px_3()
-                        .pl(px(12. + 12. * (level as f32 - 1.)))
-                        .py_1p5()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme.muted))
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(if level == 1 {
-                                    theme.foreground
-                                } else {
-                                    theme.muted_foreground
-                                })
-                                .child(text),
-                        )
+                    Button::new(("template-row", ix))
+                        .ghost()
+                        .label(vault_rel(&root, &file))
                         .on_click(move |_, window, cx| {
-                            doc.update(cx, |doc, cx| doc.jump_to_line(line, window, cx));
                             window.close_dialog(cx);
+                            let (view, doc, file) = (view.clone(), doc.clone(), file.clone());
+                            window.defer(cx, move |window, cx| {
+                                view.update(cx, |this, cx| {
+                                    this.insert_template(doc, &file, window, cx)
+                                });
+                            });
                         }),
                 );
             }
             dialog
-                .title("Outline")
-                .w(px(360.))
-                .overlay_closable(true)
-                .child(
-                    gpui_kit::component::scroll::ScrollableElement::overflow_y_scrollbar(
-                        list.max_h(px(360.)),
-                    ),
-                )
+                .title(language.text("Insert template", "Sett inn mal"))
+                .w(px(440.))
+                .child(list.max_h(px(360.)).overflow_y_scrollbar())
         });
     }
 
-    /// List `templates/**/*.md`; clicking one inserts it at the cursor
-    /// with `{{date}}`/`{{time}}`/`{{title}}`/`{{cursor}}` expansion.
-    fn show_templates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.active_doc().cloned() {
-            Some(doc) => self.show_template_picker(TemplatePick::Insert(doc), window, cx),
-            None => self.note_status("Open a note first", cx),
-        }
-    }
-
-    /// Palette "New note from template…" — pick a template, then name
-    /// the note.
-    fn show_new_from_template(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_template_picker(TemplatePick::NewNote, window, cx);
-    }
-
-    /// The template list; `pick` says what a click does.
-    fn show_template_picker(
+    fn insert_template(
         &mut self,
-        pick: TemplatePick,
+        doc: Entity<Document>,
+        file: &Path,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(root) = self.vault.read(cx).root.clone() else {
-            self.note_status("Open a folder first", cx);
+        let Some(root) = self.vault.read(cx).root.as_deref() else {
             return;
         };
-        let files = template_files(&root, &self.settings.templates_dir);
-        let view = cx.entity();
-        let title = match &pick {
-            TemplatePick::Insert(_) => "Insert template",
-            TemplatePick::NewNote => "New note from template",
-            TemplatePick::Folder(_) => "Template for new notes in this folder",
+        let template = match template_workflows::read_template(root, file) {
+            Ok(text) => text,
+            Err(problem) => {
+                self.note_status(problem.message(self.settings.language), cx);
+                return;
+            }
         };
-        window.open_dialog(cx, move |dialog, _window, cx| {
-            let theme = cx.theme();
-            let mut list = v_flex().w_full().py_1();
-            let row = |id: (&'static str, usize), label: String, file: Option<PathBuf>| {
-                let (view, pick) = (view.clone(), pick.clone());
-                div()
-                    .id(id)
-                    .w_full()
-                    .px_3()
-                    .py_1p5()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme.muted))
-                    .child(div().text_sm().text_color(theme.foreground).child(label))
-                    .on_click(move |_, window, cx| {
-                        window.close_dialog(cx);
-                        let (view, pick, file) = (view.clone(), pick.clone(), file.clone());
-                        window.defer(cx, move |window, cx| {
-                            view.update(cx, |this, cx| {
-                                this.on_template_picked(pick, file, window, cx)
-                            });
-                        });
-                    })
-            };
-            if matches!(pick, TemplatePick::Folder(_)) {
-                list = list.child(row(("template-none", 0), "No template".into(), None));
-            }
-            if files.is_empty() {
-                list = list.child(
-                    div()
-                        .px_3()
-                        .py_2()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child("No templates — drop .md files into templates/."),
-                );
-            }
-            for (ix, file) in files.iter().enumerate() {
-                let name = file
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                list = list.child(row(("template-row", ix), name, Some(file.clone())));
-            }
-            dialog
-                .title(title)
-                .w(px(440.))
-                .overlay_closable(true)
-                .child(
-                    gpui_kit::component::scroll::ScrollableElement::overflow_y_scrollbar(
-                        list.max_h(px(360.)),
-                    ),
-                )
-        });
-    }
-
-    /// A template-picker click: insert it, name a new note, or set (or,
-    /// with `None`, clear) the folder's template for new notes.
-    fn on_template_picked(
-        &mut self,
-        pick: TemplatePick,
-        file: Option<PathBuf>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match (pick, file) {
-            (TemplatePick::Insert(doc), Some(file)) => {
-                let Ok(template) = std::fs::read_to_string(&file) else {
-                    return;
-                };
-                let (path, text, selection) = {
-                    let doc = doc.read(cx);
-                    let selection = doc.selected_text(cx).map(|(s, _)| s).unwrap_or_default();
-                    (
-                        doc.path.clone(),
-                        doc.editor.read(cx).value().to_string(),
-                        selection,
-                    )
-                };
-                let now = chrono::Local::now().naive_local();
-                let job = TemplateJob {
-                    template,
-                    path,
-                    now,
-                    frontmatter: Some(text),
-                    selection,
-                };
-                self.fill_template(
-                    job,
-                    move |this, expanded, window, cx| {
-                        doc.update(cx, |doc, cx| {
-                            doc.insert_template(&expanded.text, expanded.cursor, window, cx)
-                        });
-                        this.warn_unsupported(&expanded, cx);
-                    },
-                    window,
-                    cx,
-                );
-            }
-            (TemplatePick::NewNote, Some(file)) => self.prompt_note_from_template(file, window, cx),
-            (TemplatePick::Folder(dir), file) => {
-                let Some(root) = self.vault.read(cx).root.clone() else {
-                    return;
-                };
-                let key = vault_rel(&root, &dir);
-                let label = if key.is_empty() {
-                    "the vault root".to_string()
-                } else {
-                    key.clone()
-                };
-                match file {
-                    Some(file) => {
-                        let name = file
-                            .file_stem()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .to_string();
-                        self.settings
-                            .folder_templates
-                            .insert(key, vault_rel(&root, &file));
-                        self.note_status(format!("New notes in {label} start from “{name}”"), cx);
-                    }
-                    None => {
-                        self.settings.folder_templates.remove(&key);
-                        self.note_status(format!("New notes in {label} start empty"), cx);
-                    }
-                }
-                self.persist_settings(cx);
-            }
-            _ => {}
-        }
+        let job = TemplateJob {
+            template,
+            path: doc.read(cx).path.clone(),
+            now: chrono::Local::now().naive_local(),
+            frontmatter: Some(doc.read(cx).editor.read(cx).value().to_string()),
+            selection: doc
+                .read(cx)
+                .selected_text(cx)
+                .map(|(s, _)| s)
+                .unwrap_or_default(),
+        };
+        self.fill_template(
+            job,
+            move |this, expanded, window, cx| {
+                doc.update(cx, |doc, cx| {
+                    doc.insert_template(&expanded.text, expanded.cursor, window, cx)
+                });
+                this.warn_unsupported(&expanded, cx);
+            },
+            window,
+            cx,
+        );
     }
 
     /// The template new notes in `dir` start from, if one is set.
     fn folder_template(&self, dir: &Path, cx: &App) -> Option<PathBuf> {
         let root = self.vault.read(cx).root.clone()?;
         let template = self.settings.folder_templates.get(&vault_rel(&root, dir))?;
-        Some(root.join(template)).filter(|p| p.is_file())
+        Some(root.join(template))
     }
 
     /// Create the note at `path` from `template` and open it — the
     /// template's prompts are asked first and `{{cursor}}` places the
-    /// caret. A missing template gives a `# Title` heading.
+    /// caret. A disabled template gives a `# Title` heading.
     fn create_note(
         &mut self,
         path: PathBuf,
@@ -11892,69 +11416,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(template) = template else {
-            let title = path
-                .file_stem()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_string();
-            let heading = crate::templater::Expanded {
-                text: format!("# {title}\n\n"),
-                cursor: None,
-                unsupported: 0,
-                overflowed: false,
-            };
-            self.write_new_note(path, heading, window, cx);
+        let Some(root) = self.vault.read(cx).root.as_deref() else {
             return;
         };
-        let Ok(mut file) = std::fs::File::open(template) else {
-            let title = path
-                .file_stem()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_string();
-            self.write_new_note(
-                path,
-                crate::templater::Expanded {
-                    text: format!("# {title}\n\n"),
-                    cursor: None,
-                    unsupported: 0,
-                    overflowed: false,
-                },
-                window,
-                cx,
-            );
-            return;
-        };
-        let mut bytes = Vec::new();
-        let bounded =
-            std::io::Read::take(&mut file, crate::templater::MAX_EXPANSION_BYTES as u64 + 1)
-                .read_to_end(&mut bytes)
-                .is_ok()
-                && bytes.len() <= crate::templater::MAX_EXPANSION_BYTES;
-        let Ok(text) = String::from_utf8(bytes) else {
-            self.note_status(
-                self.tr("Could not read the template.", "Kunne ikke lese malen."),
-                cx,
-            );
-            return;
-        };
-        if !bounded {
-            self.note_status(
-                self.tr(
-                    "Template output exceeded the size limit; the note was not created.",
-                    "Malutdata overskred størrelsesgrensen; notatet ble ikke opprettet.",
-                ),
-                cx,
-            );
-            return;
-        }
-        let job = TemplateJob {
-            template: text,
-            path: path.clone(),
-            now,
-            frontmatter: None,
-            selection: String::new(),
+        let job = match TemplateJob::for_note(root, path.clone(), template.as_deref(), now, true) {
+            Ok(job) => job,
+            Err(problem) => {
+                self.note_status(problem.message(self.settings.language), cx);
+                return;
+            }
         };
         self.fill_template(
             job,
@@ -11971,14 +11441,23 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if path
-            .parent()
-            .is_some_and(|dir| std::fs::create_dir_all(dir).is_err())
-            || std::fs::write(&path, &expanded.text).is_err()
-        {
-            self.note_status("Could not create the note", cx);
+        let Some(root) = self.vault.read(cx).root.as_deref() else {
+            return;
+        };
+        if let Err(problem) = template_workflows::write(root, &path, &expanded.text) {
+            self.note_status(problem.message(self.settings.language), cx);
             return;
         }
+        self.open_template_result(path, &expanded, window, cx);
+    }
+
+    fn open_template_result(
+        &mut self,
+        path: PathBuf,
+        expanded: &crate::templater::Expanded,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.vault.update(cx, |vault, cx| vault.refresh(cx));
         self.open_document(path.clone(), window, cx);
         if let (Some(at), Some(doc)) = (expanded.cursor, self.active_doc().cloned()) {
@@ -11989,20 +11468,10 @@ impl Workspace {
                 });
             }
         }
-        self.warn_unsupported(&expanded, cx);
+        self.warn_unsupported(expanded, cx);
     }
 
     fn warn_unsupported(&mut self, expanded: &crate::templater::Expanded, cx: &mut Context<Self>) {
-        if expanded.overflowed {
-            self.note_status(
-                self.tr(
-                    "Template output exceeded the 4 MiB limit; the template was not applied.",
-                    "Malutdata overskred grensen på 4 MiB; malen ble ikke brukt.",
-                ),
-                cx,
-            );
-            return;
-        }
         if expanded.unsupported > 0 {
             self.note_status(
                 format!(
@@ -12029,75 +11498,28 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(root) = self.vault.read(cx).root.clone() else {
+            return;
+        };
         let prompts = crate::templater::prompts(&job.template);
         let done: PromptsDone = Rc::new(RefCell::new(Some(Box::new(
-            move |this: &mut Self,
-                  answers: Vec<String>,
-                  window: &mut Window,
-                  cx: &mut Context<Self>| {
-                let expanded = this.expand_template_for(&job, &answers, cx);
-                if expanded.overflowed {
-                    this.warn_unsupported(&expanded, cx);
+            move |this, answers, window, cx| {
+                if this.vault.read(cx).root.as_ref() != Some(&root) {
                     return;
                 }
-                then(this, expanded, window, cx);
+                // Clipboard access belongs only to an explicit insert.
+                let clipboard = job
+                    .frontmatter
+                    .is_some()
+                    .then(|| cx.read_from_clipboard().and_then(|c| c.text()))
+                    .flatten();
+                match job.expand(&root, &answers, clipboard.as_deref()) {
+                    Ok(expanded) => then(this, expanded, window, cx),
+                    Err(problem) => this.note_status(problem.message(this.settings.language), cx),
+                }
             },
         ))));
         self.ask_prompts(prompts.into(), Vec::new(), done, window, cx);
-    }
-
-    fn expand_template_for(
-        &self,
-        job: &TemplateJob,
-        answers: &[String],
-        cx: &App,
-    ) -> crate::templater::Expanded {
-        let TemplateJob {
-            template,
-            path,
-            now,
-            frontmatter,
-            selection,
-        } = job;
-        let root = self.vault.read(cx).root.clone().unwrap_or_default();
-        let title = path
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_string();
-        let rel = vault_rel(&root, path);
-        let abs = path.to_string_lossy().to_string();
-        let clipboard = cx.read_from_clipboard().and_then(|c| c.text());
-        let canonical_root = root.canonicalize().ok();
-        let include = |name: &str| {
-            let root = canonical_root.as_ref()?;
-            let path = find_vault_markdown(root, name)?;
-            let file = std::fs::File::open(path).ok()?;
-            let mut file = file.take(crate::templater::MAX_EXPANSION_BYTES as u64 + 1);
-            let mut bytes = Vec::new();
-            file.read_to_end(&mut bytes).ok()?;
-            if bytes.len() > crate::templater::MAX_EXPANSION_BYTES {
-                return None;
-            }
-            String::from_utf8(bytes).ok()
-        };
-        let ctx = crate::templater::TemplateCtx {
-            rel_path: &rel,
-            abs_path: &abs,
-            frontmatter: frontmatter.as_deref().unwrap_or(template),
-            clipboard: clipboard.as_deref(),
-            selection,
-            include: Some(&include),
-            answers,
-            ..crate::templater::TemplateCtx::new(&title, *now)
-        };
-        crate::templater::expand_bounded(template, &ctx, crate::templater::MAX_EXPANSION_BYTES)
-            .unwrap_or(crate::templater::Expanded {
-                text: String::new(),
-                cursor: None,
-                unsupported: 0,
-                overflowed: true,
-            })
     }
 
     /// Ask template prompts one dialog at a time; `done` runs with the
@@ -12131,6 +11553,11 @@ impl Workspace {
         };
         match prompt {
             crate::templater::Prompt::Text { question, default } => {
+                let question = if question.is_empty() {
+                    self.tr("Value", "Verdi").to_owned()
+                } else {
+                    question
+                };
                 let input = self.cell_input.clone();
                 input.update(cx, |input, cx| input.set_value(default, window, cx));
                 window.open_dialog(cx, move |dialog, _window, _cx| {
@@ -12162,26 +11589,16 @@ impl Workspace {
                 values,
                 placeholder,
             } => {
-                window.open_dialog(cx, move |dialog, _window, cx| {
-                    let theme = cx.theme();
+                let fallback = self.tr("Choose", "Velg");
+                window.open_dialog(cx, move |dialog, _, _| {
                     let mut list = v_flex().w_full().py_1();
                     for (ix, label) in labels.iter().enumerate() {
                         let value = values.get(ix).cloned().unwrap_or_else(|| label.clone());
                         let next = next.clone();
                         list = list.child(
-                            div()
-                                .id(("template-choice", ix))
-                                .w_full()
-                                .px_3()
-                                .py_1p5()
-                                .cursor_pointer()
-                                .hover(|s| s.bg(theme.muted))
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(theme.foreground)
-                                        .child(label.clone()),
-                                )
+                            Button::new(("template-choice", ix))
+                                .ghost()
+                                .label(label.clone())
                                 .on_click(move |_, window, cx| {
                                     window.close_dialog(cx);
                                     next(value.clone(), window, cx);
@@ -12189,7 +11606,7 @@ impl Workspace {
                         );
                     }
                     let title = if placeholder.is_empty() {
-                        "Choose"
+                        fallback
                     } else {
                         placeholder.as_str()
                     };
@@ -12197,73 +11614,10 @@ impl Workspace {
                         .title(title.to_string())
                         .w(px(400.))
                         .overlay_closable(true)
-                        .child(list)
+                        .child(list.max_h(px(360.)).overflow_y_scrollbar())
                 });
             }
         }
-    }
-
-    /// Ask for the new note's name, then create it from `template`.
-    fn prompt_note_from_template(
-        &mut self,
-        template: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let input = self.cell_input.clone();
-        input.update(cx, |input, cx| input.set_value("Untitled", window, cx));
-        let view = cx.entity();
-        let title = self.tr("Name the new note", "Gi det nye notatet et navn");
-        window.open_dialog(cx, move |dialog, _window, _cx| {
-            dialog
-                .title(title)
-                .w(px(400.))
-                .child(
-                    div()
-                        .w_full()
-                        .child(Input::new(&input).aria_label(title).appearance(true)),
-                )
-                .on_ok({
-                    let view = view.clone();
-                    let template = template.clone();
-                    move |_, window, cx| {
-                        let name = view.read(cx).cell_input.read(cx).value().to_string();
-                        window.close_dialog(cx);
-                        let (view, template) = (view.clone(), template.clone());
-                        window.defer(cx, move |window, cx| {
-                            view.update(cx, |this, cx| {
-                                this.create_note_from_template(&template, &name, window, cx);
-                            });
-                        });
-                        false
-                    }
-                })
-        });
-        let input = self.cell_input.clone();
-        window.on_next_frame(move |window, cx| {
-            input.update(cx, |input, cx| input.focus(window, cx));
-        });
-    }
-
-    /// `<vault>/<name>.md` from `template` (see `create_note`).
-    fn create_note_from_template(
-        &mut self,
-        template: &Path,
-        name: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(root) = self.vault.read(cx).root.clone() else {
-            return;
-        };
-        let name = name.trim().trim_end_matches(".md").trim();
-        if name.is_empty() || name.contains(['/', '\\']) {
-            self.note_status("Give the note a name without slashes", cx);
-            return;
-        }
-        let path = free_path(&root, &format!("{name}.md"));
-        let now = chrono::Local::now().naive_local();
-        self.create_note(path, Some(template.to_path_buf()), now, window, cx);
     }
 
     /// List vault trash entries; clicking one restores it to its
@@ -12361,6 +11715,22 @@ impl Workspace {
         self.vault.update(cx, |vault, cx| vault.refresh(cx));
     }
 
+    pub(crate) fn hover_live_link(
+        &mut self,
+        path: PathBuf,
+        event: &MouseMoveEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if update_hover_preview(
+            &mut self.peek,
+            PeekKind::Wikilink(path),
+            event,
+            cx.has_active_drag(),
+        ) {
+            cx.notify();
+        }
+    }
+
     /// Public hook used by preview plugins (wikilinks, transclusion
     /// fallback links) and ⌥⏎. the create-on-click: an
     /// unresolved `[[link]]` becomes a new note; `[[note#heading]]`
@@ -12432,6 +11802,9 @@ impl Workspace {
             }
             return;
         }
+        // `|` aliases arrive via ⌥⏎ on the raw `[[inner]]` — the alias
+        // is display text, never part of the target.
+        let target = target.split('|').next().unwrap_or(target);
         let (note, anchor) = match target.split_once('#') {
             Some((n, a)) => {
                 let a = a.trim();
@@ -12439,9 +11812,6 @@ impl Workspace {
             }
             None => (target.trim(), None),
         };
-        // `|` aliases arrive via ⌥⏎ on the raw `[[inner]]` — the alias
-        // is display text, never part of the target.
-        let note = note.split('|').next().unwrap_or(note).trim();
         let source_path = source_path
             .map(Path::to_path_buf)
             .or_else(|| self.active_doc().map(|doc| doc.read(cx).path.clone()));
@@ -12634,7 +12004,7 @@ impl Workspace {
             .parent()
             .map(|p| std::fs::create_dir_all(p).is_ok())
             .unwrap_or(false)
-            && std::fs::write(&path, b"").is_ok();
+            && create_note_file(&path, b"").is_ok();
         if !ok {
             self.note_status(format!("Couldn't create “{}”", target), cx);
             return;
@@ -13038,6 +12408,10 @@ impl Workspace {
     fn render_outline(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let headings = self.doc_headings(cx);
+        let tab = self.active.and_then(|i| self.docs.get(i));
+        let current = tab.and_then(|tab| tab.current_heading(self.settings.view_mode, cx));
+        let language = self.settings.language;
+        let title = self.tr("Outline", "Disposisjon");
 
         v_flex()
             .w_full()
@@ -13045,7 +12419,7 @@ impl Workspace {
                 Metrics::get(cx)
                     .disclosure(
                         "outline-toggle",
-                        self.tr("Outline", "Disposisjon"),
+                        title,
                         headings.len(),
                         self.outline_open,
                         cx,
@@ -13066,8 +12440,13 @@ impl Workspace {
                 let rows = v_flex().w_full().children(headings.iter().enumerate().map(
                     |(ix, (line, level, text))| {
                         let (line, level, text) = (*line, *level, text.clone());
+                        let selected = current == Some(ix);
+                        let name = sections::heading_name(language, &headings[ix], selected);
                         h_flex()
                             .id(("outline-side", ix))
+                            .min_h(px(26.))
+                            .flex_shrink_0()
+                            .when(selected, |row| row.bg(theme.accent))
                             .w_full()
                             .px_2()
                             .pl(px(8. + 10. * (level as f32 - 1.)))
@@ -13079,16 +12458,36 @@ impl Workspace {
                             .hover(|s| s.bg(theme.muted.opacity(0.5)))
                             .child(
                                 div()
+                                    .id(("outline-jump", ix))
+                                    .role(Role::Button)
+                                    .aria_label(name.clone())
+                                    .tooltip(move |window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(name.clone())
+                                            .build(window, cx)
+                                    })
+                                    .tab_index(0)
+                                    .focus_visible(|s| s.border_2().border_color(theme.ring))
                                     .flex_1()
                                     .min_w_0()
                                     .text_sm()
                                     .truncate()
-                                    .text_color(if level == 1 {
+                                    .text_color(if selected {
+                                        theme.accent_foreground
+                                    } else if level == 1 {
                                         theme.foreground
                                     } else {
                                         theme.muted_foreground
                                     })
-                                    .child(text),
+                                    .when(selected, |row| row.font_semibold())
+                                    .child(if selected {
+                                        format!("▸ {text}")
+                                    } else {
+                                        text
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.jump_section(line, window, cx);
+                                    })),
                             )
                             .when(can_edit_outline && headings.len() > 1, |row| {
                                 row.child(
@@ -13143,28 +12542,15 @@ impl Workspace {
                                 )
                             })
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                if this.settings.view_mode == ViewMode::Live {
-                                    if let Some(live) = this
-                                        .active
-                                        .and_then(|i| this.docs.get(i))
-                                        .and_then(|d| d.live.clone())
-                                    {
-                                        live.update(cx, |lv, cx| {
-                                            lv.focus_block_for_line(line, window, cx);
-                                        });
-                                        return;
-                                    }
-                                }
-                                if let Some(doc) = this.active_doc().cloned() {
-                                    doc.update(cx, |doc, cx| {
-                                        doc.jump_to_line(line, window, cx);
-                                        doc.reveal_preview_line(line.saturating_sub(1), cx);
-                                    });
-                                }
+                                this.jump_section(line, window, cx);
                             }))
                     },
                 ));
-                this.child(rows)
+                let rows = rows.id("outline-scroll").overflow_y_scroll();
+                this.child(rows.when_some(tab, |rows, tab| {
+                    tab.sections.follow_outline(current);
+                    rows.track_scroll(&tab.sections.outline)
+                }))
             })
             .when(self.outline_open && headings.is_empty(), |this| {
                 this.child(
@@ -13266,11 +12652,7 @@ impl Workspace {
                                 let path = path.clone();
                                 move |ev: &gpui::MouseMoveEvent, _window, cx| {
                                     let _ = ws.update(cx, |ws, cx| {
-                                        ws.peek_at(
-                                            crate::app::PeekKind::Note(path.clone()),
-                                            ev.position,
-                                            cx,
-                                        )
+                                        ws.peek_at(crate::app::PeekKind::Note(path.clone()), ev, cx)
                                     });
                                 }
                             })
@@ -13349,7 +12731,7 @@ impl Workspace {
                                         let _ = ws.update(cx, |ws, cx| {
                                             ws.peek_at(
                                                 crate::app::PeekKind::Note(path.clone()),
-                                                ev.position,
+                                                ev,
                                                 cx,
                                             )
                                         });
@@ -13472,11 +12854,7 @@ impl Workspace {
                                 let path = path.clone();
                                 move |ev: &gpui::MouseMoveEvent, _window, cx| {
                                     let _ = ws.update(cx, |ws, cx| {
-                                        ws.peek_at(
-                                            crate::app::PeekKind::Note(path.clone()),
-                                            ev.position,
-                                            cx,
-                                        )
+                                        ws.peek_at(crate::app::PeekKind::Note(path.clone()), ev, cx)
                                     });
                                 }
                             })
@@ -13902,6 +13280,16 @@ impl Workspace {
                         self.tasks_open,
                         cx,
                     )
+                    .child(
+                        Button::new("tasks-agenda")
+                            .ghost()
+                            .xsmall()
+                            .label(self.tr("Agenda", "Agenda"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.show_agenda(window, cx);
+                            })),
+                    )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.tasks_open = !this.tasks_open;
                         this.settings.panes.tasks = this.tasks_open;
@@ -13941,15 +13329,10 @@ impl Workspace {
                                                         .text_color(theme.muted_foreground),
                                                 )
                                                 .on_click(cx.listener({
-                                                    let path = path.clone();
+                                                    let task = task.clone();
                                                     move |this, _, window, cx| {
                                                         cx.stop_propagation();
-                                                        this.complete_task(
-                                                            path.clone(),
-                                                            line,
-                                                            window,
-                                                            cx,
-                                                        );
+                                                        this.complete_task(&task, window, cx);
                                                     }
                                                 })),
                                         )
@@ -14185,9 +13568,13 @@ impl Workspace {
         let view = cx.entity();
         let language = self.settings.language;
         let current_sort = self.settings.tree_sort;
+        let new_file = hotkeys::hint(cx, "new_file", language.text("New note", "Nytt notat"));
+        let new_folder = hotkeys::hint(cx, "new_folder", language.text("New folder", "Ny mappe"));
+        let new_canvas =
+            hotkeys::hint(cx, "new_canvas", language.text("New canvas", "Nytt lerret"));
         let menu = PopupMenu::build(window, cx, move |menu, _, _| {
             menu.item(
-                PopupMenuItem::new(language.text("New note", "Nytt notat"))
+                PopupMenuItem::new(new_file)
                     .icon(assets::IconName::FilePlus)
                     .on_click({
                         let view = view.clone();
@@ -14197,7 +13584,7 @@ impl Workspace {
                     }),
             )
             .item(
-                PopupMenuItem::new(language.text("New folder", "Ny mappe"))
+                PopupMenuItem::new(new_folder)
                     .icon(assets::IconName::FolderPlus)
                     .on_click({
                         let view = view.clone();
@@ -14207,7 +13594,7 @@ impl Workspace {
                     }),
             )
             .item(
-                PopupMenuItem::new(language.text("New canvas", "Nytt lerret"))
+                PopupMenuItem::new(new_canvas)
                     .icon(assets::IconName::LayoutDashboard)
                     .on_click({
                         let view = view.clone();
@@ -14457,11 +13844,32 @@ impl Workspace {
                     .child(
                         ui.tool(
                             "sidebar-quick-search",
-                            assets::IconName::Search,
-                            shortcut_tip(self.tr("Quick open", "Hurtigåpning"), "quick_open", cx),
+                            assets::IconName::FolderSearch,
+                            hotkeys::hint(
+                                cx,
+                                "quick_open",
+                                self.tr(
+                                    "Quick switcher · Files and folders",
+                                    "Hurtigåpning · Filer og mapper",
+                                ),
+                            ),
                         )
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.on_quick_open(&QuickOpen, window, cx);
+                        })),
+                    )
+                    .child(
+                        ui.tool(
+                            "sidebar-search-contents",
+                            assets::IconName::Search,
+                            hotkeys::hint(
+                                cx,
+                                "open_project_search",
+                                self.tr("Search vault contents", "Søk i hvelvets innhold"),
+                            ),
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.on_open_project_search(&OpenProjectSearch, window, cx)
                         })),
                     ),
             );
@@ -14911,7 +14319,7 @@ impl Workspace {
                                                                 crate::app::PeekKind::Note(
                                                                     path.clone(),
                                                                 ),
-                                                                ev.position,
+                                                                ev,
                                                                 cx,
                                                             )
                                                         });
@@ -15031,7 +14439,6 @@ impl Workspace {
     }
 
     fn render_preview(&self, doc: &Entity<Document>, cx: &mut Context<Self>) -> impl IntoElement {
-        let ui = Metrics::get(cx);
         let view = cx.entity();
         let undo_doc = doc.clone();
         let redo_doc = doc.clone();
@@ -15059,7 +14466,7 @@ impl Workspace {
                 doc.mentions_open,
                 crate::properties::frontmatter_span(doc.editor.read(cx).value().as_ref()).is_some(),
                 doc.path.clone(),
-                doc.resolved_style.clone(),
+                self.settings.for_render(&doc.resolved_style),
             )
         };
         let base_ctx = preview::PreviewCtx {
@@ -15083,24 +14490,8 @@ impl Workspace {
         };
         let theme = cx.theme();
         let note_classes = doc.read(cx).css_classes.clone();
-        let readable = if note_classes.iter().any(|class| class == "wide") {
-            false
-        } else if note_classes
-            .iter()
-            .any(|class| class == "narrow" || class == "readable")
-            || base_ctx.style.readable_width.is_some()
-        {
-            true
-        } else {
-            self.settings.readable_width
-        };
-        let readable_width = base_ctx.style.readable_width.unwrap_or(READABLE_WIDTH);
-        let headings = {
-            let raw = doc.read(cx).editor.read(cx).value().to_string();
-            preview::headings(&raw)
-        };
-        let show_toc_rail = headings.len() >= 2 && self.settings.view_mode == ViewMode::Preview;
-        let toc_doc = doc.clone();
+        let page = self.settings.page(&base_ctx.style, &note_classes);
+        let metrics = self.settings.note_metrics(&base_ctx.style.typography);
         let preview_group = self.layout.focused();
         v_flex()
             .id("note-preview")
@@ -15147,8 +14538,7 @@ impl Workspace {
                         div()
                             .id("properties-empty")
                             .w_full()
-                            .when(readable, |el| el.max_w(px(readable_width)).mx_auto())
-                            .px_6()
+                            .map(|el| page.column(el))
                             .py_1()
                             .mt_1()
                             .cursor_pointer()
@@ -15172,20 +14562,16 @@ impl Workspace {
                     .w_full()
                     .flex_1()
                     .min_h_0()
+                    .overflow_hidden()
                     .child(
                         gpui_kit::base::TextView::new(&state)
                             .style(preview::text_style(&base_ctx, cx))
                             .when_some(base_ctx.style.typography.body_font.clone(), |this, font| {
                                 this.font_family(font)
                             })
-                            .text_size(px(base_ctx
-                                .style
-                                .typography
-                                .body_size
-                                .unwrap_or(self.settings.ui_font_size + PREVIEW_BODY_STEP)))
-                            .when_some(base_ctx.style.typography.line_height, |this, height| {
-                                this.line_height(relative(height))
-                            })
+                            .map(|el| base_ctx.style.typography.spaced(el))
+                            .text_size(px(metrics.size))
+                            .line_height(relative(metrics.line_height))
                             .markdown_extensions(preview::extensions(&folds, Some(&base_ctx), true))
                             .selectable(true)
                             .scrollable(true)
@@ -15225,15 +14611,9 @@ impl Workspace {
                             })
                             .w_full()
                             .h_full()
-                            .when(readable, |this| this.max_w(px(readable_width)).mx_auto())
-                            .px_6()
+                            .map(|el| page.column(el))
                             .py_4(),
-                    )
-                    .when(show_toc_rail, |container| {
-                        container.child(ui.outline_rail(&headings, cx, move |line, window, cx| {
-                            toc_doc.update(cx, |doc, cx| doc.jump_to_line(line, window, cx));
-                        }))
-                    }),
+                    ),
             )
             .when(!mentions.is_empty(), |this| {
                 this.child(render_linked_mentions(
@@ -15246,7 +14626,7 @@ impl Workspace {
                         theme.border,
                         theme.muted,
                     ),
-                    readable.then_some(readable_width),
+                    page,
                     self.vault.read(cx).root.clone().unwrap_or_default(),
                     view.clone(),
                 ))
@@ -16085,7 +15465,12 @@ impl Workspace {
                 div().size_full().child(base.unwrap()).into_any_element()
             }
             ViewMode::Live => match live {
-                Some(live_view) => div().size_full().child(live_view).into_any_element(),
+                Some(live_view) => self.with_heading_rail(
+                    doc,
+                    mode,
+                    div().size_full().child(live_view).into_any_element(),
+                    cx,
+                ),
                 None => div()
                     .size_full()
                     .child(self.render_preview(doc, cx))
@@ -16095,10 +15480,13 @@ impl Workspace {
             ViewMode::Preview if base.is_some() => {
                 div().size_full().child(base.unwrap()).into_any_element()
             }
-            ViewMode::Preview => div()
-                .size_full()
-                .child(self.render_preview(doc, cx))
-                .into_any_element(),
+            ViewMode::Preview => {
+                let preview = div()
+                    .size_full()
+                    .child(self.render_preview(doc, cx))
+                    .into_any_element();
+                self.with_heading_rail(doc, mode, preview, cx)
+            }
             ViewMode::Split => div()
                 .size_full()
                 .child(
@@ -16129,6 +15517,14 @@ impl Workspace {
                     ),
                 )
                 .into_any_element(),
+        };
+        let content = match self.render_note_find(doc, cx) {
+            Some(bar) => v_flex()
+                .size_full()
+                .child(bar)
+                .child(div().flex_1().min_h_0().child(content))
+                .into_any_element(),
+            None => content,
         };
         let content = match self.render_document_header(Some((group, mode)), doc, cx) {
             Some(header) => v_flex()
@@ -16363,16 +15759,7 @@ impl Workspace {
             )
         };
         let split = pane.is_some_and(|(_, mode)| mode == ViewMode::Split);
-        let readable = if classes.iter().any(|c| c == "wide") {
-            false
-        } else if classes.iter().any(|c| c == "narrow" || c == "readable")
-            || style.readable_width.is_some()
-        {
-            true
-        } else {
-            self.settings.readable_width
-        };
-        let readable_width = style.readable_width.unwrap_or(READABLE_WIDTH);
+        let page = self.settings.page(&style, &classes);
         let view = cx.entity();
 
         let mut crumbs = h_flex()
@@ -16456,10 +15843,8 @@ impl Workspace {
                 .min_h(ui.header)
                 .flex_wrap()
                 .flex_shrink_0()
-                .when(readable && !split, |this| {
-                    this.max_w(px(readable_width)).mx_auto()
-                })
                 .px_6()
+                .when(!split, |el| page.column(el))
                 .pt_2()
                 .gap_x(ui.gap)
                 .gap_y(px(4.))
@@ -16677,6 +16062,7 @@ impl Workspace {
                 // draw a second frame inside the pane card.
                 let language = self.settings.language;
                 let spell_doc = doc.clone();
+                let metrics = self.settings.note_metrics(&note_style.typography);
                 let editor = Editor::new(&doc.read(cx).editor)
                     .aria_label(format!("{} · {}", language.text("Markdown source", "Markdown-kilde"), doc.read(cx).file_name()))
                     .h_full()
@@ -16688,12 +16074,9 @@ impl Workspace {
                     .when_some(note_style.typography.editor_font.clone(), |this, font| {
                         this.font_family(font)
                     })
-                    .when_some(note_style.typography.body_size, |this, size| {
-                        this.text_size(px(size))
-                    })
-                    .when_some(note_style.typography.line_height, |this, height| {
-                        this.line_height(relative(height))
-                    })
+                    .map(|el| note_style.typography.spaced(el))
+                    .text_size(px(note_style.typography.editor_size.unwrap_or(metrics.size)))
+                    .line_height(relative(metrics.line_height))
                     .context_menu(move |menu, _window, cx| {
                         let spell_context = spell_doc.read(cx).spell_menu_context();
                         let spell_id = spell_doc.entity_id().as_non_zero_u64().get();
@@ -16778,7 +16161,10 @@ impl Workspace {
                         // Only offered when the caret or selection is on an open task.
                         if !spell_doc.read(cx).selected_task_lines(cx).is_empty() {
                             menu = menu.menu(
-                                language.text("Schedule task…", "Planlegg oppgave…"),
+                                language.text("Edit task due date…", "Rediger frist for oppgave…"),
+                                Box::new(EditTaskDate),
+                            ).menu(
+                                language.text("Move to daily or weekly note…", "Flytt til dags- eller ukenotat…"),
                                 Box::new(ScheduleTask),
                             );
                         }
@@ -16803,16 +16189,7 @@ impl Workspace {
                 // readable-width cap for this note, `narrow`/`readable`
                 // forces it on (the per-note styling hook).
                 let classes = &doc.read(cx).css_classes;
-                let readable = if classes.iter().any(|c| c == "wide") {
-                    false
-                } else if classes.iter().any(|c| c == "narrow" || c == "readable")
-                    || note_style.readable_width.is_some()
-                {
-                    true
-                } else {
-                    self.settings.readable_width
-                };
-                let readable_width = note_style.readable_width.unwrap_or(READABLE_WIDTH);
+                let page = self.settings.page(&note_style, classes);
                 let sel_range = doc.read(cx).editor.read(cx).selected_range();
                 let source_selection_bar = (!sel_range.is_empty()).then(|| {
                     let theme = cx.theme().colors;
@@ -16835,7 +16212,7 @@ impl Workspace {
                                 .ghost()
                                 .xsmall()
                                 .label("B")
-                                .named_icon(language.text("Bold", "Fet"))
+                                .named_icon(crate::hotkeys::hint(cx, "toggle_bold", language.text("Bold", "Fet")))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.wrap("**", window, cx);
                                 })),
@@ -16845,7 +16222,7 @@ impl Workspace {
                                 .ghost()
                                 .xsmall()
                                 .label("I")
-                                .named_icon(language.text("Italic", "Kursiv"))
+                                .named_icon(crate::hotkeys::hint(cx, "toggle_italic", language.text("Italic", "Kursiv")))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.wrap("*", window, cx);
                                 })),
@@ -16855,7 +16232,7 @@ impl Workspace {
                                 .ghost()
                                 .xsmall()
                                 .label("S")
-                                .named_icon(language.text("Strikethrough", "Gjennomstreking"))
+                                .named_icon(crate::hotkeys::hint(cx, "toggle_strikethrough", language.text("Strikethrough", "Gjennomstreking")))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.wrap("~~", window, cx);
                                 })),
@@ -16865,7 +16242,7 @@ impl Workspace {
                                 .ghost()
                                 .xsmall()
                                 .icon(assets::IconName::Code)
-                                .named_icon(language.text("Inline code", "Kode"))
+                                .named_icon(crate::hotkeys::hint(cx, "toggle_code", language.text("Inline code", "Kode")))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.wrap("`", window, cx);
                                 })),
@@ -16875,7 +16252,7 @@ impl Workspace {
                                 .ghost()
                                 .xsmall()
                                 .icon(assets::IconName::Highlighter)
-                                .named_icon(language.text("Highlight", "Utheving"))
+                                .named_icon(crate::hotkeys::hint(cx, "toggle_highlight", language.text("Highlight", "Utheving")))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.wrap("==", window, cx);
                                 })),
@@ -16903,7 +16280,7 @@ impl Workspace {
                                 .ghost()
                                 .xsmall()
                                 .icon(assets::IconName::Heading2)
-                                .named_icon(language.text("Heading 2", "Overskrift 2"))
+                                .named_icon(crate::hotkeys::hint(cx, "heading_2", language.text("Heading 2", "Overskrift 2")))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.heading_toggle(2, cx, window);
                                 })),
@@ -16934,24 +16311,11 @@ impl Workspace {
                     .size_full()
                     .when_some(source_selection_bar, |col, bar| col.child(bar))
                     .child(div().flex_1().min_h_0().w_full().child(editor));
-                if readable {
-                    // Readable line length: cap the text column and
-                    // center it (the editor setting).
-                    div()
-                        .size_full()
-                        .flex()
-                        .justify_center()
-                        .child(
-                            div()
-                                .h_full()
-                                .w(px(readable_width))
-                                .max_w_full()
-                                .child(editor_body),
-                        )
-                        .into_any_element()
-                } else {
-                    editor_body.into_any_element()
-                }
+                div().size_full().flex()
+                    .when(!page.left, |el| el.justify_center())
+                    .child(editor_body
+                        .when_some(page.width, |el, width| el.max_w(px(width)))
+                        .when_some(page.margin, |el, margin| el.px(px(margin))))
             })
     }
 
@@ -17239,83 +16603,6 @@ impl Workspace {
         )
     }
 
-    fn render_empty_editor(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let ui = Metrics::get(cx);
-        let vault_open = self.vault.read(cx).is_open();
-        let message = if vault_open {
-            if cfg!(target_os = "macos") {
-                self.tr(
-                    "Open a note — ⌘K to search.",
-                    "Åpne et notat — ⌘K for å søke.",
-                )
-            } else {
-                self.tr(
-                    "Open a note — Ctrl+K to search.",
-                    "Åpne et notat — Ctrl+K for å søke.",
-                )
-            }
-        } else {
-            ""
-        };
-        v_flex().size_full().items_center().justify_center().child(
-            v_flex()
-                .items_center()
-                .px(ui.margin)
-                .gap(ui.inset)
-                .child(
-                    Icon::new(assets::IconName::BookOpen)
-                        .size_8()
-                        .text_color(cx.theme().muted_foreground),
-                )
-                .when(!vault_open, |this| {
-                    this.child(div().text_lg().font_semibold().child("Rísta"))
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(
-                                    self.tr("A quiet place for words.", "Et stille sted for ord."),
-                                ),
-                        )
-                        .child(
-                            Button::new("open-file")
-                                .primary()
-                                .icon(assets::IconName::FileText)
-                                .label(self.tr("Open file…", "Åpne fil…"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.on_open_file(&OpenFile, window, cx);
-                                })),
-                        )
-                        .child(
-                            Button::new("open-folder")
-                                .ghost()
-                                .icon(assets::IconName::FolderOpen)
-                                .label(self.tr("Open folder…", "Åpne mappe…"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.on_open_folder(&OpenFolder, window, cx);
-                                })),
-                        )
-                        .child(
-                            div()
-                                .text_size(ui.label)
-                                .text_color(cx.theme().muted_foreground)
-                                .child(self.tr(
-                                    "Markdown files on your disk.",
-                                    "Markdown-filer på disken din.",
-                                )),
-                        )
-                })
-                .when(vault_open, |this| {
-                    this.child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(message),
-                    )
-                }),
-        )
-    }
-
     fn content_tab(label: String, icon: assets::IconName) -> Tab {
         Tab::new().aria_label(label.clone()).child(
             h_flex()
@@ -17359,10 +16646,12 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.graph_dock.is_none()
-            && self.settings.graph_dock_open
-            && self.panel_active(Panel::Graph)
-        {
+        // Follow GPUI's hover suppression even if the target disappeared.
+        // Escape and typing stay with the focused editor.
+        if window.last_input_was_keyboard() || cx.has_active_drag() {
+            self.peek = None;
+        }
+        if self.panel_active(Panel::Graph) && self.graph_dock.is_none() {
             self.ensure_graph_dock(window, cx);
         }
         for (index, tab) in self.terminals.iter().enumerate() {
@@ -17413,6 +16702,8 @@ impl Render for Workspace {
                 });
             }
         }
+
+        self.sync_note_find(window, cx);
 
         // Key events can draw before on_next_frame runs. Mount with focus and
         // the destination selection already set so the first input is not lost.
@@ -17556,6 +16847,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_open_daily))
             .on_action(cx.listener(Self::on_quick_capture))
             .on_action(cx.listener(Self::on_schedule_task))
+            .on_action(
+                cx.listener(|this, _: &EditTaskDate, window, cx| this.edit_task_date(window, cx)),
+            )
             .on_action(cx.listener(Self::on_open_inbox))
             .on_action(cx.listener(Self::on_close_folder))
             .on_action(cx.listener(Self::on_save))
@@ -17609,6 +16903,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_follow_link))
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_toggle_zen))
+            .on_action(cx.listener(Self::on_toggle_focus))
+            .on_action(cx.listener(Self::on_toggle_typewriter))
+            .on_action(cx.listener(Self::on_writing_focus))
             .on_action(cx.listener(Self::on_view_live))
             .on_action(cx.listener(Self::on_view_source))
             .on_action(cx.listener(Self::on_view_split))
@@ -17914,8 +17211,10 @@ impl Render for Workspace {
                     self.render_zen_figures(window.viewport_size().width - sheet_width, cx),
                 )
             })
-            .when_some(self.peek.clone(), |this, (kind, pos)| {
-                this.child(self.render_peek_card(&kind, pos, window, cx))
+            .when_some(self.peek.as_ref(), |this, (kind, pos)| {
+                this.capture_any_mouse_down(cx.listener(|this, _, _, cx| this.dismiss_peek(cx)))
+                    .on_scroll_wheel(cx.listener(|this, _, _, cx| this.dismiss_peek(cx)))
+                    .child(self.render_peek_card(kind, *pos, window, cx))
             })
             .when_some(self.file_menu.clone(), |this, (menu, pos)| {
                 this.child(
@@ -17957,7 +17256,7 @@ impl Workspace {
                     .filter(|l| !l.is_empty())
                     .collect(),
             ),
-            PeekKind::Note(path) => {
+            PeekKind::Note(path) | PeekKind::Wikilink(path) => {
                 let title = path
                     .file_stem()
                     .map(|s| s.to_string_lossy().to_string())
@@ -18127,7 +17426,7 @@ fn render_linked_mentions(
     mentions: Vec<PathBuf>,
     open: bool,
     colors: (gpui::Hsla, gpui::Hsla, gpui::Hsla, gpui::Hsla),
-    readable_width: Option<f32>,
+    page: crate::typography::Page,
     root: PathBuf,
     view: Entity<Workspace>,
 ) -> impl IntoElement {
@@ -18147,12 +17446,11 @@ fn render_linked_mentions(
         .child(
             v_flex()
                 .w_full()
-                .when_some(readable_width, |el, w| el.max_w(px(w)).mx_auto())
+                .map(|el| page.column(el))
                 .child(
                     div()
                         .id("mentions-toggle")
                         .w_full()
-                        .px_6()
                         .py_2()
                         .cursor_pointer()
                         .hover(move |s| s.bg(hover_bg.opacity(0.35)))
@@ -18271,6 +17569,13 @@ pub(crate) fn is_base(path: &std::path::Path) -> bool {
         .and_then(|e| e.to_str())
         .map(|e| e.eq_ignore_ascii_case("base"))
         .unwrap_or(false)
+}
+
+/// A name picked before a template prompt or a directory refresh may
+/// already be occupied by the time the note is ready to write.
+fn create_note_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    std::fs::File::create_new(path)?.write_all(bytes)
 }
 
 /// `dir/name`, or `dir/<stem> N.<ext>` for the first free `N` —
@@ -18426,19 +17731,44 @@ fn copy_into(dir: &Path, src: &Path) -> Option<PathBuf> {
     Some(dest)
 }
 
+/// Slash suggestions are generated as the user types. Apply the same limits
+/// as the dialog, without asking questions or resolving includes on each key.
+pub(crate) fn template_snippet(
+    root: &Path,
+    path: &Path,
+    title: &str,
+    now: chrono::NaiveDateTime,
+) -> Option<String> {
+    use crate::templater::{expand_bounded, TemplateCtx, MAX_EXPANSION_BYTES};
+    let text = template_workflows::read_template(root, path).ok()?;
+    let ctx = TemplateCtx::new(title, now);
+    Some(expand_bounded(&text, &ctx, MAX_EXPANSION_BYTES).ok()?.text)
+}
+
 /// `<templates_dir>/**/*.md` under the vault root, sorted for a stable dialog list.
 pub(crate) fn template_files(root: &std::path::Path, templates_dir: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    let mut stack = vec![root.join(templates_dir)];
+    let folder = if templates_dir.is_empty() || templates_dir == "." {
+        root.to_owned()
+    } else if let Some(dir) = crate::vault_settings_import::checked_vault_path(root, templates_dir)
+    {
+        dir
+    } else {
+        return out;
+    };
+    let mut stack = vec![folder];
     while let Some(dir) = stack.pop() {
         let Ok(read) = std::fs::read_dir(&dir) else {
             continue;
         };
         for entry in read.flatten() {
             let path = entry.path();
-            if path.is_dir() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() && !entry.file_name().to_string_lossy().starts_with('.') {
                 stack.push(path);
-            } else if path.extension().is_some_and(|e| e == "md") {
+            } else if kind.is_file() && crate::cli::is_markdown(&path) {
                 out.push(path);
             }
         }
@@ -18471,12 +17801,38 @@ struct DraggedTab(TabToken);
 #[derive(Clone)]
 struct DraggedBookmark(u64);
 
-/// What a hover-peek card shows: a note excerpt, or arbitrary text
-/// (footnote definitions carry their resolved body inline).
+/// A row can report hover-out after a wikilink to the same note has
+/// opened its own card. Keep their identities distinct when dismissing.
 #[derive(Clone, PartialEq)]
 pub enum PeekKind {
     Note(PathBuf),
+    Wikilink(PathBuf),
     Footnote(String, String),
+}
+
+/// Returns whether the visible card changed. Moving within the same target
+/// updates its position without requesting another render or note read.
+fn update_hover_preview(
+    peek: &mut Option<(PeekKind, gpui::Point<gpui::Pixels>)>,
+    kind: PeekKind,
+    event: &MouseMoveEvent,
+    dragging: bool,
+) -> bool {
+    // GPUI delivers mouse moves during drags but suppresses hover callbacks.
+    // Also cover the press before a drag passes the movement threshold.
+    if event.pressed_button.is_some() || dragging {
+        return peek.take().is_some();
+    }
+    match peek {
+        Some((k, at)) if *k == kind => {
+            *at = event.position;
+            false
+        }
+        _ => {
+            *peek = Some((kind, event.position));
+            true
+        }
+    }
 }
 
 impl Render for TreeDragPreview {
@@ -18622,6 +17978,17 @@ mod standalone_fs_check_tests {
     }
 
     #[test]
+    fn preview_snippet_survives_a_split_multibyte_character_at_the_read_limit() {
+        let path = std::env::temp_dir().join(format!("rista-snippet-{}.md", std::process::id()));
+        let first = "Innhold fra Ålesund.\n";
+        let text = format!("{first}{}ø", "a".repeat(1535 - first.len()));
+        std::fs::write(&path, text).unwrap();
+        let snippet = super::note_preview_snippet(&path);
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(snippet.as_deref(), Some(first.trim()));
+    }
+
+    #[test]
     fn preview_snippet_skips_frontmatter_and_markdown_prefixes() {
         let raw = "---\ntitle: Test\ntags: [work]\n---\n\n\n# Website relaunch\n\n> [!info] Launch Scope\n> Launch target is **November 30**.\n";
         assert_eq!(
@@ -18638,6 +18005,58 @@ mod standalone_fs_check_tests {
             super::extract_note_preview_snippet(task, None).as_deref(),
             Some("Ship Live Preview")
         );
+    }
+}
+
+#[cfg(test)]
+mod hover_preview_tests {
+    use super::{update_hover_preview, MouseButton, MouseMoveEvent, PeekKind};
+
+    #[test]
+    fn pressing_or_dragging_clears_the_card_until_a_fresh_hover() {
+        let note = PeekKind::Note("Projects.md".into());
+        let hover = MouseMoveEvent::default();
+        let pressed = MouseMoveEvent {
+            pressed_button: Some(MouseButton::Left),
+            ..Default::default()
+        };
+        for (event, dragging) in [(&pressed, false), (&hover, true)] {
+            let mut peek = None;
+            assert!(update_hover_preview(&mut peek, note.clone(), &hover, false));
+            assert!(update_hover_preview(
+                &mut peek,
+                note.clone(),
+                event,
+                dragging
+            ));
+            assert!(peek.is_none());
+            assert!(!update_hover_preview(
+                &mut peek,
+                note.clone(),
+                event,
+                dragging
+            ));
+            assert!(peek.is_none());
+            assert!(update_hover_preview(&mut peek, note.clone(), &hover, false));
+            assert!(peek.is_some());
+        }
+    }
+
+    #[test]
+    fn rapid_hovers_replace_the_target_without_repainting_each_move() {
+        let mut peek = None;
+        let hover = MouseMoveEvent::default();
+        for target in [
+            PeekKind::Note("Alpha.md".into()),
+            PeekKind::Note("Projects.md".into()),
+            PeekKind::Wikilink("Projects.md".into()),
+            PeekKind::Note("Projects.md".into()),
+        ] {
+            let mut over = || update_hover_preview(&mut peek, target.clone(), &hover, false);
+            assert!(over());
+            assert!(!over());
+            assert!(matches!(&peek, Some((kind, _)) if kind == &target));
+        }
     }
 }
 
@@ -18742,6 +18161,17 @@ mod import_tests {
                 Err(error) => panic!("could not create test directory: {error}"),
             }
         }
+    }
+
+    #[test]
+    fn creating_a_vault_note_cannot_replace_a_newly_occupied_name() {
+        let dir = unique_temp_dir("note");
+        let path = dir.join("Untitled.md");
+        super::create_note_file(&path, b"---\ntags: [keep]\n---\n").unwrap();
+        let error = super::create_note_file(&path, b"different").unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&path).unwrap(), b"---\ntags: [keep]\n---\n");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

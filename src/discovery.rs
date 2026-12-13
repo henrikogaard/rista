@@ -1,0 +1,360 @@
+//! Shared result rows and ways to move between the command palette,
+//! the file switcher and full-text search.
+use super::*;
+use crate::hotkeys;
+
+/// Promote useful actions without duplicating them or changing their IDs.
+pub(super) fn prioritize(available: &[PaletteCmd], vault: bool, note: bool) -> Vec<PaletteCmd> {
+    use PaletteCmd::*;
+    let first: &[PaletteCmd] = match (vault, note) {
+        (true, true) => &[
+            QuickSwitcher,
+            ProjectSearch,
+            Backlinks,
+            EditProperties,
+            Outline,
+        ],
+        (true, false) => &[QuickSwitcher, ProjectSearch, NewFile, DailyNote],
+        (false, true) => &[SaveAs, Outline, OpenFolder],
+        (false, false) => &[OpenFolder, OpenFile, RecentVaults, Settings],
+    };
+    let mut commands = available.to_vec();
+    commands.sort_by_key(|cmd| {
+        first
+            .iter()
+            .position(|item| item == cmd)
+            .unwrap_or(first.len())
+    });
+    commands
+}
+
+pub(super) fn path_item(path: &Path, root: Option<&Path>) -> CommandItem {
+    let is_dir = path.is_dir();
+    let icon = if is_dir {
+        assets::IconName::Folder
+    } else {
+        assets::IconName::File
+    };
+    let relative_path = root
+        .and_then(|root| path.strip_prefix(root).ok())
+        .unwrap_or(path);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let title = if !is_dir {
+        name.strip_suffix(".md").unwrap_or(&name).to_string()
+    } else {
+        name.to_string()
+    };
+    let folder = relative_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.to_string_lossy().into_owned());
+    let snippet = (!is_dir).then(|| note_preview_snippet(path)).flatten();
+    let label = relative_path.to_string_lossy().into_owned();
+    CommandItem::new()
+        .label(label.clone())
+        .keywords([title.clone()])
+        .child(move |_, cx| {
+            let theme = cx.theme();
+            v_flex()
+                .id("path-result")
+                .role(Role::Label)
+                .aria_value(match &snippet {
+                    Some(text) => format!("{label} · {text}"),
+                    None => label.clone(),
+                })
+                .w_full()
+                .min_w_0()
+                .gap_0p5()
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Icon::new(icon)
+                                .size_3p5()
+                                .flex_shrink_0()
+                                .text_color(theme.muted_foreground),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_sm()
+                                .truncate()
+                                .child(title.clone()),
+                        )
+                        .when_some(folder.clone(), |row, folder| {
+                            row.child(
+                                div()
+                                    .max_w(relative(0.5))
+                                    .text_xs()
+                                    .truncate()
+                                    .text_color(theme.muted_foreground)
+                                    .child(folder),
+                            )
+                        }),
+                )
+                .when_some(snippet.clone(), |col, snippet| {
+                    col.child(
+                        div()
+                            .pl(px(22.))
+                            .text_xs()
+                            .truncate()
+                            .text_color(theme.muted_foreground)
+                            .child(snippet),
+                    )
+                })
+        })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Picker {
+    Commands,
+    Files,
+}
+
+impl Picker {
+    // Dialogs own focus outside the Workspace dispatch path. Route the same
+    // actions here so each footer shortcut also works while typing a query.
+    pub(super) fn render(
+        self,
+        workspace: &Entity<Workspace>,
+        state: &Entity<CommandState>,
+        command: Command,
+    ) -> Div {
+        let footer = workspace.clone();
+        let mut command = command.footer(move |state, _, cx| self.footer(&footer, state, cx));
+        if self == Self::Files {
+            command = command.on_query(|query, window, cx| {
+                if query.trim_start().starts_with('>') {
+                    window.dispatch_action(OpenCommandPalette.boxed_clone(), cx);
+                }
+            });
+        }
+        let switch_view = workspace.clone();
+        let switch_state = state.clone();
+        let search_view = workspace.clone();
+        let search_state = state.clone();
+        let host =
+            div()
+                .w_full()
+                .child(command)
+                .on_action(move |_: &OpenProjectSearch, window, cx| {
+                    let query = search_state.read(cx).query(cx);
+                    window.close_dialog(cx);
+                    search::open_project_search_for(
+                        search_view.clone(),
+                        Some(content_query(&query)),
+                        window,
+                        cx,
+                    );
+                });
+        match self {
+            Self::Files => host.on_action(move |_: &OpenCommandPalette, window, cx| {
+                let query = switch_state.read(cx).query(cx);
+                window.close_dialog(cx);
+                let view = switch_view.clone();
+                window.defer(cx, move |window, cx| {
+                    view.update(cx, |ws, cx| ws.open_palette_for(query, window, cx));
+                });
+            }),
+            Self::Commands => host.on_action(move |_: &QuickOpen, window, cx| {
+                let query = switch_state.read(cx).query(cx);
+                window.close_dialog(cx);
+                let view = switch_view.clone();
+                window.defer(cx, move |window, cx| {
+                    view.update(cx, |ws, cx| {
+                        ws.open_quick_for(content_query(&query).to_owned(), window, cx)
+                    });
+                });
+            }),
+        }
+    }
+
+    fn footer(self, workspace: &Entity<Workspace>, state: &CommandState, cx: &App) -> Div {
+        let ws = workspace.read(cx);
+        let vault = ws.vault.read(cx);
+        let language = ws.settings.language;
+        let query = state.query(cx);
+        let query = query.trim();
+        let switch = match self {
+            Self::Files => hotkeys::hint(
+                cx,
+                "open_command_palette",
+                language.text("Commands", "Kommandoer"),
+            ),
+            Self::Commands => hotkeys::hint(
+                cx,
+                "quick_open",
+                language.text("Files and folders", "Filer og mapper"),
+            ),
+        };
+        let search_view = workspace.clone();
+        h_flex()
+            .w_full()
+            .items_center()
+            .flex_wrap()
+            .gap_1()
+            .px_2()
+            .py_1p5()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(
+                Button::new("switch-picker")
+                    .ghost()
+                    .xsmall()
+                    .label(switch)
+                    .on_click(move |_, window, cx| {
+                        let action = match self {
+                            Self::Files => OpenCommandPalette.boxed_clone(),
+                            Self::Commands => QuickOpen.boxed_clone(),
+                        };
+                        window.dispatch_action(action, cx);
+                    }),
+            )
+            .child(
+                Button::new("picker-search-vault")
+                    .ghost()
+                    .xsmall()
+                    .label(if vault.is_open() {
+                        hotkeys::hint(
+                            cx,
+                            "open_project_search",
+                            language.text("Search contents", "Søk i innhold"),
+                        )
+                    } else {
+                        hotkeys::hint(
+                            cx,
+                            "open_folder",
+                            language.text("Open folder…", "Åpne mappe…"),
+                        )
+                    })
+                    .on_click(move |_, window, cx| {
+                        if search_view.read(cx).vault.read(cx).is_open() {
+                            window.dispatch_action(OpenProjectSearch.boxed_clone(), cx);
+                        } else {
+                            window.close_dialog(cx);
+                            let view = search_view.clone();
+                            window.defer(cx, move |window, cx| {
+                                view.update(cx, |ws, cx| ws.on_open_folder(&OpenFolder, window, cx))
+                            });
+                        }
+                    }),
+            )
+            .when(
+                self == Self::Files
+                    && state.matched_count() == 0
+                    && vault.is_open()
+                    && can_create_note(query)
+                    && vault.resolve_wikilink(query).is_none(),
+                |row| {
+                    let view = workspace.clone();
+                    let target = query.to_owned();
+                    row.child(
+                        Button::new("quick-open-create")
+                            .ml_auto()
+                            .primary()
+                            .xsmall()
+                            .icon(assets::IconName::FilePlus)
+                            .label(language.text("Create note", "Opprett notat"))
+                            .on_click(move |_, window, cx| {
+                                window.close_dialog(cx);
+                                let target = target.clone();
+                                let view = view.clone();
+                                window.defer(cx, move |window, cx| {
+                                    view.update(cx, |ws, cx| {
+                                        ws.open_wikilink(&target, window, cx);
+                                    })
+                                });
+                            }),
+                    )
+                },
+            )
+    }
+}
+
+fn content_query(query: &str) -> &str {
+    let query = query.trim();
+    if query.starts_with('>') {
+        ""
+    } else {
+        query
+    }
+}
+
+fn can_create_note(query: &str) -> bool {
+    let stem = query.trim_end_matches(".md");
+    !stem.is_empty()
+        && !stem.contains("..")
+        && !stem.contains(['#', ':', '<', '>', '"', '|', '?', '*', '\\'])
+        && stem
+            .split('/')
+            .all(|part| !part.trim().is_empty() && part != ".")
+        && Path::new(query).extension().is_none_or(|ext| ext == "md")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{can_create_note, content_query, prioritize, HashSet, PaletteCmd};
+
+    #[test]
+    fn commands_follow_context_without_reintroducing_hidden_actions() {
+        use PaletteCmd::*;
+        for (vault, note, first) in [
+            (true, true, QuickSwitcher),
+            (false, false, OpenFolder),
+            (true, false, QuickSwitcher),
+            (false, true, SaveAs),
+        ] {
+            let commands = prioritize(PaletteCmd::ALL, vault, note);
+            assert_eq!(commands[0], first);
+            assert_eq!(commands.len(), PaletteCmd::ALL.len());
+            assert_eq!(
+                commands
+                    .iter()
+                    .map(|cmd| cmd.id())
+                    .collect::<HashSet<_>>()
+                    .len(),
+                commands.len()
+            );
+        }
+        assert_eq!(
+            prioritize(&[Settings, ProjectSearch], true, true),
+            [ProjectSearch, Settings]
+        );
+    }
+
+    #[test]
+    fn search_handoff_preserves_operators_and_tags_but_not_command_queries() {
+        assert_eq!(content_query(" > local graph"), "");
+        assert_eq!(content_query(" #travel "), "#travel");
+        assert_eq!(
+            content_query("path:Projects -draft"),
+            "path:Projects -draft"
+        );
+    }
+
+    #[test]
+    fn only_note_names_offer_creation() {
+        for query in ["Trip", "Ås/Plan.md", "My note"] {
+            assert!(can_create_note(query), "{query}");
+        }
+        for query in [
+            "",
+            ".md",
+            "> save",
+            "#intro",
+            "file:test",
+            "topic#link",
+            "note|alias",
+            "../test",
+            "/tmp/file",
+            "tmp/",
+            "image.png",
+            "Test.pdf",
+        ] {
+            assert!(!can_create_note(query), "{query}");
+        }
+    }
+}
