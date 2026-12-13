@@ -31,6 +31,7 @@ records what shipped in each release, including the four modes in 0.4.0.
 - [Settings](settings.md) — search preferences and shortcuts, preview changes and restore defaults.
 - [Task agenda](task-agenda.md) — checkbox dates, priorities, repeats, reminders, moves and Undo.
 - [Folder pages](folder-pages.md) — personal views, shared introductions, pins, filters and the [attachment browser](folder-pages.md#browse-attachments).
+- [External file recovery](external-file-recovery.md) — compare edits, keep both versions and repair links after moves.
 - [Workspace design](workspace-design.md) — density, controls and the light and dark visual reference.
 - [Workspace presets](workspace-presets.md) — preview, customize and restore per-vault arrangements without replacing tabs.
 - [Import note collections / Importer notatsamlinger](collection-import.md) — local Markdown exports from Notion, Bear and Apple Notes.
