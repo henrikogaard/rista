@@ -732,6 +732,7 @@ pub(crate) enum PaletteCmd {
     AssessVault,
     ImportVaultSettings,
     ToggleTheme,
+    ThemeGallery,
     Quit,
     Graph,
     LocalGraph,
@@ -867,6 +868,7 @@ impl PaletteCmd {
         Self::ExportDocx,
         Self::PublishNote,
         Self::ToggleTheme,
+        Self::ThemeGallery,
         Self::Settings,
         Self::WritingTypography,
         Self::AssessVault,
@@ -1003,6 +1005,7 @@ impl PaletteCmd {
             ExportDocx => "export_docx",
             PublishNote => "publish_note",
             ToggleTheme => "toggle_theme",
+            ThemeGallery => "theme_gallery",
             Settings => "open_settings",
             WritingTypography => "writing_typography",
             AssessVault => "assess_vault",
@@ -1144,6 +1147,7 @@ impl PaletteCmd {
             ExportPdf => "Eksporter notat som PDF…",
             PublishNote => "Publiser notat lokalt…",
             ToggleTheme => "Veksle tema",
+            ThemeGallery => "Temagalleri…",
             Settings => "Innstillinger",
             WritingTypography => "Skrift og sideoppsett…",
             AssessVault => "Sjekk hvelvkompatibilitet…",
@@ -1872,6 +1876,11 @@ impl PaletteCmd {
                 &["vault", "settings", "import", "preferences"],
             ),
             ToggleTheme => (assets::IconName::Moon, "Toggle theme", &["dark", "light"]),
+            ThemeGallery => (
+                assets::IconName::Moon,
+                "Theme gallery…",
+                &["palette", "colour", "appearance", "temagalleri", "farger"],
+            ),
             Quit => (assets::IconName::Close, "Quit Rísta", &["exit"]),
             Graph => (
                 assets::IconName::Waypoints,
@@ -8625,7 +8634,7 @@ impl Workspace {
 
     /// Re-render open previews after a theme change — colored highlights
     /// bake theme colors into the preview markup.
-    fn retheme_previews(&self, cx: &mut Context<Self>) {
+    pub(crate) fn retheme_previews(&self, cx: &mut Context<Self>) {
         for doc in &self.docs {
             doc.entity.update(cx, |doc, cx| {
                 doc.refresh_preview_style(cx);
@@ -9388,6 +9397,7 @@ impl Workspace {
                 self.show_vault_settings_import(false, false, window, cx)
             }
             PaletteCmd::ToggleTheme => self.on_toggle_theme(&ToggleTheme, window, cx),
+            PaletteCmd::ThemeGallery => self.defer_dialog(theme::gallery::open, window, cx),
             PaletteCmd::Quit => window.dispatch_action(Quit.boxed_clone(), cx),
         }
     }

@@ -1,0 +1,19 @@
+{
+  "format": 1, "id": "hearth", "revision": 1, "name": "Hearth",
+  "creator": "Rísta", "licence": "MIT", "style": "warm",
+  "themes": [{
+    "name": "Hearth Night", "mode": "dark",
+    "colors": {
+      "background": "#1F1616", "sidebar.background": "#281C1C",
+      "group_box.background": "#302422", "foreground": "#FFF0DC",
+      "border": "#59423B", "selection": "#694733",
+      "primary.background": "#FFBA79", "primary.foreground": "#361D0C",
+      "link": "#FFC998", "rista.tag": "#E7B0D8", "rista.code": "#211919"
+    },
+    "highlight": {"syntax": {
+      "keyword": {"color": "#FFAB85"}, "string": {"color": "#C8DB99"},
+      "number": {"color": "#FFD984"}, "function": {"color": "#E7B0D8"},
+      "comment": {"color": "#C59E89"}
+    }}
+  }]
+}

@@ -15,6 +15,7 @@ records what shipped in each release, including the four modes in 0.4.0.
 - [Architecture](ARCHITECTURE.md) — current runtime structure and file behavior.
 - [Optional encrypted sync](optional-sync.md) — storage choices, recovery and the recommendation to defer a managed service.
 - [Theme editor](theme-editor.md) — preview, save and exchange a pair of palettes.
+- [Theme gallery](theme-gallery.md) — try palettes across open notes, install updates and revert a change.
 - [Structured reports](structured-reports.md) — Bases and Dataview compatibility, task queries and examples.
 - [Advanced search](advanced-search.md) — query operators, scopes, and embedded query blocks.
 - [Prose assistance / Skrivehjelp](prose-assistance.md) — punctuation, spelling and grammar in English and Norwegian.
@@ -30,6 +31,7 @@ records what shipped in each release, including the four modes in 0.4.0.
 - [JSON Canvas](canvas.md) — native boards, supported controls, preservation, and current limitations.
 - [Writing goals and statistics / Skrivemål og statistikk](writing-goals.md) — local document and session targets, selections and Zen mode.
 - [Settings](settings.md) — search preferences and shortcuts, preview changes and restore defaults.
+- [Transfer preferences](personal-profile.md) — review app and vault settings before applying or restoring a profile.
 - [Task agenda](task-agenda.md) — checkbox dates, priorities, repeats, reminders, moves and Undo.
 - [Folder pages](folder-pages.md) — personal views, shared introductions, pins, filters and the [attachment browser](folder-pages.md#browse-attachments).
 - [Workspace design](workspace-design.md) — density, controls and the light and dark visual reference.
