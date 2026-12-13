@@ -54,9 +54,19 @@ readable column at a given pane width.
   longer marks for higher levels. Each mark has the heading's accessible
   name and a 24px wide target in the outer margin. The height follows
   the workspace tool size.
-- **Status** gives the file path less room before dropping panel button
-  labels. The buttons keep their accessible names. The tab strip scrolls
-  horizontally when there are more tabs than fit between the controls.
+- **Status** keeps unsaved changes, disk conflicts and the missing-link
+  count visible even when every optional item is hidden. Activate the
+  warning to open Links. The default order starts with the file path,
+  word count and estimated reading time at 200 words per minute.
+  In Source and Split, the cursor and selection count refer to the
+  Markdown source. Compact windows omit cursor details and group status
+  actions under **More status bar actions**.
+- **Toolbars** give Local graph and Agent a single home in the title bar.
+  Compact windows keep the first two workspace buttons and put the
+  rest under **More workspace actions**, beside Settings. The tab strip
+  scrolls horizontally. Document actions belong to their own pane.
+  Change their order and visibility in
+  [Settings](settings.md#customize-the-toolbars-and-status-bar).
 
 The [palette test](../src/theme.rs) checks foreground and muted foreground
 at 4.5∶1 or higher and focus rings at 3∶1 or higher on the canvas, pane,
@@ -66,7 +76,8 @@ syntax colors and translucent layers can have different contrast.
 
 ## Visual reference
 
-Open the native captures below to compare the same content at full size.
+The native captures below show the density comparison before toolbar
+customization. They include the earlier status bar and its panel buttons.
 
 | View | Density | Width | Dark | Light |
 | --- | --- | ---: | --- | --- |
