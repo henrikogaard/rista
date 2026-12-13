@@ -478,16 +478,16 @@ const ACTION_COMMANDS: &[CommandSpec] = &[
     ),
     action_command!(
         "quick_open",
-        "Quick open",
-        "Åpne raskt",
+        "Quick switcher · Files and folders",
+        "Hurtigåpning · Filer og mapper",
         Some("secondary-p"),
         None,
         QuickOpen
     ),
     action_command!(
         "open_project_search",
-        "Search project",
-        "Søk i prosjektet",
+        "Search vault contents",
+        "Søk i hvelvets innhold",
         Some("secondary-shift-f"),
         None,
         OpenProjectSearch
@@ -568,7 +568,8 @@ pub(crate) enum HotkeyNotice {
     UnsupportedVersion(u32),
     UnknownCommand(String),
     InvalidShortcut(String),
-    Conflict(String),
+    Conflict(&'static str, Option<&'static str>),
+    VaultFallback(Box<Self>),
     SaveFailed,
 }
 
@@ -602,11 +603,28 @@ impl HotkeyNotice {
                     "Ugyldig snarvei for handling:",
                 )
             ),
-            Self::Conflict(id) => format!(
-                "{} {id}",
+            Self::Conflict(id, other) => {
+                let label = |id| command(id).map(|spec| spec.label(language)).unwrap_or(id);
+                let other = other
+                    .map(label)
+                    .unwrap_or_else(|| language.text("an editor shortcut", "en editorsnarvei"));
+                match language {
+                    Language::English => format!(
+                        "Shortcut conflict between “{}” and “{other}”. Choose another shortcut.",
+                        label(id)
+                    ),
+                    Language::Norwegian => format!(
+                        "Snarveien for «{}» kolliderer med «{other}». Velg en annen snarvei.",
+                        label(id)
+                    ),
+                }
+            }
+            Self::VaultFallback(notice) => format!(
+                "{} {}",
+                notice.message(language),
                 language.text(
-                    "Shortcut conflicts with another command or editor key:",
-                    "Snarveien kolliderer med en annen handling eller editorsnarvei:",
+                    "App shortcuts are active until the vault shortcuts are fixed.",
+                    "Appens snarveier brukes til snarveiene for hvelvet er rettet.",
                 )
             ),
             Self::SaveFailed => language
@@ -619,7 +637,10 @@ impl HotkeyNotice {
     }
 
     pub(crate) fn startup_message(&self, language: Language) -> String {
-        if matches!(self, Self::InvalidFile | Self::SaveFailed) {
+        if matches!(
+            self,
+            Self::InvalidFile | Self::SaveFailed | Self::VaultFallback(_)
+        ) {
             return self.message(language);
         }
         format!(
@@ -641,6 +662,7 @@ struct HotkeyRuntime {
     config: KeymapConfig,
     active: KeymapConfig,
     warning: Option<HotkeyNotice>,
+    vault_warning: Option<(PathBuf, HotkeyNotice)>,
 }
 
 impl Global for HotkeyRuntime {}
@@ -782,7 +804,7 @@ fn validate_conflicts(
                 continue;
             };
             if sequences_conflict(&candidate, &parse_keystrokes(&other_shortcut)?) {
-                return Err(HotkeyNotice::Conflict(command.id.to_string()));
+                return Err(HotkeyNotice::Conflict(command.id, Some(other.id)));
             }
         }
 
@@ -792,7 +814,7 @@ fn validate_conflicts(
             .chain(internal.iter())
             .filter(|binding| !binding_is_overridden(binding, config));
         if retained.any(|binding| sequences_conflict(&candidate, &binding_sequence(binding))) {
-            return Err(HotkeyNotice::Conflict(command.id.to_string()));
+            return Err(HotkeyNotice::Conflict(command.id, None));
         }
 
         let _ = binding_for(command, custom, mapper)?;
@@ -1018,6 +1040,7 @@ pub(crate) fn initialize(cx: &mut App, internal: Vec<KeyBinding>) {
         config: KeymapConfig::default(),
         active: KeymapConfig::default(),
         warning: None,
+        vault_warning: None,
     };
     match read_config(&keymap_path()) {
         Ok(config) => match rebuild_runtime(&runtime, &config, cx) {
@@ -1039,6 +1062,20 @@ pub(crate) fn initialize(cx: &mut App, internal: Vec<KeyBinding>) {
     cx.set_global(runtime);
 }
 
+pub(crate) fn shortcut_label(cx: &App, id: &str) -> Option<String> {
+    Some(
+        shortcut(cx, id)?
+            .split_whitespace()
+            .map(|stroke| {
+                Keystroke::parse(stroke)
+                    .ok()
+                    .map(|key| gpui_kit::component::kbd::Kbd::format(&key))
+            })
+            .collect::<Option<Vec<_>>>()?
+            .join(" "),
+    )
+}
+
 pub(crate) fn effective_shortcut(config: &KeymapConfig, id: &str) -> Option<String> {
     match config.bindings.get(id) {
         Some(Some(shortcut)) => Some(shortcut.clone()),
@@ -1052,10 +1089,19 @@ pub(crate) fn scoped_binding<'a>(
     root: Option<&Path>,
     id: &str,
 ) -> Option<&'a Option<String>> {
+    let root = root?;
+    if cx
+        .global::<HotkeyRuntime>()
+        .vault_warning
+        .as_ref()
+        .is_some_and(|(path, _)| path == root)
+    {
+        return None;
+    }
     cx.global::<WindowManager>()
         .settings
         .vault_preferences
-        .get(root?)?
+        .get(root)?
         .bindings
         .get(id)
 }
@@ -1064,6 +1110,13 @@ pub(crate) fn shortcut(cx: &App, id: &str) -> Option<String> {
     match cx.try_global::<HotkeyRuntime>() {
         Some(runtime) => effective_shortcut(&runtime.active, id),
         None => command(id).and_then(|spec| spec.default.map(str::to_string)),
+    }
+}
+
+pub(crate) fn hint(cx: &App, id: &str, label: &str) -> String {
+    match shortcut_label(cx, id) {
+        Some(keys) => format!("{label} ({keys})"),
+        None => label.to_owned(),
     }
 }
 
@@ -1087,14 +1140,28 @@ pub(crate) fn activate(root: Option<&Path>, cx: &mut App) {
         config.bindings.extend(overrides.bindings.clone());
     }
     if config == runtime.active {
+        if runtime.vault_warning.is_some() {
+            cx.global_mut::<HotkeyRuntime>().vault_warning = None;
+        }
         return;
     }
     match rebuild_runtime(runtime, &config, cx) {
         Ok(bindings) => {
             replace_bindings(cx, bindings);
-            cx.global_mut::<HotkeyRuntime>().active = config;
+            let state = cx.global_mut::<HotkeyRuntime>();
+            state.active = config;
+            state.vault_warning = None;
         }
-        Err(notice) => apply_runtime(cx, runtime.config.clone(), Some(notice)),
+        Err(notice) => {
+            // Preserve any app-level warning and never show rejected overrides as active.
+            apply_runtime(cx, runtime.config.clone(), runtime.warning.clone());
+            cx.global_mut::<HotkeyRuntime>().vault_warning = root.map(|path| {
+                (
+                    path.to_owned(),
+                    HotkeyNotice::VaultFallback(Box::new(notice)),
+                )
+            });
+        }
     }
 }
 
@@ -1105,8 +1172,13 @@ pub(crate) fn validate(cx: &App, bindings: &Bindings) -> Result<(), HotkeyNotice
 }
 
 pub(crate) fn warning(cx: &App) -> Option<HotkeyNotice> {
-    cx.try_global::<HotkeyRuntime>()
-        .and_then(|runtime| runtime.warning.clone())
+    cx.try_global::<HotkeyRuntime>().and_then(|runtime| {
+        runtime
+            .vault_warning
+            .as_ref()
+            .map(|(_, warning)| warning.clone())
+            .or_else(|| runtime.warning.clone())
+    })
 }
 
 fn commit_config(cx: &mut App, config: KeymapConfig) -> Result<(), HotkeyNotice> {
@@ -1522,6 +1594,7 @@ mod tests {
             config: KeymapConfig::default(),
             active: KeymapConfig::default(),
             warning: None,
+            vault_warning: None,
         };
         let before = runtime.config.clone();
         assert!(matches!(
@@ -1534,6 +1607,71 @@ mod tests {
     }
 
     #[test]
+    fn discovery_menus_and_hints_follow_swapped_and_unbound_vault_keys() {
+        let defaults = test_bindings();
+        let app = KeymapConfig::default();
+        for source in [
+            r#"{"version":1,"bindings":{"quick_open":"secondary-k","open_command_palette":"secondary-p"}}"#,
+            r#"{"version":1,"bindings":{"quick_open":null,"open_command_palette":null,"open_project_search":null}}"#,
+        ] {
+            let overrides = parse_config(source).unwrap().bindings;
+            let config = merge_imported_config(app.clone(), &overrides).unwrap();
+            let bindings = resolve_bindings(&[], &defaults, &[], &config, &mapper()).unwrap();
+            let keymap = gpui_kit::Keymap::new(bindings);
+            for language in [super::Language::English, super::Language::Norwegian] {
+                let menus = crate::menus(language, true);
+                for id in ["quick_open", "open_command_palette", "open_project_search"] {
+                    let spec = command(id).unwrap();
+                    let action = super::action_for(spec);
+                    let expected = effective_shortcut(&config, id);
+                    let labels = menus
+                        .iter()
+                        .flat_map(|menu| &menu.items)
+                        .filter_map(|item| match item {
+                            gpui_kit::MenuItem::Action {
+                                name, action: item, ..
+                            } if action.partial_eq(item.as_ref()) => Some(name),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>();
+                    assert_eq!(labels.len(), 1, "{id}");
+                    let actual = keymap
+                        .bindings_for_action(action.as_ref())
+                        .map(binding_sequence)
+                        .collect::<Vec<_>>();
+                    let expected = expected
+                        .map(|keys| parse_keystrokes(&keys).unwrap())
+                        .into_iter()
+                        .collect::<Vec<_>>();
+                    assert_eq!(actual, expected);
+                }
+            }
+        }
+        assert_eq!(
+            effective_shortcut(&app, "quick_open").as_deref(),
+            Some("secondary-p")
+        );
+    }
+
+    #[test]
+    fn discovery_conflict_names_both_actions_in_each_language() {
+        let config =
+            parse_config(r#"{"version":1,"bindings":{"quick_open":"secondary-k"}}"#).unwrap();
+        let notice = resolve_bindings(&[], &test_bindings(), &[], &config, &mapper())
+            .err()
+            .expect("the palette already has this shortcut");
+        for language in [super::Language::English, super::Language::Norwegian] {
+            let message = notice.message(language);
+            for id in ["quick_open", "open_command_palette"] {
+                assert!(
+                    message.contains(command(id).unwrap().label(language)),
+                    "{message}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn hotkey_normalized_modifier_aliases_conflict() {
         let mapper = mapper();
         let defaults = test_bindings();
@@ -1543,7 +1681,7 @@ mod tests {
         .unwrap();
         assert!(matches!(
             resolve_bindings(&[], &defaults, &[], &config, &mapper),
-            Err(HotkeyNotice::Conflict(_))
+            Err(HotkeyNotice::Conflict(..))
         ));
     }
 
@@ -1560,6 +1698,7 @@ mod tests {
             config: KeymapConfig::default(),
             active: KeymapConfig::default(),
             warning: None,
+            vault_warning: None,
         };
         let config = parse_config(r#"{"version":1,"bindings":{"new_file":"ctrl-alt-z"}}"#).unwrap();
         let rebuilt = rebuild_runtime_with_mapper(&runtime, &config, &mapper).unwrap();
@@ -1584,7 +1723,7 @@ mod tests {
                 .unwrap();
         assert!(matches!(
             resolve_bindings(&[], &defaults, &[], &unchanged_default, &mapper),
-            Err(HotkeyNotice::Conflict(_))
+            Err(HotkeyNotice::Conflict(..))
         ));
         // `secondary` resolves like the defaults on every platform (Cmd on
         // macOS, Ctrl elsewhere), so these collide everywhere.
@@ -1592,14 +1731,14 @@ mod tests {
             parse_config(r#"{"version":1,"bindings":{"new_file":"secondary-shift-n"}}"#).unwrap();
         assert!(matches!(
             resolve_bindings(&[], &defaults, &[], &equal, &mapper),
-            Err(HotkeyNotice::Conflict(_))
+            Err(HotkeyNotice::Conflict(..))
         ));
         let prefix =
             parse_config(r#"{"version":1,"bindings":{"new_file":"secondary-k secondary-s"}}"#)
                 .unwrap();
         assert!(matches!(
             resolve_bindings(&[], &defaults, &[], &prefix, &mapper),
-            Err(HotkeyNotice::Conflict(_))
+            Err(HotkeyNotice::Conflict(..))
         ));
     }
 
@@ -1611,7 +1750,7 @@ mod tests {
         let config = parse_config(r#"{"version":1,"bindings":{"new_file":"cmd-f"}}"#).unwrap();
         assert!(matches!(
             resolve_bindings(&framework, &defaults, &[], &config, &mapper),
-            Err(HotkeyNotice::Conflict(_))
+            Err(HotkeyNotice::Conflict(..))
         ));
     }
 }

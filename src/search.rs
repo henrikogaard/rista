@@ -322,7 +322,17 @@ impl Render for ProjectSearch {
         let replace_input = self.replace_input.clone();
         let replace_workspace = self.workspace.clone();
         let search_entity = this.clone();
-        let status = if self.busy {
+        let status = if bookmark_root.is_none() {
+            Some(crate::hotkeys::hint(
+                cx,
+                "open_folder",
+                if norwegian {
+                    "Åpne en mappe for å søke i innholdet"
+                } else {
+                    "Open a folder to search its contents"
+                },
+            ))
+        } else if self.busy {
             Some(
                 if norwegian {
                     "Søker…"
@@ -336,9 +346,9 @@ impl Render for ProjectSearch {
         } else if self.total == 0 && !self.query_input.read(cx).value().is_empty() {
             Some(
                 if norwegian {
-                    "Ingen treff"
+                    "Ingen treff. Prøv færre ord eller fjern et filter."
                 } else {
-                    "No results"
+                    "No results. Try fewer words or remove a filter."
                 }
                 .to_string(),
             )
@@ -913,10 +923,14 @@ impl Render for ProjectSearch {
                                 ListItem::new(ix)
                                     .role(Role::ListBoxOption)
                                     .aria_selected(ix == selected_index)
-                                    .accessibility_label(format!(
-                                        "{name}, {}, {subtitle}",
-                                        hit.count
-                                    ))
+                                    .accessibility_label(if hit.snippet.is_some() {
+                                        format!(
+                                            "{name}, {}, {subtitle} · {}",
+                                            hit.count, hit.sample
+                                        )
+                                    } else {
+                                        format!("{name}, {}, {}", hit.count, hit.sample)
+                                    })
                                     .w_full()
                                     .px_2p5()
                                     .py_1p5()
@@ -1043,7 +1057,7 @@ fn show_project_search(
     window.open_dialog(cx, move |dialog, _window, _cx| {
         dialog
             .named_dialog(
-                language.text("Find in project", "Søk i prosjektet"),
+                language.text("Search vault contents", "Søk i hvelvets innhold"),
                 language,
             )
             .w(px(780.).min(_window.viewport_size().width - px(32.)))

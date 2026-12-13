@@ -1922,7 +1922,11 @@ impl LiveView {
                         .ghost()
                         .xsmall()
                         .label("B")
-                        .named_icon(language.text("Bold", "Fet"))
+                        .named_icon(crate::hotkeys::hint(
+                            cx,
+                            "toggle_bold",
+                            language.text("Bold", "Fet"),
+                        ))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.apply_inline_wrap("**", window, cx);
                         })),
@@ -1932,7 +1936,11 @@ impl LiveView {
                         .ghost()
                         .xsmall()
                         .label("I")
-                        .named_icon(language.text("Italic (⌘I)", "Kursiv (⌘I)"))
+                        .named_icon(crate::hotkeys::hint(
+                            cx,
+                            "toggle_italic",
+                            language.text("Italic", "Kursiv"),
+                        ))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.apply_inline_wrap("*", window, cx);
                         })),
@@ -1942,7 +1950,11 @@ impl LiveView {
                         .ghost()
                         .xsmall()
                         .label("S")
-                        .named_icon(language.text("Strikethrough", "Gjennomstreking"))
+                        .named_icon(crate::hotkeys::hint(
+                            cx,
+                            "toggle_strikethrough",
+                            language.text("Strikethrough", "Gjennomstreking"),
+                        ))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.apply_inline_wrap("~~", window, cx);
                         })),
@@ -1952,7 +1964,11 @@ impl LiveView {
                         .ghost()
                         .xsmall()
                         .icon(assets::IconName::Code)
-                        .named_icon(language.text("Inline code", "Kode"))
+                        .named_icon(crate::hotkeys::hint(
+                            cx,
+                            "toggle_code",
+                            language.text("Inline code", "Kode"),
+                        ))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.apply_inline_wrap("`", window, cx);
                         })),
@@ -1962,7 +1978,11 @@ impl LiveView {
                         .ghost()
                         .xsmall()
                         .icon(assets::IconName::Highlighter)
-                        .named_icon(language.text("Highlight", "Utheving"))
+                        .named_icon(crate::hotkeys::hint(
+                            cx,
+                            "toggle_highlight",
+                            language.text("Highlight", "Utheving"),
+                        ))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.apply_inline_wrap("==", window, cx);
                         })),
@@ -1982,7 +2002,11 @@ impl LiveView {
                         .ghost()
                         .xsmall()
                         .icon(assets::IconName::Heading2)
-                        .named_icon(language.text("Heading 2", "Overskrift 2"))
+                        .named_icon(crate::hotkeys::hint(
+                            cx,
+                            "heading_2",
+                            language.text("Heading 2", "Overskrift 2"),
+                        ))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.toggle_heading_block(2, window, cx);
                         })),

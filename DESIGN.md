@@ -137,8 +137,11 @@ fallback such as Menlo.
   the file or tab to keep it; editing and pinning also keep it. Cmd-click opens a
   separate tab. Dirty, conflicted, and pinned documents cannot be replaced.
   Preview status is session-local; restored tabs are retained.
-- **Command palette** — group recent items, headings, commands and notes
-  as available. A leading `>` narrows the search to commands.
+- **Command palette** — centered `Command` dialog with contextual commands
+  first, followed by recent items, headings, notes, available tools and settings.
+- **Quick switcher** — sidebar file and folder navigation uses the same
+  result rows as the palette. Both pickers link to vault-content search.
+  Shortcut hints follow the active keymap and omit unbound keystrokes.
 - **Dialogs** — `open_dialog` for palette/search; `open_alert_dialog` for
   destructive confirms; `open_sheet_at(Placement::Right)` for settings.
 - **Status bar** — use a quiet row for the path, position, selection, word

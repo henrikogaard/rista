@@ -282,16 +282,13 @@ impl Workspace {
         self.open_path_switcher(
             folders,
             root,
-            self.tr("Move to folder…", "Flytt til mappe…"),
-            Rc::new(move |this, folder, window, cx| {
-                this.inbox_move(path.clone(), folder, window, cx)
-            }),
+            explorer_panel::PathPicker::InboxDestination(path),
             window,
             cx,
         );
     }
 
-    fn inbox_move(
+    pub(super) fn inbox_move(
         &mut self,
         path: PathBuf,
         folder: PathBuf,
