@@ -18,13 +18,16 @@ pub(super) fn prepare(plan: &mut Plan) -> Result<(), String> {
         index.files.insert(entry.path.clone());
         if entry.note {
             let stem = entry.path.with_extension("");
-            index
-                .titles
-                .entry(key(Path::new(stem.file_name().unwrap())))
-                .and_modify(|target| *target = None)
-                .or_insert_with(|| Some(entry.path.clone()));
+            let mut register = |name: &Path| {
+                index
+                    .titles
+                    .entry(key(name))
+                    .and_modify(|target| *target = None)
+                    .or_insert_with(|| Some(entry.path.clone()));
+            };
+            register(&stem);
             if stem.components().count() > 1 {
-                index.titles.insert(key(&stem), Some(entry.path.clone()));
+                register(Path::new(stem.file_name().unwrap()));
             }
         }
     }
@@ -49,7 +52,7 @@ pub(super) fn prepare(plan: &mut Plan) -> Result<(), String> {
                         .text("Cannot parse Markdown", "Kan ikke lese Markdown"),
                 )
             })?;
-            check.visit(&tree)?;
+            check.visit(&tree, false)?;
             if !check.edits.is_empty() {
                 let mut output = String::new();
                 let mut cursor = 0;
@@ -87,7 +90,7 @@ struct Check<'a> {
 }
 
 impl Check<'_> {
-    fn visit(&mut self, node: &Node) -> Result<(), String> {
+    fn visit(&mut self, node: &Node, in_label: bool) -> Result<(), String> {
         match node {
             Node::Link(link) => self.check_url(&link.url),
             Node::Definition(def) => self.check_url(&def.url),
@@ -99,7 +102,7 @@ impl Check<'_> {
                     "HTML beholdt. Sjekk formateringen.",
                 ),
             )),
-            Node::Text(_) => {
+            Node::Text(_) if !in_label => {
                 if let Some(pos) = node.position() {
                     self.convert_wiki(pos.start.offset..pos.end.offset)?;
                 }
@@ -110,10 +113,9 @@ impl Check<'_> {
             return Err(self.limit_error());
         }
         // A wiki link inside a link label would produce nested Markdown links.
-        if !matches!(node, Node::Link(_) | Node::LinkReference(_)) {
-            for child in node.children().into_iter().flatten() {
-                self.visit(child)?;
-            }
+        let in_label = in_label || matches!(node, Node::Link(_) | Node::LinkReference(_));
+        for child in node.children().into_iter().flatten() {
+            self.visit(child, in_label)?;
         }
         Ok(())
     }
@@ -169,6 +171,9 @@ impl Check<'_> {
 
     fn convert_wiki(&mut self, span: Range<usize>) -> Result<(), String> {
         for caps in self.wiki.captures_iter(&self.text[span.clone()]) {
+            if self.edits.len() + self.warnings.len() >= MAX_ENTRIES {
+                return Err(self.limit_error());
+            }
             let token = caps.get(0).unwrap();
             let start = span.start + token.start();
             if self.text[..start].ends_with('\\') {
@@ -201,9 +206,6 @@ impl Check<'_> {
             let replacement = format!("[{label}]({href}{anchor})");
             self.edits
                 .push((start..span.start + token.end(), replacement));
-            if self.edits.len() + self.warnings.len() > MAX_ENTRIES {
-                return Err(self.limit_error());
-            }
         }
         Ok(())
     }

@@ -65,6 +65,13 @@ fn real_dir(path: &Path) -> io::Result<bool> {
     }
 }
 
+fn is_bundle(path: &Path) -> bool {
+    matches!(
+        extension(path).as_str(),
+        "textbundle" | "app" | "rtfd" | "bearbk"
+    )
+}
+
 fn preview(source: &Path, destination: &Path, language: Language) -> Result<Plan, String> {
     let invalid = language.text(
         "Use absolute folder paths. Only the last destination folder may be new. Avoid symbolic links and ..",
@@ -79,6 +86,15 @@ fn preview(source: &Path, destination: &Path, language: Language) -> Result<Plan
         return Err(error(source, invalid));
     }
     let source = source.canonicalize().map_err(|e| error(source, e))?;
+    if is_bundle(&source) {
+        return Err(error(
+            &source,
+            language.text(
+                "Choose a Markdown export folder instead of a package.",
+                "Velg en mappe med eksporterte Markdown-filer.",
+            ),
+        ));
+    }
     let destination = if real_dir(destination).map_err(|_| error(destination, invalid))? {
         destination
             .canonicalize()
@@ -114,6 +130,9 @@ fn preview(source: &Path, destination: &Path, language: Language) -> Result<Plan
             item.status = inspect(&plan.destination, item).unwrap_or(Status::Conflict);
         }
     }
+    // Put blocking paths first even when reviewing a large tree.
+    plan.files
+        .sort_by_key(|item| item.status != Status::Conflict);
     Ok(plan)
 }
 
@@ -163,6 +182,16 @@ impl Plan {
                 }
                 let unique = names.insert(key(&path));
                 if meta.is_dir() {
+                    if is_bundle(&path) {
+                        self.warnings.push(error(
+                            &path,
+                            lang.text(
+                                "Skipped package. Export as Markdown.",
+                                "Pakke utelatt. Eksporter som Markdown.",
+                            ),
+                        ));
+                        continue;
+                    }
                     if !unique {
                         return Err(error(
                             &path,
@@ -198,17 +227,14 @@ impl Plan {
                     continue;
                 }
                 let mut bytes = Vec::new();
-                let too_large = || {
-                    error(
+                if meta.len() > remaining {
+                    return Err(error(
                         &path,
                         lang.text(
                             "Split this export into batches under 128 MiB.",
                             "Del eksporten i grupper under 128 MiB.",
                         ),
-                    )
-                };
-                if meta.len() > remaining {
-                    return Err(too_large());
+                    ));
                 }
                 File::open(child.path())
                     .and_then(|file| file.take(meta.len() + 1).read_to_end(&mut bytes))
@@ -300,18 +326,20 @@ impl Plan {
 // Only traverse real directories. Check again immediately before each write.
 fn parent_dirs(root: &Path, relative: &Path, create: bool) -> io::Result<bool> {
     let mut current = root.to_path_buf();
-    for part in
-        std::iter::once(Path::new("")).chain(relative.parent().unwrap().iter().map(Path::new))
-    {
-        current.push(part);
+    // A trailing slash makes symlink_metadata follow a directory link on Unix.
+    let mut parts = relative.parent().unwrap().iter();
+    loop {
         if !real_dir(&current)? {
             if !create {
                 return Ok(false);
             }
             fs::create_dir(&current)?;
         }
+        let Some(part) = parts.next() else {
+            return Ok(true);
+        };
+        current.push(part);
     }
-    Ok(true)
 }
 
 fn inspect(root: &Path, item: &Entry) -> io::Result<Status> {

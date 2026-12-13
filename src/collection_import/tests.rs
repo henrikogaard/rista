@@ -198,3 +198,54 @@ fn portable_name_collisions_are_detected_even_on_case_sensitive_volumes() {
         key(Path::new("a\u{30a}/book.MD"))
     );
 }
+
+#[test]
+fn nested_images_and_ambiguous_path_links_are_flagged() {
+    let export = Export::new();
+    export.add(
+        "Guide.md",
+        "[![photo](lost.png)](https://example.com)\n\n[[A/Sub]]",
+    );
+    export.add("A/Sub.md", "one");
+    export.add("A/Sub.markdown", "two");
+    let plan = export.preview();
+    for target in ["lost.png", "A/Sub"] {
+        assert!(plan.warnings.iter().any(|w| w.contains(target)), "{target}");
+    }
+    plan.apply().unwrap();
+    assert_eq!(
+        fs::read(export.source.join("Guide.md")).unwrap(),
+        fs::read(export.destination.join("Guide.md")).unwrap()
+    );
+}
+
+#[test]
+fn unsupported_bundles_remain_together_in_the_source() {
+    let export = Export::new();
+    export.add("Welcome.md", "# Hello");
+    export.add("Backup.textbundle/text.md", "private");
+    export.add("Backup.textbundle/assets/image.jpg", "photo");
+    let plan = export.preview();
+    assert_eq!(plan.new_count(), 1);
+    assert!(plan
+        .warnings
+        .iter()
+        .any(|w| w.contains("Backup.textbundle")));
+}
+
+#[cfg(unix)]
+#[test]
+fn no_clobber_even_after_the_last_check() {
+    use std::os::unix::fs::symlink;
+    let export = Export::new();
+    export.add("New.md", "new");
+    let plan = export.preview();
+    let other = export.source.parent().unwrap().join("other");
+    fs::create_dir(&other).unwrap();
+    symlink(&other, &export.destination).unwrap();
+    assert!(install(&export.destination, &plan.files[0]).is_err());
+    assert!(!other.join("New.md").exists());
+    fs::write(other.join("New.md"), "mine").unwrap();
+    assert!(install(&other, &plan.files[0]).is_err());
+    assert_eq!(fs::read_to_string(other.join("New.md")).unwrap(), "mine");
+}
