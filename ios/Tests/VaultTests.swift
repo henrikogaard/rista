@@ -113,6 +113,29 @@ final class VaultTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: folder.appending(path: target)), bytes)
     }
 
+    func testSearchScalingOnLocalNotes() async throws {
+        let clock = ContinuousClock()
+        let content = Data((String(repeating: "Field notes 🎧\n", count: 40) + "halyards").utf8)
+        for count in [10, 100] {
+            for index in 0..<count {
+                try content.write(to: folder.appending(path: "Trip \(index).md"))
+            }
+            let start = clock.now
+            let listing = try await files.list()
+            let listed = clock.now
+            let first = try await files.search("halyards", in: listing)
+            let searched = clock.now
+            let repeatResult = try await files.search("halyards", in: listing)
+            let end = clock.now
+            XCTAssertEqual(first.notes.count, count)
+            XCTAssertEqual(repeatResult.notes, first.notes)
+            let report = "Notes \(count), list \(listed - start), search \(searched - listed), repeat \(end - searched)"
+            let evidence = XCTAttachment(string: report)
+            evidence.lifetime = .keepAlways
+            add(evidence)
+        }
+    }
+
     func testInterruptedCaptureReusesReservedNameAndNeverReplaysInAnotherVault() async throws {
         var capture = Capture(text: "The [[ferry]] / log\nExact text")
         let path = capture.proposedPath
