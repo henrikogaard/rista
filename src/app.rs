@@ -6242,6 +6242,12 @@ impl Workspace {
     /// Inline-formatting wrap — `**`, `*`, `~~`, `==` around the
     /// selection or the word under the caret (palette + ⌘I).
     fn wrap(&mut self, marker: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.view_mode == ViewMode::Live {
+            if let Some(live) = self.active.and_then(|ix| self.docs[ix].live.clone()) {
+                live.update(cx, |live, cx| live.apply_inline_wrap(marker, window, cx));
+                return;
+            }
+        }
         if let Some(doc) = self.active_doc().cloned() {
             doc.update(cx, |doc, cx| doc.toggle_wrap(marker, window, cx));
         }
@@ -11691,6 +11697,22 @@ impl Workspace {
             self.close_tab_now(ix, window, cx);
         }
         self.vault.update(cx, |vault, cx| vault.refresh(cx));
+    }
+
+    pub(crate) fn hover_live_link(
+        &mut self,
+        path: PathBuf,
+        event: &MouseMoveEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if update_hover_preview(
+            &mut self.peek,
+            PeekKind::Wikilink(path),
+            event,
+            cx.has_active_drag(),
+        ) {
+            cx.notify();
+        }
     }
 
     /// Public hook used by preview plugins (wikilinks, transclusion

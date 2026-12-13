@@ -2301,7 +2301,7 @@ fn callout_accent(kind: &str, ctx: Option<&PreviewCtx>, cx: &App) -> gpui_kit::H
     }
 }
 
-fn semantic_color(role: &str, ctx: Option<&PreviewCtx>, cx: &App) -> Hsla {
+pub(crate) fn semantic_color(role: &str, ctx: Option<&PreviewCtx>, cx: &App) -> Hsla {
     let theme = cx.theme();
     let color_token = crate::style_snippets::color_token_for_role(role);
     ctx.and_then(|ctx| ctx.style.colors.get(color_token).copied())
@@ -3625,6 +3625,16 @@ struct WikiLinkPlugin {
     ctx: PreviewCtx,
 }
 
+impl PreviewCtx {
+    pub(crate) fn wiki_path(&self, target: &str, cx: &App) -> Option<PathBuf> {
+        let vault = self.vault.read(cx);
+        self.doc_path
+            .as_deref()
+            .and_then(|source| vault.resolve_wikilink_from(target, source))
+            .or_else(|| vault.resolve_wikilink(target))
+    }
+}
+
 /// Visible text of an mdast node — wiki labels are plain text almost
 /// always, but `[[x| *emphatic* ]]` nests inline children.
 fn mdast_plain_text(node: &mdast::Node) -> String {
@@ -3672,17 +3682,7 @@ impl MarkdownPlugin for WikiLinkPlugin {
 
     fn render(&self, node: &MarkdownNode, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let link = node.data::<WikiLink>().expect("wiki-link node data");
-        let resolved_path = self
-            .ctx
-            .doc_path
-            .as_deref()
-            .and_then(|source| {
-                self.ctx
-                    .vault
-                    .read(cx)
-                    .resolve_wikilink_from(&link.target, source)
-            })
-            .or_else(|| self.ctx.vault.read(cx).resolve_wikilink(&link.target));
+        let resolved_path = self.ctx.wiki_path(&link.target, cx);
         let resolved = resolved_path.is_some();
         let workspace = self.ctx.workspace.clone();
         let target = link.target.clone();

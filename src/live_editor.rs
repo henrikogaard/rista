@@ -24,7 +24,10 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use unicode_segmentation::UnicodeSegmentation;
+
+mod prose;
+mod selection;
 
 #[path = "live_find.rs"]
 pub(crate) mod live_find;
@@ -385,14 +388,8 @@ pub fn block_editable_body(kind: &BlockKind, source: &str) -> String {
                 source.to_string()
             }
         }
-        BlockKind::Blockquote { callout: None } => source
-            .lines()
-            .map(|line| {
-                let t = line.trim_start();
-                t.strip_prefix("> ")
-                    .or_else(|| t.strip_prefix('>'))
-                    .unwrap_or(line)
-            })
+        BlockKind::Blockquote { callout: None } => selection::quote_lines(source)
+            .map(|(_, line)| line)
             .collect::<Vec<_>>()
             .join("\n"),
         _ => source.to_string(),
@@ -811,6 +808,26 @@ pub fn toggle_wrap_selection(
     while end < text.len() && !text.is_char_boundary(end) {
         end += 1;
     }
+    if start == end {
+        if let Some((i, word)) = text
+            .unicode_word_indices()
+            .find(|(i, word)| *i <= start && start <= *i + word.len())
+        {
+            start = i;
+            end = i + word.len();
+        }
+    }
+    if text[start..end].contains('\n') {
+        return selection::wrap_blocks(text, start..end, marker)
+            .unwrap_or_else(|| (text.to_owned(), start..end));
+    }
+    if start != end {
+        let Some(trimmed) = selection::trim_selection(text, start..end) else {
+            return (text.to_owned(), start..end);
+        };
+        start = trimmed.start;
+        end = trimmed.end;
+    }
     let m = marker.len();
     if start >= m
         && end + m <= text.len()
@@ -841,90 +858,6 @@ pub fn toggle_wrap_selection(
     (out, (start + m)..(end + m))
 }
 
-/// Coalescing window for rapid same-block typing or deletion bursts in Live Preview.
-const LIVE_HISTORY_COALESCE_MS: u64 = 650;
-/// Maximum number of full-document snapshots retained in a note's Live Preview history.
-const LIVE_HISTORY_MAX_ENTRIES: usize = 200;
-
-/// Kind of edit recorded into [`LiveHistory`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EditGroup {
-    Typing,
-    Deleting,
-    Discrete,
-}
-
-/// One reversible document + cursor state in Live Preview.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LiveSnapshot {
-    pub doc_text: String,
-    pub active_range: Option<Range<usize>>,
-    pub active_kind: Option<BlockKind>,
-    pub caret: usize,
-}
-
-/// Document-level Undo/Redo history for Live Preview with smart burst coalescing
-/// and exact active-block + cursor restoration across block boundaries.
-#[derive(Default)]
-pub struct LiveHistory {
-    undo_stack: Vec<LiveSnapshot>,
-    redo_stack: Vec<LiveSnapshot>,
-    last_group: Option<EditGroup>,
-    last_edit_at: Option<Instant>,
-    last_block_start: Option<usize>,
-}
-
-impl LiveHistory {
-    pub fn record_before_edit(&mut self, before: LiveSnapshot, group: EditGroup, now: Instant) {
-        self.redo_stack.clear();
-        let block_start = before.active_range.as_ref().map(|r| r.start);
-        let should_coalesce = group != EditGroup::Discrete
-            && self.last_group == Some(group)
-            && block_start.is_some()
-            && block_start == self.last_block_start
-            && self.last_edit_at.is_some_and(|t| {
-                now.saturating_duration_since(t) <= Duration::from_millis(LIVE_HISTORY_COALESCE_MS)
-            })
-            && !self.undo_stack.is_empty();
-
-        if !should_coalesce && self.undo_stack.last() != Some(&before) {
-            if self.undo_stack.len() >= LIVE_HISTORY_MAX_ENTRIES {
-                self.undo_stack.remove(0);
-            }
-            self.undo_stack.push(before);
-        }
-        self.last_group = Some(group);
-        self.last_edit_at = Some(now);
-        self.last_block_start = block_start;
-    }
-
-    pub fn undo(&mut self, current: LiveSnapshot) -> Option<LiveSnapshot> {
-        let prev = self.undo_stack.pop()?;
-        if self.redo_stack.len() >= LIVE_HISTORY_MAX_ENTRIES {
-            self.redo_stack.remove(0);
-        }
-        self.redo_stack.push(current);
-        self.break_burst();
-        Some(prev)
-    }
-
-    pub fn redo(&mut self, current: LiveSnapshot) -> Option<LiveSnapshot> {
-        let next = self.redo_stack.pop()?;
-        if self.undo_stack.len() >= LIVE_HISTORY_MAX_ENTRIES {
-            self.undo_stack.remove(0);
-        }
-        self.undo_stack.push(current);
-        self.break_burst();
-        Some(next)
-    }
-
-    pub fn break_burst(&mut self) {
-        self.last_group = None;
-        self.last_edit_at = None;
-        self.last_block_start = None;
-    }
-}
-
 /// WYSIWYG Live Preview view bound to one [`Document`].
 pub struct LiveView {
     workspace: WeakEntity<Workspace>,
@@ -939,13 +872,11 @@ pub struct LiveView {
     last_doc_text: String,
     /// Exact editable body text last programmatically loaded into `block_editor`.
     last_block_text: String,
-    /// Document-level WYSIWYG Undo/Redo stack preserving block kind and cursor position.
-    history: LiveHistory,
-    /// Suppresses re-recording into `history` while a fallback `Document::editor` undo/redo runs.
-    applying_fallback_history: bool,
-    /// True once Live Preview has written edits or restored snapshots into `Document::editor`,
-    /// preventing fallback undo/redo from reversing into out-of-sync native editor history.
-    canonical_history_diverged: bool,
+    drag: Option<prose::Drag>,
+    hovered_wiki: Option<(usize, PathBuf)>,
+    // GPUI's public set_selected_range normalizes its endpoints. Retain the
+    // moving edge when extending a backwards range across editors.
+    reverse_selection: Option<Range<usize>>,
     title_input: Entity<InputState>,
     editing_title: bool,
     find_reveal: Option<live_find::FindReveal>,
@@ -1030,11 +961,18 @@ impl LiveView {
             },
         );
 
+        let selection_sub = cx.observe(&block_editor, |this, editor, cx| {
+            if this.active_range.is_some()
+                && editor.read(cx).value().as_ref() == this.last_block_text
+            {
+                this.sync_selection(cx);
+            }
+        });
         let doc_editor = doc.read(cx).editor.clone();
         let doc_sub = cx.subscribe_in(
             &doc_editor,
             window,
-            |this, editor, event: &InputEvent, _window, cx| {
+            |this, editor, event: &InputEvent, window, cx| {
                 if !matches!(event, InputEvent::Change) {
                     return;
                 }
@@ -1043,26 +981,20 @@ impl LiveView {
                     // This Change event was produced by LiveView's own write; stay in the block!
                     return;
                 }
-                let prev_text = std::mem::replace(&mut this.last_doc_text, current);
-                if this.applying_fallback_history {
-                    this.applying_fallback_history = false;
-                } else {
-                    // Record external mutations (e.g. inactive checkbox toggle, table edit,
-                    // property update) so ⌘Z in Live Preview cleanly reverses them too.
-                    this.history.record_before_edit(
-                        LiveSnapshot {
-                            doc_text: prev_text,
-                            active_range: this.active_range.clone(),
-                            active_kind: this.active_kind.clone(),
-                            caret: 0,
-                        },
-                        EditGroup::Discrete,
-                        Instant::now(),
-                    );
-                }
-                // External edit: reset active block so the AST stays in exact sync with buffer.
+                this.last_doc_text = current;
+                let focused = this
+                    .block_editor
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window)
+                    || this.focus_handle.is_focused(window);
                 this.active_range = None;
                 this.active_kind = None;
+                this.drag = None;
+                if focused {
+                    let sel = editor.read(cx).selected_range();
+                    this.select_document(sel.start, sel.end, window, cx);
+                }
                 cx.notify();
             },
         );
@@ -1076,16 +1008,16 @@ impl LiveView {
             active_kind: None,
             last_doc_text: initial_doc_text,
             last_block_text: String::new(),
-            history: LiveHistory::default(),
-            applying_fallback_history: false,
-            canonical_history_diverged: false,
+            drag: None,
+            hovered_wiki: None,
+            reverse_selection: None,
             title_input,
             editing_title: false,
             find_reveal: None,
             folded_headings: BTreeSet::new(),
             scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
-            _subscriptions: vec![block_sub, title_sub, doc_sub],
+            _subscriptions: vec![block_sub, title_sub, doc_sub, selection_sub],
         }
     }
 
@@ -1099,19 +1031,16 @@ impl LiveView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Range<usize> {
-        let mut new_range = range.start..(range.start + replacement.len());
+        let new_range = range.start..range.start + replacement.len();
         self.doc.update(cx, |doc, cx| {
-            doc.editor.update(cx, |ed, cx| {
-                let len = ed.value().len();
-                let start = range.start.min(len);
-                let end = range.end.min(len);
-                new_range = start..(start + replacement.len());
-                ed.set_selected_range(start..end, cx);
-                ed.replace(replacement, window, cx);
-            });
+            doc.replace_live_range(range, &replacement, window, cx);
         });
         self.last_doc_text = self.doc.read(cx).editor.read(cx).value().to_string();
-        self.canonical_history_diverged = true;
+        self.reverse_selection = None;
+        cx.defer_in(window, |this, _, cx| {
+            this.sync_selection(cx);
+            this.doc.update(cx, |doc, cx| doc.finish_projected_edit(cx));
+        });
         new_range
     }
 
@@ -1158,7 +1087,12 @@ impl LiveView {
     }
 
     pub fn focus_active_or_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.active_range.is_some() {
+        let sel = self.doc.read(cx).editor.read(cx).selected_range();
+        if self.document_selection(cx) != Some(sel.clone())
+            && (sel.start != 0 || sel.end != 0 || self.active_range.is_some())
+        {
+            self.select_document(sel.start, sel.end, window, cx);
+        } else if self.active_range.is_some() {
             self.block_editor.update(cx, |ed, cx| ed.focus(window, cx));
         } else {
             self.focus_handle.focus(window, cx);
@@ -1193,97 +1127,20 @@ impl LiveView {
         }
     }
 
-    fn current_snapshot(&self, cx: &App) -> LiveSnapshot {
-        let doc_text = self.doc.read(cx).editor.read(cx).value().to_string();
-        let caret = if self.active_range.is_some() {
-            self.block_editor.read(cx).cursor()
-        } else {
-            0
-        };
-        LiveSnapshot {
-            doc_text,
-            active_range: self.active_range.clone(),
-            active_kind: self.active_kind.clone(),
-            caret,
-        }
+    pub(crate) fn perform_undo(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.queue_history(false, cx);
     }
 
-    fn record_discrete_snapshot(&mut self, cx: &App) {
-        let snap = self.current_snapshot(cx);
-        self.history
-            .record_before_edit(snap, EditGroup::Discrete, Instant::now());
+    pub(crate) fn perform_redo(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.queue_history(true, cx);
     }
 
-    fn restore_snapshot(
-        &mut self,
-        snap: LiveSnapshot,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.last_doc_text = snap.doc_text.clone();
-        self.canonical_history_diverged = true;
-        self.doc.update(cx, |doc, cx| {
-            doc.replace_without_history(snap.doc_text.clone(), window, cx);
+    fn queue_history(&self, redo: bool, cx: &mut Context<Self>) {
+        let workspace = self.workspace.clone();
+        let doc = self.doc.clone();
+        cx.defer(move |cx| {
+            let _ = workspace.update(cx, |ws, cx| ws.queue_preview_history_pub(doc, redo, cx));
         });
-        let max_len = snap.doc_text.len();
-        let restored_range = snap.active_range.map(|r| {
-            let s = r.start.min(max_len);
-            let e = r.end.min(max_len).max(s);
-            s..e
-        });
-        self.active_range = restored_range.clone();
-        self.active_kind = snap.active_kind.clone();
-        if let (Some(range), Some(kind)) = (restored_range, snap.active_kind) {
-            if snap.doc_text.is_char_boundary(range.start)
-                && snap.doc_text.is_char_boundary(range.end)
-            {
-                let body = if range.is_empty() {
-                    String::new()
-                } else {
-                    block_editable_body(&kind, &snap.doc_text[range.start..range.end])
-                };
-                self.load_block_editor(body, snap.caret, window, cx);
-            } else {
-                self.active_range = None;
-                self.active_kind = None;
-                self.focus_handle.focus(window, cx);
-            }
-        } else {
-            self.focus_handle.focus(window, cx);
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn perform_undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let current = self.current_snapshot(cx);
-        if let Some(prev) = self.history.undo(current) {
-            self.restore_snapshot(prev, window, cx);
-            return;
-        }
-        if self.canonical_history_diverged {
-            return;
-        }
-        if let Some(ws) = self.workspace.upgrade() {
-            self.applying_fallback_history = true;
-            let doc = self.doc.clone();
-            ws.update(cx, |ws, cx| ws.queue_preview_history_pub(doc, false, cx));
-        }
-    }
-
-    pub(crate) fn perform_redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let current = self.current_snapshot(cx);
-        if let Some(next) = self.history.redo(current) {
-            self.restore_snapshot(next, window, cx);
-            return;
-        }
-        if self.canonical_history_diverged {
-            return;
-        }
-        if let Some(ws) = self.workspace.upgrade() {
-            self.applying_fallback_history = true;
-            let doc = self.doc.clone();
-            ws.update(cx, |ws, cx| ws.queue_preview_history_pub(doc, true, cx));
-        }
     }
 
     fn activate_block_index(
@@ -1300,7 +1157,6 @@ impl LiveView {
         };
         let body = block_editable_body(&block.kind, &block.source);
         let caret = if caret_at_start { 0 } else { body.len() };
-        self.history.break_burst();
         self.active_range = Some(block.range.clone());
         self.active_kind = Some(block.kind.clone());
         self.load_block_editor(body, caret, window, cx);
@@ -1310,7 +1166,6 @@ impl LiveView {
     fn activate_empty_line(&mut self, offset: usize, window: &mut Window, cx: &mut Context<Self>) {
         let len = self.doc.read(cx).editor.read(cx).value().len();
         let pos = offset.min(len);
-        self.history.break_burst();
         self.active_range = Some(pos..pos);
         self.active_kind = Some(BlockKind::Paragraph);
         self.load_block_editor(String::new(), 0, window, cx);
@@ -1318,7 +1173,6 @@ impl LiveView {
     }
 
     fn deactivate_block(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.history.break_burst();
         self.active_range = None;
         self.active_kind = None;
         self.focus_handle.focus(window, cx);
@@ -1340,31 +1194,15 @@ impl LiveView {
             return;
         }
 
-        let prev_len = self.last_block_text.len();
-        let new_len = body.len();
-        let before_caret = if new_len >= prev_len {
-            new_caret.saturating_sub(new_len - prev_len)
-        } else {
-            (new_caret + (prev_len - new_len)).min(prev_len)
-        };
-        let before_snapshot = LiveSnapshot {
-            doc_text: self.last_doc_text.clone(),
-            active_range: Some(range.clone()),
-            active_kind: Some(kind.clone()),
-            caret: before_caret,
-        };
-        let is_live_transform = detect_live_block_transform(&kind, &body).is_some()
-            || (kind == BlockKind::Paragraph && body == "--- ");
-        let group = if is_live_transform || new_len > prev_len + 4 {
-            EditGroup::Discrete
-        } else if new_len < prev_len {
-            EditGroup::Deleting
-        } else {
-            EditGroup::Typing
-        };
-        self.history
-            .record_before_edit(before_snapshot, group, Instant::now());
+        if kind == BlockKind::Other {
+            let start = range.start;
+            self.write_doc_range(range, body, window, cx);
+            self.select_document(start + new_caret, start + new_caret, window, cx);
+            return;
+        }
 
+        let old_body = self.last_block_text.clone();
+        let old_kind = kind.clone();
         // Live WYSIWYG block shortcut transforms (`# `, `- `, `[ ] `, `1. `, `> `):
         if let Some((next_kind, stripped_body)) = detect_live_block_transform(&kind, &body) {
             kind = next_kind;
@@ -1396,7 +1234,14 @@ impl LiveView {
             return;
         }
 
-        let serialized = serialize_block_markdown(&kind, &body);
+        // Preserve original task case, setext underlines and optional closing
+        // hashes when only the literal body changed.
+        let serialized =
+            if kind == old_kind && (kind.is_list_item() || matches!(kind, BlockKind::Heading(_))) {
+                selection::replace_body(&kind, &self.last_doc_text[range.clone()], &old_body, &body)
+            } else {
+                serialize_block_markdown(&kind, &body)
+            };
         // When typing the first character onto a previously empty line that is followed
         // by a single `\n` before another block, insert an extra `\n` after it so the
         // new block stays cleanly separated instead of merging into the next block.
@@ -1498,7 +1343,6 @@ impl LiveView {
             marker,
             checked: !checked,
         };
-        self.record_discrete_snapshot(cx);
         let body = self.block_editor.read(cx).value().to_string();
         let serialized = serialize_block_markdown(&next_kind, &body);
         let new_range = self.write_doc_range(range, serialized, window, cx);
@@ -1530,7 +1374,6 @@ impl LiveView {
         //   keeping blank-line separation from neighboring list items.
         // - Non-empty item -> split into the next matching list item on the next line.
         if kind.is_list_item() {
-            self.record_discrete_snapshot(cx);
             if body.trim().is_empty() {
                 self.unwrap_list_item_to_paragraph(range, String::new(), window, cx);
                 return true;
@@ -1573,7 +1416,6 @@ impl LiveView {
         // otherwise keep writing inside the quote.
         if matches!(kind, BlockKind::Blockquote { callout: None }) {
             if before.ends_with('\n') && after.is_empty() {
-                self.record_discrete_snapshot(cx);
                 let kept = before.trim_end_matches('\n');
                 let first_md = serialize_block_markdown(&kind, kept);
                 let combined = format!("{first_md}\n\n");
@@ -1590,7 +1432,6 @@ impl LiveView {
         // Callouts keep multi-line editing inside the callout unless double-Enter at end.
         if matches!(kind, BlockKind::Blockquote { callout: Some(_) }) {
             if before.ends_with('\n') && after.is_empty() {
-                self.record_discrete_snapshot(cx);
                 let kept = before.trim_end_matches('\n');
                 let combined = format!("{kept}\n\n");
                 let written = self.write_doc_range(range, combined, window, cx);
@@ -1605,7 +1446,6 @@ impl LiveView {
 
         // Empty Paragraph: insert a single newline so every Enter visibly creates one
         // new blank line and moves the cursor down by one line without ever drifting.
-        self.record_discrete_snapshot(cx);
         if kind == BlockKind::Paragraph && body.is_empty() {
             let written = self.write_doc_range(range, "\n".to_string(), window, cx);
             self.active_range = Some(written.end..written.end);
@@ -1674,7 +1514,6 @@ impl LiveView {
         // 1. Backspace at column 0 of a Heading, List/Task item, or plain Quote unwraps
         // its block type into a plain Paragraph while keeping all text intact!
         if kind.is_list_item() {
-            self.record_discrete_snapshot(cx);
             let body = self.block_editor.read(cx).value().to_string();
             self.unwrap_list_item_to_paragraph(range, body, window, cx);
             return true;
@@ -1683,7 +1522,6 @@ impl LiveView {
             kind,
             BlockKind::Heading(_) | BlockKind::Blockquote { callout: None }
         ) {
-            self.record_discrete_snapshot(cx);
             let body = self.block_editor.read(cx).value().to_string();
             let written = self.write_doc_range(range, body.clone(), window, cx);
             self.active_kind = Some(BlockKind::Paragraph);
@@ -1720,7 +1558,6 @@ impl LiveView {
         // If there is an extra visible blank line immediately above, delete 1 `\n`
         // to move the cursor (or paragraph) up by one line cleanly.
         if gap_nl_count > normal_nl && start > 0 && raw.as_bytes()[start - 1] == b'\n' {
-            self.record_discrete_snapshot(cx);
             self.write_doc_range((start - 1)..start, String::new(), window, cx);
             self.active_range = Some((start - 1)..(end - 1));
             cx.notify();
@@ -1733,7 +1570,6 @@ impl LiveView {
             let Some(prev_ix) = prev_block_ix else {
                 return false;
             };
-            self.record_discrete_snapshot(cx);
             let prev_end = parsed.blocks[prev_ix].range.end;
             if start > prev_end {
                 self.write_doc_range(prev_end..start, String::new(), window, cx);
@@ -1755,7 +1591,6 @@ impl LiveView {
         else {
             return false;
         };
-        self.record_discrete_snapshot(cx);
         let serialized = serialize_block_markdown(&prev_kind, &merged_body);
         let written = self.write_doc_range(full_range, serialized, window, cx);
         self.active_range = Some(written);
@@ -1848,7 +1683,6 @@ impl LiveView {
         if next == current {
             return true;
         }
-        self.record_discrete_snapshot(cx);
         let next_kind = kind.with_indent(next);
         let body = self.block_editor.read(cx).value().to_string();
         let serialized = serialize_block_markdown(&next_kind, &body);
@@ -1889,26 +1723,19 @@ impl LiveView {
         false
     }
 
-    fn apply_inline_wrap(&mut self, marker: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.record_discrete_snapshot(cx);
-        let (text, sel) = {
-            let ed = self.block_editor.read(cx);
-            (ed.value().to_string(), ed.selected_range())
-        };
-        let (updated, new_sel) = toggle_wrap_selection(&text, sel, marker);
-        self.last_block_text = updated.clone();
-        self.block_editor.update(cx, |ed, cx| {
-            ed.set_value(updated.clone(), window, cx);
-            ed.set_selected_range(new_sel, cx);
-            ed.focus(window, cx);
-        });
-        if let (Some(range), Some(kind)) = (self.active_range.clone(), self.active_kind.clone()) {
-            let serialized = serialize_block_markdown(&kind, &updated);
-            let written = self.write_doc_range(range, serialized, window, cx);
-            self.active_range = Some(written);
-        }
-        self.refresh_block_decorations(cx);
-        cx.notify();
+    pub(crate) fn apply_inline_wrap(
+        &mut self,
+        marker: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sync_selection(cx);
+        self.doc
+            .update(cx, |doc, cx| doc.toggle_wrap(marker, window, cx));
+        let editor = self.doc.read(cx).editor.read(cx);
+        self.last_doc_text = editor.value().to_string();
+        let sel = editor.selected_range();
+        self.select_document(sel.start, sel.end, window, cx);
     }
 
     fn apply_link_wrap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1934,7 +1761,6 @@ impl LiveView {
         let Some(range) = self.active_range.clone() else {
             return;
         };
-        self.record_discrete_snapshot(cx);
         let next_kind = if self.active_kind == Some(BlockKind::Heading(level)) {
             BlockKind::Paragraph
         } else {
@@ -2310,6 +2136,37 @@ impl LiveView {
             .mt(px(-8.))
             .mb(px(-8.))
             .key_context("RistaLiveBlock")
+            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                if ev.button == MouseButton::Left {
+                    this.reverse_selection = None;
+                    cx.defer_in(window, |this, _, cx| {
+                        if let Some(sel) = this.document_selection(cx) {
+                            this.drag = Some(prose::Drag {
+                                anchor: sel.start,
+                                head: sel.start,
+                                from_editor: true,
+                            });
+                        }
+                    });
+                }
+            }))
+            .capture_any_mouse_up(cx.listener(|this, ev: &MouseUpEvent, window, cx| {
+                if ev.button == MouseButton::Left {
+                    this.end_editor_drag(ev.position, window, cx);
+                }
+            }))
+            .capture_action::<gpui_kit::base::actions::SelectLeft>(
+                cx.listener(|this, _, window, cx| this.extend(true, false, window, cx)),
+            )
+            .capture_action::<gpui_kit::base::actions::SelectRight>(
+                cx.listener(|this, _, window, cx| this.extend(false, false, window, cx)),
+            )
+            .capture_action::<gpui_kit::base::actions::SelectUp>(
+                cx.listener(|this, _, window, cx| this.extend(true, true, window, cx)),
+            )
+            .capture_action::<gpui_kit::base::actions::SelectDown>(
+                cx.listener(|this, _, window, cx| this.extend(false, true, window, cx)),
+            )
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation())
             .capture_action::<input::Undo>(cx.listener(|this, _, window, cx| {
@@ -2734,43 +2591,58 @@ impl Render for LiveView {
             };
             let ws_for_links = self.workspace.clone();
 
-            // Render list & task items directly with their native interactive gutter +
-            // inline-rendered body so active vs inactive states match pixel-for-pixel!
-            let block_body_el: AnyElement = if block.kind.is_list_item() {
-                let raw_body = block_editable_body(&block.kind, &block.source);
-                let display_body = match block.kind {
-                    BlockKind::TaskItem { checked: true, .. } if !raw_body.is_empty() => {
-                        format!("~~{raw_body}~~")
-                    }
-                    _ => raw_body,
-                };
-                let display_with_defs =
-                    with_reference_definitions(&display_body, &parsed.reference_definitions);
-                let preprocessed = preview::preprocess(
-                    &display_with_defs,
+            // Only prose has an editable glyph layout. Tables, embeds, HTML,
+            // and other rich blocks keep their existing preview plugins.
+            let is_item = block.kind.is_list_item();
+            let prepare = |source: &str| {
+                preview::preprocess(
+                    &with_reference_definitions(source, &parsed.reference_definitions),
                     &doc_path,
                     vault_root.as_deref(),
                     &image_resolver,
                     &mark_colors,
-                );
-                let text_el = gpui_kit::base::TextView::markdown(
-                    SharedString::from(format!("live-item-{}-{}", block_ix, block.start_line)),
-                    preprocessed,
                 )
-                .style(preview::text_style(&block_ctx, cx))
-                .when_some(style.typography.body_font.clone(), |el, font| {
-                    el.font_family(font)
-                })
-                .text_size(px(body_font_size))
-                .when_some(style.typography.line_height, |el, lh| {
-                    el.line_height(relative(lh))
-                })
-                .markdown_extensions(preview::extensions(&folds, Some(&block_ctx), false))
-                .selectable(false)
-                .on_link_click(move |link, _ev, window, cx| {
-                    Self::handle_link_click(ws_for_links.clone(), link.clone(), window, cx);
-                })
-                .w_full();
+            };
+            let body = block_editable_body(&block.kind, &block.source);
+            let prepared = prepare(&body);
+            let text_el = self
+                .prose(block, &body, &prepared, &block_ctx, body_font_size, cx)
+                .unwrap_or_else(|| {
+                    let source = match block.kind {
+                        BlockKind::TaskItem { checked: true, .. } if !body.is_empty() => {
+                            prepare(&format!("~~{body}~~"))
+                        }
+                        BlockKind::Code | BlockKind::ThematicBreak => preview::preprocess(
+                            &block.source,
+                            &doc_path,
+                            vault_root.as_deref(),
+                            &image_resolver,
+                            &mark_colors,
+                        ),
+                        _ if !is_item && body != block.source => prepare(&block.source),
+                        _ => prepared,
+                    };
+                    gpui_kit::base::TextView::markdown(
+                        SharedString::from(format!("live-block-{}-{}", block_ix, block.start_line)),
+                        source,
+                    )
+                    .style(preview::text_style(&block_ctx, cx))
+                    .when_some(style.typography.body_font.clone(), |el, font| {
+                        el.font_family(font)
+                    })
+                    .text_size(px(body_font_size))
+                    .when_some(style.typography.line_height, |el, lh| {
+                        el.line_height(relative(lh))
+                    })
+                    .markdown_extensions(preview::extensions(&folds, Some(&block_ctx), !is_item))
+                    .selectable(false)
+                    .on_link_click(move |link, _ev, window, cx| {
+                        Self::handle_link_click(ws_for_links.clone(), link.clone(), window, cx);
+                    })
+                    .w_full()
+                    .into_any_element()
+                });
+            let block_body_el = if is_item {
                 let gutter =
                     self.render_list_gutter(&block.kind, Some(block.start_line), false, cx);
                 let indent_px = (block.kind.indent() as f32) * 10.0;
@@ -2783,38 +2655,7 @@ impl Render for LiveView {
                     .child(div().flex_1().min_w_0().child(text_el))
                     .into_any_element()
             } else {
-                let source_for_render =
-                    if matches!(block.kind, BlockKind::Code | BlockKind::ThematicBreak) {
-                        block.source.clone()
-                    } else {
-                        with_reference_definitions(&block.source, &parsed.reference_definitions)
-                    };
-                let preprocessed = preview::preprocess(
-                    &source_for_render,
-                    &doc_path,
-                    vault_root.as_deref(),
-                    &image_resolver,
-                    &mark_colors,
-                );
-                gpui_kit::base::TextView::markdown(
-                    SharedString::from(format!("live-block-{}-{}", block_ix, block.start_line)),
-                    preprocessed,
-                )
-                .style(preview::text_style(&block_ctx, cx))
-                .when_some(style.typography.body_font.clone(), |el, font| {
-                    el.font_family(font)
-                })
-                .text_size(px(body_font_size))
-                .when_some(style.typography.line_height, |el, lh| {
-                    el.line_height(relative(lh))
-                })
-                .markdown_extensions(preview::extensions(&folds, Some(&block_ctx), true))
-                .selectable(false)
-                .on_link_click(move |link, _ev, window, cx| {
-                    Self::handle_link_click(ws_for_links.clone(), link.clone(), window, cx);
-                })
-                .w_full()
-                .into_any_element()
+                text_el
             };
 
             let is_heading = matches!(block.kind, BlockKind::Heading(_));
@@ -2991,6 +2832,14 @@ impl Render for LiveView {
                             .size_full()
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll)
+                            .on_mouse_up_out(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    if this.drag.take().is_some() {
+                                        cx.notify();
+                                    }
+                                }),
+                            )
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if this.active_range.is_some() {
                                     this.deactivate_block(window, cx);
@@ -3123,11 +2972,9 @@ mod tests {
     use super::{
         block_editable_body, build_render_slots, detect_live_block_transform,
         inline_title_duplicated, merge_block_with_previous, parse_live_document,
-        serialize_block_markdown, toggle_wrap_selection, visible_blocks, BlockKind, EditGroup,
-        LiveHistory, LiveSnapshot, RenderSlot,
+        serialize_block_markdown, toggle_wrap_selection, visible_blocks, BlockKind, RenderSlot,
     };
     use std::collections::BTreeSet;
-    use std::time::{Duration, Instant};
 
     #[test]
     fn parse_live_document_splits_list_and_task_items_with_exact_byte_ranges() {
@@ -3379,6 +3226,36 @@ mod tests {
     }
 
     #[test]
+    fn format_across_blocks_preserves_markdown_and_reference_definitions() {
+        let raw = "Before 🐚 café\n\n## Tide e\u{301}\n\n- [x] Last [map][id]\n\n[id]: https://example.org";
+        let range = raw.find("🐚").unwrap()..raw.find(" [map]").unwrap();
+        let (formatted, selected) = toggle_wrap_selection(raw, range.clone(), "**");
+        assert_eq!(
+            formatted,
+            "Before **🐚 café**\n\n## **Tide e\u{301}**\n\n- [x] **Last** [map][id]\n\n[id]: https://example.org"
+        );
+        assert_eq!(
+            &formatted[selected.clone()],
+            "🐚 café**\n\n## **Tide e\u{301}**\n\n- [x] **Last"
+        );
+        assert_eq!(
+            toggle_wrap_selection(&formatted, selected, "**"),
+            (raw.to_string(), range)
+        );
+    }
+
+    #[test]
+    fn a_single_line_selection_leaves_whitespace_outside_emphasis() {
+        let (marked, sel) = toggle_wrap_selection("First light falls", 5..12, "*");
+        assert_eq!(marked, "First *light* falls");
+        assert_eq!(&marked[sel], "light");
+        assert_eq!(
+            toggle_wrap_selection("a b", 1..2, "**"),
+            ("a b".to_string(), 1..2)
+        );
+    }
+
+    #[test]
     fn toggle_wrap_selection_wraps_and_unwraps_cleanly() {
         let (wrapped, sel) = toggle_wrap_selection("hello world", 6..11, "**");
         assert_eq!(wrapped, "hello **world**");
@@ -3394,79 +3271,6 @@ mod tests {
         let doc = parse_live_document("# Website Relaunch\n\nBody");
         assert!(inline_title_duplicated("Website relaunch", &doc.blocks));
         assert!(!inline_title_duplicated("Other Note", &doc.blocks));
-    }
-
-    #[test]
-    fn live_history_coalesces_typing_bursts_and_reverses_across_blocks() {
-        let mut h = LiveHistory::default();
-        let t0 = Instant::now();
-        let snap = |text: &str, range: std::ops::Range<usize>, caret: usize| LiveSnapshot {
-            doc_text: text.to_string(),
-            active_range: Some(range),
-            active_kind: Some(BlockKind::Paragraph),
-            caret,
-        };
-
-        // Rapid typing burst in block 0..: "a", "ab", "abc" coalesces to 1 undo step.
-        h.record_before_edit(snap("", 0..0, 0), EditGroup::Typing, t0);
-        h.record_before_edit(
-            snap("a", 0..1, 1),
-            EditGroup::Typing,
-            t0 + Duration::from_millis(80),
-        );
-        h.record_before_edit(
-            snap("ab", 0..2, 2),
-            EditGroup::Typing,
-            t0 + Duration::from_millis(160),
-        );
-
-        // Discrete Enter creates its own checkpoint.
-        h.record_before_edit(
-            snap("abc", 0..3, 3),
-            EditGroup::Discrete,
-            t0 + Duration::from_millis(200),
-        );
-
-        // Typing in the new block (5..): starts a separate burst.
-        h.record_before_edit(
-            snap("abc\n\n", 5..5, 0),
-            EditGroup::Typing,
-            t0 + Duration::from_millis(250),
-        );
-        h.record_before_edit(
-            snap("abc\n\nx", 5..6, 1),
-            EditGroup::Typing,
-            t0 + Duration::from_millis(320),
-        );
-
-        // Undo 1: reverts "xy" back to empty 2nd paragraph.
-        let s1 = h.undo(snap("abc\n\nxy", 5..7, 2)).unwrap();
-        assert_eq!(s1.doc_text, "abc\n\n");
-        assert_eq!(s1.active_range, Some(5..5));
-
-        // Undo 2: reverts Enter back to "abc|".
-        let s2 = h.undo(s1).unwrap();
-        assert_eq!(s2.doc_text, "abc");
-        assert_eq!(s2.caret, 3);
-
-        // Undo 3: reverts whole typing burst back to "".
-        let s3 = h.undo(s2).unwrap();
-        assert_eq!(s3.doc_text, "");
-        assert!(h.undo(s3.clone()).is_none());
-
-        // Redo walks forward through all 3 states cleanly.
-        let r1 = h.redo(s3).unwrap();
-        assert_eq!(r1.doc_text, "abc");
-        let r2 = h.redo(r1).unwrap();
-        assert_eq!(r2.doc_text, "abc\n\n");
-        let r3 = h.redo(r2).unwrap();
-        assert_eq!(r3.doc_text, "abc\n\nxy");
-        assert!(h.redo(r3.clone()).is_none());
-
-        // New edit after Undo clears the redo branch.
-        let back = h.undo(r3).unwrap();
-        h.record_before_edit(back, EditGroup::Typing, t0 + Duration::from_secs(2));
-        assert!(h.redo(snap("abc\n\nz", 5..6, 1)).is_none());
     }
 
     #[test]

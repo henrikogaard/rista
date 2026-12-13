@@ -46,6 +46,9 @@ the look and feel of the Mac.
 
 - Live, Source, Split, and Preview (`⌘1` through `⌘4`), with the
   preview following your place as you write.
+- In Live, click where you want to write. Drag or use Shift and the arrow
+  keys to select across paragraphs, headings and lists. Option-click to
+  edit a link.
 - Cover images, image embeds, callouts, tables, task lists, and note icons such
   as `:LiInbox:` — all from standard Markdown.
 - An outline for every note, link and image completion with `[[` and `![[`,

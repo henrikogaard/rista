@@ -1,5 +1,7 @@
 //! Document: one open note — editor, preview state, autosave, disk sync.
 
+mod edit;
+
 use crate::actions::{SpellCorrection, SpellIgnore, SpellLearn};
 use crate::canvas_history::CanvasHistory;
 use crate::history;
@@ -224,6 +226,7 @@ pub struct Document {
     pending_composer_history: Option<PendingComposerHistory>,
     composer_rollback_action: Option<ComposerHistoryDirection>,
     native_history_action: Option<u64>,
+    selection_history: edit::SelectionHistory,
     /// Focus mode: only the block under the caret stays lit —
     /// decorations recompute on cursor moves while this is on.
     pub focus_mode: bool,
@@ -494,6 +497,7 @@ impl Document {
             pending_composer_history: None,
             composer_rollback_action: None,
             native_history_action: None,
+            selection_history: edit::SelectionHistory::default(),
             focus_mode: false,
             focus_cursor: None,
             caret_line_start: None,
@@ -819,25 +823,20 @@ impl Document {
             .to_string()
     }
 
-    /// Replace the canonical buffer text from Live Preview history restoration
-    /// without pushing the full-buffer replacement onto `editor`'s native undo stack.
-    pub(crate) fn replace_without_history(
-        &mut self,
-        text: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.editor.update(cx, |ed, cx| {
-            ed.set_value(text, window, cx);
-        });
-        self.on_edited(window, cx);
-    }
-
     fn on_edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.reloading || self.is_read_only() {
             return;
         }
         let native_history_action = self.native_history_action.take().is_some();
+        if native_history_action {
+            if let Some(range) = self
+                .selection_history
+                .restored(&self.editor.read(cx).value())
+            {
+                self.editor
+                    .update(cx, |ed, cx| ed.set_selected_range(range, cx));
+            }
+        }
         if self.composer_rollback_action.take().is_some() {
             let current = self.editor.read(cx).value().to_string().into_bytes();
             self.dirty = self.disk_bytes.as_ref() != Some(&current);
@@ -980,6 +979,8 @@ impl Document {
         }
         self.composer_history_token = self.composer_history_token.wrapping_add(1);
         let token = self.composer_history_token;
+        self.selection_history
+            .prepare(direction, &self.editor.read(cx).value());
         self.native_history_action = Some(token);
         if let Some((expected, _)) = candidate {
             self.save_task.take();
@@ -3251,55 +3252,14 @@ impl Document {
         if self.is_canvas {
             return;
         }
-        self.editor.update(cx, |editor, cx| {
-            let text = editor.value().to_string();
-            let sel = editor.selected_range();
-            let word_char = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
-            let (start, end) = if sel.is_empty() {
-                let i = sel.start.min(text.len());
-                let bytes = text.as_bytes();
-                let mut s = i;
-                while s > 0 && word_char(bytes[s - 1]) {
-                    s -= 1;
-                }
-                let mut e = i;
-                while e < bytes.len() && word_char(bytes[e]) {
-                    e += 1;
-                }
-                if s == e {
-                    return;
-                }
-                (s, e)
-            } else {
-                (sel.start, sel.end)
-            };
-            let m = marker.len();
-            let (span, inner) = if start >= m
-                && end + m <= text.len()
-                && &text[start - m..start] == marker
-                && &text[end..end + m] == marker
-            {
-                (start - m..end + m, Some(text[start..end].to_string()))
-            } else if end - start >= 2 * m
-                && text[start..end].starts_with(marker)
-                && text[start..end].ends_with(marker)
-            {
-                (start..end, Some(text[start + m..end - m].to_string()))
-            } else {
-                (start..end, None)
-            };
-            let (replacement, inner_start, inner_len) = match inner {
-                Some(inner) => (inner.clone(), span.start, inner.len()),
-                None => (
-                    format!("{marker}{}{marker}", &text[start..end]),
-                    start + m,
-                    end - start,
-                ),
-            };
-            editor.set_selected_range(span, cx);
-            editor.replace(replacement, window, cx);
-            editor.set_selected_range(inner_start..inner_start + inner_len, cx);
-        });
+        let editor = self.editor.read(cx);
+        let text = editor.value();
+        let sel = editor.selected_range();
+        let (updated, selection) = crate::live_editor::toggle_wrap_selection(&text, sel, marker);
+        self.replace_live_range(0..text.len(), &updated, window, cx);
+        self.editor
+            .update(cx, |ed, cx| ed.set_selected_range(selection, cx));
+        self.finish_projected_edit(cx);
     }
 
     /// Toggle `> ` on every line the selection touches — the "Blockquote" command. Strips it only when every non-empty
