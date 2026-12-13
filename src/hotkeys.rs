@@ -1182,6 +1182,31 @@ pub(crate) fn validate(cx: &App, bindings: &Bindings) -> Result<(), HotkeyNotice
     rebuild_runtime(runtime, &config, cx).map(|_| ())
 }
 
+pub(crate) fn app_bindings(cx: &App) -> &Bindings {
+    &cx.global::<HotkeyRuntime>().config.bindings
+}
+
+/// Check the combined selection, including app changes inherited in other vaults.
+pub(crate) fn validate_transfer(
+    cx: &App,
+    bindings: &Bindings,
+    settings: &settings::Settings,
+) -> Result<(), HotkeyNotice> {
+    let runtime = cx.global::<HotkeyRuntime>();
+    if read_config(&keymap_path())? != runtime.config {
+        return Err(HotkeyNotice::InvalidFile);
+    }
+    let config = merge_imported_config(KeymapConfig::default(), bindings)?;
+    rebuild_runtime(runtime, &config, cx)?;
+    for overrides in settings.vault_preferences.values() {
+        if !overrides.bindings.is_empty() {
+            let scoped = merge_imported_config(config.clone(), &overrides.bindings)?;
+            rebuild_runtime(runtime, &scoped, cx)?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn warning(cx: &App) -> Option<HotkeyNotice> {
     cx.try_global::<HotkeyRuntime>().and_then(|runtime| {
         runtime

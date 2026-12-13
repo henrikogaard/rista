@@ -381,6 +381,10 @@ pub fn themes_dir() -> std::path::PathBuf {
 }
 
 pub fn install_themes(cx: &mut App) {
+    cx.set_global(load_catalog(&themes_dir()));
+}
+
+pub(crate) fn load_catalog(directory: &std::path::Path) -> ThemeCatalog {
     let mut sources = std::collections::HashMap::new();
     let mut remember = |set: &serde_json::Value| {
         for variant in set["themes"].as_array().into_iter().flatten() {
@@ -394,7 +398,7 @@ pub fn install_themes(cx: &mut App) {
     let set: ThemeSet = serde_json::from_value(builtins).expect("bundled themes must parse");
     let mut themes: Vec<_> = set.themes.into_iter().map(std::rc::Rc::new).collect();
     let mut errors = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(themes_dir()) {
+    if let Ok(entries) = std::fs::read_dir(directory) {
         let mut paths: Vec<_> = entries
             .flatten()
             .map(|entry| entry.path())
@@ -424,11 +428,11 @@ pub fn install_themes(cx: &mut App) {
             }
         }
     }
-    cx.set_global(ThemeCatalog {
+    ThemeCatalog {
         themes,
         errors,
         sources,
-    });
+    }
 }
 
 pub(crate) fn parse_custom(raw: &str) -> anyhow::Result<ThemeSet> {
