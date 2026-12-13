@@ -92,7 +92,7 @@ impl Workspace {
                 _subscriptions: subscriptions,
             }
         });
-        view.update(cx, |this, cx| this.refresh(cx));
+        let browser = view.clone();
         window.open_dialog(cx, move |dialog, window, _| {
             dialog
                 .title(lang.text("Attachments", "Vedlegg"))
@@ -103,6 +103,8 @@ impl Workspace {
                 .child(view.clone())
         });
         window.defer(cx, move |window, cx| {
+            // Refresh reads the workspace's vault after the opening action releases it.
+            browser.update(cx, |this, cx| this.refresh(cx));
             search.update(cx, |input, cx| input.focus(window, cx))
         });
     }
