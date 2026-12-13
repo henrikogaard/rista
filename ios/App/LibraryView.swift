@@ -151,6 +151,7 @@ struct LibraryView: View {
                         }.labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
                     }
                 }.buttonStyle(.borderless)
+                    .modifier(TabletRow(workspace: workspace, path: path))
             }
         }
     }

@@ -4,6 +4,7 @@ struct Session: Codable, Identifiable {
     static let phone = UUID(uuidString: "3323FCE9-8619-4118-AEFB-049EFAB60B1E")!
     let id: UUID
     var vault: Vault?
+    var tabletLayout: TabletLayout?
     var paths = [String]()
     var carets = [String: Int]()
     var drafts = [String: UUID]()
@@ -26,6 +27,7 @@ enum Panel: Identifiable {
 
 @MainActor @Observable
 final class Workspace {
+    let tablet = TabletControls()
     var session: Session
     var files: VaultFiles?
     var listing = Listing()
@@ -92,6 +94,10 @@ final class Workspace {
 
     func open(_ path: String) {
         if Markdown.isNote(path) {
+            if session.isTablet {
+                openTab(path)
+                return
+            }
             if let index = session.paths.firstIndex(of: path) {
                 session.paths = Array(session.paths.prefix(through: index))
             } else { session.paths.append(path) }

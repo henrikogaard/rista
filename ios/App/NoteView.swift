@@ -5,7 +5,7 @@ struct NoteView: View {
     let files: VaultFiles
     let path: String
 
-    private enum Mode { case write, tasks, links }
+    enum Mode { case write, tasks, links }
     @Environment(\.scenePhase) private var phase
     @State private var draft: Draft?
     @State private var mode = Mode.write
@@ -36,19 +36,20 @@ struct NoteView: View {
                 case .write:
                     MarkdownEditor(text: Binding(get: { self.draft?.text ?? draft.text }, set: edit),
                                    caret: Binding(get: { self.draft?.caret ?? 0 }, set: setCaret),
-                                   size: workspace.options.size ?? 16)
+                                   size: workspace.options.size ?? 16,
+                                   tablet: workspace.session.isTablet ? TabletSelection(workspace: workspace, path: path) : nil)
                 case .tasks: tasks(draft)
                 case .links: links(draft)
                 }
             } else if failure == nil { ProgressView() }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .modifier(TabletPane(workspace: workspace, files: files, path: path, draft: $draft, mode: $mode,
+                             attaching: $attaching, edit: edit, save: { save($0) }))
         .background(Color("Paper"))
         .disabled(busy)
-        .navigationTitle((path as NSString).lastPathComponent)
-        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if let draft {
+            if !workspace.session.isTablet, let draft {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(draft.dirty ? "Save" : "Saved") { save(draft) }
                         .disabled(busy || !draft.dirty).keyboardShortcut("s")

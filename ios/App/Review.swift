@@ -112,8 +112,13 @@ struct RecoveryView: View {
                     ShareLink(item: draft.text)
                     if draft.vault == workspace.session.vault?.id {
                         Button("Resume draft") {
-                            workspace.session.drafts[draft.path] = draft.id
-                            workspace.open(draft.path)
+                            if workspace.session.isTablet {
+                                do { try workspace.resumeInWindow(draft) }
+                                catch { workspace.error = error.localizedDescription }
+                            } else {
+                                workspace.session.drafts[draft.path] = draft.id
+                                workspace.open(draft.path)
+                            }
                             dismiss()
                         }
                     } else { Text("Select the original vault to resume editing.") }

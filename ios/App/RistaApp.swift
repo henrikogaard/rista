@@ -4,25 +4,43 @@ import QuickLook
 @main
 struct RistaApp: App {
     var body: some Scene {
-        WindowGroup { WorkspaceView() }
+        WindowGroup(for: UUID.self) { $windowID in
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                TabletScene(windowID: windowID)
+            } else {
+                WorkspaceView()
+            }
+        }
     }
 }
 
 struct WorkspaceView: View {
     @Environment(\.scenePhase) private var phase
-    @State private var workspace = Workspace()
+    @State private var workspace: Workspace
     @State private var router = IntentRouter.shared
+
+    init(sceneID: UUID = Session.phone) {
+        _workspace = State(initialValue: Workspace(sceneID: sceneID))
+    }
 
     var body: some View {
         @Bindable var workspace = workspace
-        NavigationStack(path: $workspace.session.paths) {
-            LibraryView(workspace: workspace)
-                .navigationDestination(for: String.self) { path in
-                    if let files = workspace.files {
-                        NoteView(workspace: workspace, files: files, path: path)
-                            .id(path)
-                    }
+        Group {
+            if workspace.session.isTablet {
+                TabletWorkspace(workspace: workspace)
+            } else {
+                NavigationStack(path: $workspace.session.paths) {
+                    LibraryView(workspace: workspace)
+                        .navigationDestination(for: String.self) { path in
+                            if let files = workspace.files {
+                                NoteView(workspace: workspace, files: files, path: path)
+                                    .navigationTitle((path as NSString).lastPathComponent)
+                                    .navigationBarTitleDisplayMode(.inline)
+                                    .id(path)
+                            }
+                        }
                 }
+            }
         }
         .task { await workspace.restore(); route() }
         .onChange(of: phase) { _, phase in
@@ -58,7 +76,7 @@ struct WorkspaceView: View {
     }
 
     private func route() {
-        guard workspace.ready, workspace.panel == nil, let request = router.request else { return }
+        guard (!workspace.session.isTablet || phase == .active), workspace.ready, workspace.panel == nil, let request = router.request else { return }
         router.request = nil
         guard workspace.files != nil else {
             workspace.error = "Choose a vault to continue. Shared text stays in Pending captures."
