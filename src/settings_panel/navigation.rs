@@ -1,0 +1,341 @@
+//! Search and navigation are local to the sheet. Entries only identify
+//! destinations, so finding a shortcut never dispatches its command.
+use super::*;
+use crate::accessibility::ActionExt;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::input::{MoveDown, MoveUp};
+use gpui_kit::component::Icon;
+
+pub(super) struct Navigation {
+    pub search: Entity<InputState>,
+    pub page: Option<Target>,
+    results: Vec<Target>,
+    selected: usize,
+    pub(super) scroll: ScrollHandle,
+    focus_control: bool,
+}
+
+impl Navigation {
+    pub fn new(search: Entity<InputState>) -> Self {
+        Self {
+            search,
+            page: None,
+            results: Self::categories(),
+            selected: 0,
+            scroll: ScrollHandle::new(),
+            focus_control: false,
+        }
+    }
+
+    fn categories() -> Vec<Target> {
+        Category::ALL
+            .iter()
+            .copied()
+            .map(Target::Category)
+            .collect()
+    }
+}
+
+pub(super) fn search_prompt(language: Language) -> &'static str {
+    language.text(
+        "Search settings and shortcuts…",
+        "Søk i innstillinger og snarveier…",
+    )
+}
+
+fn scope_hint(language: Language) -> &'static str {
+    language.text(
+        "Changes save immediately. View mode applies to this pane. Folder paths start at the vault root.",
+        "Endringer lagres straks. Visningen gjelder denne ruten. Mappestier starter i roten av hvelvet.",
+    )
+}
+
+impl SettingsView {
+    pub(crate) fn open(
+        &mut self,
+        target: Option<Target>,
+        settings: &Settings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sync_external_settings(settings, window, cx);
+        self.preview = Default::default();
+        self.nav
+            .search
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.navigate(target, window, cx);
+    }
+
+    fn navigate(&mut self, page: Option<Target>, window: &mut Window, cx: &mut Context<Self>) {
+        self.recording = None;
+        self.nav.page = page;
+        self.nav.focus_control = page.is_some();
+        self.nav.scroll.set_offset(Point::default());
+        if page.is_none() {
+            self.refresh_results(cx);
+        } else if matches!(
+            page,
+            Some(Target::Category(Category::Shortcuts) | Target::Setting(Setting::Hotkeys))
+        ) {
+            self.hotkey_search
+                .update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        self.nav.search.update(cx, |input, cx| {
+            input.focus(window, cx);
+            if page.is_none() {
+                input.select_all(window, cx);
+            }
+        });
+        cx.notify();
+    }
+
+    pub(super) fn refresh_results(&mut self, cx: &mut Context<Self>) {
+        let query = self.nav.search.read(cx).value();
+        self.nav.results = if query.trim().is_empty() {
+            Navigation::categories()
+        } else {
+            let index = entries(self.settings_cache.language, |id| hotkeys::shortcut(cx, id));
+            catalog::search(&index, &query)
+        };
+        self.nav.page = None;
+        self.nav.selected = 0;
+        self.nav.scroll.set_offset(Point::default());
+        self.recording = None;
+        cx.notify();
+    }
+
+    pub(super) fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.nav.page.is_some() {
+            self.nav.focus_control = true;
+            cx.notify();
+        } else if let Some(target) = self.nav.results.get(self.nav.selected).copied() {
+            self.navigate(Some(target), window, cx);
+        }
+    }
+
+    fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        if self.nav.page.is_some() {
+            self.refresh_results(cx);
+        }
+        let len = self.nav.results.len();
+        if len > 0 {
+            self.nav.selected =
+                (self.nav.selected as isize + delta).rem_euclid(len as isize) as usize;
+            self.nav.scroll.scroll_to_item(self.nav.selected);
+            cx.notify();
+        }
+    }
+
+    fn results(&self, language: Language, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.theme().colors;
+        let metrics = crate::workspace_design::Metrics::get(cx);
+        v_flex()
+            .id("settings-results")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.nav.scroll)
+            .gap_0p5()
+            .when(self.nav.results.is_empty(), |view| {
+                view.child(
+                    div()
+                        .id("settings-empty")
+                        .role(Role::Status)
+                        .text_sm()
+                        .p_2()
+                        .child(language.text(
+                            "No matching settings or shortcuts. Try a different search.",
+                            "Ingen treff i innstillinger eller snarveier. Prøv et annet søk.",
+                        )),
+                )
+            })
+            .children(
+                self.nav
+                    .results
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .map(|(ix, target)| {
+                        let name = target.label(language);
+                        let group = target.category().label(language);
+                        let hint = match target {
+                            Target::Shortcut(spec) => hotkeys::shortcut(cx, spec.id)
+                                .map(|key| catalog::key_label(&key))
+                                .unwrap_or_else(|| group.into()),
+                            _ if group == name => String::new(),
+                            _ => group.to_string(),
+                        };
+                        let label = if hint.is_empty() {
+                            name.to_string()
+                        } else {
+                            format!("{name} · {hint}")
+                        };
+                        h_flex()
+                            .id(("settings-result", ix))
+                            .named_action(label, colors.ring)
+                            .w_full()
+                            .h(metrics.row)
+                            .flex_shrink_0()
+                            .cursor_pointer()
+                            .px_2()
+                            .gap_2()
+                            .rounded(cx.theme().radius)
+                            .when(ix == self.nav.selected, |row| {
+                                row.bg(colors.accent)
+                                    .text_color(colors.accent_foreground)
+                                    .aria_selected(true)
+                            })
+                            .hover(move |row| row.bg(colors.muted).text_color(colors.foreground))
+                            .child(div().flex_1().min_w_0().truncate().text_sm().child(name))
+                            .child(div().max_w(px(148.)).truncate().text_xs().child(hint))
+                            .child(Icon::new(IconName::ChevronRight).size_3p5())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.navigate(Some(target), window, cx)
+                            }))
+                    }),
+            )
+    }
+
+    fn preview_bar(&self, language: Language, cx: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .w_full()
+            .flex_wrap()
+            .justify_end()
+            .gap_2()
+            .py_2()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(
+                Button::new("settings-cancel-preview")
+                    .small()
+                    .ghost()
+                    .label(language.text("Cancel preview", "Avbryt forhåndsvisning"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let preview = std::mem::take(&mut this.preview);
+                        this.apply_patch(cx, |s| preview.restore(s), window, false);
+                        this.preview = Default::default();
+                        this.nav
+                            .search
+                            .update(cx, |input, cx| input.focus(window, cx));
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("settings-keep")
+                    .small()
+                    .label(language.text("Keep changes", "Behold endringer"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.preview = Default::default();
+                        this.nav
+                            .search
+                            .update(cx, |input, cx| input.focus(window, cx));
+                        cx.notify();
+                    })),
+            )
+    }
+}
+
+impl Render for SettingsView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let settings = self
+            .workspace
+            .upgrade()
+            .map(|ws| ws.read(cx).settings().clone())
+            .unwrap_or_default();
+        let language = settings.language;
+        if std::mem::take(&mut self.nav.focus_control) {
+            // The input immediately precedes the controls in tab order. Wait
+            // until the destination has actually mounted before focusing it.
+            let handle = self.nav.search.focus_handle(cx);
+            window.on_next_frame(move |window, cx| {
+                if handle.is_focused(window) {
+                    window.focus_next(cx);
+                }
+            });
+        }
+        v_flex()
+            .size_full()
+            .gap_2()
+            .pb_2()
+            .when_some(self.nav.page, |view, page| {
+                let category = page.category();
+                view.child(
+                    h_flex()
+                        .w_full()
+                        .gap_1()
+                        .flex_wrap()
+                        .child(
+                            Button::new("settings-back")
+                                .small()
+                                .ghost()
+                                .icon(IconName::ChevronLeft)
+                                .label(if self.nav.search.read(cx).value().is_empty() {
+                                    language.text("Categories", "Kategorier")
+                                } else {
+                                    language.text("Results", "Treff")
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.navigate(None, window, cx)
+                                })),
+                        )
+                        .when(matches!(page, Target::Category(_)), |row| {
+                            row.child(
+                                div()
+                                    .text_sm()
+                                    .font_semibold()
+                                    .child(category.label(language)),
+                            )
+                        })
+                        .when(!matches!(page, Target::Category(_)), |row| {
+                            row.child(
+                                Button::new("show-category")
+                                    .small()
+                                    .ghost()
+                                    .label(category.label(language))
+                                    .accessibility_label(format!(
+                                        "{} {}",
+                                        language.text("Show", "Vis"),
+                                        category.label(language)
+                                    ))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.navigate(Some(Target::Category(category)), window, cx);
+                                    })),
+                            )
+                        }),
+                )
+            })
+            .child(
+                div()
+                    .w_full()
+                    .capture_action(
+                        cx.listener(|this, _: &MoveUp, _, cx| this.move_selection(-1, cx)),
+                    )
+                    .capture_action(
+                        cx.listener(|this, _: &MoveDown, _, cx| this.move_selection(1, cx)),
+                    )
+                    .child(
+                        Input::new(&self.nav.search)
+                            .aria_label(search_prompt(language))
+                            .prefix(Icon::new(IconName::Search).size_4())
+                            .cleanable(true)
+                            .w_full(),
+                    ),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(scope_hint(language)),
+            )
+            .child(match self.nav.page {
+                Some(page) => self
+                    .controls(page, &settings, window, cx)
+                    .into_any_element(),
+                None => self.results(language, cx).into_any_element(),
+            })
+            .when(self.preview.active(), |view| {
+                view.child(self.preview_bar(language, cx))
+            })
+    }
+}

@@ -22,6 +22,7 @@ records what shipped in each release, including the four modes in 0.4.0.
 - [Command-line interface](cli.md) — local commands, URL actions, and installation.
 - [Keyboard and VoiceOver](accessibility.md) — writing, navigation, focus, and macOS test evidence.
 - [JSON Canvas](canvas.md) — native boards, supported controls, preservation, and current limitations.
+- [Settings](settings.md) — search preferences and shortcuts, preview changes and restore defaults.
 - [Folder pages](folder-pages.md) — portable dashboard metadata, layouts, pins, and filters.
 - [Workspace design](workspace-design.md) — density, controls and the light and dark visual reference.
 - [Vault settings import](vault-settings-import.md) — read-only preview and explicit import of compatible vault preferences.

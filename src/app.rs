@@ -456,6 +456,7 @@ enum PaletteEntry {
     Heading(usize),
     Command(PaletteCmd),
     Tool(crate::extensions::Launcher),
+    Setting(crate::settings_panel::Target),
 }
 
 /// Extract a clean 1-line body snippet for Quick Switcher / Command Palette items
@@ -8577,14 +8578,32 @@ impl Workspace {
             .collect();
         self.palette_sections
             .push(tools.into_iter().map(PaletteEntry::Tool).collect());
+        let settings =
+            crate::settings_panel::entries(language, |id| crate::hotkeys::shortcut(cx, id));
+        let setting_items: Vec<_> = settings
+            .iter()
+            .map(|entry| {
+                CommandItem::new()
+                    .icon(assets::IconName::Settings)
+                    .label(entry.title.clone())
+                    .keywords([entry.keywords.clone()])
+            })
+            .collect();
+        self.palette_sections.push(
+            settings
+                .into_iter()
+                .map(|entry| PaletteEntry::Setting(entry.target))
+                .collect(),
+        );
+        let settings_label = self.tr("Settings", "Innstillinger");
         let tools_label = self.tr("Tools", "Verktøy");
         let commands_label = self.tr("Commands", "Kommandoer");
         let recent_label = self.tr("Recent", "Nylige");
         let headings_label = self.tr("Headings (#)", "Overskrifter (#)");
         let notes_label = self.tr("Notes", "Notater");
         let placeholder = self.tr(
-            "Notes, #headings, and commands…",
-            "Notater, #overskrifter og kommandoer…",
+            "Notes, #headings, commands and settings…",
+            "Notater, #overskrifter, kommandoer og innstillinger…",
         );
 
         let state = self.palette_state.clone();
@@ -8626,6 +8645,11 @@ impl Workspace {
                     CommandGroup::new()
                         .label(tools_label)
                         .items(tool_items.clone()),
+                )
+                .group(
+                    CommandGroup::new()
+                        .label(settings_label)
+                        .items(setting_items.clone()),
                 )
                 .empty(move |cmd_state, _window, cx| {
                     let q = cmd_state.query(cx).trim().to_string();
@@ -8801,6 +8825,14 @@ impl Workspace {
             }
             Some(PaletteEntry::Command(cmd)) => self.run_command(cmd, window, cx),
             Some(PaletteEntry::Tool(tool)) => self.confirm_tool(tool, window, cx),
+            Some(PaletteEntry::Setting(target)) => {
+                let workspace = cx.entity();
+                window.defer(cx, move |window, cx| {
+                    workspace.update(cx, |this, cx| {
+                        this.open_settings_at(Some(target), window, cx)
+                    });
+                });
+            }
             None => {}
         }
     }
@@ -9171,12 +9203,26 @@ impl Workspace {
     }
 
     fn on_open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings_at(None, window, cx);
+    }
+
+    fn open_settings_at(
+        &mut self,
+        target: Option<crate::settings_panel::Target>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings_sheet.is_some() {
+            return;
+        }
         let origin = window
             .focused(cx)
             .unwrap_or_else(|| self.focus_handle.clone());
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         self.settings_sheet = Some((focus, origin.downgrade()));
+        self.settings_view
+            .update(cx, |view, cx| view.open(target, &self.settings, window, cx));
         cx.notify();
     }
 
@@ -9193,6 +9239,8 @@ impl Workspace {
             cx.notify();
         }
     }
+
+    const SETTINGS_SHEET_WIDTH: f32 = 420.;
 
     // The component sheet hardcodes an unnamed close button. Use the same
     // base sheet and focus trap with a localized header and close action.
@@ -9211,7 +9259,7 @@ impl Workspace {
             .top(cx.theme().sheet.margin_top)
             .right_0()
             .bottom_0()
-            .w(px(420.))
+            .w(px(Self::SETTINGS_SHEET_WIDTH))
             .bg(cx.theme().background)
             .border_l_1()
             .border_color(cx.theme().border)
@@ -9246,7 +9294,7 @@ impl Workspace {
             .request_close(move |window, cx| {
                 handle.update(cx, |this, cx| this.close_settings(window, cx))
             })
-            .overlay(div().size_full().occlude().bg(cx.theme().overlay))
+            .overlay(div().size_full().occlude())
             .surface(surface)
     }
 
@@ -9919,6 +9967,18 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let mut settings = settings;
+        if settings.view_mode != self.settings.view_mode {
+            // Change the pane without moving keyboard focus out of Settings.
+            let mode = match settings.view_mode {
+                ViewMode::Live => PaneMode::Live,
+                ViewMode::Source => PaneMode::Source,
+                ViewMode::Split => PaneMode::Split,
+                ViewMode::Preview => PaneMode::Preview,
+            };
+            self.layout.set_mode(self.layout.focused(), mode);
+            settings.editor_session = Some(self.layout.snapshot());
+        }
         self.apply_settings_inner(settings, window, cx, true);
     }
 
@@ -17114,7 +17174,7 @@ impl Workspace {
             )
     }
 
-    fn render_status_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_status_bar(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
         let ui = Metrics::get(cx);
         let doc = self.active_doc();
         // Boards, images and folder pages have no caret, words or view mode.
@@ -17147,8 +17207,7 @@ impl Workspace {
                 )
             })
             .unwrap_or_default();
-        let compact =
-            window.viewport_size().width < px(960.) || self.status_note.is_some() || conflict;
+        let compact = width < px(960.) || self.status_note.is_some() || conflict;
 
         let mode_label = match self.settings.view_mode {
             ViewMode::Live => self.tr("Live", "Direkte"),
@@ -17303,9 +17362,10 @@ impl Workspace {
                             )
                         },
                     )
-                    .when(
-                        doc.is_some_and(|doc| !doc.read(cx).outgoing_unresolved.is_empty()),
-                        |bar| {
+                    .when_some(
+                        doc.map(|doc| doc.read(cx).outgoing_unresolved.len())
+                            .filter(|&count| count > 0),
+                        |bar, count| {
                             bar.child(
                                 Button::new("link-diagnostics")
                                     .ghost()
@@ -17313,10 +17373,12 @@ impl Workspace {
                                     .min_h(ui.target)
                                     .icon(assets::IconName::TriangleAlert)
                                     .label(format!(
-                                        "{} {}",
-                                        doc.map(|doc| doc.read(cx).outgoing_unresolved.len())
-                                            .unwrap_or(0),
-                                        self.tr("missing links", "manglende lenker")
+                                        "{count} {}",
+                                        if count == 1 {
+                                            self.tr("missing link", "manglende lenke")
+                                        } else {
+                                            self.tr("missing links", "manglende lenker")
+                                        }
                                     ))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.settings.inspector_open = true;
@@ -17539,9 +17601,19 @@ impl Render for Workspace {
             });
         }
         let has_workspace = vault_open || !self.docs.is_empty();
-        let sidebar_visible = vault_open && !self.settings.sidebar_collapsed && !self.zen;
         let gutter = Metrics::get(cx).gap / 2.;
-        let dock_visible = !self.zen
+        let previewing = self.settings_sheet.is_some() && self.active_doc().is_some();
+        let sheet_width = px(if previewing {
+            Self::SETTINGS_SHEET_WIDTH
+        } else {
+            0.
+        });
+        let sidebar_visible = vault_open
+            && !self.settings.sidebar_collapsed
+            && !self.zen
+            && (!previewing || window.viewport_size().width > px(1100.));
+        let dock_visible = !previewing
+            && !self.zen
             && (self.settings.graph_dock_open
                 || self.settings.agent_open
                 || self.settings.inspector_open);
@@ -17549,6 +17621,7 @@ impl Render for Workspace {
 
         let root = v_flex()
             .size_full()
+            .pr(sheet_width)
             .relative()
             // Editor history is action-only. Mount its normal handlers for one
             // frame in Preview, without moving focus or showing a source pane.
@@ -17981,7 +18054,10 @@ impl Render for Workspace {
                                 return;
                             }
                             workspace_view.update(cx, |workspace, cx| {
-                                if workspace.layout_epoch != epoch || workspace.restoring_session {
+                                if previewing
+                                    || workspace.layout_epoch != epoch
+                                    || workspace.restoring_session
+                                {
                                     return;
                                 }
                                 let dock_visible = !workspace.zen
@@ -18017,7 +18093,7 @@ impl Render for Workspace {
                     .into_any_element()
             }))
             .when(!self.zen && has_workspace, |this| {
-                this.child(self.render_status_bar(window, cx))
+                this.child(self.render_status_bar(window.viewport_size().width - sheet_width, cx))
             })
             .when_some(self.peek.as_ref(), |this, (kind, pos)| {
                 this.capture_any_mouse_down(cx.listener(|this, _, _, cx| this.dismiss_peek(cx)))
