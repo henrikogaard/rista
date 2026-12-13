@@ -260,7 +260,10 @@ mod tests {
             assert!(!layout.shown(Panel::Graph));
             assert_eq!(preset.toolbar.show_developer_tools, kind == Kind::Developer);
             let shown: Vec<_> = layout
-                .displayed(preset.panels.inspector_open)
+                .displayed(
+                    preset.panels.inspector_open,
+                    preset.toolbar.show_developer_tools,
+                )
                 .iter()
                 .map(|group| group.active)
                 .collect();

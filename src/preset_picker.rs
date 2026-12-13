@@ -74,10 +74,15 @@ impl Workspace {
     fn project_preset(&mut self, preset: Preset, window: &mut Window, cx: &mut Context<Self>) {
         // Stay on the same document and group. The editor retains each view's
         // selection, undo history and scroll handles, even across mode changes.
+        // Defer the individual session writes so the final panel update
+        // publishes the catalog, toolbar and focused mode together.
+        let restoring = self.restoring_session;
+        self.restoring_session = true;
         if self.settings.view_mode != preset.mode {
             self.set_view_mode(preset.mode, window, cx);
         }
         self.apply_toolbar_layout(preset.toolbar, cx);
+        self.restoring_session = restoring;
         preset.panels.apply(&mut self.settings);
         self.layout_epoch = self.layout_epoch.wrapping_add(1);
         self.apply_panel_layout(self.settings.panel_layout.clone(), cx);
@@ -109,7 +114,7 @@ impl Picker {
             cx.notify();
             return;
         }
-        let mut catalog = fresh.clone();
+        let mut catalog = fresh;
         let preset = match action {
             Commit::Restore => {
                 let Some(previous) = catalog.restore() else {
@@ -166,10 +171,12 @@ impl Picker {
             .filter(|&&section| layout.visible(section))
             .map(|section| section.label(l))
             .collect::<Vec<_>>();
-        let groups = layout.displayed(panels.inspector_open);
+        let groups = layout.displayed(
+            panels.inspector_open,
+            self.draft.toolbar.show_developer_tools,
+        );
         let inspector = groups
             .iter()
-            .filter(|group| group.active != Panel::Agent || self.draft.toolbar.show_developer_tools)
             .map(|group| group.active.label(l))
             .collect::<Vec<_>>();
         let column = |names: Vec<&'static str>| {
@@ -193,11 +200,7 @@ impl Picker {
             pins,
             l.text("visible controls", "synlige kontroller")
         );
-        let lines = if self.draft.mode == ViewMode::Source {
-            ["# Aa", "- [ ]", "**…**"]
-        } else {
-            ["Aa", "—", "…"]
-        };
+        let source = matches!(self.draft.mode, ViewMode::Source | ViewMode::Split);
         h_flex()
             .h(px(104.))
             .flex_none()
@@ -229,11 +232,15 @@ impl Picker {
                             } else {
                                 1
                             })
-                                .map(|_| {
+                                .map(|i| {
                                     v_flex()
                                         .w(relative(0.38))
                                         .gap_1()
-                                        .child(div().font_semibold().child(lines[0]))
+                                        .child(div().font_semibold().child(if source && i == 0 {
+                                            "# Aa"
+                                        } else {
+                                            "Aa"
+                                        }))
                                         .children([1., 0.82, 0.93, 0.46].map(|width| {
                                             div()
                                                 .w(relative(width))
