@@ -78,14 +78,13 @@ pub fn text_style(ctx: &PreviewCtx, cx: &App) -> gpui_kit::base::TextViewStyle {
     table.corner_radii.top_right = Some(radius.into());
     table.corner_radii.bottom_left = Some(radius.into());
     table.corner_radii.bottom_right = Some(radius.into());
-    let code_block = StyleRefinement {
+    let mut code_block = StyleRefinement {
         corner_radii: table.corner_radii.clone(),
         ..Default::default()
     };
-    let code_block = match crate::theme::note_color("rista.code", cx) {
-        Some(color) => code_block.bg(resolved_color(ctx, "muted.background", color)),
-        None => code_block,
-    };
+    if let Some(color) = crate::theme::note_color("rista.code", cx) {
+        code_block = code_block.bg(resolved_color(ctx, "muted.background", color));
+    }
     let table_head_background = resolved_color(ctx, "table.head.background", theme.table_head);
     let table_head_foreground =
         resolved_color(ctx, "table.head.foreground", theme.table_head_foreground);

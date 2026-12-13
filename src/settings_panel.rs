@@ -217,6 +217,9 @@ impl SettingsView {
             window,
             |_this, _state, _event: &InputEvent, _window, cx| cx.notify(),
         ));
+        // A pair created in another window is available here too, even if
+        // this vault keeps its own light and dark selections.
+        subs.push(cx.observe_global_in::<theme::ThemeCatalog>(window, Self::refresh_palettes));
         for (period, dir_input, format_input) in &periodic_inputs {
             let period = *period;
             subs.push(cx.subscribe_in(
@@ -676,13 +679,11 @@ impl SettingsView {
             },
             window,
         );
-        self.refresh_palettes(window, cx);
     }
 
     fn reload_themes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         theme::install_themes(cx);
         self.update_setting(cx, |_| {}, window);
-        self.refresh_palettes(window, cx);
     }
 
     fn refresh_palettes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -709,7 +710,6 @@ impl SettingsView {
                 select.set_selected_index(Some(IndexPath::new(index)), window, cx);
             });
         }
-        self.settings_cache = settings;
         cx.notify();
     }
 
