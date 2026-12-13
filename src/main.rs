@@ -62,6 +62,7 @@ pub mod search_service;
 mod sentence_focus;
 mod settings;
 mod settings_panel;
+mod site;
 mod slash;
 mod spellcheck;
 mod style_snippets;
