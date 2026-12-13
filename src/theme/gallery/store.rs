@@ -1,7 +1,7 @@
 //! An installed copy and its independent receipt live outside the user's
 //! themes/*.json namespace. A missing or unrecognised receipt grants no ownership.
 use super::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
 
@@ -20,23 +20,19 @@ struct Receipt {
 struct Installed {
     receipt: Receipt,
     working: Option<Vec<u8>>,
+    modified: bool,
 }
 
 impl Installed {
-    fn modified(&self) -> bool {
-        self.working.as_ref()
-            != serde_json::to_vec_pretty(&self.receipt.current)
-                .ok()
-                .as_ref()
-    }
-
-    fn effective(&self) -> Entry {
+    fn effective(&self) -> Option<Entry> {
         let original = &self.receipt.current;
+        if !self.modified {
+            return Some(original.clone());
+        }
         self.working
             .as_deref()
             .and_then(|data| parse(std::str::from_utf8(data).ok()?).ok())
             .filter(|e| e.same_palette(original) && e.revision == original.revision)
-            .unwrap_or_else(|| original.clone())
     }
 }
 
@@ -61,7 +57,7 @@ impl Item {
     }
 
     pub fn modified(&self) -> bool {
-        self.installed.as_ref().is_some_and(Installed::modified)
+        self.installed.as_ref().is_some_and(|i| i.modified)
     }
 }
 
@@ -84,15 +80,19 @@ fn files(dir: &Path, extension: &str, skipped: &mut usize) -> Vec<PathBuf> {
         *skipped += 1;
         return Vec::new();
     };
-    let mut paths: Vec<_> = entries
+    let mut paths = BTreeSet::new();
+    for path in entries
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|ext| ext == extension))
-        .collect();
-    paths.sort();
-    *skipped += paths.len().saturating_sub(MAX_ENTRIES);
-    paths.truncate(MAX_ENTRIES);
-    paths
+    {
+        paths.insert(path);
+        if paths.len() > MAX_ENTRIES {
+            paths.pop_last();
+            *skipped += 1;
+        }
+    }
+    paths.into_iter().collect()
 }
 
 fn read(path: &Path, limit: usize) -> Result<Vec<u8>> {
@@ -133,7 +133,12 @@ fn installed(path: &Path) -> Result<Installed> {
         );
     }
     let working = read(&path.with_extension("json"), LIMIT).ok();
-    Ok(Installed { receipt, working })
+    let modified = working.as_deref() != Some(serde_json::to_vec_pretty(current)?.as_slice());
+    Ok(Installed {
+        receipt,
+        working,
+        modified,
+    })
 }
 
 fn installations(themes: &Path, skipped: &mut usize) -> Vec<Installed> {
@@ -153,14 +158,17 @@ pub(in crate::theme) fn register(
 ) {
     let mut skipped = 0;
     for copy in installations(themes, &mut skipped) {
-        let entry = copy.effective();
-        if excluding == Some(entry.id.as_str()) {
+        if excluding == Some(copy.receipt.current.id.as_str()) {
             continue;
         }
-        let collision = collides(&entry, catalog);
-        if copy.modified() || collision {
-            catalog.errors.push(format!("gallery/{}.json", entry.id));
+        let effective = copy.effective();
+        let collision = collides(&copy.receipt.current, catalog);
+        if effective.is_none() || collision {
+            catalog
+                .errors
+                .push(format!("gallery/{}.json", copy.receipt.current.id));
         }
+        let entry = effective.unwrap_or(copy.receipt.current);
         if collision {
             continue;
         }
@@ -197,7 +205,9 @@ pub(super) fn browse(root: &Path) -> Gallery {
         );
     }
     for copy in installations(&root.join("themes"), &mut skipped) {
-        let entry = copy.effective();
+        let entry = copy
+            .effective()
+            .unwrap_or_else(|| copy.receipt.current.clone());
         let item = entries.entry(entry.id.clone()).or_insert_with(|| Item {
             entry: entry.clone(),
             installed: None,

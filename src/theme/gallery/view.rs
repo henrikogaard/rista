@@ -1,7 +1,7 @@
 //! The sample is isolated. Trying a palette switches only this window's
 //! snapshot, so an unrelated save cannot accidentally persist the preview.
 use super::store::{Failure, Gallery};
-use super::{browse, change, pair, theme, Change, Item, Language, Style, Value, BASES, MODES};
+use super::{browse, change, pair, theme, Change, Item, Language, Style, BASES, MODES};
 use crate::accessibility::{ActionExt, DialogExt};
 use crate::app::Workspace;
 use crate::settings::{config_dir, Appearance};
@@ -30,6 +30,16 @@ struct Browser {
     preview_focus: FocusHandle,
     confirm_remove: bool,
     status: Option<&'static str>,
+}
+
+impl Focusable for Browser {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        if self.preview {
+            self.preview_focus.clone()
+        } else {
+            self.search.read(cx).focus_handle(cx)
+        }
+    }
 }
 
 pub(crate) fn open(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -70,7 +80,13 @@ pub(crate) fn open(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Wor
     });
     window.open_dialog(cx, move |dialog, window, cx| {
         let size = window.viewport_size();
-        let dialog = dialog.on_ok(|_, _, _| false).child(browser.clone());
+        let view = browser.clone();
+        let dialog = dialog
+            .on_ok(|_, _, _| false)
+            .on_close(move |_, _, cx| {
+                view.update(cx, |view, cx| view.cancel(cx));
+            })
+            .child(browser.clone());
         if browser.read(cx).preview {
             dialog
                 .overlay(false)
@@ -160,7 +176,7 @@ impl Browser {
         });
         self.confirm_remove = false;
         self.preview = true;
-        self.preview_focus.focus(window, cx);
+        self.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 
@@ -227,7 +243,7 @@ impl Browser {
                     Change::Update => l.text("Updated. You can revert to the previous version.", "Oppdatert. Du kan gå tilbake til forrige versjon."),
                     Change::Remove => l.text("Removed. Missing palettes fall back to Graphite.", "Fjernet. Graphite erstatter manglende paletter."),
                     Change::Revert => l.text("Previous version restored.", "Forrige versjon er gjenopprettet."),
-                    Change::Restore => l.text("Original restored. Local edits kept in a .backup file.", "Originalen er gjenopprettet. Lokale endringer beholdes i en .backup-fil."),
+                    Change::Restore => l.text("Original restored. Any edits are in a .backup file.", "Originalen er gjenopprettet. Eventuelle endringer ligger i en .backup-fil."),
                 }
             }
             Err(Failure::Collision) => l.text("Name or file already in use. Keep the original and rename the new palette.", "Navnet eller filen er i bruk. Behold originalen og gi den nye paletten et annet navn."),
@@ -452,11 +468,21 @@ impl Browser {
                     button("remove-confirm", l.text("Remove", "Fjern"), Change::Remove).danger(),
                 );
         }
+        let has_note = self.workspace.upgrade().is_some_and(|ws| {
+            ws.read(cx).active_doc().is_some_and(|doc| {
+                let doc = doc.read(cx);
+                doc.is_untitled() || doc.path.extension().is_some_and(|e| e == "md")
+            })
+        });
         let row = row
             .child(
                 Button::new("preview-gallery")
                     .small()
-                    .label(l.text("Preview on note", "Vis i notatet"))
+                    .label(if has_note {
+                        l.text("Preview on note", "Vis i notatet")
+                    } else {
+                        l.text("Preview in window", "Vis i vinduet")
+                    })
                     .on_click(cx.listener(|view, _, w, cx| view.try_on(w, cx))),
             )
             .child(div().flex_1());
@@ -616,7 +642,15 @@ impl Render for Browser {
             entry.licence,
             l.text("Rísta format", "Rísta-format")
         );
-        let title = format!("{}  v{}", entry.name, entry.revision);
+        let title = match item.revision() {
+            Some(r) if r < entry.revision => format!(
+                "{}  v{} · {} v{r}",
+                entry.name,
+                entry.revision,
+                l.text("Installed", "Installert")
+            ),
+            _ => format!("{}  v{}", entry.name, entry.revision),
+        };
         let list = v_flex()
             .w(px(if compact { 166. } else { 218. }))
             .flex_none()
