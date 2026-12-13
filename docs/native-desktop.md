@@ -11,7 +11,7 @@ channel is implied.
 | Apple Silicon macOS | The bundle declares macOS 13 as its minimum. [Earlier rendered checks](rendered-checks.md#screenshot-record) used macOS 27.0 and development revision `c9c762a`. | Other OS versions and regression checks for this change |
 | Ubuntu 24.04.5 x86_64, GNOME X11, Mesa lavapipe | [Earlier Linux report at `20c3b02`](https://github.com/henrikogaard/rista/issues/329#issuecomment-6203148076) covers launch, desktop entry, Ctrl shortcuts, notes, boards and preview. | Current .deb install and desktop checks, especially Norwegian input |
 | Debian 12 x86_64 and ARM64 | The same report records builds, clippy and 356 tests. | Current package and interactive checks on each architecture |
-| Windows x64 MSVC | No verified installation or interactive session yet. | Installer, file and URL handlers, keyboard, rendering and recovery on Windows 11 |
+| Windows x64 MSVC | [Windows Server 2025](#windows-recheck) passed the build, CLI smoke test and 705 automated tests. | Installer, file and URL handlers, keyboard, rendering and recovery on Windows 11 |
 
 Wayland, high DPI, Windows on ARM, network shares and other distributions
 remain unqualified. A headless CI result alone cannot verify a desktop.
@@ -34,6 +34,20 @@ Windows failures involved template locations, relation and link paths, and
 attachment moves. The ignored case is a manual large-vault benchmark.
 The runners did not install packages, open a graphical session or publish
 the binaries. These results apply to the recorded revision only.
+
+### Windows recheck
+
+On 13 December 2026, [Windows Server 2025 x64, build 26100](https://github.com/henrikogaard/rista/actions/runs/49144845513/job/151177985363)
+verified the path fixes at [`8379d72`](https://github.com/henrikogaard/rista/commit/8379d72d2b6c1ddf3125f2dc656f31882bda6384).
+Rust 1.100.1 built the locked binary with the same profile. The disposable
+vault passed the CLI checks above. The executable's SHA-256 was
+`6932b766b423be2e99f548f3ab3d8b03811158f982992c9ea266aabfaf11a470`.
+
+All 706 test names matched the first Windows run. The three template tests,
+three relation and link tests and three attachment and rename tests that
+failed earlier all passed. Overall, 705 passed and none failed. Only the
+manual 5,000-note benchmark was ignored. Installation and graphical checks
+remain open.
 
 ## Build on the target machine
 
