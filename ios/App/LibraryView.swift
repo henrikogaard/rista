@@ -55,7 +55,7 @@ struct LibraryView: View {
                     createButton
                     folderButton
                     ForEach(recent) { vault in
-                        Button(vault.name + " · " + (vault.location ?? "On this device")) { select { vault } }
+                        Button(vault.name + " · " + (vault.location ?? String(localized: "On this device"))) { select { vault } }
                     }
                     Divider()
                     Button("Import preferences…", systemImage: "gearshape") { picker = .json }

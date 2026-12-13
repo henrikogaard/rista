@@ -11,7 +11,7 @@ struct CaptureView: View {
         NavigationStack {
             Form {
                 Section("Destination") {
-                    Text(workspace.session.vault?.location ?? workspace.session.vault?.name ?? "Choose a vault first")
+                    Text(workspace.session.vault?.location ?? workspace.session.vault?.name ?? String(localized: "Choose a vault first"))
                     Text(capture.path ?? capture.proposedPath).font(.callout.monospaced())
                     if let target = capture.vault, target != workspace.session.vault?.id {
                         Text("Reopen the original vault to finish this capture.")
@@ -145,7 +145,7 @@ struct ImportView: View {
                     rows(preview.vault)
                     if let vault = workspace.session.vault {
                         Toggle("Apply to \(vault.name)", isOn: $useVault)
-                        Text(vault.location ?? "On this device").font(.caption)
+                        Text(vault.location ?? String(localized: "On this device")).font(.caption)
                     } else { Text("No selected vault. Overrides will be skipped.") }
                 }
                 if !preview.skipped.isEmpty {
@@ -170,7 +170,7 @@ struct ImportView: View {
     }
 
     @ViewBuilder private func rows(_ options: ReadingOptions) -> some View {
-        LabeledContent("Appearance", value: options.appearance ?? "Unchanged")
-        LabeledContent("Editor size", value: options.size.map { "\($0) pt" } ?? "Unchanged")
+        LabeledContent("Appearance", value: options.appearance ?? String(localized: "Unchanged"))
+        LabeledContent("Editor size", value: options.size.map { "\($0) pt" } ?? String(localized: "Unchanged"))
     }
 }

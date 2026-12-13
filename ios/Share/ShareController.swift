@@ -32,11 +32,11 @@ private struct ShareReview: View {
                     Button("Queue for review") {
                         guard !queued else { return }
                         guard let group = Ledger.shared else {
-                            failure = "The shared container isn’t available. Check App Groups signing."
+                            failure = String(localized: "The shared container isn’t available. Check App Groups signing.")
                             return
                         }
                         let capture = Capture(text: text)
-                        guard capture.bytes.count <= 2 << 20 else { failure = "Choose text up to 2 MiB."; return }
+                        guard capture.bytes.count <= 2 << 20 else { failure = String(localized: "Choose text up to 2 MiB."); return }
                         do {
                             try group.save(capture)
                             queued = true
@@ -52,21 +52,21 @@ private struct ShareReview: View {
         }
         .task {
             guard providers.count == 1, let provider = providers.first else {
-                failure = "Share a single link or text selection."
+                failure = String(localized: "Share a single link or text selection.")
                 return
             }
             if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
                 provider.loadObject(ofClass: NSURL.self) { item, _ in
                     DispatchQueue.main.async {
                         if let url = item as? URL, !url.isFileURL { text = url.absoluteString }
-                        else { failure = "Share a web link, or attach the file from a note." }
+                        else { failure = String(localized: "Share a web link, or attach the file from a note.") }
                     }
                 }
             } else {
                 provider.loadObject(ofClass: NSString.self) { item, _ in
                     DispatchQueue.main.async {
                         if let value = item as? String { text = value }
-                        else { failure = "This selection isn’t available as plain text." }
+                        else { failure = String(localized: "This selection isn’t available as plain text.") }
                     }
                 }
             }

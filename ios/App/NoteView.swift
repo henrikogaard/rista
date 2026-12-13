@@ -129,7 +129,7 @@ struct NoteView: View {
                         workspace.open(target)
                     }
                 } else {
-                    LabeledContent(link.path, value: "Unresolved or external")
+                    LabeledContent(link.path, value: String(localized: "Unresolved or external"))
                 }
             }
         }
@@ -151,7 +151,7 @@ struct NoteView: View {
                 workspace.remember()
             }
             recoveryFailure = nil
-        } catch { recoveryFailure = "Local recovery failed. Save before leaving. \(error.localizedDescription)" }
+        } catch { recoveryFailure = String(localized: "Local recovery failed. Save before leaving. \(error.localizedDescription)") }
     }
 
     private func load() async {

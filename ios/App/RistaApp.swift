@@ -79,7 +79,7 @@ struct WorkspaceView: View {
         guard (!workspace.session.isTablet || phase == .active), workspace.ready, workspace.panel == nil, let request = router.request else { return }
         router.request = nil
         guard workspace.files != nil else {
-            workspace.error = "Choose a vault to continue. Shared text stays in Pending captures."
+            workspace.error = String(localized: "Choose a vault to continue. Shared text stays in Pending captures.")
             workspace.recoveries()
             return
         }
