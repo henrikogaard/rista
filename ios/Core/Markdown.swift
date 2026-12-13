@@ -19,7 +19,7 @@ enum Markdown {
     private static let linkPattern = try! NSRegularExpression(
         pattern: #"\[\[([^\]|]+)(?:\|[^\]]*)?\]\]|\[[^\]]*\](?:\((?:<([^>]+)>|([^\s)]+))(?:\s+"[^"]*")?\)|\[([^\]]+)\])"#)
 
-    private static func lines(_ source: String, visit: (NSString, Int) -> Void) {
+    static func lines(_ source: String, visit: (NSString, Int) -> Void) {
         let text = source as NSString
         var yaml = false
         var fence: String?

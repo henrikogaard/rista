@@ -117,8 +117,8 @@ actor VaultFiles {
         }
     }
 
-    private func coordinated<T>(_ path: String, writing: Bool, parents: Bool = false,
-                                _ operation: (URL) throws -> T) throws -> T {
+    func coordinated<T>(_ path: String, writing: Bool, parents: Bool = false,
+                        _ operation: (URL) throws -> T) throws -> T {
         try vault.access { root in
             let url = try Vault.target(path, in: root, parents: parents)
             let coordinator = NSFileCoordinator()
