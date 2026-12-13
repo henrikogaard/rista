@@ -1,0 +1,417 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 77;
+	objects = {
+		40609A412964FFB79DAE9C3A /* Project Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 0.4.0;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		24B7DFA423B1C8A2130AE03E /* Project Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 0.4.0;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		EA4CB304C2116E38EA8A7F98 /* Project configurations */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (40609A412964FFB79DAE9C3A /* Project Debug */, 24B7DFA423B1C8A2130AE03E /* Project Release */);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		FC4A695F02A8A53A129DCB9A /* App */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = App;
+			sourceTree = "<group>";
+		};
+		68836C550EE20FAE0E06B299 /* Core */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Core;
+			sourceTree = "<group>";
+		};
+		50D0D8DD11A959484CB838E0 /* Shared */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		09CA55CA52D207F2CC1D9339 /* Share */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Share;
+			sourceTree = "<group>";
+		};
+		DF15305CC141D8294713EBA4 /* Widget */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Widget;
+			sourceTree = "<group>";
+		};
+		39FDEC1194D94212B871A28B /* Tests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Tests;
+			sourceTree = "<group>";
+		};
+		8851142DA56FD885CE668A16 /* Config */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = folder;
+			path = Config;
+			sourceTree = "<group>";
+		};
+		E96857C58F716104CAEAD648 /* Root */ = {
+			isa = PBXGroup;
+			children = (FC4A695F02A8A53A129DCB9A /* App */, 68836C550EE20FAE0E06B299 /* Core */, 50D0D8DD11A959484CB838E0 /* Shared */, 09CA55CA52D207F2CC1D9339 /* Share */, DF15305CC141D8294713EBA4 /* Widget */, 39FDEC1194D94212B871A28B /* Tests */, 8851142DA56FD885CE668A16 /* Config */, FE0A091FDBFB3E9C31B7A1BD /* Products */);
+			sourceTree = "<group>";
+		};
+		32EF901949F091E49CA7B0BB /* Rista.app */ = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.application;
+			includeInIndex = 0;
+			path = Rista.app;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		BBFB57B20DAA56B862072F2F /* Rista Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		26F0696E2586437A3E74A195 /* Rista Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		1CCDB0B1862E3D8B158655F7 /* Rista Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		0597BD01C9C82B11CE411204 /* Embed RistaShare */ = {
+			isa = PBXBuildFile;
+			fileRef = 219660E4816E41B32BAFCAC5 /* RistaShare.appex */;
+			settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); };
+		};
+		48CDFBFB39CE8254D1B74BC8 /* Proxy RistaShare */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = F6F4DA8D93E88A08220E03B7 /* Project */;
+			proxyType = 1;
+			remoteGlobalIDString = 1A7781B2121B17550368CABF;
+			remoteInfo = RistaShare;
+		};
+		2482F73402711A173D83517C /* Dependency RistaShare */ = {
+			isa = PBXTargetDependency;
+			target = 1A7781B2121B17550368CABF /* RistaShare */;
+			targetProxy = 48CDFBFB39CE8254D1B74BC8 /* Proxy RistaShare */;
+		};
+		96969499A27D8FA01C425C49 /* Embed RistaWidget */ = {
+			isa = PBXBuildFile;
+			fileRef = C81A54F00B938D5EE890DDB3 /* RistaWidget.appex */;
+			settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); };
+		};
+		A3AE361E3F96AFB3C83ACB79 /* Proxy RistaWidget */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = F6F4DA8D93E88A08220E03B7 /* Project */;
+			proxyType = 1;
+			remoteGlobalIDString = 45EB3BCAA6370D7FAA7EBBB7;
+			remoteInfo = RistaWidget;
+		};
+		F96B6A379A8B42568E9F3C82 /* Dependency RistaWidget */ = {
+			isa = PBXTargetDependency;
+			target = 45EB3BCAA6370D7FAA7EBBB7 /* RistaWidget */;
+			targetProxy = A3AE361E3F96AFB3C83ACB79 /* Proxy RistaWidget */;
+		};
+		BE489A7AE058B482CE15F25D /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (0597BD01C9C82B11CE411204 /* Embed RistaShare */, 96969499A27D8FA01C425C49 /* Embed RistaWidget */);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		2109B9ED1720A8D111F97074 /* Rista Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = Config/Shared.entitlements;
+				INFOPLIST_FILE = Config/App.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = no.ogard.rista.mobile;
+			};
+			name = Debug;
+		};
+		0EA6DE1924F2BEB9870AED68 /* Rista Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = Config/Shared.entitlements;
+				INFOPLIST_FILE = Config/App.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = no.ogard.rista.mobile;
+			};
+			name = Release;
+		};
+		8D1FF18F203CD5B85DC28DB6 /* Rista configurations */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (2109B9ED1720A8D111F97074 /* Rista Debug */, 0EA6DE1924F2BEB9870AED68 /* Rista Release */);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		7A9E1C0FC3703B583A095065 /* Rista */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 8D1FF18F203CD5B85DC28DB6 /* Rista configurations */;
+			buildPhases = (BBFB57B20DAA56B862072F2F /* Rista Sources */, 26F0696E2586437A3E74A195 /* Rista Frameworks */, 1CCDB0B1862E3D8B158655F7 /* Rista Resources */, BE489A7AE058B482CE15F25D /* Embed App Extensions */);
+			buildRules = ();
+			dependencies = (2482F73402711A173D83517C /* Dependency RistaShare */, F96B6A379A8B42568E9F3C82 /* Dependency RistaWidget */);
+			fileSystemSynchronizedGroups = (FC4A695F02A8A53A129DCB9A /* App */, 68836C550EE20FAE0E06B299 /* Core */, 50D0D8DD11A959484CB838E0 /* Shared */);
+			name = Rista;
+			productName = Rista;
+			productReference = 32EF901949F091E49CA7B0BB /* Rista.app */;
+			productType = "com.apple.product-type.application";
+		};
+		219660E4816E41B32BAFCAC5 /* RistaShare.appex */ = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.app-extension;
+			includeInIndex = 0;
+			path = RistaShare.appex;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		D99356F34643908B02973A71 /* RistaShare Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C2901550B2D47BE37E295CEF /* RistaShare Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		8F91CC264278CE543FCDAE30 /* RistaShare Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A729E5E78FA4007B057F9DA8 /* RistaShare Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Config/Shared.entitlements;
+				INFOPLIST_FILE = Config/Share.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = no.ogard.rista.mobile.share;
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		96C25B9F7B9C92F21746114B /* RistaShare Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Config/Shared.entitlements;
+				INFOPLIST_FILE = Config/Share.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = no.ogard.rista.mobile.share;
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+		DE2C0586C4F2F5B6C9403B99 /* RistaShare configurations */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (A729E5E78FA4007B057F9DA8 /* RistaShare Debug */, 96C25B9F7B9C92F21746114B /* RistaShare Release */);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		1A7781B2121B17550368CABF /* RistaShare */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = DE2C0586C4F2F5B6C9403B99 /* RistaShare configurations */;
+			buildPhases = (D99356F34643908B02973A71 /* RistaShare Sources */, C2901550B2D47BE37E295CEF /* RistaShare Frameworks */, 8F91CC264278CE543FCDAE30 /* RistaShare Resources */);
+			buildRules = ();
+			dependencies = ();
+			fileSystemSynchronizedGroups = (09CA55CA52D207F2CC1D9339 /* Share */, 50D0D8DD11A959484CB838E0 /* Shared */);
+			name = RistaShare;
+			productName = RistaShare;
+			productReference = 219660E4816E41B32BAFCAC5 /* RistaShare.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		C81A54F00B938D5EE890DDB3 /* RistaWidget.appex */ = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.app-extension;
+			includeInIndex = 0;
+			path = RistaWidget.appex;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		5F91268660FE87325ECD6C8F /* RistaWidget Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5206001B9115C31C415577A3 /* RistaWidget Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		88F0D94A7AF50F9071F220F3 /* RistaWidget Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		3CAE80E5EF820C59AADC89F5 /* RistaWidget Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				INFOPLIST_FILE = Config/Widget.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = no.ogard.rista.mobile.widget;
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		69461D97B4CCE7263B632843 /* RistaWidget Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				INFOPLIST_FILE = Config/Widget.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = no.ogard.rista.mobile.widget;
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+		6EA0512922E0F1E4525886F7 /* RistaWidget configurations */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (3CAE80E5EF820C59AADC89F5 /* RistaWidget Debug */, 69461D97B4CCE7263B632843 /* RistaWidget Release */);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		45EB3BCAA6370D7FAA7EBBB7 /* RistaWidget */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 6EA0512922E0F1E4525886F7 /* RistaWidget configurations */;
+			buildPhases = (5F91268660FE87325ECD6C8F /* RistaWidget Sources */, 5206001B9115C31C415577A3 /* RistaWidget Frameworks */, 88F0D94A7AF50F9071F220F3 /* RistaWidget Resources */);
+			buildRules = ();
+			dependencies = ();
+			fileSystemSynchronizedGroups = (DF15305CC141D8294713EBA4 /* Widget */);
+			name = RistaWidget;
+			productName = RistaWidget;
+			productReference = C81A54F00B938D5EE890DDB3 /* RistaWidget.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		8F4280FB02CA586E3A7F923D /* RistaTests.xctest */ = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.cfbundle;
+			includeInIndex = 0;
+			path = RistaTests.xctest;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		E03B329AA83767DD395DDDB5 /* RistaTests Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D53914079FFC741D26F6DD7A /* RistaTests Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		35E434077C42B9E57314925D /* RistaTests Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		03F9ACC733225732804852AA /* RistaTests Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_BUNDLE_IDENTIFIER = no.ogard.rista.mobile.tests;
+			};
+			name = Debug;
+		};
+		719237D5C740603F31951EF5 /* RistaTests Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_BUNDLE_IDENTIFIER = no.ogard.rista.mobile.tests;
+			};
+			name = Release;
+		};
+		4416F13BE9581DC0E09A1ED5 /* RistaTests configurations */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (03F9ACC733225732804852AA /* RistaTests Debug */, 719237D5C740603F31951EF5 /* RistaTests Release */);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		FC272A44BAFF12C3435BF311 /* RistaTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 4416F13BE9581DC0E09A1ED5 /* RistaTests configurations */;
+			buildPhases = (E03B329AA83767DD395DDDB5 /* RistaTests Sources */, D53914079FFC741D26F6DD7A /* RistaTests Frameworks */, 35E434077C42B9E57314925D /* RistaTests Resources */);
+			buildRules = ();
+			dependencies = ();
+			fileSystemSynchronizedGroups = (68836C550EE20FAE0E06B299 /* Core */, 50D0D8DD11A959484CB838E0 /* Shared */, 39FDEC1194D94212B871A28B /* Tests */);
+			name = RistaTests;
+			productName = RistaTests;
+			productReference = 8F4280FB02CA586E3A7F923D /* RistaTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		FE0A091FDBFB3E9C31B7A1BD /* Products */ = {
+			isa = PBXGroup;
+			children = (32EF901949F091E49CA7B0BB /* Rista.app */, 219660E4816E41B32BAFCAC5 /* RistaShare.appex */, C81A54F00B938D5EE890DDB3 /* RistaWidget.appex */, 8F4280FB02CA586E3A7F923D /* RistaTests.xctest */);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		F6F4DA8D93E88A08220E03B7 /* Project */ = {
+			isa = PBXProject;
+			attributes = {BuildIndependentTargetsInParallel = 1; LastSwiftUpdateCheck = 1600; LastUpgradeCheck = 1600; };
+			buildConfigurationList = EA4CB304C2116E38EA8A7F98 /* Project configurations */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (en, Base);
+			mainGroup = E96857C58F716104CAEAD648 /* Root */;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = FE0A091FDBFB3E9C31B7A1BD /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (7A9E1C0FC3703B583A095065 /* Rista */, 1A7781B2121B17550368CABF /* RistaShare */, 45EB3BCAA6370D7FAA7EBBB7 /* RistaWidget */, FC272A44BAFF12C3435BF311 /* RistaTests */);
+		};
+	};
+	rootObject = F6F4DA8D93E88A08220E03B7 /* Project */;
+}

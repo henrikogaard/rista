@@ -1,0 +1,179 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct LibraryView: View {
+    @Bindable var workspace: Workspace
+    @State private var picker: UTType?
+    @State private var creating = false
+    @State private var name = ""
+    @State private var matches = Listing()
+    @State private var showReviewed = false
+    @State private var recent = [Vault]()
+
+    var body: some View {
+        List {
+            if let message = workspace.accessError {
+                Section("Folder unavailable") {
+                    Text(message)
+                    folderButton
+                    Button("Retry") { Task { await workspace.refresh() } }
+                }
+            }
+            if workspace.files == nil {
+                Section {
+                    Label("Your Markdown stays in the folder you choose.", systemImage: "folder")
+                    createButton
+                    folderButton
+                }
+            }
+            if !workspace.captures.isEmpty {
+                Section("Pending captures") {
+                    ForEach(workspace.captures) { capture in
+                        Button { workspace.panel = .capture(capture) } label: {
+                            Label(capture.text, systemImage: "tray.and.arrow.down").lineLimit(2)
+                        }
+                    }
+                }
+            }
+            if !workspace.drafts.isEmpty {
+                Button("Recover drafts (\(workspace.drafts.count))", systemImage: "clock.arrow.circlepath") {
+                    workspace.panel = .recovery
+                }
+            }
+            if workspace.files != nil { notes }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Color("Paper"))
+        .navigationTitle(workspace.session.vault?.name ?? "Rísta")
+        .searchable(text: $workspace.session.query, prompt: "Search paths and Markdown")
+        .task(id: search) { await find() }
+        .onAppear { workspace.recoveries(); recent = (try? Ledger.local.all(Vault.self)) ?? [] }
+        .refreshable { await workspace.refresh() }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    createButton
+                    folderButton
+                    ForEach(recent) { vault in
+                        Button(vault.name + " · " + (vault.location ?? "On this device")) { select { vault } }
+                    }
+                    Divider()
+                    Button("Import preferences…", systemImage: "gearshape") { picker = .json }
+                } label: { Label("Vault and settings", systemImage: "folder.badge.gearshape") }
+            }
+            if workspace.files != nil {
+                ToolbarItemGroup(placement: .bottomBar) {
+                    Button(workspace.session.inbox ? "All notes" : "Inbox",
+                           systemImage: workspace.session.inbox ? "doc.on.doc" : "tray") {
+                        workspace.session.inbox.toggle()
+                        workspace.remember()
+                    }
+                    Spacer()
+                    Button("Today", systemImage: "calendar") { workspace.daily() }
+                        .keyboardShortcut("d", modifiers: [.command, .shift])
+                    Spacer()
+                    Button("New note", systemImage: "square.and.pencil") { workspace.panel = .create("") }
+                        .keyboardShortcut("n")
+                    Spacer()
+                    Button("Capture", systemImage: "tray.and.arrow.down") { workspace.panel = .capture(Capture(text: "")) }
+                        .keyboardShortcut("i", modifiers: [.command, .shift])
+                }
+            }
+        }
+        .fileImporter(isPresented: Binding(get: { picker != nil }, set: { if !$0 { picker = nil } }),
+                      allowedContentTypes: [picker ?? .folder]) { result in
+            handle(result)
+        }
+        .alert("New local vault", isPresented: $creating) {
+            TextField("Folder name", text: $name)
+            Button("Create") { select { try Vault.create(name) } }.disabled(name.isEmpty)
+            Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    private var createButton: some View {
+        Button("Create local vault…", systemImage: "folder.badge.plus") { name = ""; creating = true }
+    }
+
+    private var folderButton: some View {
+        Button("Choose folder in Files…", systemImage: "folder") { picker = .folder }
+    }
+
+    private var search: Search {
+        Search(vault: workspace.session.vault?.id, paths: workspace.listing.paths, query: workspace.session.query)
+    }
+
+    private struct Search: Equatable {
+        let vault: UUID?
+        let paths: [String]
+        let query: String
+    }
+
+    private func find() async {
+        guard !search.query.isEmpty, let files = workspace.files else { matches = Listing(); return }
+        matches = Listing()
+        do {
+            try await Task.sleep(for: .milliseconds(250))
+            let result = try await files.search(search.query, in: workspace.listing)
+            try Task.checkCancellation()
+            matches = result
+        } catch is CancellationError {} catch { workspace.error = error.localizedDescription }
+    }
+
+    @ViewBuilder private var notes: some View {
+        let listing = search.query.isEmpty ? workspace.listing : matches
+        let inbox = workspace.session.inbox
+        let paths = listing.notes.filter { path in
+            !inbox || (path.hasPrefix("Inbox/") && (showReviewed || !workspace.session.reviewed.contains(path)))
+        }
+        Section(inbox ? "Inbox" : "Notes") {
+            if inbox {
+                Toggle("Show reviewed", isOn: $showReviewed)
+                Text("Review status stays on this device. Files and links stay in place.").font(.footnote)
+            }
+            if !listing.unavailable.isEmpty { Text("Unavailable items: \(listing.unavailable.count)").foregroundStyle(.secondary) }
+            if paths.isEmpty { Text("No matching notes").foregroundStyle(.secondary) }
+            ForEach(paths, id: \.self) { path in
+                HStack {
+                    Button { workspace.open(path) } label: {
+                        VStack(alignment: .leading) {
+                            Text(((path as NSString).lastPathComponent as NSString).deletingPathExtension)
+                                .foregroundStyle(Color("Ink"))
+                            Text(path).font(.caption).foregroundStyle(.secondary)
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    if inbox {
+                        let reviewed = workspace.session.reviewed.contains(path)
+                        Button(reviewed ? "Reopen" : "Reviewed", systemImage: reviewed ? "arrow.uturn.backward" : "checkmark") {
+                            if reviewed { workspace.session.reviewed.remove(path) }
+                            else { workspace.session.reviewed.insert(path) }
+                            workspace.remember()
+                        }.labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+                    }
+                }.buttonStyle(.borderless)
+            }
+        }
+    }
+
+    private func handle(_ result: Result<URL, Error>) {
+        do {
+            let url = try result.get()
+            if url.pathExtension.lowercased() == "json" && !url.hasDirectoryPath {
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                workspace.panel = .preferences(try PreferencesImport(VaultFiles.read(url)))
+            } else {
+                select { try Vault(folder: url, previous: recent.first { $0.location == url.standardizedFileURL.path }) }
+            }
+        } catch { workspace.error = error.localizedDescription }
+    }
+
+    private func select(_ selection: @escaping () throws -> Vault) {
+        Task {
+            do {
+                try await workspace.select(selection())
+                recent = try Ledger.local.all(Vault.self)
+            } catch { workspace.error = error.localizedDescription }
+        }
+    }
+}

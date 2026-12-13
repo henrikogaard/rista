@@ -23,6 +23,11 @@ struct Ledger {
         try FileManager.default.removeItem(at: directory(T.self).appending(path: value.id.uuidString))
     }
 
+    func load<T: Decodable>(_ type: T.Type, id: UUID) throws -> T {
+        let bytes = try Data(contentsOf: directory(type).appending(path: id.uuidString))
+        return try PropertyListDecoder().decode(type, from: bytes)
+    }
+
     func all<T: Decodable>(_ type: T.Type) throws -> [T] {
         let folder = directory(type)
         guard FileManager.default.fileExists(atPath: folder.path) else { return [] }
