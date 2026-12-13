@@ -16,6 +16,7 @@ records what shipped in each release, including the four modes in 0.4.0.
 - [Advanced search](advanced-search.md) — query operators, scopes, and embedded query blocks.
 - [Vim mode](vim-mode.md) — the optional modal editing command subset and limitations.
 - [Command-line interface](cli.md) — local commands, URL actions, and installation.
+- [Keyboard and VoiceOver](accessibility.md) — writing, navigation, focus, and macOS test evidence.
 - [JSON Canvas](canvas.md) — native boards, supported controls, preservation, and current limitations.
 - [Folder pages](folder-pages.md) — portable dashboard metadata, layouts, pins, and filters.
 - [Vault settings import](vault-settings-import.md) — read-only preview and explicit import of compatible vault preferences.

@@ -1,6 +1,7 @@
 //! Workspace: the root view — title bar, sidebar, tabs, editor, preview,
 //! status bar, palette, dialogs. Everything routes through here.
 
+use crate::accessibility::{ActionExt, DialogExt, IconButtonExt};
 use crate::actions::*;
 use crate::bases;
 use crate::bookmarks::{BookmarkKind, DropTarget};
@@ -19,7 +20,6 @@ use crate::vault::{Vault, VaultEvent, IMAGE_EXTS};
 use chrono::NaiveDate;
 use gpui_kit::assets;
 use gpui_kit::base::ElementExt;
-use gpui_kit::base::Placement;
 use gpui_kit::base::Selectable;
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariant, ButtonVariants as _};
@@ -78,9 +78,8 @@ mod tools_panel;
 /// dialog open.
 type DialogConfirm = Rc<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App) -> bool>;
 
-/// A footer of plain buttons: Cancel closes the dialog, the main button runs
-/// `confirm` and closes on true. Neither is a Tab stop, so keyboard focus stays
-/// in the body input where Enter confirms through the dialog's own binding.
+/// Keep both actions reachable by Tab. Enter in the body uses the same
+/// confirmation callback as the primary button.
 fn dialog_footer(
     cancel: &'static str,
     (confirm_id, confirm_label): (&'static str, &'static str),
@@ -90,20 +89,33 @@ fn dialog_footer(
         .child(
             Button::new("dialog-cancel")
                 .label(cancel)
-                .tab_stop(false)
                 .on_click(|_, window, cx| window.close_dialog(cx)),
         )
         .child(
             Button::new(confirm_id)
                 .label(confirm_label)
                 .primary()
-                .tab_stop(false)
                 .on_click(move |event, window, cx| {
                     if confirm(event, window, cx) {
                         window.close_dialog(cx);
                     }
                 }),
         )
+}
+
+fn tab_label(title: &str, dirty: bool, pinned: bool, preview: bool, language: Language) -> String {
+    let mut label = title.to_owned();
+    for (present, state) in [
+        (dirty, language.text("unsaved", "ulagret")),
+        (pinned, language.text("pinned", "festet")),
+        (preview, language.text("preview", "forhåndsvisning")),
+    ] {
+        if present {
+            label.push_str(", ");
+            label.push_str(state);
+        }
+    }
+    label
 }
 
 /// The command palette's default shortcut as shown in the title bar.
@@ -246,6 +258,7 @@ pub struct Workspace {
     palette_state: Entity<CommandState>,
     palette_sections: Vec<Vec<PaletteEntry>>,
     settings_view: Entity<SettingsView>,
+    settings_sheet: Option<(FocusHandle, WeakFocusHandle)>,
     rename_input: Entity<InputState>,
     /// Input backing the base-cell edit dialog.
     cell_input: Entity<InputState>,
@@ -1742,6 +1755,7 @@ impl Workspace {
             palette_state,
             palette_sections: Vec::new(),
             settings_view,
+            settings_sheet: None,
             rename_input,
             cell_input,
             tag_input,
@@ -2466,9 +2480,10 @@ impl Workspace {
         }
         let close = self.tr("Close", "Lukk");
         let scroll_handle = ScrollHandle::new();
+        let language = self.language();
         window.open_dialog(cx, move |dialog, _window, _cx| {
             dialog
-                .title(title.clone())
+                .named_dialog(title.clone(), language)
                 .w(px(560.))
                 .child(
                     v_flex()
@@ -4609,7 +4624,7 @@ impl Workspace {
         let language = self.settings.language;
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
-                .title(language.text("New file", "Ny fil"))
+                .named_dialog(language.text("New file", "Ny fil"), language)
                 .child(
                     h_flex()
                         .gap_2()
@@ -4950,7 +4965,10 @@ impl Workspace {
                 );
             }
             dialog
-                .title(language.text("Recent vaults", "Nylig brukte hvelv"))
+                .named_dialog(
+                    language.text("Recent vaults", "Nylig brukte hvelv"),
+                    language,
+                )
                 .w(px(460.))
                 .overlay_closable(true)
                 .child(
@@ -5171,11 +5189,23 @@ impl Workspace {
         input.update(cx, |input, cx| input.set_value("", window, cx));
         let view = cx.entity();
 
+        let language = self.settings.language;
         window.open_dialog(cx, move |dialog, _window, _cx| {
             dialog
-                .title("Append to daily note")
+                .named_dialog(
+                    language.text("Append to daily note", "Legg til i dagsnotat"),
+                    language,
+                )
                 .w(px(400.))
-                .child(div().w_full().child(Input::new(&input).appearance(true)))
+                .child(
+                    div().w_full().child(
+                        Input::new(&input)
+                            .aria_label(
+                                language.text("Text to append", "Tekst som skal legges til"),
+                            )
+                            .appearance(true),
+                    ),
+                )
                 .on_ok({
                     let view = view.clone();
                     let path = path.clone();
@@ -5226,7 +5256,7 @@ impl Workspace {
             let body = body.clone();
             move |dialog, _window, _cx| {
                 dialog
-                    .title(language.text("Go to date", "Gå til dato"))
+                    .named_dialog(language.text("Go to date", "Gå til dato"), language)
                     .w(px(400.))
                     .child(body.clone())
                     .footer(dialog_footer(
@@ -5299,7 +5329,10 @@ impl Workspace {
         });
         window.open_dialog(cx, move |dialog, _window, _cx| {
             dialog
-                .title(language.text("Carry over unfinished tasks", "Overfør uferdige oppgaver"))
+                .named_dialog(
+                    language.text("Carry over unfinished tasks", "Overfør uferdige oppgaver"),
+                    language,
+                )
                 .w(px(520.))
                 .child(body.clone())
                 .footer(dialog_footer(
@@ -5635,7 +5668,7 @@ impl Workspace {
         });
         window.open_dialog(cx, move |dialog, _window, _cx| {
             dialog
-                .title(language.text("Schedule task", "Planlegg oppgave"))
+                .named_dialog(language.text("Schedule task", "Planlegg oppgave"), language)
                 .w(px(400.))
                 .child(dialog_body.clone())
                 .footer(dialog_footer(
@@ -5963,7 +5996,7 @@ impl Workspace {
                 Language::English => format!("Conflict in “{title}”"),
             };
             dialog
-                .title(dialog_title)
+                .named_dialog(dialog_title, language)
                 .w(px(700.))
                 .overlay_closable(true)
                 .child(
@@ -6315,9 +6348,18 @@ impl Workspace {
         });
         window.open_dialog(cx, move |dialog, _window, _cx| {
             dialog
-                .title(language.text("Extract to new note", "Trekk ut til nytt notat"))
+                .named_dialog(
+                    language.text("Extract to new note", "Trekk ut til nytt notat"),
+                    language,
+                )
                 .w(px(400.))
-                .child(div().w_full().child(Input::new(&input).appearance(true)))
+                .child(
+                    div().w_full().child(
+                        Input::new(&input)
+                            .aria_label(language.text("New note name", "Navn på nytt notat"))
+                            .appearance(true),
+                    ),
+                )
                 .footer(dialog_footer(
                     language.text("Cancel", "Avbryt"),
                     (
@@ -6403,9 +6445,18 @@ impl Workspace {
         });
         window.open_dialog(cx, move |dialog, _window, _cx| {
             dialog
-                .title(language.text("Extract to new note", "Trekk ut til nytt notat"))
+                .named_dialog(
+                    language.text("Extract to new note", "Trekk ut til nytt notat"),
+                    language,
+                )
                 .w(px(400.))
-                .child(div().w_full().child(Input::new(&input).appearance(true)))
+                .child(
+                    div().w_full().child(
+                        Input::new(&input)
+                            .aria_label(language.text("New note name", "Navn på nytt notat"))
+                            .appearance(true),
+                    ),
+                )
                 .footer(dialog_footer(
                     language.text("Cancel", "Avbryt"),
                     (
@@ -6544,7 +6595,11 @@ impl Workspace {
                 .child(
                     v_flex()
                         .gap_2()
-                        .child(Input::new(&input).appearance(true))
+                        .child(
+                            Input::new(&input)
+                                .aria_label(language.text("Destination note", "Målnotat"))
+                                .appearance(true),
+                        )
                         .child(
                             div()
                                 .text_xs()
@@ -7852,14 +7907,9 @@ impl Workspace {
             .unwrap_or(0);
         let next = (current as isize + delta).rem_euclid(groups.len() as isize) as usize;
         let group = groups[next];
-        self.layout.focus(group);
         self.folder = None;
         self.graph = None;
-        self.active = self
-            .layout
-            .selected(group)
-            .and_then(|token| self.doc_tokens.iter().position(|item| *item == token));
-        self.persist_tabs(cx);
+        self.focus_pane(group, cx);
         self.focus_active_pane_after_mount(window, cx);
     }
 
@@ -8368,7 +8418,7 @@ impl Workspace {
                                             .ml_auto()
                                             .text_xs()
                                             .truncate()
-                                            .text_color(theme.muted_foreground.opacity(0.75))
+                                            .text_color(theme.muted_foreground)
                                             .child(folder),
                                     )
                                 }),
@@ -8379,7 +8429,7 @@ impl Workspace {
                                     .pl(px(22.))
                                     .text_xs()
                                     .truncate()
-                                    .text_color(theme.muted_foreground.opacity(0.8))
+                                    .text_color(theme.muted_foreground)
                                     .child(snip),
                             )
                         })
@@ -8425,7 +8475,7 @@ impl Workspace {
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(theme.muted_foreground.opacity(0.75))
+                                    .text_color(theme.muted_foreground)
                                     .child(line_label.clone()),
                             )
                     })
@@ -8667,7 +8717,7 @@ impl Workspace {
                                 window.close_dialog(cx);
                                 view.update(cx, |this, cx| {
                                     this.palette_sections.clear();
-                                    this.refocus(window, cx);
+                                    cx.notify();
                                 });
                             }
                         }),
@@ -9073,10 +9123,83 @@ impl Workspace {
     }
 
     fn on_open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
-        let view = self.settings_view.clone();
-        window.open_sheet_at(Placement::Right, cx, move |sheet, _window, _cx| {
-            sheet.title("Settings").size(px(420.)).child(view.clone())
-        });
+        let origin = window
+            .focused(cx)
+            .unwrap_or_else(|| self.focus_handle.clone());
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        self.settings_sheet = Some((focus, origin.downgrade()));
+        cx.notify();
+    }
+
+    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((_, origin)) = self.settings_sheet.take() {
+            if let Some(origin) = origin
+                .upgrade()
+                .filter(|h| self.focus_handle.contains(h, window))
+            {
+                origin.focus(window, cx);
+            } else {
+                self.refocus(window, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    // The component sheet hardcodes an unnamed close button. Use the same
+    // base sheet and focus trap with a localized header and close action.
+    fn render_settings_sheet(
+        &self,
+        focus: FocusHandle,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let title = self.tr("Settings", "Innstillinger");
+        let surface = v_flex()
+            .id("settings-dialog")
+            .role(Role::Dialog)
+            .aria_label(title)
+            .absolute()
+            .occlude()
+            .top(cx.theme().sheet.margin_top)
+            .right_0()
+            .bottom_0()
+            .w(px(420.))
+            .bg(cx.theme().background)
+            .border_l_1()
+            .border_color(cx.theme().border)
+            .shadow_xl()
+            .child(
+                h_flex()
+                    .px_4()
+                    .py_2()
+                    .justify_between()
+                    .child(div().font_semibold().child(title))
+                    .child(
+                        Button::new("close-settings")
+                            .ghost()
+                            .small()
+                            .icon(assets::IconName::Close)
+                            .named_icon(self.tr("Close settings", "Lukk innstillinger"))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.close_settings(window, cx)),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .px_3()
+                    .child(self.settings_view.clone()),
+            );
+        let handle = cx.entity();
+        gpui_kit::base::Sheet::new(cx)
+            .focus_handle(focus)
+            .request_close(move |window, cx| {
+                handle.update(cx, |this, cx| this.close_settings(window, cx))
+            })
+            .overlay(div().size_full().occlude().bg(cx.theme().overlay))
+            .surface(surface)
     }
 
     fn queue_vault_settings_offer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -9850,11 +9973,21 @@ impl Workspace {
         input.update(cx, |input, cx| input.set_value(name.clone(), window, cx));
         let view = cx.entity();
 
+        let language = self.settings.language;
         window.open_dialog(cx, move |dialog, _window, _cx| {
             dialog
-                .title("Rename / move")
+                .named_dialog(
+                    language.text("Rename / move", "Gi nytt navn / flytt"),
+                    language,
+                )
                 .w(px(400.))
-                .child(div().w_full().child(Input::new(&input).appearance(true)))
+                .child(
+                    div().w_full().child(
+                        Input::new(&input)
+                            .aria_label(language.text("Name or path", "Navn eller sti"))
+                            .appearance(true),
+                    ),
+                )
                 .on_ok({
                     let view = view.clone();
                     let path = path.clone();
@@ -10043,10 +10176,11 @@ impl Workspace {
                 }
             }
         }));
-        let title = format!("Edit {prop}");
+        let title = format!("{} {prop}", self.tr("Edit", "Rediger"));
+        let language = self.language();
         window.open_dialog(cx, move |dialog, _window, _cx| {
             dialog
-                .title(title.clone())
+                .named_dialog(title.clone(), language)
                 .w(px(360.))
                 .child(div().w_full().child(DatePicker::new(&date_state)))
         });
@@ -10065,13 +10199,20 @@ impl Workspace {
         let input = self.cell_input.clone();
         input.update(cx, |input, cx| input.set_value(current, window, cx));
         let view = cx.entity();
-        let title = format!("Edit {prop}");
+        let title = format!("{} {prop}", self.tr("Edit", "Rediger"));
 
+        let language = self.language();
         window.open_dialog(cx, move |dialog, _window, _cx| {
             dialog
-                .title(title.clone())
+                .named_dialog(title.clone(), language)
                 .w(px(400.))
-                .child(div().w_full().child(Input::new(&input).appearance(true)))
+                .child(
+                    div().w_full().child(
+                        Input::new(&input)
+                            .aria_label(title.clone())
+                            .appearance(true),
+                    ),
+                )
                 .on_ok({
                     let view = view.clone();
                     let path = path.clone();
@@ -10117,11 +10258,17 @@ impl Workspace {
         let input = self.tag_input.clone();
         input.update(cx, |input, cx| input.set_value(tag.clone(), window, cx));
         let view = cx.entity();
+        let rename = self.tr("Rename tag", "Gi emneknagg nytt navn");
+        let language = self.language();
         window.open_dialog(cx, move |dialog, _window, _cx| {
             dialog
-                .title(format!("Rename tag #{tag}"))
+                .named_dialog(format!("{rename} #{tag}"), language)
                 .w(px(400.))
-                .child(div().w_full().child(Input::new(&input).appearance(true)))
+                .child(
+                    div()
+                        .w_full()
+                        .child(Input::new(&input).aria_label(rename).appearance(true)),
+                )
                 .on_ok({
                     let view = view.clone();
                     let tag = tag.clone();
@@ -10223,11 +10370,18 @@ impl Workspace {
         input.update(cx, |input, cx| input.set_value(current, window, cx));
         let view = cx.entity();
 
+        let language = self.settings.language;
         window.open_dialog(cx, move |dialog, _window, _cx| {
             dialog
-                .title("Edit cell")
+                .named_dialog(language.text("Edit cell", "Rediger celle"), language)
                 .w(px(400.))
-                .child(div().w_full().child(Input::new(&input).appearance(true)))
+                .child(
+                    div().w_full().child(
+                        Input::new(&input)
+                            .aria_label(language.text("Cell value", "Celleverdi"))
+                            .appearance(true),
+                    ),
+                )
                 .on_ok({
                     let view = view.clone();
                     let doc = doc.clone();
@@ -10290,23 +10444,28 @@ impl Workspace {
         value_input.update(cx, |i, cx| i.set_value("", window, cx));
         let view = cx.entity();
 
+        let language = self.settings.language;
         window.open_dialog(cx, move |dialog, _window, _cx| {
             dialog
-                .title("Add property")
+                .named_dialog(language.text("Add property", "Legg til egenskap"), language)
                 .w(px(400.))
                 .child(
                     v_flex()
                         .w_full()
                         .gap_2()
                         .child(
-                            div()
-                                .w_full()
-                                .child(Input::new(&name_input).appearance(true)),
+                            div().w_full().child(
+                                Input::new(&name_input)
+                                    .aria_label(language.text("Property name", "Navn på egenskap"))
+                                    .appearance(true),
+                            ),
                         )
                         .child(
-                            div()
-                                .w_full()
-                                .child(Input::new(&value_input).appearance(true)),
+                            div().w_full().child(
+                                Input::new(&value_input)
+                                    .aria_label(language.text("Property value", "Egenskapsverdi"))
+                                    .appearance(true),
+                            ),
                         ),
                 )
                 .on_ok({
@@ -10366,16 +10525,41 @@ impl Workspace {
             return;
         }
         let view = cx.entity();
+        let language = self.language();
         window.open_dialog(cx, move |dialog, _window, _cx| {
             let theme = _cx.theme();
             let mut list = v_flex().w_full().py_1();
             for (tix, (label, kind, icon)) in [
-                ("Text", "text", assets::IconName::Type),
-                ("List", "list", assets::IconName::List),
-                ("Number", "number", assets::IconName::Hash),
-                ("Checkbox", "checkbox", assets::IconName::SquareCheck),
-                ("Date", "date", assets::IconName::Calendar),
-                ("Time", "time", assets::IconName::Clock),
+                (
+                    language.text("Text", "Tekst"),
+                    "text",
+                    assets::IconName::Type,
+                ),
+                (
+                    language.text("List", "Liste"),
+                    "list",
+                    assets::IconName::List,
+                ),
+                (
+                    language.text("Number", "Tall"),
+                    "number",
+                    assets::IconName::Hash,
+                ),
+                (
+                    language.text("Checkbox", "Avmerkingsboks"),
+                    "checkbox",
+                    assets::IconName::SquareCheck,
+                ),
+                (
+                    language.text("Date", "Dato"),
+                    "date",
+                    assets::IconName::Calendar,
+                ),
+                (
+                    language.text("Time", "Tid"),
+                    "time",
+                    assets::IconName::Clock,
+                ),
             ]
             .into_iter()
             .enumerate()
@@ -10386,6 +10570,7 @@ impl Workspace {
                 list = list.child(
                     div()
                         .id(("prop-type", tix))
+                        .named_action(label, theme.ring)
                         .w_full()
                         .px_3()
                         .py_1p5()
@@ -10417,7 +10602,13 @@ impl Workspace {
                 );
             }
             dialog
-                .title(format!("{key} — type"))
+                .named_dialog(
+                    format!(
+                        "{} {key}",
+                        language.text("Property type for", "Egenskapstype for")
+                    ),
+                    language,
+                )
                 .w(px(260.))
                 .overlay_closable(true)
                 .child(list)
@@ -10512,7 +10703,7 @@ impl Workspace {
         let view = cx.new(|_| history_view::HistoryView::new(doc, root, path, language));
         window.open_dialog(cx, move |dialog, _window, _cx| {
             dialog
-                .title(language.text("Page history", "Sidehistorikk"))
+                .named_dialog(language.text("Page history", "Sidehistorikk"), language)
                 .w(px(560.))
                 .overlay_closable(true)
                 .child(view.clone())
@@ -10633,7 +10824,7 @@ impl Workspace {
                 }
             }
             dialog
-                .title(language.text("Link health", "Lenkehelse"))
+                .named_dialog(language.text("Link health", "Lenkehelse"), language)
                 .w(px(520.))
                 .overlay_closable(true)
                 .child(
@@ -10742,7 +10933,7 @@ impl Workspace {
             return;
         };
         let schema = self.vault.read(cx).property_schema.clone();
-        properties::open_properties(doc, schema, window, cx);
+        properties::open_properties(doc, schema, self.settings.language, window, cx);
     }
 
     /// List every `#tag` and `tags:` entry in the vault; clicking one
@@ -11497,7 +11688,13 @@ impl Workspace {
                     dialog
                         .title(question.clone())
                         .w(px(400.))
-                        .child(div().w_full().child(Input::new(&input).appearance(true)))
+                        .child(
+                            div().w_full().child(
+                                Input::new(&input)
+                                    .aria_label(question.clone())
+                                    .appearance(true),
+                            ),
+                        )
                         .on_ok(move |_, window, cx| {
                             let answer = input.read(cx).value().to_string();
                             window.close_dialog(cx);
@@ -11571,7 +11768,11 @@ impl Workspace {
             dialog
                 .title(title)
                 .w(px(400.))
-                .child(div().w_full().child(Input::new(&input).appearance(true)))
+                .child(
+                    div()
+                        .w_full()
+                        .child(Input::new(&input).aria_label(title).appearance(true)),
+                )
                 .on_ok({
                     let view = view.clone();
                     let template = template.clone();
@@ -12238,7 +12439,7 @@ impl Workspace {
                     .ghost()
                     .xsmall()
                     .icon(assets::IconName::ArrowLeft)
-                    .tooltip(self.tr("Back", "Tilbake"))
+                    .named_icon(self.tr("Back", "Tilbake"))
                     .disabled(!can_back)
                     .on_click(cx.listener(|this, _, window, cx| this.nav_back(window, cx))),
             )
@@ -12247,7 +12448,7 @@ impl Workspace {
                     .ghost()
                     .xsmall()
                     .icon(assets::IconName::ArrowRight)
-                    .tooltip(self.tr("Forward", "Frem"))
+                    .named_icon(self.tr("Forward", "Frem"))
                     .disabled(!can_forward)
                     .on_click(cx.listener(|this, _, window, cx| this.nav_forward(window, cx))),
             );
@@ -12271,9 +12472,10 @@ impl Workspace {
                     .items_center()
                     .child(
                         Button::new("toggle-sidebar")
+                            .toggled(sidebar_visible)
                             .ghost()
                             .xsmall()
-                            .tooltip(self.tr("Toggle sidebar", "Vis/skjul sidepanel"))
+                            .named_icon(self.tr("Toggle sidebar", "Vis/skjul sidepanel"))
                             .icon(if collapsed {
                                 assets::IconName::PanelLeftOpen
                             } else {
@@ -12288,6 +12490,8 @@ impl Workspace {
                         this.child(
                             h_flex()
                                 .id("title-vault-switcher")
+                                .named_action(self.tr("Switch vault", "Bytt hvelv"), theme.ring)
+                                .aria_value(vault_name.clone())
                                 .gap_1p5()
                                 .items_center()
                                 .px_1p5()
@@ -12360,7 +12564,8 @@ impl Workspace {
                     .ghost()
                     .xsmall()
                     .selected(self.settings.graph_dock_open)
-                    .tooltip(self.tr("Toggle local graph", "Vis/skjul lokal graf"))
+                    .toggled(self.settings.graph_dock_open)
+                    .named_icon(self.tr("Toggle local graph", "Vis/skjul lokal graf"))
                     .icon(assets::IconName::Waypoints)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.on_toggle_local_graph_panel(&ToggleLocalGraphPanel, window, cx);
@@ -12371,7 +12576,8 @@ impl Workspace {
                     .ghost()
                     .xsmall()
                     .selected(self.settings.agent_open)
-                    .tooltip(self.tr("Toggle agent panel", "Vis/skjul agentpanel"))
+                    .toggled(self.settings.agent_open)
+                    .named_icon(self.tr("Toggle agent panel", "Vis/skjul agentpanel"))
                     .icon(assets::IconName::MessageSquareQuote)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.on_toggle_agent_panel(&ToggleAgentPanel, window, cx);
@@ -12382,7 +12588,8 @@ impl Workspace {
                     .ghost()
                     .xsmall()
                     .selected(self.settings.inspector_open)
-                    .tooltip(self.tr("Toggle inspector", "Vis/skjul inspektør"))
+                    .toggled(self.settings.inspector_open)
+                    .named_icon(self.tr("Toggle inspector", "Vis/skjul inspektør"))
                     .icon(assets::IconName::TableProperties)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.settings.inspector_open = !this.settings.inspector_open;
@@ -12394,7 +12601,7 @@ impl Workspace {
                 Button::new("palette")
                     .ghost()
                     .xsmall()
-                    .tooltip(search_tip)
+                    .named_icon(search_tip)
                     .icon(assets::IconName::Search)
                     .label(PALETTE_SHORTCUT)
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -12405,7 +12612,7 @@ impl Workspace {
                 Button::new("workspace-layouts")
                     .ghost()
                     .xsmall()
-                    .tooltip(self.tr("Workspace layouts", "Arbeidsområdeoppsett"))
+                    .named_icon(self.tr("Workspace layouts", "Arbeidsområdeoppsett"))
                     .icon(assets::IconName::LayoutDashboard)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.show_workspace_picker(PaletteCmd::LoadWorkspace, window, cx);
@@ -12415,7 +12622,7 @@ impl Workspace {
                 Button::new("theme")
                     .ghost()
                     .xsmall()
-                    .tooltip(self.tr("Toggle appearance", "Bytt utseende"))
+                    .named_icon(self.tr("Toggle appearance", "Bytt utseende"))
                     .icon(if dark {
                         assets::IconName::Sun
                     } else {
@@ -12429,7 +12636,7 @@ impl Workspace {
                 Button::new("settings")
                     .ghost()
                     .xsmall()
-                    .tooltip(self.tr("Settings", "Innstillinger"))
+                    .named_icon(self.tr("Settings", "Innstillinger"))
                     .icon(assets::IconName::Settings)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.on_open_settings(&OpenSettings, window, cx);
@@ -12473,6 +12680,8 @@ impl Workspace {
             .child(
                 div()
                     .id("outline-toggle")
+                    .named_action(self.tr("Outline", "Disposisjon"), theme.ring)
+                    .aria_expanded(self.outline_open)
                     .w_full()
                     .px_2()
                     .py_1p5()
@@ -12549,7 +12758,7 @@ impl Workspace {
                                                 .ghost()
                                                 .xsmall()
                                                 .icon(assets::IconName::ArrowUp)
-                                                .tooltip(up_tip)
+                                                .named_icon(up_tip)
                                                 .on_click(cx.listener(
                                                     move |this, _, window, cx| {
                                                         cx.stop_propagation();
@@ -12570,7 +12779,7 @@ impl Workspace {
                                                 .ghost()
                                                 .xsmall()
                                                 .icon(assets::IconName::ArrowDown)
-                                                .tooltip(down_tip)
+                                                .named_icon(down_tip)
                                                 .on_click(cx.listener(
                                                     move |this, _, window, cx| {
                                                         cx.stop_propagation();
@@ -12642,6 +12851,8 @@ impl Workspace {
             .child(
                 div()
                     .id("backlinks-toggle")
+                    .named_action(self.tr("Backlinks", "Tilbakekoblinger"), theme.ring)
+                    .aria_expanded(self.backlinks_open)
                     .w_full()
                     .px_2()
                     .py_1p5()
@@ -12881,6 +13092,8 @@ impl Workspace {
             .child(
                 div()
                     .id("outgoing-toggle")
+                    .named_action(self.tr("Outgoing links", "Utgående lenker"), theme.ring)
+                    .aria_expanded(self.outgoing_open)
                     .w_full()
                     .px_2()
                     .py_1p5()
@@ -13047,7 +13260,26 @@ impl Workspace {
             .filter(|p| p.parent() == Some(daily_root.as_path()))
             .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
             .collect();
-        let month_name = first.format("%B %Y").to_string();
+        let month_name = match self.language() {
+            Language::English => first.format("%B %Y").to_string(),
+            Language::Norwegian => {
+                let months = [
+                    "januar",
+                    "februar",
+                    "mars",
+                    "april",
+                    "mai",
+                    "juni",
+                    "juli",
+                    "august",
+                    "september",
+                    "oktober",
+                    "november",
+                    "desember",
+                ];
+                format!("{} {year}", months[first.month0() as usize])
+            }
+        };
         let is_current_month = year == today.year() && month == today.month();
 
         let day_cell = |idx: usize, date: NaiveDate| {
@@ -13063,6 +13295,9 @@ impl Workspace {
             };
             div()
                 .id(("cal-day", idx))
+                .role(Role::Button)
+                .aria_label(format!("{} {stamp}", self.tr("Daily note", "Dagsnotat")))
+                .aria_selected(is_active_note)
                 .flex_1()
                 .h(px(26.))
                 .flex()
@@ -13079,7 +13314,7 @@ impl Workspace {
                 } else if in_month {
                     theme.sidebar_foreground
                 } else {
-                    theme.muted_foreground.opacity(0.35)
+                    theme.muted_foreground
                 })
                 .when(is_today || is_active_note, |d| {
                     d.font_semibold()
@@ -13112,6 +13347,8 @@ impl Workspace {
                 .is_some_and(|p| p.exists());
             div()
                 .id(("cal-week", row))
+                .role(Role::Button)
+                .aria_label(format!("{} {start}", self.tr("Weekly note", "Ukesnotat")))
                 .w(px(22.))
                 .h(px(26.))
                 .flex_shrink_0()
@@ -13124,7 +13361,7 @@ impl Workspace {
                 .text_color(if has_note {
                     theme.info
                 } else {
-                    theme.muted_foreground.opacity(0.45)
+                    theme.muted_foreground
                 })
                 .hover(|s| s.bg(theme.muted.opacity(0.45)))
                 .child(crate::bases::format_moment(
@@ -13150,6 +13387,15 @@ impl Workspace {
         let nav = |icon: assets::IconName, delta: i32| {
             div()
                 .id(("cal-nav", (delta + 1) as usize))
+                .named_action(
+                    if delta < 0 {
+                        self.tr("Previous month", "Forrige måned")
+                    } else {
+                        self.tr("Next month", "Neste måned")
+                    },
+                    theme.ring,
+                )
+                .min_w(px(24.))
                 .w(px(20.))
                 .h(px(20.))
                 .flex()
@@ -13193,6 +13439,9 @@ impl Workspace {
                     .child(
                         div()
                             .id("cal-toggle")
+                            .named_action(self.tr("Calendar", "Kalender"), theme.ring)
+                            .aria_value(month_name.clone())
+                            .aria_expanded(self.cal_open)
                             .px_1()
                             .py_0p5()
                             .rounded(px(4.))
@@ -13236,6 +13485,11 @@ impl Workspace {
                                 row.child(
                                     div()
                                         .id("cal-reset-month")
+                                        .named_action(
+                                            self.tr("Show current month", "Vis inneværende måned"),
+                                            theme.ring,
+                                        )
+                                        .min_w(px(24.))
                                         .w(px(20.))
                                         .h(px(20.))
                                         .flex()
@@ -13259,6 +13513,11 @@ impl Workspace {
                             .child(
                                 div()
                                     .id("cal-open-today")
+                                    .named_action(
+                                        self.tr("Open today’s note", "Åpne dagens notat"),
+                                        theme.ring,
+                                    )
+                                    .min_w(px(24.))
                                     .w(px(20.))
                                     .h(px(20.))
                                     .flex()
@@ -13280,11 +13539,13 @@ impl Workspace {
                     ),
             )
             .when(self.cal_open, |this| {
-                let days = if sunday_first {
-                    ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]
-                } else {
-                    ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
+                let mut days = match self.language() {
+                    Language::English => ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"],
+                    Language::Norwegian => ["Ma", "Ti", "On", "To", "Fr", "Lø", "Sø"],
                 };
+                if sunday_first {
+                    days.rotate_right(1);
+                }
                 let head = h_flex()
                     .w_full()
                     .pb_1()
@@ -13296,8 +13557,8 @@ impl Workspace {
                             .flex()
                             .justify_center()
                             .text_size(px(10.))
-                            .text_color(theme.muted_foreground.opacity(0.55))
-                            .child("WN"),
+                            .text_color(theme.muted_foreground)
+                            .child(self.tr("WN", "Uke")),
                     )
                     .children(days.iter().map(|d| {
                         div()
@@ -13306,7 +13567,7 @@ impl Workspace {
                             .justify_center()
                             .text_size(px(10.))
                             .font_medium()
-                            .text_color(theme.muted_foreground.opacity(0.7))
+                            .text_color(theme.muted_foreground)
                             .child((*d).to_string())
                             .into_any_element()
                     }));
@@ -13332,6 +13593,8 @@ impl Workspace {
             .child(
                 div()
                     .id("tasks-toggle")
+                    .named_action(self.tr("Tasks", "Oppgaver"), theme.ring)
+                    .aria_expanded(self.tasks_open)
                     .w_full()
                     .px_2()
                     .py_1p5()
@@ -13476,6 +13739,8 @@ impl Workspace {
             .child(
                 div()
                     .id("tags-toggle")
+                    .named_action(self.tr("Tags", "Emneknagger"), theme.ring)
+                    .aria_expanded(self.tags_open)
                     .w_full()
                     .px_2()
                     .py_1p5()
@@ -13870,7 +14135,7 @@ impl Workspace {
                     })
                     .child(
                         h_flex()
-                            .id("sidebar-vault-switcher")
+                            .id("sidebar-vault-switcher").named_action(self.tr("Switch vault", "Bytt hvelv"), theme.ring).aria_value(vault_name.clone())
                             .flex_1()
                             .min_w_0()
                             .gap_2()
@@ -13927,7 +14192,7 @@ impl Workspace {
                             .ghost()
                             .xsmall()
                             .icon(assets::IconName::Search)
-                            .tooltip(self.tr("Quick open (⌘K)", "Hurtigåpning (⌘K)"))
+                            .named_icon(self.tr("Quick open (⌘K)", "Hurtigåpning (⌘K)"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_palette(window, cx);
                             })),
@@ -13951,7 +14216,7 @@ impl Workspace {
                                 div()
                                     .text_xs()
                                     .font_medium()
-                                    .text_color(theme.muted_foreground.opacity(0.8))
+                                    .text_color(theme.muted_foreground)
                                     .child(self.tr("Workspace", "Arbeidsområde")),
                             )
                             .child(
@@ -13959,7 +14224,7 @@ impl Workspace {
                                     .ghost()
                                     .xsmall()
                                     .icon(assets::IconName::Ellipsis)
-                                    .tooltip(self.tr("Workspace layouts", "Arbeidsområdeoppsett"))
+                                    .named_icon(self.tr("Workspace layouts", "Arbeidsområdeoppsett"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.show_workspace_picker(
                                             PaletteCmd::LoadWorkspace,
@@ -13980,9 +14245,9 @@ impl Workspace {
                                 Button::new("vault-home")
                                     .ghost()
                                     .xsmall()
-                                    .selected(home_active)
+                                    .selected(home_active).toggled(home_active)
                                     .icon(assets::IconName::House)
-                                    .tooltip(self.tr("Home dashboard", "Hjem-oversikt"))
+                                    .named_icon(self.tr("Home dashboard", "Hjem-oversikt"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         if let Some(root) = this.vault.read(cx).root.clone() {
                                             this.open_folder_page(root, window, cx);
@@ -13994,7 +14259,7 @@ impl Workspace {
                                     .ghost()
                                     .xsmall()
                                     .icon(assets::IconName::CalendarDays)
-                                    .tooltip(self.tr("Today's daily note", "Dagens notat"))
+                                    .named_icon(self.tr("Today's daily note", "Dagens notat"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.on_open_daily(&OpenDailyNote, window, cx);
                                     })),
@@ -14005,7 +14270,7 @@ impl Workspace {
                                     .xsmall()
                                     .icon(assets::IconName::Inbox)
                                     .when(inbox_count > 0, |btn| btn.label(inbox_count.to_string()))
-                                    .tooltip(self.tr("Inbox", "Innboks"))
+                                    .named_icon(self.tr("Inbox", "Innboks"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.on_open_inbox(&OpenInbox, window, cx);
                                     })),
@@ -14015,7 +14280,7 @@ impl Workspace {
                                     .ghost()
                                     .xsmall()
                                     .icon(assets::IconName::ListTodo)
-                                    .tooltip(self.tr("Tasks", "Oppgaver"))
+                                    .named_icon(self.tr("Tasks", "Oppgaver"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.settings.inspector_open = true;
                                         this.tasks_open = true;
@@ -14028,9 +14293,9 @@ impl Workspace {
                                 Button::new("workspace-graph")
                                     .ghost()
                                     .xsmall()
-                                    .selected(self.graph.is_some())
+                                    .selected(self.graph.is_some()).toggled(self.graph.is_some())
                                     .icon(assets::IconName::Waypoints)
-                                    .tooltip(self.tr("Graph view", "Grafvisning"))
+                                    .named_icon(self.tr("Graph view", "Grafvisning"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.on_open_graph(&OpenGraph, window, cx);
                                     })),
@@ -14040,7 +14305,7 @@ impl Workspace {
                                     .ghost()
                                     .xsmall()
                                     .icon(assets::IconName::SquarePen)
-                                    .tooltip(self.tr("Quick capture", "Hurtignotat"))
+                                    .named_icon(self.tr("Quick capture", "Hurtignotat"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.on_quick_capture(&QuickCapture, window, cx);
                                     })),
@@ -14063,7 +14328,7 @@ impl Workspace {
                         div()
                             .text_xs()
                             .font_medium()
-                            .text_color(theme.muted_foreground.opacity(0.8))
+                            .text_color(theme.muted_foreground)
                             .child(self.tr("Notes", "Notater")),
                     )
                     .child(
@@ -14074,9 +14339,9 @@ impl Workspace {
                                 Button::new("notes-filter-toggle")
                                     .ghost()
                                     .xsmall()
-                                    .selected(show_controls)
+                                    .selected(show_controls).toggled(show_controls)
                                     .icon(assets::IconName::Search)
-                                    .tooltip(self.tr("Filter files", "Filtrer filer"))
+                                    .named_icon(self.tr("Filter files", "Filtrer filer"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.explorer_search_open = !this.explorer_search_open;
                                         if this.explorer_search_open {
@@ -14091,7 +14356,7 @@ impl Workspace {
                                     .ghost()
                                     .xsmall()
                                     .icon(assets::IconName::Plus)
-                                    .tooltip(self.tr("New note", "Nytt notat"))
+                                    .named_icon(self.tr("New note", "Nytt notat"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.on_new_file(&NewFile, window, cx);
                                     })),
@@ -14101,7 +14366,7 @@ impl Workspace {
                                     .ghost()
                                     .xsmall()
                                     .icon(assets::IconName::Ellipsis)
-                                    .tooltip(self.tr("Notes actions", "Notathandlinger"))
+                                    .named_icon(self.tr("Notes actions", "Notathandlinger"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.show_notes_menu(window, cx);
                                     })),
@@ -14196,6 +14461,30 @@ impl Workspace {
                                             }
                                         };
                                         let row = ListItem::new(ix)
+                                            .when(is_file, |row| row.role(Role::Button)
+                                                .accessibility_label(format!("{} {}", this.tr("Open", "Åpne"), display_label)))
+                                            .when(entry.is_folder(), |row| {
+                                                let action = if entry.is_expanded() {
+                                                    this.tr("Collapse", "Slå sammen")
+                                                } else {
+                                                    this.tr("Expand", "Utvid")
+                                                };
+                                                let tree = this.vault.read(cx).tree.clone();
+                                                row.role(Role::Button).aria_expanded(entry.is_expanded())
+                                                    .accessibility_label(format!("{action} {display_label}"))
+                                                    // GPUI normally clicks the center of a control,
+                                                    // which here would open the folder page instead.
+                                                    .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+                                                        tree.update(cx, |tree, cx| {
+                                                            tree.set_selected_index(Some(ix), cx);
+                                                            tree.focus(window, cx);
+                                                        });
+                                                        window.dispatch_action(Box::new(gpui_kit::base::actions::Confirm { secondary: false }), cx);
+                                                    })
+                                            })
+                                            .when(entry_state.is_selected(), |row| row
+                                                .aria_active_descendant()
+                                                .border_l_2().border_color(theme.ring))
                                             .w_full()
                                             .h(px(25.))
                                             .rounded(px(6.))
@@ -14282,6 +14571,8 @@ impl Workspace {
                                                                 let drag_label =
                                                                     display_label.clone();
                                                                 label
+                                                                    .role(Role::Button)
+                                                                    .aria_label(format!("{} {}", this.tr("Open folder", "Åpne mappe"), display_label))
                                                                     .cursor_pointer()
                                                                     .on_drag(
                                                                         path.clone(),
@@ -14332,8 +14623,7 @@ impl Workspace {
                                                                 .flex_shrink_0()
                                                                 .text_size(px(11.))
                                                                 .text_color(
-                                                                    theme.muted_foreground
-                                                                        .opacity(0.6),
+                                                                    theme.muted_foreground,
                                                                 )
                                                                 .child(count.to_string()),
                                                         )
@@ -14566,6 +14856,13 @@ impl Workspace {
         let toc_doc = doc.clone();
         let preview_group = self.layout.focused();
         v_flex()
+            .id("note-preview")
+            .role(Role::Document)
+            .aria_label(format!(
+                "{} · {}",
+                self.tr("Preview", "Forhåndsvisning"),
+                doc.read(cx).file_name()
+            ))
             .track_focus(&doc.read(cx).preview_focus)
             .key_context("RistaPreview")
             .on_mouse_down(
@@ -14613,7 +14910,7 @@ impl Workspace {
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(theme.muted_foreground.opacity(0.75))
+                                    .text_color(theme.muted_foreground)
                                     .child(self.tr("+ Add property", "+ Legg til egenskap")),
                             )
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -14950,6 +15247,12 @@ impl Workspace {
             };
             h_flex()
                 .id(("pane-tab", token.value()))
+                .named_action(
+                    tab_label(&title, dirty, pinned, preview, self.settings.language),
+                    theme.ring,
+                )
+                .role(Role::Tab)
+                .aria_selected(is_selected)
                 .h(px(27.))
                 .max_w(px(210.))
                 .min_w(px(72.))
@@ -14968,7 +15271,9 @@ impl Workspace {
                 } else {
                     theme.muted_foreground
                 })
-                .when(is_selected, |el| el.font_medium())
+                .when(is_selected, |el| {
+                    el.font_semibold().border_b_2().border_color(theme.ring)
+                })
                 .when(preview, |el| el.italic())
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover_bg).text_color(theme.foreground))
@@ -14997,24 +15302,23 @@ impl Workspace {
                         .child(
                             Icon::new(assets::IconName::Pin)
                                 .size_3()
-                                .text_color(theme.muted_foreground.opacity(0.8)),
+                                .text_color(theme.muted_foreground),
                         )
                         .into_any_element()
                 } else {
                     div()
                         .id(("pane-close-tab", token.value()))
-                        .w(px(18.))
-                        .h(px(18.))
+                        .named_action(
+                            format!("{} {title}", self.tr("Close tab", "Lukk fane")),
+                            theme.ring,
+                        )
+                        .size(px(24.))
                         .flex()
                         .flex_shrink_0()
                         .items_center()
                         .justify_center()
                         .rounded(px(4.))
-                        .text_color(theme.muted_foreground.opacity(if is_selected {
-                            0.8
-                        } else {
-                            0.45
-                        }))
+                        .text_color(theme.muted_foreground)
                         .hover(|s| s.bg(theme.muted).text_color(theme.foreground))
                         .child(Icon::new(assets::IconName::Close).size_3())
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -15075,6 +15379,7 @@ impl Workspace {
 
         let new_tab_btn = div()
             .id(("pane-new-tab", group.value()))
+            .named_action(self.tr("New note", "Nytt notat"), theme.ring)
             .w(px(24.))
             .h(px(24.))
             .flex()
@@ -15094,6 +15399,8 @@ impl Workspace {
 
         h_flex()
             .id(("pane-tab-strip", group.value()))
+            .role(Role::TabList)
+            .aria_label(self.tr("Open notes", "Åpne notater"))
             .w_full()
             .h_full()
             .when(!floating_in_title_bar, |row| row.px_2())
@@ -15314,6 +15621,13 @@ impl Workspace {
         let group_view = cx.entity();
         v_flex()
             .id(("editor-group", group.value()))
+            .role(Role::Group)
+            .aria_label(self.tr("Editor pane", "Redigeringsfelt"))
+            .aria_selected(group == self.layout.focused())
+            .when(
+                !self.single_editor_group() && group == self.layout.focused(),
+                |pane| pane.border_t_2().border_color(cx.theme().ring),
+            )
             .overflow_hidden()
             .capture_any_mouse_down({
                 let group_view = group_view.clone();
@@ -15745,7 +16059,7 @@ impl Workspace {
                     .ghost()
                     .small()
                     .icon(assets::IconName::Copy)
-                    .tooltip(self.tr("Copy text", "Kopier tekst"))
+                    .named_icon(self.tr("Copy text", "Kopier tekst"))
                     .on_click(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
                     }),
@@ -15902,11 +16216,7 @@ impl Workspace {
                                         this.open_folder_page(root_target.clone(), window, cx);
                                     })),
                             )
-                            .child(
-                                div()
-                                    .text_color(theme.muted_foreground.opacity(0.55))
-                                    .child("›"),
-                            );
+                            .child(div().text_color(theme.muted_foreground).child("›"));
                     } else {
                         let mut acc = String::new();
                         for (ix, seg) in segs.iter().enumerate() {
@@ -15940,11 +16250,7 @@ impl Workspace {
                                 .when(is_last_folder, |row| {
                                     row.child(self.sibling_button(ix + 1, siblings, cx))
                                 })
-                                .child(
-                                    div()
-                                        .text_color(theme.muted_foreground.opacity(0.55))
-                                        .child("›"),
-                                );
+                                .child(div().text_color(theme.muted_foreground).child("›"));
                         }
                     }
                     crumbs = crumbs.child(
@@ -15990,8 +16296,12 @@ impl Workspace {
                     .ghost()
                     .xsmall()
                     .selected(active)
+                    .toggled(active)
+                    .when(active, |button| {
+                        button.border_b_2().border_color(theme.ring)
+                    })
                     .icon(icon)
-                    .tooltip(tip)
+                    .named_icon(tip)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.set_pane_view_mode(group, target, window, cx);
                     }))
@@ -16049,7 +16359,10 @@ impl Workspace {
                         .when(mentions_count > 0, |btn| {
                             btn.label(mentions_count.to_string())
                         })
-                        .tooltip(self.tr("Linked mentions", "Tilkoblede omtaler"))
+                        .named_icon(format!(
+                            "{} ({mentions_count})",
+                            self.tr("Linked mentions", "Tilkoblede omtaler")
+                        ))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.settings.inspector_open = true;
                             this.backlinks_open = true;
@@ -16063,12 +16376,13 @@ impl Workspace {
                         .ghost()
                         .xsmall()
                         .selected(!self.settings.readable_width)
+                        .toggled(!self.settings.readable_width)
                         .icon(if self.settings.readable_width {
                             assets::IconName::Maximize2
                         } else {
                             assets::IconName::Minimize2
                         })
-                        .tooltip(self.tr("Toggle readable width", "Bytt lesebredde"))
+                        .named_icon(self.tr("Toggle readable width", "Bytt lesebredde"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.settings.readable_width = !this.settings.readable_width;
                             this.persist_settings(cx);
@@ -16080,7 +16394,7 @@ impl Workspace {
                         .ghost()
                         .xsmall()
                         .icon(assets::IconName::SlidersHorizontal)
-                        .tooltip(self.tr("Edit properties", "Rediger egenskaper"))
+                        .named_icon(self.tr("Edit properties", "Rediger egenskaper"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.show_properties(window, cx);
                         })),
@@ -16313,6 +16627,7 @@ impl Workspace {
                 let language = self.settings.language;
                 let spell_doc = doc.clone();
                 let editor = Editor::new(&doc.read(cx).editor)
+                    .aria_label(format!("{} · {}", language.text("Markdown source", "Markdown-kilde"), doc.read(cx).file_name()))
                     .h_full()
                     .appearance(false)
                     .when_some(
@@ -16476,7 +16791,7 @@ impl Workspace {
                                 .ghost()
                                 .xsmall()
                                 .label("B")
-                                .tooltip(language.text("Bold", "Fet"))
+                                .named_icon(language.text("Bold", "Fet"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.wrap("**", window, cx);
                                 })),
@@ -16486,7 +16801,7 @@ impl Workspace {
                                 .ghost()
                                 .xsmall()
                                 .label("I")
-                                .tooltip(language.text("Italic", "Kursiv"))
+                                .named_icon(language.text("Italic", "Kursiv"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.wrap("*", window, cx);
                                 })),
@@ -16496,7 +16811,7 @@ impl Workspace {
                                 .ghost()
                                 .xsmall()
                                 .label("S")
-                                .tooltip(language.text("Strikethrough", "Gjennomstreking"))
+                                .named_icon(language.text("Strikethrough", "Gjennomstreking"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.wrap("~~", window, cx);
                                 })),
@@ -16506,7 +16821,7 @@ impl Workspace {
                                 .ghost()
                                 .xsmall()
                                 .icon(assets::IconName::Code)
-                                .tooltip(language.text("Inline code", "Kode"))
+                                .named_icon(language.text("Inline code", "Kode"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.wrap("`", window, cx);
                                 })),
@@ -16516,7 +16831,7 @@ impl Workspace {
                                 .ghost()
                                 .xsmall()
                                 .icon(assets::IconName::Highlighter)
-                                .tooltip(language.text("Highlight", "Utheving"))
+                                .named_icon(language.text("Highlight", "Utheving"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.wrap("==", window, cx);
                                 })),
@@ -16526,7 +16841,7 @@ impl Workspace {
                                 .ghost()
                                 .xsmall()
                                 .icon(assets::IconName::Link2)
-                                .tooltip(language.text("Wikilink", "Wikilenke"))
+                                .named_icon(language.text("Wikilink", "Wikilenke"))
                                 .on_click(move |_, window, cx| {
                                     fmt_doc_link.update(cx, |doc, cx| {
                                         doc.editor.update(cx, |ed, cx| {
@@ -16544,7 +16859,7 @@ impl Workspace {
                                 .ghost()
                                 .xsmall()
                                 .icon(assets::IconName::Heading2)
-                                .tooltip(language.text("Heading 2", "Overskrift 2"))
+                                .named_icon(language.text("Heading 2", "Overskrift 2"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.heading_toggle(2, cx, window);
                                 })),
@@ -16908,7 +17223,7 @@ impl Workspace {
                             Button::new("open-file")
                                 .primary()
                                 .icon(assets::IconName::FileText)
-                                .label("Open file…")
+                                .label(self.tr("Open file…", "Åpne fil…"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.on_open_file(&OpenFile, window, cx);
                                 })),
@@ -16917,7 +17232,7 @@ impl Workspace {
                             Button::new("open-folder")
                                 .ghost()
                                 .icon(assets::IconName::FolderOpen)
-                                .label("Open folder…")
+                                .label(self.tr("Open folder…", "Åpne mappe…"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.on_open_folder(&OpenFolder, window, cx);
                                 })),
@@ -17008,13 +17323,13 @@ impl Workspace {
             })
             .unwrap_or_default();
         let compact =
-            window.viewport_size().width < px(960.) && (self.status_note.is_some() || conflict);
+            window.viewport_size().width < px(960.) || self.status_note.is_some() || conflict;
 
         let mode_label = match self.settings.view_mode {
             ViewMode::Live => self.tr("Live", "Direkte"),
-            ViewMode::Source => "Source",
-            ViewMode::Split => "Split",
-            ViewMode::Preview => "Preview",
+            ViewMode::Source => self.tr("Source", "Kilde"),
+            ViewMode::Split => self.tr("Split", "Delt"),
+            ViewMode::Preview => self.tr("Preview", "Forhåndsvisning"),
         };
 
         StatusBar::new()
@@ -17074,7 +17389,11 @@ impl Workspace {
                             div()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
-                                .child(format!("Ln {line}, Col {col}")),
+                                .child(format!(
+                                    "{} {line}, {} {col}",
+                                    self.tr("Ln", "Linje"),
+                                    self.tr("Col", "Kol.")
+                                )),
                         )
                     })
                     .when_some(selected, |this, n| {
@@ -17082,7 +17401,7 @@ impl Workspace {
                             div()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
-                                .child(format!("({n} selected)")),
+                                .child(format!("({n} {})", self.tr("selected", "valgt"))),
                         )
                     })
                     .when(text_doc, |this| {
@@ -17090,11 +17409,19 @@ impl Workspace {
                             div()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
-                                .child(format!("{} words", words)),
+                                .child(format!(
+                                    "{words} {}",
+                                    self.tr(if words == 1 { "word" } else { "words" }, "ord")
+                                )),
                         )
                         .child(
                             div()
                                 .id("status-mode-cycle")
+                                .named_action(
+                                    self.tr("Change view", "Bytt visning"),
+                                    cx.theme().ring,
+                                )
+                                .aria_value(mode_label)
                                 .text_xs()
                                 .cursor_pointer()
                                 .text_color(cx.theme().muted_foreground)
@@ -17120,7 +17447,8 @@ impl Workspace {
                                     .xsmall()
                                     .icon(assets::IconName::Link)
                                     .selected(self.settings.preview_follows_source)
-                                    .tooltip(self.tr(
+                                    .toggled(self.settings.preview_follows_source)
+                                    .named_icon(self.tr(
                                         "Preview follows source scrolling",
                                         "Forhåndsvisning følger rulling i kilden",
                                     ))
@@ -17165,9 +17493,9 @@ impl Workspace {
                             .when(!compact, |button| {
                                 button.label(self.tr("Local graph", "Lokal graf"))
                             })
-                            .accessibility_label(self.tr("Local graph", "Lokal graf"))
-                            .tooltip(self.tr("Local graph", "Lokal graf"))
+                            .named_icon(self.tr("Local graph", "Lokal graf"))
                             .selected(self.settings.graph_dock_open)
+                            .toggled(self.settings.graph_dock_open)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.on_toggle_local_graph_panel(&ToggleLocalGraphPanel, window, cx)
                             })),
@@ -17178,9 +17506,9 @@ impl Workspace {
                             .xsmall()
                             .icon(assets::IconName::MessageSquareQuote)
                             .when(!compact, |button| button.label(self.tr("Agent", "Agent")))
-                            .accessibility_label(self.tr("Agent", "Agent"))
-                            .tooltip(self.tr("Agent", "Agent"))
+                            .named_icon(self.tr("Agent", "Agent"))
                             .selected(self.settings.agent_open)
+                            .toggled(self.settings.agent_open)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.on_toggle_agent_panel(&ToggleAgentPanel, window, cx)
                             })),
@@ -17191,8 +17519,7 @@ impl Workspace {
                             .xsmall()
                             .icon(assets::IconName::Blocks)
                             .when(!compact, |button| button.label(self.tr("Tools", "Verktøy")))
-                            .accessibility_label(self.tr("Tools", "Verktøy"))
-                            .tooltip(self.tr("Tools", "Verktøy"))
+                            .named_icon(self.tr("Tools", "Verktøy"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.on_open_tools(&OpenTools, window, cx)
                             })),
@@ -17205,9 +17532,9 @@ impl Workspace {
                             .when(!compact, |button| {
                                 button.label(self.tr("Terminal", "Terminal"))
                             })
-                            .accessibility_label(self.tr("Terminal", "Terminal"))
-                            .tooltip(self.tr("Terminal", "Terminal"))
+                            .named_icon(self.tr("Terminal", "Terminal"))
                             .selected(self.terminal_visible)
+                            .toggled(self.terminal_visible)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.on_toggle_terminal(&ToggleTerminal, window, cx)
                             })),
@@ -17398,6 +17725,9 @@ impl Render for Workspace {
             .bg(background)
             .key_context("Rista")
             .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::on_focus_files))
+            .on_action(cx.listener(Self::on_open_tree_entry))
+            .on_action(cx.listener(|this, _: &FocusEditor, window, cx| this.refocus(window, cx)))
             .on_action(cx.listener(Self::on_new_file))
             .on_action(cx.listener(Self::on_new_canvas))
             .on_action(cx.listener(Self::on_new_folder))
@@ -17493,7 +17823,8 @@ impl Render for Workspace {
         let root = root.on_action(cx.listener(Self::on_install_cli));
         #[cfg(not(target_os = "macos"))]
         let root = root.on_action(cx.listener(Self::on_about));
-        root.on_action(cx.listener(Self::on_check_for_updates))
+        let workspace = root
+            .on_action(cx.listener(Self::on_check_for_updates))
             .when(!self.zen || self.hotkey_warning.is_some(), |this| {
                 this.child(self.render_title_bar(window, cx))
             })
@@ -17858,6 +18189,12 @@ impl Render for Workspace {
                     )
                     .with_priority(gpui_kit::base::POPUP_PRIORITY),
                 )
+            });
+        div()
+            .size_full()
+            .child(workspace)
+            .when_some(self.settings_sheet.as_ref(), |root, (focus, _)| {
+                root.child(self.render_settings_sheet(focus.clone(), cx))
             })
     }
 }
@@ -18646,7 +18983,28 @@ mod hover_preview_tests {
 
 #[cfg(test)]
 mod preview_tab_tests {
-    use super::preview_tab_is_replaceable;
+    use super::{preview_tab_is_replaceable, tab_label, Language};
+
+    #[test]
+    fn tab_names_keep_disambiguation_and_localize_only_present_states() {
+        let title = "Ås · Fjord";
+        assert_eq!(
+            tab_label(title, false, false, false, Language::English),
+            title
+        );
+        assert_eq!(
+            tab_label(title, true, true, false, Language::English),
+            "Ås · Fjord, unsaved, pinned"
+        );
+        assert_eq!(
+            tab_label(title, false, false, true, Language::Norwegian),
+            "Ås · Fjord, forhåndsvisning"
+        );
+        assert_eq!(
+            tab_label(title, true, true, false, Language::Norwegian),
+            "Ås · Fjord, ulagret, festet"
+        );
+    }
 
     #[test]
     fn only_clean_unconflicted_unpinned_preview_tabs_are_replaceable() {

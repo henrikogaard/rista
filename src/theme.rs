@@ -228,8 +228,8 @@ const RISTA_PALETTES: &str = r##"[
   {"name":"Catppuccin Day","mode":"light","canvas":"#dce0e8","surface":"#eff1f5","popover":"#ffffff","muted":"#e6e9ef","border":"#bcc0cc","accent":"#8839ef","selection":"#ccd0da","on_accent":"#ffffff","foreground":"#4c4f69","secondary":"#5c5f77","muted_foreground":"#6c6f85","red":"#d20f39","green":"#407515","yellow":"#91610a","blue":"#1e66f5","magenta":"#a92bbb","cyan":"#087e91","orange":"#ba4806"},
   {"name":"Rose Night","mode":"dark","canvas":"#181216","surface":"#211a20","popover":"#2b212a","muted":"#342630","border":"#493440","accent":"#e5a1b5","selection":"#50303d","on_accent":"#2d1520"},
   {"name":"Rose Day","mode":"light","canvas":"#faf1f3","surface":"#fffafb","popover":"#ffffff","muted":"#f1e2e7","border":"#e4cdd5","accent":"#994963","selection":"#efd1dc","on_accent":"#ffffff"},
-  {"name":"Graphite Night","mode":"dark","canvas":"#161618","surface":"#1e1e20","popover":"#2a2a2c","muted":"#2c2c2e","border":"#38383a","accent":"#f5f5f7","selection":"#3a3a3c","on_accent":"#1d1d1f","colors":{"foreground":"#e5e5ea","popover.foreground":"#e5e5ea","sidebar.foreground":"#d1d1d6","tab.active.foreground":"#f5f5f7","group_box.foreground":"#d1d1d6","secondary.foreground":"#d1d1d6","accent.foreground":"#d1d1d6","muted.foreground":"#8e8e93","input.background":"#1a1a1c","list.even.background":"#1b1b1d","primary.hover.background":"#ffffff","primary.active.background":"#d1d1d6","scrollbar.thumb.background":"#48484aaa","danger.background":"#ff453a","danger.foreground":"#ffffff","danger.hover.background":"#ff6961","warning.background":"#ffd60a","warning.foreground":"#1d1d1f","success.background":"#30d158","success.foreground":"#1d1d1f","base.red":"#ff453a","base.yellow":"#ffd60a","base.blue":"#0a84ff","base.green":"#30d158","base.magenta":"#bf5af2","base.cyan":"#64d2ff","base.orange":"#ff9f0a"},"highlight":{"editor.foreground":"#e5e5ea","editor.active_line.background":"#2c2c2e80","editor.line_number":"#48484a","editor.active_line_number":"#8e8e93","editor.invisible":"#3a3a3c66","warning":"#ffd60a","error":"#ff453a","success":"#30d158"},"syntax":{"comment":"#6c6c70","string":"#c7c7cc","number":"#d1d1d6","function":"#f5f5f7","type":"#d1d1d6","operator":"#aeaeb2","property":"#e5e5ea","constant":"#d1d1d6","punctuation":"#8e8e93","link_text":"#f5f5f7","link_uri":"#8e8e93","emphasis":"#e5e5ea","emphasis.strong":"#ffffff","title":"#ffffff","hint":"#8e8e93","predictive":"#48484a"}},
-  {"name":"Graphite Day","mode":"light","canvas":"#f5f5f7","surface":"#ffffff","popover":"#ffffff","muted":"#ededf0","border":"#d2d2d7","accent":"#1d1d1f","selection":"#dcdce0","on_accent":"#ffffff","colors":{"foreground":"#1d1d1f","popover.foreground":"#1d1d1f","sidebar.foreground":"#3a3a3c","tab.active.foreground":"#1d1d1f","group_box.foreground":"#3a3a3c","secondary.foreground":"#3a3a3c","accent.foreground":"#3a3a3c","muted.foreground":"#6e6e73","input.background":"#ffffff","list.even.background":"#fafafa","primary.hover.background":"#3a3a3c","primary.active.background":"#000000","scrollbar.thumb.background":"#c7c7ccaa","danger.background":"#d70015","danger.foreground":"#ffffff","danger.hover.background":"#e5332a","warning.background":"#b25000","warning.foreground":"#ffffff","success.background":"#248a3d","success.foreground":"#ffffff","base.red":"#d70015","base.yellow":"#9a6700","base.blue":"#0066cc","base.green":"#248a3d","base.magenta":"#8944ab","base.cyan":"#0071a4","base.orange":"#c93400"},"highlight":{"editor.foreground":"#1d1d1f","editor.active_line.background":"#f5f5f7","editor.line_number":"#c7c7cc","editor.active_line_number":"#6e6e73","editor.invisible":"#d1d1d666","warning":"#b25000","error":"#d70015","success":"#248a3d"},"syntax":{"comment":"#8e8e93","string":"#3a3a3c","number":"#48484a","function":"#1d1d1f","type":"#48484a","operator":"#6e6e73","property":"#1d1d1f","constant":"#48484a","punctuation":"#8e8e93","link_text":"#1d1d1f","link_uri":"#8e8e93","emphasis":"#3a3a3c","emphasis.strong":"#000000","title":"#000000","hint":"#8e8e93","predictive":"#c7c7cc"}},
+  {"name":"Graphite Night","mode":"dark","canvas":"#161618","surface":"#1e1e20","popover":"#2a2a2c","muted":"#2c2c2e","border":"#38383a","accent":"#f5f5f7","selection":"#69696b","on_accent":"#1d1d1f","colors":{"foreground":"#ededf0","popover.foreground":"#e5e5ea","sidebar.foreground":"#d1d1d6","tab.active.foreground":"#f5f5f7","group_box.foreground":"#d1d1d6","secondary.foreground":"#d1d1d6","accent.foreground":"#d1d1d6","muted.foreground":"#a1a1a6","input.background":"#1a1a1c","list.even.background":"#1b1b1d","primary.hover.background":"#ffffff","primary.active.background":"#d1d1d6","scrollbar.thumb.background":"#48484aaa","danger.background":"#ff453a","danger.foreground":"#ffffff","danger.hover.background":"#ff6961","warning.background":"#ffd60a","warning.foreground":"#1d1d1f","success.background":"#30d158","success.foreground":"#1d1d1f","base.red":"#ff453a","base.yellow":"#ffd60a","base.blue":"#0a84ff","base.green":"#30d158","base.magenta":"#bf5af2","base.cyan":"#64d2ff","base.orange":"#ff9f0a"},"highlight":{"editor.foreground":"#ededf0","editor.active_line.background":"#2c2c2e80","editor.line_number":"#48484a","editor.active_line_number":"#8e8e93","editor.invisible":"#3a3a3c66","warning":"#ffd60a","error":"#ff453a","success":"#30d158"},"syntax":{"comment":"#6c6c70","string":"#c7c7cc","number":"#d1d1d6","function":"#f5f5f7","type":"#d1d1d6","operator":"#aeaeb2","property":"#e5e5ea","constant":"#d1d1d6","punctuation":"#8e8e93","link_text":"#f5f5f7","link_uri":"#8e8e93","emphasis":"#e5e5ea","emphasis.strong":"#ffffff","title":"#ffffff","hint":"#a1a1a6","predictive":"#48484a"}},
+  {"name":"Graphite Day","mode":"light","canvas":"#f5f5f7","surface":"#ffffff","popover":"#ffffff","muted":"#ededf0","border":"#d2d2d7","accent":"#1d1d1f","selection":"#89898e","on_accent":"#ffffff","colors":{"foreground":"#1d1d1f","popover.foreground":"#1d1d1f","sidebar.foreground":"#3a3a3c","tab.active.foreground":"#1d1d1f","group_box.foreground":"#3a3a3c","secondary.foreground":"#3a3a3c","accent.foreground":"#3a3a3c","muted.foreground":"#626267","input.background":"#ffffff","list.even.background":"#fafafa","primary.hover.background":"#3a3a3c","primary.active.background":"#000000","scrollbar.thumb.background":"#c7c7ccaa","danger.background":"#d70015","danger.foreground":"#ffffff","danger.hover.background":"#e5332a","warning.background":"#b25000","warning.foreground":"#ffffff","success.background":"#248a3d","success.foreground":"#ffffff","base.red":"#d70015","base.yellow":"#9a6700","base.blue":"#0066cc","base.green":"#248a3d","base.magenta":"#8944ab","base.cyan":"#0071a4","base.orange":"#c93400"},"highlight":{"editor.foreground":"#1d1d1f","editor.active_line.background":"#f5f5f7","editor.line_number":"#c7c7cc","editor.active_line_number":"#6e6e73","editor.invisible":"#d1d1d666","warning":"#b25000","error":"#d70015","success":"#248a3d"},"syntax":{"comment":"#8e8e93","string":"#3a3a3c","number":"#48484a","function":"#1d1d1f","type":"#48484a","operator":"#6e6e73","property":"#1d1d1f","constant":"#48484a","punctuation":"#8e8e93","link_text":"#1d1d1f","link_uri":"#8e8e93","emphasis":"#3a3a3c","emphasis.strong":"#000000","title":"#000000","hint":"#626267","predictive":"#c7c7cc"}},
   {"name":"Mono Night","mode":"dark","canvas":"#000000","surface":"#0a0a0a","popover":"#1c1c1e","muted":"#1c1c1e","border":"#2c2c2e","accent":"#ffffff","selection":"#333336","on_accent":"#000000","colors":{"foreground":"#f2f2f7","popover.foreground":"#f2f2f7","sidebar.foreground":"#d1d1d6","tab.active.foreground":"#ffffff","group_box.foreground":"#d1d1d6","secondary.foreground":"#d1d1d6","accent.foreground":"#d1d1d6","muted.foreground":"#8e8e93","input.background":"#000000","list.even.background":"#0d0d0d","primary.hover.background":"#e5e5ea","primary.active.background":"#d1d1d6","scrollbar.thumb.background":"#3a3a3caa","danger.background":"#ff453a","danger.foreground":"#ffffff","danger.hover.background":"#ff6961","warning.background":"#ffd60a","warning.foreground":"#000000","success.background":"#30d158","success.foreground":"#000000","base.red":"#ff453a","base.yellow":"#ffd60a","base.blue":"#0a84ff","base.green":"#30d158","base.magenta":"#bf5af2","base.cyan":"#64d2ff","base.orange":"#ff9f0a"},"highlight":{"editor.foreground":"#f2f2f7","editor.active_line.background":"#1c1c1e80","editor.line_number":"#3a3a3c","editor.active_line_number":"#8e8e93","editor.invisible":"#2c2c2e66","warning":"#ffd60a","error":"#ff453a","success":"#30d158"},"syntax":{"comment":"#636366","string":"#c7c7cc","number":"#d1d1d6","function":"#ffffff","type":"#d1d1d6","operator":"#aeaeb2","property":"#f2f2f7","constant":"#d1d1d6","punctuation":"#8e8e93","link_text":"#ffffff","link_uri":"#8e8e93","emphasis":"#f2f2f7","emphasis.strong":"#ffffff","title":"#ffffff","hint":"#8e8e93","predictive":"#3a3a3c"}},
   {"name":"Mono Day","mode":"light","canvas":"#fafafa","surface":"#ffffff","popover":"#ffffff","muted":"#f2f2f2","border":"#e0e0e0","accent":"#000000","selection":"#e3e3e3","on_accent":"#ffffff","colors":{"foreground":"#111111","popover.foreground":"#111111","sidebar.foreground":"#333333","tab.active.foreground":"#000000","group_box.foreground":"#333333","secondary.foreground":"#333333","accent.foreground":"#333333","muted.foreground":"#6e6e73","input.background":"#ffffff","list.even.background":"#fcfcfc","primary.hover.background":"#333333","primary.active.background":"#1d1d1f","scrollbar.thumb.background":"#c7c7ccaa","danger.background":"#d70015","danger.foreground":"#ffffff","danger.hover.background":"#e5332a","warning.background":"#b25000","warning.foreground":"#ffffff","success.background":"#248a3d","success.foreground":"#ffffff","base.red":"#d70015","base.yellow":"#9a6700","base.blue":"#0066cc","base.green":"#248a3d","base.magenta":"#8944ab","base.cyan":"#0071a4","base.orange":"#c93400"},"highlight":{"editor.foreground":"#111111","editor.active_line.background":"#f7f7f7","editor.line_number":"#c7c7cc","editor.active_line_number":"#6e6e73","editor.invisible":"#d1d1d666","warning":"#b25000","error":"#d70015","success":"#248a3d"},"syntax":{"comment":"#8e8e93","string":"#333333","number":"#48484a","function":"#111111","type":"#48484a","operator":"#6e6e73","property":"#111111","constant":"#48484a","punctuation":"#8e8e93","link_text":"#000000","link_uri":"#8e8e93","emphasis":"#333333","emphasis.strong":"#000000","title":"#000000","hint":"#8e8e93","predictive":"#c7c7cc"}}
 ]"##;
@@ -602,6 +602,53 @@ mod tests {
                 ))
             })
             .collect()
+    }
+
+    #[test]
+    fn graphite_contrast_for_labels_hints_focus_and_selection() {
+        fn luminance(hex: &str) -> f64 {
+            let channel = |offset| {
+                let c = u8::from_str_radix(&hex[offset..offset + 2], 16).unwrap() as f64 / 255.;
+                if c <= 0.04045 {
+                    c / 12.92
+                } else {
+                    ((c + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5)
+        }
+
+        let set = builtin_json();
+        for theme in set["themes"].as_array().unwrap() {
+            let name = theme["name"].as_str().unwrap();
+            if !name.starts_with("Graphite ") {
+                continue;
+            }
+            let colors = &theme["colors"];
+            let check = |fg: &serde_json::Value, bg: &serde_json::Value, minimum| {
+                let a = luminance(fg.as_str().unwrap());
+                let b = luminance(bg.as_str().unwrap());
+                let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                assert!(ratio >= minimum, "{name} {fg} on {bg} = {ratio:.2}");
+            };
+            for surface in [
+                "background",
+                "group_box.background",
+                "popover.background",
+                "muted.background",
+            ] {
+                check(&colors["muted.foreground"], &colors[surface], 4.5);
+                check(&colors["ring"], &colors[surface], 3.);
+            }
+            let editor = &theme["highlight"]["editor.background"];
+            check(&theme["highlight"]["syntax"]["hint"]["color"], editor, 4.5);
+            check(&colors["selection"], editor, 3.);
+            check(
+                &theme["highlight"]["editor.foreground"],
+                &colors["selection"],
+                4.5,
+            );
+        }
     }
 
     #[test]

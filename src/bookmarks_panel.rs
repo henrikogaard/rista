@@ -124,6 +124,8 @@ impl Workspace {
         };
         let row = div()
             .id(("bookmark-row", id))
+            .named_action(title.clone(), theme.ring)
+            .when(is_group, |row| row.aria_expanded(!collapsed))
             .mx_2()
             .min_h(px(26.))
             .px_2()
@@ -314,7 +316,7 @@ impl Workspace {
             .ghost()
             .xsmall()
             .icon(assets::IconName::Plus)
-            .tooltip(self.tr("Bookmark actions", "Bokmerkehandlinger"))
+            .named_icon(self.tr("Bookmark actions", "Bokmerkehandlinger"))
             .on_click(cx.listener(|this, _, window, cx| {
                 this.show_bookmark_actions(window, cx);
             }));
@@ -332,6 +334,8 @@ impl Workspace {
                     .child(
                         div()
                             .id("bookmark-toggle")
+                            .named_action(self.tr("Pinned", "Festet"), cx.theme().ring)
+                            .aria_expanded(self.starred_open)
                             .flex_grow(1.)
                             .cursor_pointer()
                             .child(
@@ -349,7 +353,7 @@ impl Workspace {
                                         row.child(
                                             div()
                                                 .text_xs()
-                                                .text_color(muted_foreground.opacity(0.55))
+                                                .text_color(muted_foreground)
                                                 .child(format!("{count}")),
                                         )
                                     }),
@@ -906,7 +910,7 @@ impl Workspace {
                         .cancel_text(cancel_label)
                         .ok_text(ok_label),
                 )
-                .child(Input::new(&dialog_input).appearance(true))
+                .child(Input::new(&dialog_input).aria_label(title).appearance(true))
                 .on_ok({
                     let input = ok_input.clone();
                     let view = view.clone();
@@ -974,7 +978,7 @@ impl Workspace {
                         .cancel_text(cancel_label)
                         .ok_text(ok_label),
                 )
-                .child(Input::new(&dialog_input).appearance(true))
+                .child(Input::new(&dialog_input).aria_label(title).appearance(true))
                 .on_ok({
                     let input = ok_input.clone();
                     let view = view.clone();

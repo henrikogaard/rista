@@ -2,7 +2,9 @@
 //! round-trips through the note's `--- YAML ---` block, plus a vault-wide
 //! tag index (`tags:` frontmatter + inline `#tags`).
 
+use crate::accessibility::DialogExt;
 use crate::document::Document;
+use crate::settings::Language;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::date_picker::{DatePicker, DatePickerEvent, DatePickerState, DateTime};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -708,6 +710,7 @@ struct PropRow {
 }
 
 pub struct PropertiesPanel {
+    language: Language,
     doc: Entity<Document>,
     rows: Vec<PropRow>,
     schema: PropertySchema,
@@ -718,6 +721,7 @@ impl PropertiesPanel {
     fn new(
         doc: Entity<Document>,
         schema: PropertySchema,
+        language: Language,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -746,6 +750,7 @@ impl PropertiesPanel {
         Self {
             doc,
             rows,
+            language,
             schema,
             _subscriptions: subscriptions,
         }
@@ -870,6 +875,7 @@ impl PropertiesPanel {
             cx,
             &mut subscriptions,
         );
+        row.key.update(cx, |input, cx| input.focus(window, cx));
         self.rows.push(row);
         self._subscriptions.extend(subscriptions);
         cx.notify();
@@ -900,9 +906,20 @@ impl Render for PropertiesPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let this = cx.entity();
+        let language = self.language;
         let mut list = v_flex().w_full().gap_2();
         for (ix, row) in self.rows.iter().enumerate() {
             let key_text = row.key.read(cx).value().trim().to_string();
+            let key_label = format!(
+                "{} {}",
+                language.text("Property name", "Navn på egenskap"),
+                ix + 1
+            );
+            let property = if key_text.is_empty() {
+                key_label.clone()
+            } else {
+                key_text.clone()
+            };
             let key_suggestions = if key_text.is_empty() {
                 self.schema.keys.clone()
             } else {
@@ -926,13 +943,19 @@ impl Render for PropertiesPanel {
                     let target = row.value.clone();
                     value_cell = value_cell.child(
                         Button::new(("prop-bool", ix))
+                            .accessibility_label(property.clone())
+                            .toggled(on)
                             .small()
                             .icon(if on {
                                 assets::IconName::Check
                             } else {
                                 assets::IconName::X
                             })
-                            .label(if on { "true" } else { "false" })
+                            .label(if on {
+                                language.text("Yes", "Ja")
+                            } else {
+                                language.text("No", "Nei")
+                            })
                             .on_click({
                                 let this = this.clone();
                                 move |_, window, cx| {
@@ -948,11 +971,26 @@ impl Render for PropertiesPanel {
                 }
                 PropertyControl::Date => {
                     if let Some(state) = &row.date_state {
-                        value_cell = value_cell.child(div().w_full().child(DatePicker::new(state)));
+                        value_cell = value_cell.child(
+                            div()
+                                .id(("prop-date", ix))
+                                .role(Role::Group)
+                                .aria_label(property.clone())
+                                .aria_value(row.value.read(cx).value())
+                                .w_full()
+                                .child(DatePicker::new(state)),
+                        );
                     }
                 }
                 PropertyControl::Select | PropertyControl::Plain => {
-                    value_cell = value_cell.child(Input::new(&row.value).appearance(true));
+                    value_cell = value_cell.child(
+                        Input::new(&row.value)
+                            .aria_label(format!(
+                                "{} {property}",
+                                language.text("Value for", "Verdi for")
+                            ))
+                            .appearance(true),
+                    );
                 }
             }
             if !select_suggestions.is_empty() {
@@ -983,7 +1021,7 @@ impl Render for PropertiesPanel {
             let mut key_cell = v_flex()
                 .w(px(150.))
                 .gap_1()
-                .child(Input::new(&row.key).appearance(true));
+                .child(Input::new(&row.key).aria_label(key_label).appearance(true));
             if !key_suggestions.is_empty() {
                 let target = row.key.clone();
                 let panel = this.clone();
@@ -1024,18 +1062,26 @@ impl Render for PropertiesPanel {
                     .child(key_cell)
                     .child(div().flex_1().child(value_cell))
                     .child(
-                        div()
-                            .id(("prop-delete", ix))
-                            .flex_none()
-                            .cursor_pointer()
-                            .text_color(theme.muted_foreground)
-                            .hover(|s| s.text_color(theme.foreground))
-                            .child("×")
+                        Button::new(("prop-delete", ix))
+                            .ghost()
+                            .small()
+                            .icon(assets::IconName::Close)
+                            .accessibility_label(format!(
+                                "{} {property}",
+                                language.text("Remove", "Fjern")
+                            ))
                             .on_click({
                                 let this = this.clone();
-                                move |_, _window, cx| {
+                                move |_, window, cx| {
                                     this.update(cx, |panel, cx| {
                                         panel.rows.remove(ix);
+                                        if let Some(row) =
+                                            panel.rows.get(ix).or_else(|| panel.rows.last())
+                                        {
+                                            row.key.update(cx, |input, cx| input.focus(window, cx));
+                                        } else {
+                                            window.focus_next(cx);
+                                        }
                                         cx.notify();
                                     });
                                 }
@@ -1059,7 +1105,7 @@ impl Render for PropertiesPanel {
                         Button::new("add-property")
                             .ghost()
                             .icon(assets::IconName::Plus)
-                            .label("Add property")
+                            .label(language.text("Add property", "Legg til egenskap"))
                             .on_click({
                                 let this = this.clone();
                                 move |_, window, cx| {
@@ -1070,7 +1116,7 @@ impl Render for PropertiesPanel {
                     .child(
                         Button::new("apply-properties")
                             .primary()
-                            .label("Apply")
+                            .label(language.text("Apply", "Bruk"))
                             .on_click({
                                 let this = this.clone();
                                 move |_, window, cx| {
@@ -1083,7 +1129,10 @@ impl Render for PropertiesPanel {
                 div()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("Booleans toggle; dates use a picker; lists are comma-separated."),
+                    .child(language.text(
+                        "Toggle yes or no, pick dates and separate list items with commas.",
+                        "Velg ja eller nei, bruk datovelgeren og skill listeelementer med komma.",
+                    )),
             )
     }
 }
@@ -1092,13 +1141,14 @@ impl Render for PropertiesPanel {
 pub fn open_properties(
     doc: Entity<Document>,
     schema: PropertySchema,
+    language: Language,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let panel = cx.new(|cx| PropertiesPanel::new(doc, schema, window, cx));
+    let panel = cx.new(|cx| PropertiesPanel::new(doc, schema, language, window, cx));
     window.open_dialog(cx, move |dialog, _window, _cx| {
         dialog
-            .title("Properties")
+            .named_dialog(language.text("Properties", "Egenskaper"), language)
             .w(px(560.))
             .overlay_closable(true)
             .child(panel.clone())

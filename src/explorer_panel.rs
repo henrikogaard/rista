@@ -188,6 +188,7 @@ impl Workspace {
                     .xsmall()
                     .label(self.tr(en, nb))
                     .selected(filter == selected)
+                    .toggled(filter == selected)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.vault.update(cx, |vault, cx| {
                             vault.explorer_filter = filter;
@@ -218,6 +219,7 @@ impl Workspace {
                     )
                     .child(
                         Input::new(&self.explorer_search)
+                            .aria_label(self.tr("Filter files", "Filtrer filer"))
                             .small()
                             .appearance(false)
                             .bordered(false)
@@ -228,6 +230,7 @@ impl Workspace {
                     .when(has_query, |row| {
                         row.child(
                             Button::new("explorer-clear-search")
+                                .named_icon(self.tr("Clear filter", "Tøm filter"))
                                 .ghost()
                                 .xsmall()
                                 .icon(assets::IconName::Close)
@@ -265,7 +268,7 @@ impl Workspace {
                                 .ghost()
                                 .xsmall()
                                 .icon(assets::IconName::Locate)
-                                .tooltip(self.tr("Reveal active file", "Vis aktiv fil"))
+                                .named_icon(self.tr("Reveal active file", "Vis aktiv fil"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.explorer_search
                                         .update(cx, |input, cx| input.set_value("", window, cx));
@@ -360,6 +363,46 @@ impl Workspace {
             self.note_status(self.tr("Move undone", "Flytting angret"), cx);
         }
         cx.notify();
+    }
+
+    pub(super) fn on_focus_files(
+        &mut self,
+        _: &FocusFiles,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.vault.read(cx).is_open() || self.zen {
+            self.refocus(window, cx);
+            return;
+        }
+        if self.settings.sidebar_collapsed {
+            self.on_toggle_sidebar(&ToggleSidebar, window, cx);
+        }
+        let tree = self.vault.read(cx).tree.clone();
+        tree.update(cx, |tree, cx| {
+            if tree.selected_item().is_none() && tree.entry(0).is_some() {
+                tree.set_selected_index(Some(0), cx);
+            }
+            if let Some(ix) = tree
+                .selected_item()
+                .and_then(|item| tree.index_of(&item.id))
+            {
+                tree.scroll_to_item(ix, ScrollStrategy::Nearest);
+            }
+            tree.focus(window, cx);
+        });
+    }
+
+    pub(super) fn on_open_tree_entry(
+        &mut self,
+        _: &OpenTreeEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tree = self.vault.read(cx).tree.read(cx);
+        if let Some(entry) = tree.selected_entry().filter(|entry| !entry.is_disabled()) {
+            self.open_explorer_path(PathBuf::from(entry.item().id.as_str()), false, window, cx);
+        }
     }
 
     pub(super) fn open_explorer_path(
@@ -663,7 +706,7 @@ impl Workspace {
             .ghost()
             .xsmall()
             .icon(assets::IconName::ChevronDown)
-            .tooltip(self.tr("Browse this folder", "Bla i denne mappen"))
+            .named_icon(self.tr("Browse this folder", "Bla i denne mappen"))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open_siblings(folder.clone(), window, cx)
             }))
