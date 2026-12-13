@@ -55,7 +55,6 @@ pub struct Expanded {
     pub cursor: Option<usize>,
     /// `<% … %>` commands left as written (unsupported or scripts).
     pub unsupported: usize,
-    pub overflowed: bool,
     pub include_error: Option<IncludeError>,
 }
 
@@ -606,7 +605,7 @@ fn eval<'a>(
             let name = link.trim().trim_start_matches("[[").trim_end_matches("]]");
             Some(Value::Include(name.to_owned()))
         }
-        ("system", "clipboard", true) => text(ctx.clipboard.unwrap_or_default().to_string()),
+        ("system", "clipboard", true) => text(ctx.clipboard?.to_string()),
         ("system", "prompt", true) => {
             let default = arg_str(&args, 1).unwrap_or_default();
             text(answers.next().cloned().unwrap_or(default))
