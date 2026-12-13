@@ -1,6 +1,14 @@
 use super::*;
-use crate::folder::{self, Kind};
+use crate::folder::{
+    self,
+    home::{Preferences, Section},
+    Kind,
+};
+
 use gpui_kit::component::text::TextViewState;
+
+#[path = "folder_personal.rs"]
+mod personal;
 
 pub(super) struct FolderPage {
     pub path: PathBuf,
@@ -19,6 +27,7 @@ pub(super) struct FolderPage {
     pdf_embeds: preview::PdfEmbedViews,
     metadata: folder::Metadata,
     config: folder::Dashboard,
+    customizing: bool,
     cards: Vec<FolderCard>,
     pub pages: [usize; 7],
 }
@@ -55,6 +64,7 @@ impl FolderPage {
 struct FolderCard {
     path: PathBuf,
     kind: Kind,
+    pin_order: Option<usize>,
     metadata: folder::Metadata,
     banner: Option<preview::BannerSpec>,
     modified: Option<SystemTime>,
@@ -154,7 +164,9 @@ impl Workspace {
                             &*resolver,
                             &marks,
                         );
-                        introduction = Some(cx.new(|cx| TextViewState::markdown(&text, cx)));
+                        if !body.trim().is_empty() {
+                            introduction = Some(cx.new(|cx| TextViewState::markdown(&text, cx)));
+                        }
                         introduction_source = Some(IntroductionSource {
                             note: note.clone(),
                             raw,
@@ -168,6 +180,15 @@ impl Workspace {
         }
         let vault = self.vault.read(cx);
         let resolver = vault.image_resolver();
+        // Compute pin ranks once per snapshot. The first occurrence wins,
+        // matching the previous linear search even for repeated filenames.
+        let pins: HashMap<_, _> = config
+            .pinned
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(i, name)| (path.join(name), i))
+            .collect();
         let cards = contents
             .as_ref()
             .map(|contents| {
@@ -209,6 +230,7 @@ impl Workspace {
                         FolderCard {
                             path: entry.path.clone(),
                             kind: entry.kind,
+                            pin_order: pins.get(&entry.path).copied(),
                             metadata: folder::Metadata::parse(&raw, &fallback),
                             banner: if entry.kind == Kind::Image {
                                 Some(preview::BannerSpec {
@@ -241,6 +263,10 @@ impl Workspace {
             })
             .unwrap_or_default();
         FolderPage {
+            customizing: self
+                .folder
+                .as_ref()
+                .is_some_and(|p| p.path == path && p.customizing),
             path,
             scroll,
             contents,
@@ -361,9 +387,12 @@ impl Workspace {
         if self.is_inbox_page(page, cx) {
             return self.render_inbox_page(page, cx);
         }
-        if self.settings.folder_file_list {
-            return self.render_folder_files(page, cx);
+        let prefs = self.folder_preferences(page, cx);
+        if prefs.files.unwrap_or(self.settings.folder_file_list) {
+            return self.render_folder_files(page, &prefs, cx);
         }
+        let layout = prefs.layout.unwrap_or(page.config.layout);
+        let root = self.vault.read(cx).root.as_deref() == Some(&page.path);
         let muted_foreground = cx.theme().muted_foreground;
         let path = page.path.clone();
         let title = page.metadata.title.clone();
@@ -390,7 +419,12 @@ impl Workspace {
                             .text_2xl()
                             .font_semibold()
                             .child(title),
-                    ),
+                    )
+                    .child(div().text_xs().text_color(muted_foreground).child(if root {
+                        self.tr("Vault home", "Hvelvets startside")
+                    } else {
+                        self.tr("This folder and subfolders", "Denne mappen og undermapper")
+                    })),
             )
             .when(!page.metadata.description.is_empty(), |d| {
                 d.child(
@@ -458,7 +492,9 @@ impl Workspace {
                             .min_h(ui.target)
                             .small()
                             .icon(assets::IconName::SquarePen)
-                            .label(self.tr("Customize page", "Tilpass side"))
+                            .label(
+                                self.tr("Edit shared introduction", "Rediger felles introduksjon"),
+                            )
                             .on_click(cx.listener({
                                 let path = path.clone();
                                 move |this, _, window, cx| {
@@ -467,6 +503,10 @@ impl Workspace {
                             })),
                     ),
             );
+        if page.customizing {
+            content = content.child(self.edit_sections(&prefs, cx));
+        }
+        let mut introduction = None;
         if let Some(intro) = &page.introduction {
             let view = cx.entity();
             let catalog = cx
@@ -504,7 +544,7 @@ impl Workspace {
                 catalog,
                 enabled_style_snippets: self.settings.enabled_style_snippets.clone(),
             };
-            content = content.child(
+            introduction = Some(
                 TextView::new(intro)
                     .markdown_extensions(preview::extensions(&page.folds, Some(&context), false))
                     .selectable(true)
@@ -516,7 +556,8 @@ impl Workspace {
                         } else {
                             cx.open_url(link);
                         }
-                    }),
+                    })
+                    .into_any_element(),
             );
         }
         if page.introduction_error {
@@ -559,33 +600,51 @@ impl Workspace {
                     );
                 }
                 let query = self.folder_search.read(cx).value().to_string();
-                let pinned = |card: &&FolderCard| {
-                    page.config
-                        .pinned
-                        .iter()
-                        .position(|p| page.path.join(p) == card.path)
-                };
-                for (section, (kind, is_pinned, en, nb)) in [
-                    (Kind::Note, true, "Pinned", "Festet"),
-                    (Kind::Folder, false, "Folders", "Mapper"),
-                    (Kind::Note, false, "Notes", "Notater"),
-                    (Kind::Database, false, "Databases", "Databaser"),
-                    (Kind::Image, false, "Images", "Bilder"),
-                    (Kind::Other, false, "Other files", "Andre filer"),
-                ]
-                .into_iter()
-                .enumerate()
-                {
+                let filtered = !query.is_empty()
+                    || !page.config.tag.is_empty()
+                    || !page.config.status.is_empty();
+                let mut matched = false;
+                // Compare against indexed paths only. Avoid resolving filesystem
+                // components on every frame, and keep date changes live.
+                let today = self.vault.read(cx).root.as_ref().and_then(|root| {
+                    self.period_relative(Period::Day, chrono::Local::now().date_naive())
+                        .map(|name| root.join(name))
+                });
+                for item in prefs.sections().into_iter().filter(|s| prefs.visible(*s)) {
+                    let (section, kind, is_pinned) = match item {
+                        Section::Pinned => (0, Kind::Note, true),
+                        Section::Folders => (1, Kind::Folder, false),
+                        Section::Notes => (2, Kind::Note, false),
+                        Section::Databases => (3, Kind::Database, false),
+                        Section::Images => (4, Kind::Image, false),
+                        Section::Other => (5, Kind::Other, false),
+                        Section::Introduction => {
+                            content = content.children(introduction.take());
+                            continue;
+                        }
+                        _ => {
+                            if !filtered {
+                                content = content.children(self.shortcut_section(
+                                    page,
+                                    &prefs,
+                                    item,
+                                    today.as_deref(),
+                                    cx,
+                                ));
+                            }
+                            continue;
+                        }
+                    };
                     let mut entries: Vec<_> = page
                         .cards
                         .iter()
                         .filter(|e| e.kind == kind)
-                        .filter(|e| kind != Kind::Note || pinned(e).is_some() == is_pinned)
-                        .filter(|e| e.metadata.matches(&query, &page.config))
+                        .filter(|e| kind != Kind::Note || e.pin_order.is_some() == is_pinned)
+                        .filter(|e| !filtered || e.metadata.matches(&query, &page.config))
                         .collect();
                     entries.sort_by(|a, b| {
                         if is_pinned {
-                            pinned(a).cmp(&pinned(b))
+                            a.pin_order.cmp(&b.pin_order)
                         } else if page.config.sort == folder::Sort::Modified {
                             b.modified.cmp(&a.modified).then(a.path.cmp(&b.path))
                         } else if page.config.sort == folder::Sort::Type {
@@ -609,85 +668,41 @@ impl Workspace {
                     if entries.is_empty() {
                         continue;
                     }
+                    matched = true;
                     let count = entries.len();
                     let range = folder::page_range(count, page.pages[section]);
                     let mut group = v_flex().w_full().gap(ui.gap).child(
                         h_flex()
                             .justify_between()
-                            .child(ui.section(self.tr(en, nb), cx))
+                            .child(ui.section(item.label(self.settings.language), cx))
                             .child(self.folder_pagination(page, section, count, cx)),
                     );
-                    let mut rows = h_flex().w_full().items_stretch().flex_wrap().gap(ui.gap);
+                    let mut rows = h_flex().w_full().items_start().flex_wrap().gap(ui.gap);
                     for entry in &entries[range] {
-                        rows = rows.child(self.folder_card(entry, page, is_pinned, cx));
+                        rows = rows.child(self.folder_card(entry, page, is_pinned, layout, cx));
                     }
                     group = group.child(rows);
                     content = content.child(group);
                 }
-                if !page.cards.is_empty()
-                    && !page
-                        .cards
-                        .iter()
-                        .any(|e| e.metadata.matches(&query, &page.config))
-                {
-                    content = content.child(
-                        div()
-                            .py(ui.margin)
-                            .text_sm()
-                            .text_color(muted_foreground)
-                            .child(self.tr(
+                if !page.cards.is_empty() && !matched && filtered {
+                    content =
+                        content.child(div().py_6().text_sm().text_color(muted_foreground).child(
+                            self.tr(
                                 "No matching pages. Clear search or filters.",
                                 "Ingen treff. Tøm søk eller filtre.",
-                            )),
-                    );
-                }
-                let tasks: Vec<_> = self
-                    .vault
-                    .read(cx)
-                    .tasks
-                    .iter()
-                    .filter(|t| t.path.starts_with(&path))
-                    .take(5)
-                    .cloned()
-                    .collect();
-                if !tasks.is_empty()
-                    && query.is_empty()
-                    && page.config.tag.is_empty()
-                    && page.config.status.is_empty()
-                {
-                    content = content.child(
-                        v_flex()
-                            .items_start()
-                            .gap(ui.gap)
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(muted_foreground)
-                                    .child(self.tr("Open tasks", "Åpne oppgaver")),
-                            )
-                            .children(tasks.into_iter().enumerate().map(|(ix, task)| {
-                                let target = task.path.clone();
-                                Button::new(("folder-task", ix))
-                                    .ghost()
-                                    .small()
-                                    .icon(assets::IconName::Square)
-                                    .label(folder::inline_plain_text(&task.text))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.open_document(target.clone(), window, cx)
-                                    }))
-                            })),
-                    );
+                            ),
+                        ));
                 }
             }
         }
         v_flex()
             .size_full()
-            .child(self.folder_view_picker(cx))
+            .tab_group()
+            .child(self.folder_view_picker(page, &prefs, cx))
             // At the vault root the breadcrumb would only repeat the title.
-            .when(
-                self.vault.read(cx).root.as_deref() != Some(path.as_path()),
-                |this| this.child(div().px_4().py_1().child(self.folder_breadcrumb(&path, cx))),
-            )
+            .when(!root, |this| {
+                this.child(div().px_4().py_1().child(self.folder_breadcrumb(&path, cx)))
+            })
             .child(
                 div()
                     .id("folder-page-scroll")
@@ -710,32 +725,14 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn folder_view_picker(&self, cx: &mut Context<Self>) -> Div {
+    fn render_folder_files(
+        &self,
+        page: &FolderPage,
+        prefs: &Preferences,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let ui = Metrics::get(cx);
-        h_flex().px(ui.inset).py_1().gap(ui.gap).children(
-            [(false, "Dashboard", "Oversikt"), (true, "Files", "Filer")]
-                .into_iter()
-                .enumerate()
-                .map(|(ix, (files, en, nb))| {
-                    ui.choice(
-                        Button::new(("folder-view", ix))
-                            .ghost()
-                            .small()
-                            .label(self.tr(en, nb)),
-                        self.settings.folder_file_list == files,
-                        cx,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.settings.folder_file_list = files;
-                        this.persist_settings(cx);
-                        cx.notify();
-                    }))
-                }),
-        )
-    }
-
-    fn render_folder_files(&self, page: &FolderPage, cx: &mut Context<Self>) -> AnyElement {
-        let ui = Metrics::get(cx);
+        let file_sort = prefs.file_sort.unwrap_or(self.settings.tree_sort);
         let query = self.folder_search.read(cx).value().to_lowercase();
         let filter = self.vault.read(cx).explorer_filter;
         let mut entries: Vec<_> = page
@@ -758,7 +755,7 @@ impl Workspace {
                     if a.kind == Kind::Folder {
                         return a.name.to_lowercase().cmp(&b.name.to_lowercase());
                     }
-                    match self.settings.tree_sort {
+                    match file_sort {
                         TreeSort::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
                         TreeSort::Type => crate::file_preview::extension(&a.path)
                             .cmp(&crate::file_preview::extension(&b.path)),
@@ -795,7 +792,7 @@ impl Workspace {
                             .label(format!(
                                 "{}{}",
                                 self.tr(en, nb),
-                                if self.settings.tree_sort == sort {
+                                if file_sort == sort {
                                     if matches!(sort, TreeSort::Modified | TreeSort::Size) {
                                         " ↓"
                                     } else {
@@ -806,13 +803,7 @@ impl Workspace {
                                 }
                             ))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.settings.tree_sort = sort;
-                                this.persist_settings(cx);
-                                this.vault.update(cx, |vault, cx| {
-                                    vault.tree_sort = sort;
-                                    vault.refresh(cx);
-                                });
-                                cx.notify();
+                                this.sort_folder_files(sort, cx);
                             })),
                     ),
             );
@@ -913,12 +904,11 @@ impl Workspace {
                                     .unwrap_or_else(|| "—".into())
                             }),
                     )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    .on_click(
+                        cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                             this.open_explorer_path(
                                 path.clone(),
-                                event.click_count == 2 || event.modifiers.platform,
+                                event.click_count() == 2 || event.modifiers().platform,
                                 window,
                                 cx,
                             );
@@ -963,7 +953,8 @@ impl Workspace {
         }
         v_flex()
             .size_full()
-            .child(self.folder_view_picker(cx))
+            .tab_group()
+            .child(self.folder_view_picker(page, prefs, cx))
             .child(
                 div()
                     .px_4()
@@ -1074,45 +1065,12 @@ impl Workspace {
                     .small(),
             ),
         );
-        for (layout, icon, en, nb) in [
-            (
-                folder::Layout::List,
-                assets::IconName::List,
-                "List",
-                "Liste",
-            ),
-            (
-                folder::Layout::Cards,
-                assets::IconName::LayoutGrid,
-                "Cards",
-                "Kort",
-            ),
-            (
-                folder::Layout::Gallery,
-                assets::IconName::Images,
-                "Gallery",
-                "Galleri",
-            ),
-        ] {
-            controls = controls.child(
-                ui.choice(
-                    Button::new(en)
-                        .ghost()
-                        .small()
-                        .icon(icon)
-                        .label(self.tr(en, nb)),
-                    page.config.layout == layout,
-                    cx,
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if let Some(page) = &this.folder {
-                        let mut config = page.config.clone();
-                        config.layout = layout;
-                        this.save_folder_view(config, window, cx);
-                    }
-                })),
-            );
-        }
+        controls = controls.child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(self.tr("Shared sort and filters", "Felles sortering og filtre")),
+        );
         controls = controls.child(
             Button::new("folder-sort")
                 .ghost()
@@ -1244,19 +1202,7 @@ impl Workspace {
             } else {
                 String::new()
             };
-            if raw.starts_with("---") {
-                let span = crate::properties::frontmatter_span(&raw)
-                    .ok_or_else(|| anyhow::anyhow!("frontmatter"))?;
-                let yaml = raw[..span.end]
-                    .lines()
-                    .skip(1)
-                    .take_while(|l| !matches!(l.trim(), "---" | "..."))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let _: serde_yaml::Mapping = serde_yaml::from_str(&yaml)?;
-            }
-            let body =
-                crate::properties::body_with(&raw, "dashboard", serde_yaml::to_value(&config)?);
+            let body = Some(folder::shared_body(&raw, &page.config, &config)?);
             if let Some(doc) = doc {
                 doc.update(cx, |doc, cx| doc.set_properties(body, window, cx));
             } else {
@@ -1288,6 +1234,7 @@ impl Workspace {
         card: &FolderCard,
         page: &FolderPage,
         pinned: bool,
+        layout: folder::Layout,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let ui = Metrics::get(cx);
@@ -1300,7 +1247,7 @@ impl Workspace {
             Kind::Image => assets::IconName::FileImage,
             Kind::Other => assets::IconName::File,
         };
-        let list = page.config.layout == folder::Layout::List && kind != Kind::Folder;
+        let list = layout == folder::Layout::List;
         let mut header = h_flex()
             .gap_2()
             .items_center()
@@ -1320,6 +1267,11 @@ impl Workspace {
                 .unwrap_or(&card.path)
                 .to_string_lossy()
                 .into_owned();
+            let action = if pinned {
+                self.tr("Unpin shared page", "Løsne felles side")
+            } else {
+                self.tr("Pin shared page", "Fest felles side")
+            };
             header = header.child(
                 Button::new(SharedString::from(format!("pin-{}", card.path.display())))
                     .ghost()
@@ -1327,15 +1279,8 @@ impl Workspace {
                     .icon(assets::IconName::Pin)
                     .selected(pinned)
                     .toggled(pinned)
-                    .named_icon(format!(
-                        "{} {}",
-                        if pinned {
-                            self.tr("Unpin page", "Løsne side")
-                        } else {
-                            self.tr("Pin page", "Fest side")
-                        },
-                        card.metadata.title
-                    ))
+                    .accessibility_label(format!("{action} {}", card.metadata.title))
+                    .tooltip(action)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         if let Some(page) = &this.folder {
@@ -1352,13 +1297,13 @@ impl Workspace {
         }
         let mut body = v_flex()
             .gap(ui.gap)
-            .p(ui.inset)
             .text_size(ui.label)
+            .map(|d| if list { d.px_2().py_1() } else { d.p(ui.inset) })
             .child(header);
         if !list && !card.metadata.description.is_empty() {
             body = body.child(
                 div()
-                    .h(px(36.))
+                    .max_h(px(36.))
                     .line_height(px(18.))
                     .overflow_hidden()
                     .text_xs()
@@ -1387,7 +1332,7 @@ impl Workspace {
                 .collect::<Vec<_>>()
                 .join("  ")
         };
-        if !details.is_empty() {
+        if !details.is_empty() && !list {
             body = body.child(
                 div()
                     .text_xs()
@@ -1415,7 +1360,7 @@ impl Workspace {
                     .border_color(cx.theme().border)
             })
             .when(
-                page.config.layout == folder::Layout::Gallery && card.banner.is_some(),
+                layout == folder::Layout::Gallery && card.banner.is_some(),
                 |d| {
                     let source: ImageSource = match &card.banner.as_ref().unwrap().source {
                         preview::BannerSource::File(p) => p.clone().into(),
@@ -1426,19 +1371,6 @@ impl Workspace {
                             .w_full()
                             .h(px(110.))
                             .object_fit(ObjectFit::Cover),
-                    )
-                },
-            )
-            .when(
-                page.config.layout == folder::Layout::Gallery && card.banner.is_none(),
-                |d| {
-                    d.child(
-                        h_flex()
-                            .w_full()
-                            .h(px(110.))
-                            .justify_center()
-                            .bg(cx.theme().muted)
-                            .child(folder_icon(&card.metadata, icon, cx)),
                     )
                 },
             )

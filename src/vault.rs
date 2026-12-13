@@ -345,6 +345,16 @@ impl Vault {
         self.filter_tree(cx);
     }
 
+    pub(crate) fn contains_file(&self, path: &Path) -> bool {
+        self.known_paths.contains(path)
+    }
+
+    pub(crate) fn note_tasks(&self, path: &Path) -> &[(usize, String)] {
+        self.content_cache
+            .get(path)
+            .map_or(&[], |(_, note)| note.tasks.as_slice())
+    }
+
     pub fn explorer_paths(&self) -> Vec<PathBuf> {
         self.search_paths.as_ref().clone()
     }

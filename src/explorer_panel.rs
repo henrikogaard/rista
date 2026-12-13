@@ -339,6 +339,15 @@ impl Workspace {
             repoint(&mut path);
             *value = path.to_string_lossy().to_string();
         }
+        if let Some(home) = self
+            .vault
+            .read(cx)
+            .root
+            .as_ref()
+            .and_then(|root| self.settings.homes.get_mut(root))
+        {
+            home.repoint(source, destination);
+        }
         self.settings.bookmarks.repoint(source, destination);
         self.persist_bookmarks(cx);
         self.vault

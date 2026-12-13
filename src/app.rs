@@ -4138,6 +4138,22 @@ impl Workspace {
         if self.restoring_session {
             return;
         }
+        // The selected tab remains in the layout behind a folder or graph.
+        // Neither that tab nor the order in which a session hydrates is a visit.
+        if self.folder.is_none() && self.graph.is_none() {
+            if let (Some(root), Some(path)) = (
+                self.vault.read(cx).root.as_ref(),
+                self.settings.active_tab.as_deref().map(Path::new),
+            ) {
+                if path.starts_with(root) && crate::folder::home::is_note(path) {
+                    self.settings
+                        .homes
+                        .entry(root.clone())
+                        .or_default()
+                        .remember(path);
+                }
+            }
+        }
         self.persist_settings(cx);
     }
 
@@ -5168,15 +5184,19 @@ impl Workspace {
     /// `<dir>/<format>.md` for the `period` note holding `date` — the
     /// format setting is Moment syntax (`YYYY-MM-DD`, `gggg-[W]ww`).
     fn period_path(&self, period: Period, date: NaiveDate, cx: &App) -> Option<PathBuf> {
-        let root = self.vault.read(cx).root.clone()?;
+        let root = self.vault.read(cx).root.as_ref()?;
+        let relative = self.period_relative(period, date)?;
+        crate::vault_settings_import::checked_vault_path(root, &relative)
+    }
+
+    fn period_relative(&self, period: Period, date: NaiveDate) -> Option<String> {
         let (dir, format) = self.settings.period(period);
         let name = crate::bases::format_moment(date.and_hms_opt(0, 0, 0)?, format);
-        let relative = if dir.is_empty() {
+        Some(if dir.is_empty() {
             format!("{name}.md")
         } else {
             format!("{dir}/{name}.md")
-        };
-        crate::vault_settings_import::checked_vault_path(&root, &relative)
+        })
     }
 
     /// The period and a date of the note at `path`, when it is a
