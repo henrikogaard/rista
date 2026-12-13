@@ -97,6 +97,9 @@ impl Workspace {
             dialog
                 .title(lang.text("Attachments", "Vedlegg"))
                 .w(px(740.).min(window.viewport_size().width - px(32.)))
+                // Single-line inputs also propagate Enter to their dialog.
+                // Keep the review open until the user confirms the plan.
+                .on_ok(|_, _, _| false)
                 .child(view.clone())
         });
         window.defer(cx, move |window, cx| {
@@ -277,14 +280,32 @@ impl Browser {
 
     fn render_move(&self, source: &Path, cx: &mut Context<Self>) -> Div {
         let lang = self.language;
-        let mut panel = v_flex().w_full().gap_2().text_sm()
-            .child(lang.text("Rename or move · Enter the full path from the vault root, keeping the extension.",
-                "Gi nytt navn eller flytt · Skriv hele stien fra roten av hvelvet og behold filtypen."))
-            .child(div().truncate().child(source.strip_prefix(&self.root).unwrap().display().to_string()))
+        let instructions = lang.text(
+            "Rename or move · Enter the full path from the vault root, keeping the extension.",
+            "Gi nytt navn eller flytt · Skriv hele stien fra roten av hvelvet og behold filtypen.",
+        );
+        let scope = lang.text(
+            "Only indexed Markdown, image properties and Canvas references are updated. Check ignored files and other formats separately.",
+            "Bare indekserte Markdown-lenker, bildeegenskaper og Canvas-referanser oppdateres. Kontroller ignorerte filer og andre formater selv.",
+        );
+        let original = source
+            .strip_prefix(&self.root)
+            .unwrap()
+            .display()
+            .to_string();
+        let mut panel = v_flex()
+            .w_full()
+            .gap_2()
+            .text_sm()
+            .child(instructions)
+            .child(div().truncate().child(original))
             .child(Input::new(&self.destination))
-            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(lang.text(
-                "Only indexed Markdown, image properties and Canvas references are updated. Check ignored files and other formats separately.",
-                "Bare indekserte Markdown-lenker, bildeegenskaper og Canvas-referanser oppdateres. Kontroller ignorerte filer og andre formater selv.")));
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(scope),
+            );
         let mut action = lang.text("Review changes", "Se endringer");
         match &self.review {
             Some(Err(error)) => {
@@ -423,25 +444,38 @@ impl Render for Browser {
                     .label(lang.text("Refresh", "Oppdater"))
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
             );
-        let view = cx.entity();
-        let mut panel = v_flex().w_full().gap_2()
-            .capture_key_down(cx.listener(|this,event:&KeyDownEvent,_,cx| {
+        let hint = if self.inventory.incomplete {
+            lang.text("Some saved files could not be checked. Reference lists may be incomplete.",
+                "Noen lagrede filer kunne ikke kontrolleres. Referanselister kan være ufullstendige.")
+        } else {
+            lang.text(
+                "Saved files · ↑ ↓ to select · Enter to preview",
+                "Lagrede filer · ↑ ↓ for å velge · Enter for forhåndsvisning",
+            )
+        };
+        let mut panel = v_flex()
+            .w_full()
+            .gap_2()
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                let last = this.matches.len().saturating_sub(1);
                 match event.keystroke.key.as_str() {
-                    "down" => this.selected=(this.selected+1).min(this.matches.len().saturating_sub(1)),
-                    "up" => this.selected=this.selected.saturating_sub(1),
+                    "down" => this.selected = (this.selected + 1).min(last),
+                    "up" => this.selected = this.selected.saturating_sub(1),
                     _ => return,
                 }
-                this.scroll.scroll_to_item(this.selected,ScrollStrategy::Top);
+                this.scroll
+                    .scroll_to_item(this.selected, ScrollStrategy::Top);
                 cx.stop_propagation();
                 cx.notify();
             }))
             .child(Input::new(&self.search))
             .child(filters)
-            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(if self.inventory.incomplete {
-                lang.text("Some saved files could not be checked. Reference lists may be incomplete.", "Noen lagrede filer kunne ikke kontrolleres. Referanselister kan være ufullstendige.")
-            } else {
-                lang.text("Saved files · ↑ ↓ to select · Enter to preview", "Lagrede filer · ↑ ↓ for å velge · Enter for forhåndsvisning")
-            }));
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(hint),
+            );
         let Some(file) = self.current() else {
             return panel.when(!self.scanning, |p| {
                 p.child(
@@ -452,21 +486,59 @@ impl Render for Browser {
                 )
             });
         };
-        panel = panel.child(uniform_list("attachments", self.matches.len(),move |range,_,cx| {
-            view.update(cx,|this,cx|range.map(|i| this.row(i,cx)).collect::<Vec<_>>())
-        }).w_full().h(px(186.)).track_scroll(&self.scroll))
-            .child(h_flex().gap_2().border_t_1().border_color(cx.theme().border).pt_2()
-                .child(div().text_sm().flex_1().min_w_0().truncate().child(file.path.strip_prefix(&self.root).unwrap().display().to_string()))
-                .child(Button::new("preview-attachment").small().label(lang.text("Preview","Forhåndsvis"))
-                    .on_click(cx.listener(|this,_,window,cx|this.open(None,window,cx))))
-                .child(Button::new("move-attachment").small().label(lang.text("Rename / move…","Gi nytt navn / flytt…"))
+        let view = cx.entity();
+        let rows = uniform_list("attachments", self.matches.len(), move |range, _, cx| {
+            view.update(cx, |this, cx| {
+                range.map(|i| this.row(i, cx)).collect::<Vec<_>>()
+            })
+        })
+        .w_full()
+        .h(px(186.))
+        .track_scroll(&self.scroll);
+        let name = file
+            .path
+            .strip_prefix(&self.root)
+            .unwrap()
+            .display()
+            .to_string();
+        let summary = if file.uncertain {
+            lang.text(
+                "Incomplete scan or ambiguous link. Check references before moving.",
+                "Ufullstendig skanning eller tvetydig lenke. Kontroller referanser før flytting.",
+            )
+            .to_string()
+        } else {
+            format!(
+                "{} · {}",
+                lang.text("Referred to by", "Referanser fra"),
+                file.references.len()
+            )
+        };
+        let actions = h_flex()
+            .gap_2()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .pt_2()
+            .child(div().text_sm().flex_1().min_w_0().truncate().child(name))
+            .child(
+                Button::new("preview-attachment")
+                    .small()
+                    .label(lang.text("Preview", "Forhåndsvis"))
+                    .on_click(cx.listener(|this, _, window, cx| this.open(None, window, cx))),
+            )
+            .child(
+                Button::new("move-attachment")
+                    .small()
+                    .label(lang.text("Rename / move…", "Gi nytt navn / flytt…"))
                     .disabled(file.uncertain)
-                    .on_click(cx.listener(|this,_,window,cx|this.begin_move(window,cx)))))
-            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(if file.uncertain {
-                lang.text("Incomplete scan or ambiguous link. Check references before moving.", "Ufullstendig skanning eller tvetydig lenke. Kontroller referanser før flytting.").to_string()
-            } else {
-                format!("{} · {}",lang.text("Referred to by","Referanser fra"),file.references.len())
-            }));
+                    .on_click(cx.listener(|this, _, window, cx| this.begin_move(window, cx))),
+            );
+        panel = panel.child(rows).child(actions).child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(summary),
+        );
         let mut refs = v_flex()
             .id("attachment-references")
             .max_h(px(100.))
