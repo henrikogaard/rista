@@ -9,6 +9,7 @@ use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod automation;
 pub(crate) mod desktop;
 
 pub(crate) const MAX_NOTE_BYTES: usize = 2 * 1024 * 1024;
@@ -55,6 +56,15 @@ pub(crate) enum Command {
         vault: PathBuf,
         query: String,
     },
+    Query {
+        vault: PathBuf,
+        query: String,
+    },
+    Tasks {
+        vault: PathBuf,
+        filter: String,
+    },
+    Edit(automation::Edit),
     Links {
         vault: Option<PathBuf>,
         note: PathBuf,
@@ -105,6 +115,22 @@ impl CliError {
             Language::English => &self.english,
             Language::Norwegian => &self.norwegian,
         }
+    }
+
+    pub(crate) fn report(&self, language: Language, json: bool, status: i32) -> ! {
+        let message = self.message(language);
+        if json {
+            let code = if status == 2 { "usage" } else { "operation" };
+            eprintln!(
+                "{}",
+                serde_json::json!({
+                    "version": 1, "error": {"code": code, "message": message}
+                })
+            );
+        } else {
+            eprintln!("{message}");
+        }
+        std::process::exit(status)
     }
 }
 
@@ -161,7 +187,7 @@ pub(crate) fn help(language: Language) -> &'static str {
     match language {
         Language::English => {
             "Rísta command line\n\
-             Usage: rista [PATH ...] | rista <command>\n\
+             Usage: rista [PATH ...] | rista [--json] <command>\n\
              Commands:\n\
                open <vault> [note]\n\
                new <vault> <name> [--template T]\n\
@@ -169,15 +195,20 @@ pub(crate) fn help(language: Language) -> &'static str {
                append <vault> <note> [text|-]\n\
                inbox <vault> [text|-]\n\
                search <vault> <query>\n\
+               query <vault> <search expression>\n\
+               tasks <vault> [text]\n\
+               task <vault> <note> <line> <complete|clear|date and options> --expect <task revision>\n\
+               template <vault> <note> <template> --expect <note revision>\n\
                links <note> [--vault <vault>]\n\
                backlinks <note> [--vault <vault>]\n\
              Omitted append or inbox text or '-' reads at most 2 MiB from stdin.\n\
-             Read-only search and link results describe files on disk.\n\
+             Read-only search, query, tasks and links use saved files.\n\
+             Use --json for headless commands. Get revisions from tasks or query.\n\
              Use '--' before a path named like a command."
         }
         Language::Norwegian => {
             "Rísta kommandolinje\n\
-             Bruk: rista [STI ...] | rista <kommando>\n\
+             Bruk: rista [STI ...] | rista [--json] <kommando>\n\
              Kommandoer:\n\
                open <hvelv> [notat]\n\
                new <hvelv> <navn> [--template M]\n\
@@ -185,10 +216,15 @@ pub(crate) fn help(language: Language) -> &'static str {
                append <hvelv> <notat> [tekst|-]\n\
                inbox <hvelv> [tekst|-]\n\
                search <hvelv> <søk>\n\
+               query <hvelv> <søkeuttrykk>\n\
+               tasks <hvelv> [tekst]\n\
+               task <hvelv> <notat> <linje> <complete|clear|dato og valg> --expect <oppgaveversjon>\n\
+               template <hvelv> <notat> <mal> --expect <notatversjon>\n\
                links <notat> [--vault <hvelv>]\n\
                backlinks <notat> [--vault <hvelv>]\n\
              Utelatt append- eller inbox-tekst eller '-' leser maksimalt 2 MiB fra stdin.\n\
-             Søke- og lenkeresultater viser filer på disk.\n\
+             search, query, tasks og lenkesøk leser lagrede filer.\n\
+             Bruk --json for kommandoer uten vindu. Hent versjoner med tasks eller query.\n\
              Bruk '--' foran en sti med navn som en kommando."
         }
     }
@@ -221,27 +257,18 @@ pub(crate) fn parse_argv(args: Vec<OsString>) -> Result<Startup, CliError> {
     }
 
     match first {
-        "open" | "new" | "daily" | "append" | "inbox" | "search" | "links" | "backlinks" => {
+        "open" | "new" | "daily" | "append" | "inbox" | "search" | "links" | "backlinks"
+        | "query" | "tasks" | "task" | "template" => {
             let command = parse_command(first, &args[1..])?;
             let request = CliRequest {
                 command,
                 origin: RequestOrigin::Terminal,
             };
-            return Ok(
-                if is_read_only(&request.command)
-                    || matches!(
-                        &request.command,
-                        Command::New { .. }
-                            | Command::Daily { .. }
-                            | Command::Append { .. }
-                            | Command::Inbox { .. }
-                    )
-                {
-                    Startup::Headless(request)
-                } else {
-                    Startup::Gui(vec![request])
-                },
-            );
+            return Ok(if matches!(request.command, Command::Open { .. }) {
+                Startup::Gui(vec![request])
+            } else {
+                Startup::Headless(request)
+            });
         }
         _ => {}
     }
@@ -289,12 +316,15 @@ fn parse_command(command: &str, args: &[OsString]) -> Result<Command, CliError> 
             })
     };
     let path_arg = |index: usize| {
-        args.get(index).map(PathBuf::from).ok_or_else(|| {
-            CliError::new(
-                format!("Missing argument for '{command}'"),
-                format!("Mangler argument for '{command}'"),
-            )
-        })
+        args.get(index)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .ok_or_else(|| {
+                CliError::new(
+                    format!("Missing argument for '{command}'"),
+                    format!("Mangler argument for '{command}'"),
+                )
+            })
     };
 
     match command {
@@ -362,6 +392,39 @@ fn parse_command(command: &str, args: &[OsString]) -> Result<Command, CliError> 
                 text,
             })
         }
+        "query" => {
+            arity(2, 2)?;
+            Ok(Command::Query {
+                vault: path_arg(0)?,
+                query: text_arg(1)?.to_owned(),
+            })
+        }
+        "tasks" => {
+            arity(1, 2)?;
+            Ok(Command::Tasks {
+                vault: path_arg(0)?,
+                filter: if args.len() == 2 {
+                    text_arg(1)?.to_owned()
+                } else {
+                    String::new()
+                },
+            })
+        }
+        "task" | "template" => {
+            let count = if command == "task" { 6 } else { 5 };
+            arity(count, count)?;
+            if text_arg(count - 2)? != "--expect" {
+                return Err(automation::invalid_revision());
+            }
+            automation::Edit::parse(
+                path_arg(0)?,
+                path_arg(1)?,
+                (command == "task").then(|| text_arg(2)).transpose()?,
+                text_arg(count - 3)?,
+                text_arg(count - 1)?,
+            )
+            .map(Command::Edit)
+        }
         "search" => {
             arity(2, 2)?;
             Ok(Command::Search {
@@ -380,7 +443,7 @@ fn parse_command(command: &str, args: &[OsString]) -> Result<Command, CliError> 
                         "Forventet ett '--vault <hvelv>'-valg",
                     ));
                 }
-                vault = Some(PathBuf::from(&args[index + 1]));
+                vault = Some(path_arg(index + 1)?);
                 index += 2;
             }
             let note = path_arg(0)?;
@@ -443,7 +506,9 @@ pub(crate) fn parse_url(value: &str) -> Result<CliRequest, CliError> {
         "daily" => &["vault"],
         "append" => &["vault", "file", "text"],
         "inbox" => &["vault", "text"],
-        "search" => &["vault", "query"],
+        "search" | "query" | "tasks" => &["vault", "query"],
+        "task" => &["vault", "file", "line", "action", "expect"],
+        "template" => &["vault", "file", "template", "expect"],
         "links" | "backlinks" => &["vault", "file"],
         _ => {
             return Err(CliError::new(
@@ -492,6 +557,28 @@ pub(crate) fn parse_url(value: &str) -> Result<CliRequest, CliError> {
             vault: path_field("vault")?,
             text: Some(required("text")?),
         },
+        "query" => Command::Query {
+            vault: path_field("vault")?,
+            query: required("query")?,
+        },
+        "tasks" => Command::Tasks {
+            vault: path_field("vault")?,
+            filter: fields.get("query").cloned().unwrap_or_default(),
+        },
+        "task" | "template" => Command::Edit(automation::Edit::parse(
+            path_field("vault")?,
+            path_field("file")?,
+            (command == "task")
+                .then(|| required("line"))
+                .transpose()?
+                .as_deref(),
+            &required(if command == "task" {
+                "action"
+            } else {
+                "template"
+            })?,
+            &required("expect")?,
+        )?),
         "search" => Command::Search {
             vault: path_field("vault")?,
             query: required("query")?,
@@ -512,7 +599,10 @@ pub(crate) fn parse_url(value: &str) -> Result<CliRequest, CliError> {
         | Command::Daily { vault }
         | Command::Append { vault, .. }
         | Command::Inbox { vault, .. }
+        | Command::Query { vault, .. }
+        | Command::Tasks { vault, .. }
         | Command::Search { vault, .. } => Some(vault),
+        Command::Edit(edit) => Some(&edit.vault),
         Command::Links { vault, .. } | Command::Backlinks { vault, .. } => vault.as_ref(),
         Command::OpenPaths { .. } | Command::DesktopCapture(_) => None,
     };
@@ -603,7 +693,10 @@ pub(crate) fn normalize_request_paths(request: &CliRequest) -> CliRequest {
         | Command::Daily { vault }
         | Command::Append { vault, .. }
         | Command::Inbox { vault, .. }
+        | Command::Query { vault, .. }
+        | Command::Tasks { vault, .. }
         | Command::Search { vault, .. } => *vault = absolute(vault),
+        Command::Edit(edit) => edit.vault = absolute(&edit.vault),
         Command::Links { vault, .. } | Command::Backlinks { vault, .. } => {
             *vault = Some(
                 vault
@@ -626,7 +719,11 @@ pub(crate) fn normalize_request_paths(request: &CliRequest) -> CliRequest {
 pub(crate) fn is_read_only(command: &Command) -> bool {
     matches!(
         command,
-        Command::Search { .. } | Command::Links { .. } | Command::Backlinks { .. }
+        Command::Search { .. }
+            | Command::Links { .. }
+            | Command::Backlinks { .. }
+            | Command::Query { .. }
+            | Command::Tasks { .. }
     )
 }
 
@@ -645,8 +742,10 @@ pub(crate) fn preflight_open_buffer(
     Ok(())
 }
 
-pub(crate) fn run_read_only(command: &Command) -> Result<Vec<String>, CliError> {
-    match command {
+pub(crate) fn run_read_only(command: &Command, json: bool) -> Result<Vec<String>, CliError> {
+    let paths = match command {
+        Command::Query { vault, query } => return automation::query(vault, query, json),
+        Command::Tasks { vault, filter } => return automation::tasks(vault, filter, json),
         Command::Search { vault, query } if query.len() <= MAX_NOTE_BYTES => search(vault, query),
         Command::Search { .. } => Err(size_error()),
         Command::Links { vault, note } => links(vault.as_deref(), note),
@@ -655,6 +754,34 @@ pub(crate) fn run_read_only(command: &Command) -> Result<Vec<String>, CliError> 
             "This command is not a read-only query",
             "Denne kommandoen er ikke et skrivebeskyttet søk",
         )),
+    }?;
+    format_paths(paths, json)
+}
+
+fn json_results(results: impl Serialize) -> Result<Vec<String>, CliError> {
+    #[derive(Serialize)]
+    struct Response<T> {
+        version: u8,
+        results: T,
+    }
+    serde_json::to_string(&Response {
+        version: 1,
+        results,
+    })
+    .map(|text| vec![text])
+    .map_err(|error| {
+        CliError::new(
+            format!("Could not encode results as JSON: {error}"),
+            format!("Kunne ikke kode resultatene som JSON: {error}"),
+        )
+    })
+}
+
+pub(crate) fn format_paths(paths: Vec<String>, json: bool) -> Result<Vec<String>, CliError> {
+    if json {
+        json_results(paths)
+    } else {
+        Ok(paths)
     }
 }
 
@@ -1301,6 +1428,7 @@ pub(crate) fn write_destination(
 ) -> Result<(PathBuf, PathBuf), CliError> {
     let (vault, relative, allow_file) = match command {
         Command::DesktopCapture(draft) => return draft.destination(now),
+        Command::Edit(edit) => return edit.destination(),
         Command::New { vault, name, .. } => (vault, name, true),
         Command::Daily { vault } => {
             let root = canonical_vault(vault)?;
@@ -1342,6 +1470,7 @@ pub(crate) fn execute_write(
 ) -> Result<PathBuf, CliError> {
     match command {
         Command::DesktopCapture(draft) => draft.write(settings, now),
+        Command::Edit(edit) => edit.write(settings, now),
         Command::New {
             vault,
             name,
@@ -1373,7 +1502,7 @@ pub(crate) fn execute_write(
             };
             let text = match source {
                 Some(path) => {
-                    expand_cli_template(&root, &destination, &read_bounded_note(&path)?, now)?
+                    expand_cli_template(&root, &destination, &read_bounded_note(&path)?, None, now)?
                 }
                 None => String::new(),
             };
@@ -1411,7 +1540,7 @@ pub(crate) fn execute_write(
                     }
                 }
             };
-            let text = expand_cli_template(&root, &destination, &template_text, now)?;
+            let text = expand_cli_template(&root, &destination, &template_text, None, now)?;
             create_parent_directories(&root, &destination)?;
             create_exclusive(&destination, text.as_bytes())?;
             Ok(destination)
@@ -1653,6 +1782,12 @@ fn configured_template_path(
     let metadata = match fs::symlink_metadata(&path) {
         Ok(metadata) => metadata,
         Err(error) if allow_missing && error.kind() == io::ErrorKind::NotFound => return Ok(path),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(CliError::new(
+                format!("Template not found: {}", path.display()),
+                format!("Fant ikke malen: {}", path.display()),
+            ));
+        }
         Err(error) => return Err(io_error(error)),
     };
     if !metadata.is_file() || !is_markdown(&path) {
@@ -1668,6 +1803,7 @@ fn expand_cli_template(
     root: &Path,
     destination: &Path,
     source: &str,
+    existing: Option<&str>,
     now: NaiveDateTime,
 ) -> Result<String, CliError> {
     let index = if crate::templater::include_references(source).is_empty() {
@@ -1745,7 +1881,7 @@ fn expand_cli_template(
     let mut context = crate::templater::TemplateCtx::new(title, now);
     context.rel_path = &relative;
     context.abs_path = &absolute;
-    context.frontmatter = source;
+    context.frontmatter = existing.unwrap_or(source);
     context.include = included
         .as_ref()
         .map(|include| include as &dyn Fn(&str) -> Option<String>);
@@ -1798,6 +1934,19 @@ fn append_atomically(
     text: &[u8],
     require_existing: bool,
 ) -> Result<(), CliError> {
+    update_atomically(root, destination, require_existing, |before| {
+        let mut replacement = before.to_vec();
+        replacement.extend_from_slice(text);
+        Ok(replacement)
+    })
+}
+
+fn update_atomically(
+    root: &Path,
+    destination: &Path,
+    require_existing: bool,
+    change: impl FnOnce(&[u8]) -> Result<Vec<u8>, CliError>,
+) -> Result<(), CliError> {
     let baseline = match fs::symlink_metadata(destination) {
         Ok(metadata) => {
             if metadata.file_type().is_symlink() || !metadata.is_file() {
@@ -1815,21 +1964,25 @@ fn append_atomically(
         Err(error) if !require_existing && error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(io_error(error)),
     };
-    let mut replacement = baseline
-        .as_ref()
-        .map(|(bytes, _)| bytes.clone())
-        .unwrap_or_default();
-    replacement.extend_from_slice(text);
+    let replacement = change(
+        baseline
+            .as_ref()
+            .map(|(bytes, _)| bytes.as_slice())
+            .unwrap_or_default(),
+    )?;
     if replacement.len() > MAX_NOTE_BYTES {
         return Err(size_error());
     }
     if let Some((bytes, _)) = &baseline {
+        if replacement == *bytes {
+            return Ok(());
+        }
         prepare_snapshot_directory(root, destination)?;
         crate::history::snapshot_before_write_checked(root, destination, bytes, &replacement)
             .map_err(|error| {
                 CliError::new(
-                    format!("Could not save the pre-append history snapshot: {error}"),
-                    format!("Kunne ikke lagre historikkbildet før tilføying: {error}"),
+                    format!("Could not save the history snapshot: {error}"),
+                    format!("Kunne ikke lagre historikkbildet: {error}"),
                 )
             })?;
     }
@@ -1856,10 +2009,11 @@ fn append_atomically(
         file.sync_all().map_err(io_error)?;
         drop(file);
         if let Some((bytes, _)) = &baseline {
+            validate_destination(root, destination, true)?;
             if read_bounded_bytes(destination)? != *bytes {
                 return Err(CliError::new(
-                    "The note changed on disk while appending; no changes were written",
-                    "Notatet ble endret på disk under tilføying; ingen endringer ble skrevet",
+                    "The note changed on disk. Check the latest version before trying again.",
+                    "Notatet ble endret på disk. Sjekk siste versjon før du prøver igjen.",
                 ));
             }
             fs::rename(&temporary, destination).map_err(io_error)?;

@@ -503,9 +503,14 @@ fn execute_cli_write_with_settings(
         ));
     }
     let path = crate::cli::execute_write(&request.command, &settings, now, &mut std::io::empty())?;
-    if open && matches!(request.command, crate::cli::Command::DesktopCapture(_)) {
-        // Commit to disk before updating any clean editor. A failed capture
-        // must never leave a partial append in an autosaving buffer.
+    if open
+        && matches!(
+            request.command,
+            crate::cli::Command::DesktopCapture(_) | crate::cli::Command::Edit(_)
+        )
+    {
+        // Commit to disk before updating any clean editor. A failed write
+        // must never leave a partial edit in an autosaving buffer.
         for record in &records {
             let _ = record.window.update(cx, |_, window, cx| {
                 let _ = record.workspace.update(cx, |workspace, cx| {
