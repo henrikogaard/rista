@@ -146,11 +146,13 @@ impl PanelLayout {
         }
     }
 
-    pub fn displayed(&self, inspector_open: bool) -> Vec<Group> {
+    pub fn displayed(&self, inspector_open: bool, developer_tools: bool) -> Vec<Group> {
         let mut groups = self.groups.clone();
         for group in &mut groups {
             group.retain(|&p| {
-                self.shown(p) && (inspector_open || matches!(p, Panel::Graph | Panel::Agent))
+                self.shown(p)
+                    && (developer_tools || p != Panel::Agent)
+                    && (inspector_open || matches!(p, Panel::Graph | Panel::Agent))
             });
         }
         groups.retain(|g| !g.tabs.is_empty());
@@ -309,26 +311,37 @@ mod tests {
     use Panel::*;
 
     #[test]
+    fn hiding_developer_tools_filters_restored_tabs_without_mutating_the_saved_group() {
+        let mut layout = PanelLayout::default();
+        layout.tab(Agent, Outline);
+        assert!(layout.displayed(false, false).is_empty());
+        let writing = layout.displayed(true, false);
+        assert_eq!(writing[1].tabs, [Outline]);
+        assert_eq!(writing[1].active, Outline);
+        assert_eq!(layout.displayed(true, true)[1].active, Agent);
+    }
+
+    #[test]
     fn hiding_a_tab_keeps_its_slot_and_selection_survives_reopening() {
         let mut layout = PanelLayout::default();
         layout.tab(Links, Outline);
         layout.tab(Agent, Links);
         layout.move_row(Row::Inspector(Links), Row::Inspector(Outline));
         layout.hide(Agent);
-        assert_eq!(layout.displayed(true)[1].tabs, [Links, Outline]);
-        assert_eq!(layout.displayed(true)[1].active, Links);
-        assert!(layout.displayed(false).is_empty());
+        assert_eq!(layout.displayed(true, true)[1].tabs, [Links, Outline]);
+        assert_eq!(layout.displayed(true, true)[1].active, Links);
+        assert!(layout.displayed(false, true).is_empty());
         layout.select(Outline);
         let saved = serde_json::to_string(&layout).unwrap();
         assert!(saved.contains(r#""active":"outline""#));
         let mut restored: PanelLayout = serde_json::from_str(&saved).unwrap();
         assert_eq!(restored, layout);
         restored.select(Agent);
-        assert_eq!(restored.displayed(false)[0].tabs, [Agent]);
+        assert_eq!(restored.displayed(false, true)[0].tabs, [Agent]);
         restored.stack(Links, Outline, true);
-        assert_eq!(restored.displayed(true)[2].tabs, [Links]);
+        assert_eq!(restored.displayed(true, true)[2].tabs, [Links]);
         restored.move_row(Row::Inspector(Links), Row::Inspector(Properties));
-        assert_eq!(restored.displayed(true)[0].active, Links);
+        assert_eq!(restored.displayed(true, true)[0].active, Links);
     }
 
     #[test]
@@ -416,7 +429,10 @@ mod tests {
             settings.properties_visibility,
             PropertiesVisibility::Expanded
         );
-        assert_eq!(settings.panel_layout.displayed(false)[0].active, Graph);
+        assert_eq!(
+            settings.panel_layout.displayed(false, true)[0].active,
+            Graph
+        );
         let damaged: WindowSession = serde_json::from_str(
             r#"{"panel_layout":{
             "sections":["calendar","calendar"],
@@ -427,7 +443,7 @@ mod tests {
         assert_eq!(damaged.panel_layout.sections.len(), Section::ALL.len());
         assert_eq!(damaged.panel_layout.rows(true).len(), Panel::ALL.len());
         assert_eq!(
-            damaged.panel_layout.displayed(true),
+            damaged.panel_layout.displayed(true, true),
             [Group::single(Outline)]
         );
         assert_eq!(Outline.clamp_height(-10.), 48.);

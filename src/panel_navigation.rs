@@ -51,13 +51,19 @@ impl Workspace {
     }
 
     pub(crate) fn show_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
+        if panel == Panel::Agent && !self.settings.toolbar_layout.show_developer_tools {
+            return;
+        }
         if !matches!(panel, Panel::Graph | Panel::Agent) {
             self.settings.inspector_open = true;
         }
         let mut layout = self.settings.panel_layout.clone();
         layout.select(panel);
         if let Some(index) = layout
-            .displayed(self.settings.inspector_open)
+            .displayed(
+                self.settings.inspector_open,
+                self.settings.toolbar_layout.show_developer_tools,
+            )
             .iter()
             .position(|g| g.active == panel)
         {
@@ -75,7 +81,10 @@ impl Workspace {
     pub(super) fn panel_active(&self, panel: Panel) -> bool {
         self.settings
             .panel_layout
-            .displayed(self.settings.inspector_open)
+            .displayed(
+                self.settings.inspector_open,
+                self.settings.toolbar_layout.show_developer_tools,
+            )
             .iter()
             .any(|group| group.active == panel)
     }
@@ -267,10 +276,10 @@ impl Workspace {
 
     pub(super) fn render_panel_dock(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let ui = Metrics::get(cx);
-        let groups = self
-            .settings
-            .panel_layout
-            .displayed(self.settings.inspector_open);
+        let groups = self.settings.panel_layout.displayed(
+            self.settings.inspector_open,
+            self.settings.toolbar_layout.show_developer_tools,
+        );
         v_flex()
             .size_full()
             .bg(cx.theme().group_box)
@@ -362,7 +371,10 @@ impl Workspace {
         let ui = Metrics::get(cx);
         let layout = &self.settings.panel_layout;
         let inspector = page.get();
-        let rows = layout.rows(inspector);
+        let mut rows = layout.rows(inspector);
+        if !self.settings.toolbar_layout.show_developer_tools {
+            rows.retain(|row| *row != Row::Inspector(Panel::Agent));
+        }
         let tabs = h_flex()
             .w_full()
             .gap_2()
@@ -596,7 +608,11 @@ impl Workspace {
                 .groups
                 .iter()
                 .find(|g| g.tabs.contains(&panel))
-                .and_then(|g| g.tabs.iter().find(|&&p| p != panel))
+                .and_then(|g| {
+                    g.tabs
+                        .iter()
+                        .find(|&&p| p != panel && rows.contains(&Row::Inspector(p)))
+                })
                 .copied();
             let above = rows[..index].iter().rev().find_map(|row| match row {
                 Row::Inspector(p) if layout.shown(*p) => Some(*p),

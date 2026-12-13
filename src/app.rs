@@ -3884,7 +3884,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.toggle_panel(Panel::Agent, cx) {
+        if self.settings.toolbar_layout.show_developer_tools && self.toggle_panel(Panel::Agent, cx)
+        {
             self.agent_panel
                 .update(cx, |panel, cx| panel.focus_composer(window, cx));
         }
@@ -17466,7 +17467,7 @@ impl Render for Workspace {
         let dock_visible = !previewing
             && !self.zen
             && (self.settings.graph_dock_open
-                || self.settings.agent_open
+                || (self.settings.toolbar_layout.show_developer_tools && self.settings.agent_open)
                 || self.settings.inspector_open);
         let background = cx.theme().background;
 
@@ -17797,7 +17798,11 @@ impl Render for Workspace {
                                 }
                                 let dock_visible = !workspace.zen
                                     && (workspace.settings.graph_dock_open
-                                        || workspace.settings.agent_open
+                                        || (workspace
+                                            .settings
+                                            .toolbar_layout
+                                            .show_developer_tools
+                                            && workspace.settings.agent_open)
                                         || workspace.settings.inspector_open);
                                 let mut resized = false;
                                 if let Some(width) = dock_width.filter(|width| {

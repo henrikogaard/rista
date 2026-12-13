@@ -1,7 +1,7 @@
 //! A tool belongs to one bar. Hiding developer features temporarily filters
 //! every surface without losing pins, their order or the user's keymap.
 use crate::settings::Language;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -90,24 +90,30 @@ impl Tool {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(from = "serde_json::Value")]
 pub struct ToolbarLayout {
     pub show_developer_tools: bool,
-    #[serde(deserialize_with = "deserialize_pins")]
     pinned: Vec<Tool>,
 }
 
-// Ignore unfamiliar and duplicate pins without losing the rest of the profile.
-fn deserialize_pins<'de, D: Deserializer<'de>>(de: D) -> Result<Vec<Tool>, D::Error> {
-    let mut pins = Vec::new();
-    for value in Vec::<serde_json::Value>::deserialize(de)? {
-        if let Ok(tool) = serde_json::from_value(value) {
-            if !pins.contains(&tool) {
-                pins.push(tool);
+// Preserve unrelated preferences and developer visibility when loading
+// a newer layout or a damaged list of pins.
+impl From<serde_json::Value> for ToolbarLayout {
+    fn from(value: serde_json::Value) -> Self {
+        let mut layout = Self::default();
+        if let Some(show) = value["show_developer_tools"].as_bool() {
+            layout.show_developer_tools = show;
+        }
+        if let Some(pins) = value["pinned"].as_array() {
+            layout.pinned.clear();
+            for pin in pins {
+                if let Ok(tool) = Tool::deserialize(pin) {
+                    layout.set_pinned(tool, true);
+                }
             }
         }
+        layout
     }
-    Ok(pins)
 }
 
 impl Default for ToolbarLayout {
@@ -179,7 +185,16 @@ mod tests {
     use Tool::*;
 
     #[test]
-    fn every_default_pin_has_one_home_and_warnings_are_not_optional() {
+    fn invalid_pins_keep_the_visibility_choice_and_profile() {
+        let settings: crate::settings::Settings = serde_json::from_str(
+            r#"{"daily_format":"DD.MM","toolbar_layout":{"show_developer_tools":false,"pinned":1}}"#
+        ).unwrap();
+        assert_eq!(settings.daily_format, "DD.MM");
+        assert_eq!(settings.toolbar_layout, ToolbarLayout::writing());
+    }
+
+    #[test]
+    fn every_default_pin_has_one_home() {
         let layout = ToolbarLayout::default();
         for &tool in &layout.pinned {
             assert_eq!(
