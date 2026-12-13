@@ -7,6 +7,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::PathBuf;
 
+#[path = "access.rs"]
+mod access;
+pub use access::{forget, Access, Choices};
+
 pub const API_VERSION: u32 = 2;
 
 pub fn safe_mode() -> bool {

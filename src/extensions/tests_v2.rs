@@ -56,3 +56,41 @@ fn rejects_unsupported_versions_executables_and_ambiguous_or_unbound_actions() {
     assert!(parse(&serde_json::to_vec(&extra).unwrap()).is_err());
     assert!(parse(&vec![b' '; MAX_MANIFEST_BYTES as usize + 1]).is_err());
 }
+
+#[test]
+fn grants_require_the_same_vault_source_and_manifest_even_without_a_version_bump() {
+    let root = std::path::Path::new("/notes");
+    let item = Installed {
+        path: root.join(".rista/plugins/kit.json"),
+        plugin: parse(SAMPLE).unwrap(),
+    };
+    let mut state = Access::default();
+    let mut choices = state.choices(root, &item);
+    let task = &item.plugin.commands[1];
+    assert!(!choices.allows(&item.plugin, task));
+    choices.permissions.insert(Capability::Message);
+    assert!(choices.allows(&item.plugin, &item.plugin.commands[0]));
+    assert!(!choices.allows(&item.plugin, task));
+    choices
+        .permissions
+        .extend([Capability::Insert, Capability::Settings]);
+    assert!(choices.allows(&item.plugin, task));
+    choices.values.insert("show-task".to_owned(), false);
+    assert!(!choices.allows(&item.plugin, task));
+    state.set(root, &item, choices.clone());
+    assert_eq!(state.choices(root, &item), choices);
+    assert!(!state.choices(&root.join("other"), &item).enabled());
+    let mut changed = item.clone();
+    changed.path = root.join("other.json");
+    assert!(!state.choices(root, &changed).enabled());
+    changed = item.clone();
+    changed.plugin.commands[1].action = Action::Insert(Localized {
+        en: "different".into(),
+        nb: "annet".into(),
+    });
+    assert!(state.changed(root, &changed));
+    assert!(!state.choices(root, &changed).enabled());
+    choices.permissions.clear();
+    state.set(root, &item, choices);
+    assert!(!state.choices(root, &item).enabled());
+}

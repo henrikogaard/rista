@@ -51,16 +51,16 @@ impl Workspace {
         }
     }
 
-    pub(super) fn tool_launchers(
-        &self,
-        cx: &App,
-    ) -> (Vec<Launcher>, Vec<crate::extensions::RegistryError>) {
+    pub(super) fn extension_registry(&self, cx: &App) -> extensions::Registry {
         let root = self.vault.read(cx).root.as_deref();
-        let registry = extensions::Registry::load(&extensions::user_dir(), root);
+        extensions::Registry::load(&extensions::user_dir(), root)
+    }
+
+    pub(super) fn tool_launchers(&self, plugins: Vec<extensions::Manifest>) -> Vec<Launcher> {
         let mut tools = vec![self.shell_launcher()];
         tools.extend(extensions::bundled_launchers());
-        tools.extend(registry.plugins.into_iter().flat_map(|p| p.commands));
-        (tools, registry.errors)
+        tools.extend(plugins.into_iter().flat_map(|p| p.commands));
+        tools
     }
 
     pub(super) fn on_open_tools(
@@ -78,7 +78,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (tools, errors) = self.tool_launchers(cx);
+        let registry = self.extension_registry(cx);
+        let tools = self.tool_launchers(registry.plugins);
+        let errors = registry.errors;
         let view = cx.entity();
         let language = self.settings.language;
         window.open_dialog(cx, move |dialog, _, cx| {
@@ -86,7 +88,13 @@ impl Workspace {
                 .child(div().text_sm().text_color(cx.theme().muted_foreground).child(language.text(
                     "Run installed command-line tools in a native terminal. Nothing runs until you confirm. JSON extensions reload each time this panel opens.",
                     "Kjør installerte kommandolinjeverktøy i en innebygd terminal. Ingenting kjører før du bekrefter. JSON-utvidelser lastes på nytt når panelet åpnes.")))
-                .child(h_flex().gap_2()
+                .child(h_flex().gap_2().flex_wrap()
+                    .child(Button::new("plugins-manage").small()
+                        .label(language.text("Manage plugins…", "Administrer utvidelser…"))
+                        .on_click({ let view = view.clone(); move |_, window, cx| {
+                            window.close_dialog(cx);
+                            view.update(cx, |this, cx| this.open_plugins(window, cx));
+                        }}))
                     .child(Button::new("plugins-folder").ghost().small().icon(assets::IconName::FolderOpen)
                         .label(language.text("Open extensions folder", "Åpne utvidelsesmappen"))
                         .on_click({ let view = view.clone(); move |_, _, cx| {
@@ -117,7 +125,7 @@ impl Workspace {
                     content = content.child(div().text_xs().child(error.text(language)));
                 }
             }
-            dialog.title(language.text("Tools & extensions", "Verktøy og utvidelser")).w(px(600.))
+            dialog.named_dialog(language.text("Tools & extensions", "Verktøy og utvidelser"), language).w(px(600.))
                 .child(div().id("tools-scroll").max_h(px(470.)).overflow_y_scroll().child(content))
         });
     }
