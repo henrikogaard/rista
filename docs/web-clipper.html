@@ -101,7 +101,15 @@ function capture(mode) {
     if (tag === "IMG") return literal ? node.alt : picture(node);
     if (tag === "BR") return literal ? "\n" : "  \n";
     const code = tag === "PRE" || tag === "CODE";
-    const text = Array.from(node.childNodes, child => markdown(child, literal || code)).join("");
+    const parts = [];
+    const list = !literal && (tag === "UL" || tag === "OL");
+    for (const child of list ? node.children : node.childNodes) {
+      let part = markdown(child, literal || code);
+      // Coalesce adjacent block separators without rewriting text inside a code fence.
+      if (!literal && !code && parts.at(-1)?.endsWith("\n\n")) part = part.trimStart();
+      if (part) parts.push(part);
+    }
+    const text = parts.join("");
     if (literal) return text;
     const content = text.trim();
     if (!content) return text;
@@ -111,11 +119,18 @@ function capture(mode) {
     if (code) {
       let fence = tag === "PRE" ? "\x60\x60\x60" : "\x60";
       while (text.includes(fence)) fence += "\x60";
-      return tag === "PRE" ? "\n\n" + fence + "\n" + text + "\n" + fence + "\n\n"
-                           : fence + " " + text + " " + fence;
+      if (tag === "PRE") {
+        const lines = text.endsWith("\n") ? text : text + "\n";
+        return "\n\n" + fence + "\n" + lines + fence + "\n\n";
+      }
+      return fence + " " + text + " " + fence;
     }
     if (/^H[1-6]$/.test(tag)) return "\n\n" + "#".repeat(+tag[1]) + " " + content + "\n\n";
-    if (tag === "LI") return (node.parentElement.tagName === "OL" ? "1. " : "- ") + content + "\n";
+    if (tag === "LI") {
+      const marker = node.parentElement?.tagName === "OL" ? "1. " : "- ";
+      const indent = " ".repeat(marker.length);
+      return marker + content.replace(/\n(?=[^\n])/g, "\n" + indent) + "\n";
+    }
     if (tag === "BLOCKQUOTE") return "\n\n> " + content.replace(/\n/g, "\n> ") + "\n\n";
     if (/^(P|DIV|SECTION|ARTICLE|UL|OL|FIGURE|FIGCAPTION|TR)$/.test(tag)) return "\n\n" + content + "\n\n";
     return text;
@@ -166,7 +181,7 @@ function capture(mode) {
   } else {
     root = document.querySelector("article") || document.querySelector("main,[role=main]") || document.body;
   }
-  download(markdown(root).replace(/\n[ \t]*\n(?:[ \t]*\n)*/g, "\n\n"));
+  download(markdown(root));
 }
 
 for (const link of document.querySelectorAll("a[data-mode]")) {

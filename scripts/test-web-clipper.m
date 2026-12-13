@@ -9,7 +9,10 @@ static NSString *const article =
      "<p>Skip Read <strong>these</strong> <a href='/guide?lang=nb'>directions</a>"
      " near <img alt='Buoy'> trailing</p><aside>omit</aside>"
      "<form><input value=ignore></form><img alt='Missing' src='data:image/png;base64,broken'>"
-     "<p>Follow <em>west</em>. <code>north_south()</code></p></article>"
+     "<p>Follow <em>west</em>. <code>north_south()</code></p>"
+     "<ul><li>Harbour<ol><li>First<ul><li>Deep</li></ul><p>Still first</p></li>\n"
+     "  <li>Second</li></ol><p>Still harbour</p></li>\n  <li>Bay</li></ul>"
+     "<pre><code>one\n\n\n  \n  two\n</code></pre></article>"
      "<script>const c=document.createElement('canvas');c.width=48;c.height=32;"
      "const pen=c.getContext('2d');pen.fillStyle='#5083ac';pen.fillRect(0,0,48,32);"
      "pen.fillStyle='#ff9f20';pen.fillRect(18,8,12,16);"
@@ -124,6 +127,10 @@ static void check(BOOL valid, NSString *message) {
                 check([body hasPrefix:@"## Harbour notes"] && [body containsString:@"*west*"] &&
                       [body containsString:@"north_south()"] && ![body containsString:@"omit"] &&
                       images[1][@"png"] == NSNull.null, @"article and unavailable image");
+                BOOL lists = [body containsString:@"- Harbour\n\n  1. First\n\n     - Deep\n\n"
+                    "     Still first\n  1. Second\n\n  Still harbour\n- Bay"];
+                BOOL code = [body containsString:@"```\none\n\n\n  \n  two\n```"];
+                check(lists && code, [NSString stringWithFormat:@"nested lists=%d, literal code=%d", lists, code]);
             }
         }
     }
