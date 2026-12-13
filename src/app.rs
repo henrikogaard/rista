@@ -1939,7 +1939,14 @@ impl Workspace {
         );
         this.restoring_session = false;
         this.persist_tabs(cx);
-        if window.is_window_active() {
+        // The first window can paint before macOS reports activation. Apply
+        // its vault keys before a control under the pointer queues a tooltip.
+        if window.is_window_active()
+            || cx
+                .global::<crate::windows::WindowManager>()
+                .records
+                .is_empty()
+        {
             let root = this.vault.read(cx).root.clone();
             crate::hotkeys::activate(root.as_deref(), cx);
             this.sync_hotkey_warning(cx);

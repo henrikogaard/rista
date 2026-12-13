@@ -869,6 +869,7 @@ impl Render for ProjectSearch {
                     .child(
                         v_flex()
                             .id("project-search-results")
+                            .role(Role::ListBox)
                             .when(preview_pane.is_some(), |col| {
                                 col.w(px(320.)).flex_shrink_0()
                             })
@@ -889,7 +890,13 @@ impl Render for ProjectSearch {
                                     (None, _) => hit.sample.clone(),
                                 };
                                 ListItem::new(ix)
-                                    .accessibility_label(format!("{} · {}", hit.sample, subtitle))
+                                    .role(Role::ListBoxOption)
+                                    .aria_selected(ix == selected_index)
+                                    .accessibility_label(if hit.snippet.is_some() {
+                                        format!("{} · {}", hit.sample, subtitle)
+                                    } else {
+                                        hit.sample.clone()
+                                    })
                                     .w_full()
                                     .px_2p5()
                                     .py_1p5()
