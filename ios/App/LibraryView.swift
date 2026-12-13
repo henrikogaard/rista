@@ -3,7 +3,10 @@ import UniformTypeIdentifiers
 
 struct LibraryView: View {
     @Bindable var workspace: Workspace
-    @State private var picker: UTType?
+    @State private var picker = UTType.folder
+    @State private var importing = false
+    @State private var exporting = false
+    @State private var document: ProfileDocument?
     @State private var creating = false
     @State private var name = ""
     @State private var matches = Listing()
@@ -58,7 +61,23 @@ struct LibraryView: View {
                         Button(vault.name + " · " + (vault.location ?? String(localized: "On this device"))) { select { vault } }
                     }
                     Divider()
-                    Button("Import preferences…", systemImage: "gearshape") { picker = .json }
+                    Button("Import preferences…", systemImage: "gearshape") { picker = .json; importing = true }
+                    Menu("Export preferences…", systemImage: "square.and.arrow.up") {
+                        Button("App only") { export(nil) }
+                        if let vault = workspace.session.vault {
+                            Button("App and \(vault.name) overrides") { export(vault.id) }
+                        }
+                    }
+                    if workspace.preferences.canRestore {
+                        Button("Restore previous preferences", systemImage: "arrow.uturn.backward") {
+                            do {
+                                var previous = workspace.preferences
+                                previous.restore()
+                                try Ledger.local.save(previous)
+                                workspace.preferences = previous
+                            } catch { workspace.error = error.localizedDescription }
+                        }
+                    }
                 } label: { Label("Vault and settings", systemImage: "folder.badge.gearshape") }
             }
             if workspace.files != nil {
@@ -80,9 +99,10 @@ struct LibraryView: View {
                 }
             }
         }
-        .fileImporter(isPresented: Binding(get: { picker != nil }, set: { if !$0 { picker = nil } }),
-                      allowedContentTypes: [picker ?? .folder]) { result in
-            handle(result)
+        .fileImporter(isPresented: $importing, allowedContentTypes: [picker], onCompletion: handle)
+        .fileExporter(isPresented: $exporting, document: document, contentType: .json,
+                      defaultFilename: "rista-preferences") { result in
+            if case .failure(let error) = result { workspace.error = error.localizedDescription }
         }
         .alert("New local vault", isPresented: $creating) {
             TextField("Folder name", text: $name)
@@ -96,16 +116,15 @@ struct LibraryView: View {
     }
 
     private var folderButton: some View {
-        Button("Choose folder in Files…", systemImage: "folder") { picker = .folder }
+        Button("Choose folder in Files…", systemImage: "folder") { picker = .folder; importing = true }
     }
 
     private var search: Search {
-        Search(vault: workspace.session.vault?.id, paths: workspace.listing.paths, query: workspace.session.query)
+        Search(listing: workspace.listing.id, query: workspace.session.query)
     }
 
     private struct Search: Equatable {
-        let vault: UUID?
-        let paths: [String]
+        let listing: UUID
         let query: String
     }
 
@@ -159,13 +178,20 @@ struct LibraryView: View {
     private func handle(_ result: Result<URL, Error>) {
         do {
             let url = try result.get()
-            if url.pathExtension.lowercased() == "json" && !url.hasDirectoryPath {
+            if picker == .json {
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                 workspace.panel = .preferences(try PreferencesImport(VaultFiles.read(url)))
             } else {
                 select { try Vault(folder: url, previous: recent.first { $0.location == url.standardizedFileURL.path }) }
             }
+        } catch { workspace.error = error.localizedDescription }
+    }
+
+    private func export(_ vault: UUID?) {
+        do {
+            document = ProfileDocument(data: try workspace.preferences.export(vault: vault))
+            exporting = true
         } catch { workspace.error = error.localizedDescription }
     }
 
@@ -176,5 +202,18 @@ struct LibraryView: View {
                 recent = try Ledger.local.all(Vault.self)
             } catch { workspace.error = error.localizedDescription }
         }
+    }
+}
+
+private struct ProfileDocument: FileDocument {
+    static let readableContentTypes: [UTType] = [.json]
+    let data: Data
+    init(data: Data) { self.data = data }
+    init(configuration: ReadConfiguration) throws {
+        guard let bytes = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
+        data = bytes
+    }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
     }
 }

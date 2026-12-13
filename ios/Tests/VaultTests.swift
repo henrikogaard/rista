@@ -63,6 +63,56 @@ final class VaultTests: XCTestCase {
         do { try await files.create("a.md", data: Data()); XCTFail("Folder was replaced") } catch {}
     }
 
+    func testNewFileAtSamePathAndVaultReauthorization() async throws {
+        let path = "Trip.md"
+        let bytes = Data("kept".utf8)
+        try await files.create(path, data: bytes)
+        var draft = try await files.open(path)
+        draft.text = "mine"
+        let renewed = try Vault(folder: folder, previous: files.vault)
+        XCTAssertEqual(renewed.id, files.vault.id)
+        let second = VaultFiles(renewed)
+        let url = folder.appending(path: path)
+        try FileManager.default.moveItem(at: url, to: folder.appending(path: "Old.md"))
+        try bytes.write(to: url)
+        do { _ = try await second.save(draft); XCTFail("Replaced a different file") }
+        catch VaultError.conflict {}
+        XCTAssertEqual(try Data(contentsOf: url), bytes)
+    }
+
+    func testMultiplePendingCapturesDoNotClaimOneDestination() async throws {
+        var first = Capture(text: "Same")
+        var second = first
+        second.id = UUID()
+        try await files.reserve(&first, ledger: ledger)
+        try await files.reserve(&second, ledger: ledger)
+        XCTAssertNotEqual(first.path, second.path)
+        try await files.deliver(first)
+        try await files.deliver(second)
+        let listing = try await files.list()
+        XCTAssertEqual(listing.notes.count, 2)
+    }
+
+    func testInboxSearchAndAttachmentRoundTrip() async throws {
+        let source = folder.deletingLastPathComponent().appending(path: "Sound #1.pdf")
+        let bytes = Data([0, 1, 2, 3])
+        try bytes.write(to: source)
+        let path = "Inbox/Field.md"
+        let link = try await files.attach(source, to: path)
+        try await files.create(path, data: Data("Halyards 🎧\n\(link)".utf8))
+        try await files.create("Broken.md", data: Data([0xff]))
+        let listing = try await files.list()
+        let found = try await files.search("halyards", in: listing)
+        XCTAssertEqual(found.notes, [path])
+        XCTAssertEqual(found.unavailable, ["Broken.md"])
+        let target = try XCTUnwrap(Markdown.links(link).first?.resolve(from: path, paths: listing.paths))
+        XCTAssertEqual(try Data(contentsOf: folder.appending(path: target)), bytes)
+        try Data("changed".utf8).write(to: source)
+        do { _ = try await files.attach(source, to: path); XCTFail("Overwrote attachment") }
+        catch VaultError.occupied {}
+        XCTAssertEqual(try Data(contentsOf: folder.appending(path: target)), bytes)
+    }
+
     func testInterruptedCaptureReusesReservedNameAndNeverReplaysInAnotherVault() async throws {
         var capture = Capture(text: "The [[ferry]] / log\nExact text")
         let path = capture.proposedPath
@@ -115,6 +165,21 @@ final class VaultTests: XCTestCase {
         XCTAssertEqual(preferences.effective(id).size, 20)
         XCTAssertEqual(preferences.effective(id).appearance, "dark")
         XCTAssertEqual(preferences.effective(UUID()).appearance, "light")
+        let output = try preferences.export(vault: id)
+        let returned = try PreferencesImport(output)
+        XCTAssertEqual(returned.app, preview.app)
+        XCTAssertEqual(returned.vault, preview.vault)
+        XCTAssertTrue(returned.skipped.isEmpty)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: output) as? [String: Any])
+        XCTAssertEqual(json["platform"] as? String, "ios")
+        XCTAssertFalse(String(decoding: output, as: UTF8.self).contains(id.uuidString))
+        XCTAssertEqual(try PreferencesImport(preferences.export(vault: nil)).vault, ReadingOptions())
+        preferences.apply(preview, to: id)
+        try ledger.save(preferences)
+        var restored = try ledger.load(Preferences.self, id: preferences.id)
+        restored.restore()
+        XCTAssertEqual(restored.effective(id).size, 18)
+        XCTAssertEqual(restored.effective(id).appearance, "light")
         let invalid = try PreferencesImport(Data(#"{"format":"rista-preferences","version":1,"app":{"appearance":"x","editor_font_size":true},"vault":{"editor_font_size":29}}"#.utf8))
         preferences.apply(invalid, to: id)
         XCTAssertEqual(preferences.effective(id).size, 20)

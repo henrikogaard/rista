@@ -110,3 +110,11 @@
 "Use a UTF-8 Markdown note up to 2 MiB or an attachment up to 32 MiB." = "Velg en Markdown-fil i UTF-8 på opptil 2 MiB eller et vedlegg på opptil 32 MiB.";
 "Enter some text before saving." = "Skriv inn tekst før du lagrer.";
 "This name is already in use. The existing file was left unchanged." = "Navnet er i bruk. Den eksisterende filen er uendret.";
+"App only" = "Bare appen";
+"Export preferences…" = "Eksporter innstillinger…";
+"App and %@ overrides" = "Appen og egne innstillinger for %@";
+"Restore previous preferences" = "Gjenopprett forrige innstillinger";
+"Discard local draft…" = "Forkast lokalt utkast…";
+"Discard this local draft?" = "Forkaste dette lokale utkastet?";
+"Discard draft" = "Forkast utkast";
+"Only the recovery copy of %@ will be removed." = "Bare gjenopprettingskopien av %@ fjernes.";
