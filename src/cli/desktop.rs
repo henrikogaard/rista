@@ -103,7 +103,7 @@ impl Draft {
                 let stamp = now.format("%Y%m%d-%H%M%S-%f");
                 let path = directory.join(format!("capture-{stamp}.{ext}"));
                 validate_destination(&root, &path, false)?;
-                let relative = crate::vault::relative_markdown_link_path_for(&root, &note, &path)
+                let relative = crate::vault::relative_link_path_for(&root, &note, &path)
                     .ok_or_else(invalid_attachment)?;
                 let url = relative
                     .split('/')

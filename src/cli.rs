@@ -697,7 +697,7 @@ fn links(vault: Option<&Path>, note: &Path) -> Result<Vec<String>, CliError> {
     let mut resolved = Vec::new();
     for (url, wiki) in crate::vault::local_link_targets(&read_bounded_note(&target)?) {
         let candidate = if wiki {
-            index.resolve_wiki(&url)?
+            index.resolve_wiki_from(&url, target.parent().unwrap_or(&root))?
         } else {
             index.resolve_markdown(&url, target.parent().unwrap_or(&root))?
         };
@@ -720,7 +720,7 @@ fn backlinks(vault: Option<&Path>, note: &Path) -> Result<Vec<String>, CliError>
         }
         for (url, wiki) in targets {
             let candidate = if *wiki {
-                index.resolve_wiki(url)?
+                index.resolve_wiki_from(url, source.parent().unwrap_or(&root))?
             } else {
                 index.resolve_markdown(url, source.parent().unwrap_or(&root))?
             };
@@ -925,7 +925,7 @@ fn walk_files(root: &Path) -> Result<Vec<PathBuf>, CliError> {
     Ok(out)
 }
 
-fn is_markdown(path: &Path) -> bool {
+pub(crate) fn is_markdown(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"))
@@ -1061,6 +1061,14 @@ impl NoteIndex {
     }
 
     fn resolve_wiki(&self, target: &str) -> Result<Option<PathBuf>, CliError> {
+        self.resolve_wiki_from(target, &self.root)
+    }
+
+    fn resolve_wiki_from(
+        &self,
+        target: &str,
+        from_dir: &Path,
+    ) -> Result<Option<PathBuf>, CliError> {
         let raw = target
             .split(['#', '?', '^', '|'])
             .next()
@@ -1070,7 +1078,12 @@ impl NoteIndex {
         if raw.is_empty() || raw.starts_with("//") {
             return Ok(None);
         }
-        let decoded = self.decode_relative(&self.root, raw)?;
+        let base = if crate::vault::is_relative_link_path(raw) {
+            from_dir
+        } else {
+            &self.root
+        };
+        let decoded = self.decode_relative(base, raw)?;
         if !decoded.starts_with(&self.root) {
             return Err(CliError::new(
                 "Local wiki link escapes the vault",
@@ -1087,6 +1100,10 @@ impl NoteIndex {
         }
         if let Some(path) = one_candidate(candidates, "Wiki target", "Wikimål")? {
             return Ok(Some(path));
+        }
+        // A missing explicit path must not fall back to an unrelated basename.
+        if raw.contains('/') {
+            return Ok(None);
         }
         let basename = decoded
             .file_name()
@@ -1145,6 +1162,12 @@ impl NoteIndex {
                 "Local link escapes the vault",
                 "Den lokale lenken går utenfor hvelvet",
             ));
+        }
+        if !candidate.is_file() && !crate::vault::is_relative_link_path(path_only) {
+            let fallback = self.decode_relative(&self.root, path_only)?;
+            if fallback.starts_with(&self.root) {
+                return self.resolve_markdown_path(fallback);
+            }
         }
         self.resolve_markdown_path(candidate)
     }
@@ -1280,10 +1303,11 @@ pub(crate) fn write_destination(
         Command::DesktopCapture(draft) => return draft.destination(now),
         Command::New { vault, name, .. } => (vault, name, true),
         Command::Daily { vault } => {
-            let name = crate::bases::format_moment(now, &settings.daily_format);
+            let root = canonical_vault(vault)?;
+            let settings = settings.clone().for_vault(Some(&root));
+            let name = crate::settings::period_filename(now.date(), &settings.daily_format);
             let mut relative = PathBuf::from(&settings.daily_dir);
             relative.push(name);
-            let root = canonical_vault(vault)?;
             let destination = note_path(&root, &relative, true)?;
             validate_markdown_destination(&destination)?;
             let allow_file = fs::symlink_metadata(&destination).is_ok();
@@ -1327,12 +1351,29 @@ pub(crate) fn execute_write(
             let destination = note_path(&root, name, true)?;
             validate_markdown_destination(&destination)?;
             validate_destination(&root, &destination, false)?;
-            let text = match template {
-                Some(template) => {
-                    let template_path =
-                        configured_template_path(&root, &settings.templates_dir, template, false)?;
-                    let template_text = read_bounded_note(&template_path)?;
-                    expand_cli_template(&root, &destination, &template_text, now)?
+            let settings = settings.clone().for_vault(Some(&root));
+            let folder = destination
+                .parent()
+                .and_then(|dir| dir.strip_prefix(&root).ok())
+                .and_then(Path::to_str)
+                .unwrap_or_default()
+                .replace('\\', "/");
+            let source = match template {
+                Some(template) => Some(configured_template_path(
+                    &root,
+                    &settings.templates_dir,
+                    template,
+                    false,
+                )?),
+                None => settings
+                    .folder_templates
+                    .get(&folder)
+                    .map(|file| configured_template_path(&root, "", file, false))
+                    .transpose()?,
+            };
+            let text = match source {
+                Some(path) => {
+                    expand_cli_template(&root, &destination, &read_bounded_note(&path)?, now)?
                 }
                 None => String::new(),
             };
@@ -1342,7 +1383,8 @@ pub(crate) fn execute_write(
         }
         Command::Daily { vault } => {
             let root = canonical_vault(vault)?;
-            let name = crate::bases::format_moment(now, &settings.daily_format);
+            let settings = settings.clone().for_vault(Some(&root));
+            let name = crate::settings::period_filename(now.date(), &settings.daily_format);
             let mut relative = PathBuf::from(&settings.daily_dir);
             relative.push(name);
             let destination = note_path(&root, &relative, true)?;
@@ -1352,12 +1394,22 @@ pub(crate) fn execute_write(
                 return Ok(destination);
             }
             validate_destination(&root, &destination, false)?;
-            let template_path =
-                configured_template_path(&root, &settings.templates_dir, "daily.md", true)?;
-            let template_text = match fs::symlink_metadata(&template_path) {
-                Ok(_) => read_bounded_note(&template_path)?,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-                Err(error) => return Err(io_error(error)),
+            let template_text = match settings.period_templates.get("daily") {
+                Some(file) if file.is_empty() => "# {{title}}\n\n".to_string(),
+                Some(file) => {
+                    read_bounded_note(&configured_template_path(&root, "", file, false)?)?
+                }
+                None => {
+                    let path =
+                        configured_template_path(&root, &settings.templates_dir, "daily.md", true)?;
+                    match fs::symlink_metadata(&path) {
+                        Ok(_) => read_bounded_note(&path)?,
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                            "# {{title}}\n\n".to_string()
+                        }
+                        Err(error) => return Err(io_error(error)),
+                    }
+                }
             };
             let text = expand_cli_template(&root, &destination, &template_text, now)?;
             create_parent_directories(&root, &destination)?;
@@ -1463,7 +1515,11 @@ fn validate_markdown_destination(path: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
-fn validate_destination(root: &Path, destination: &Path, allow_file: bool) -> Result<(), CliError> {
+pub(crate) fn validate_destination(
+    root: &Path,
+    destination: &Path,
+    allow_file: bool,
+) -> Result<(), CliError> {
     let relative = destination.strip_prefix(root).map_err(|_| {
         CliError::new(
             "Destination is outside the vault",
@@ -1523,7 +1579,7 @@ fn validate_destination(root: &Path, destination: &Path, allow_file: bool) -> Re
     Ok(())
 }
 
-fn create_parent_directories(root: &Path, destination: &Path) -> Result<(), CliError> {
+pub(crate) fn create_parent_directories(root: &Path, destination: &Path) -> Result<(), CliError> {
     let parent = destination.parent().ok_or_else(|| {
         CliError::new(
             "The note destination has no parent directory",
@@ -1693,9 +1749,15 @@ fn expand_cli_template(
     context.include = included
         .as_ref()
         .map(|include| include as &dyn Fn(&str) -> Option<String>);
-    crate::templater::expand_bounded(source, &context, MAX_NOTE_BYTES)
-        .map(|expanded| expanded.text)
-        .map_err(|()| size_error())
+    let expanded = crate::templater::expand_bounded(source, &context, MAX_NOTE_BYTES)
+        .map_err(|()| size_error())?;
+    if expanded.include_error.is_some() {
+        return Err(CliError::new(
+            "Check the template for missing or recursive includes",
+            "Sjekk malen for manglende eller rekursive inkluderinger",
+        ));
+    }
+    Ok(expanded.text)
 }
 
 fn include_reference_name(reference: &str) -> &str {
@@ -1707,35 +1769,26 @@ fn include_reference_name(reference: &str) -> &str {
         .unwrap_or(reference)
 }
 
-fn create_exclusive(destination: &Path, bytes: &[u8]) -> Result<(), CliError> {
+pub(crate) fn create_exclusive(destination: &Path, bytes: &[u8]) -> Result<(), CliError> {
     if bytes.len() > MAX_NOTE_BYTES {
         return Err(size_error());
     }
-    let parent = destination.parent().ok_or_else(|| {
-        CliError::new(
-            "The note destination has no parent directory",
-            "Notatmålet mangler en overordnet mappe",
-        )
-    })?;
+    write_new_file(destination, bytes).map_err(io_error)
+}
+
+/// Publish complete bytes without replacing anything at the chosen path,
+/// including a symlink or a file created while a save panel was open.
+pub(crate) fn write_new_file(destination: &Path, bytes: &[u8]) -> io::Result<()> {
+    let parent = destination.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let temporary = temporary_path(parent);
-    let mut owns_temporary = false;
+    let mut file = fs::File::create_new(&temporary)?;
     let result = (|| {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-            .map_err(io_error)?;
-        owns_temporary = true;
-        file.write_all(bytes).map_err(io_error)?;
-        file.sync_all().map_err(io_error)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
         drop(file);
-        fs::hard_link(&temporary, destination).map_err(io_error)?;
-        let _ = fs::remove_file(&temporary);
-        Ok(())
+        fs::hard_link(&temporary, destination)
     })();
-    if result.is_err() && owns_temporary {
-        let _ = fs::remove_file(temporary);
-    }
+    let _ = fs::remove_file(temporary);
     result
 }
 
@@ -2201,6 +2254,84 @@ mod tests {
     }
 
     #[test]
+    fn vault_move_preserves_skagen_references_and_undo() {
+        let root = canonical_vault(&temp_dir()).unwrap();
+        fs::create_dir(root.join("Reference")).unwrap();
+        fs::create_dir(root.join("Journal")).unwrap();
+        let old = root.join("Reference/Skagen lighthouse.md");
+        let new = root.join("Journal/Skagen lighthouse.md");
+        let map = root.join("map.md");
+        let before =
+            "[[Reference/Skagen lighthouse]]\r\n[map](Reference/Skagen%20lighthouse.md)\r\n";
+        fs::write(&old, "Skagen").unwrap();
+        fs::write(&map, before).unwrap();
+        let plan =
+            crate::vault_move::MovePlan::prepare(&root, &old, &new, &Default::default(), &[], None)
+                .unwrap();
+        plan.apply(&root).unwrap();
+        assert_eq!(
+            fs::read_to_string(&map).unwrap(),
+            before.replace("Reference/", "Journal/")
+        );
+        assert_eq!(links(Some(&root), &map).unwrap(), vec![display_path(&new)]);
+        assert_eq!(
+            backlinks(Some(&root), &new).unwrap(),
+            vec![display_path(&map)]
+        );
+        crate::vault_move::MovePlan::prepare(
+            &root,
+            &new,
+            &old,
+            &Default::default(),
+            &[],
+            Some(&plan),
+        )
+        .unwrap()
+        .apply(&root)
+        .unwrap();
+        assert_eq!(fs::read_to_string(&map).unwrap(), before);
+        assert_eq!(links(Some(&root), &map).unwrap(), vec![display_path(&old)]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn vault_move_cli_keeps_explicit_relative_paths_distinct_from_bare_names() {
+        let root = canonical_vault(&temp_dir()).unwrap();
+        fs::create_dir_all(root.join("Journal/Trip")).unwrap();
+        fs::create_dir(root.join("Elsewhere")).unwrap();
+        let target = root.join("Journal/Light.md");
+        fs::write(&target, "").unwrap();
+        fs::write(root.join("Elsewhere/Light.md"), "").unwrap();
+        let map = root.join("Journal/Trip/map.md");
+        for link in [
+            "[[../Light#^id|map]]",
+            "[map](../Light.md)",
+            "[map](Journal/Light.md)",
+        ] {
+            fs::write(&map, link).unwrap();
+            assert_eq!(
+                links(Some(&root), &map).unwrap(),
+                vec![display_path(&target)]
+            );
+            assert_eq!(
+                backlinks(Some(&root), &target).unwrap(),
+                vec![display_path(&map)]
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn vault_move_cli_does_not_guess_a_stale_qualified_path() {
+        let root = canonical_vault(&temp_dir()).unwrap();
+        fs::create_dir(root.join("Journal")).unwrap();
+        fs::write(root.join("Journal/Skagen lighthouse.md"), "").unwrap();
+        fs::write(root.join("map.md"), "[[Reference/Skagen lighthouse]]").unwrap();
+        assert!(links(Some(&root), Path::new("map.md")).unwrap().is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn refuses_ambiguous_wiki_targets() {
         let root = temp_dir();
         fs::create_dir_all(root.join("one")).unwrap();
@@ -2398,6 +2529,77 @@ mod tests {
             root.canonicalize().unwrap().join("Journal/2026/03/04.md")
         );
         assert_eq!(fs::read_to_string(path).unwrap(), "04 — 2026-03-04");
+        settings.daily_format = "DD.MM.YYYY".into();
+        let daily = Command::Daily {
+            vault: root.clone(),
+        };
+        let expected = root.canonicalize().unwrap().join("Journal/04.03.2026.md");
+        assert_eq!(
+            write_destination(&daily, &settings, now).unwrap().1,
+            expected
+        );
+        assert_eq!(
+            execute_write(&daily, &settings, now, &mut io::empty()).unwrap(),
+            expected
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cli_respects_saved_rules_and_explicit_templates_only_once() {
+        let root = temp_dir();
+        fs::create_dir_all(root.join("templates")).unwrap();
+        fs::write(root.join("templates/daily.md"), "default").unwrap();
+        fs::write(root.join("templates/plan.md"), "custom {{title}}").unwrap();
+        fs::write(
+            root.join("templates/loop.md"),
+            "<% tp.file.include('loop') %>",
+        )
+        .unwrap();
+        let mut settings = Settings::default();
+        settings.daily_dir = "Journal".into();
+        settings
+            .folder_templates
+            .insert("Journal".into(), "templates/plan.md".into());
+        settings
+            .period_templates
+            .insert("daily".into(), String::new());
+        let now = chrono::NaiveDate::from_ymd_opt(2026, 3, 4)
+            .unwrap()
+            .and_hms_opt(12, 0, 0)
+            .unwrap();
+        let run = |cmd: &Command, settings: &Settings, now| {
+            execute_write(cmd, settings, now, &mut io::empty())
+        };
+        let daily = Command::Daily {
+            vault: root.clone(),
+        };
+        let new = |title: &str, template| Command::New {
+            vault: root.clone(),
+            name: format!("Journal/{title}").into(),
+            template,
+        };
+        let path = run(&daily, &settings, now).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "# 2026-03-04\n\n");
+        settings
+            .period_templates
+            .insert("daily".into(), "templates/plan.md".into());
+        assert_eq!(run(&daily, &settings, now).unwrap(), path);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "# 2026-03-04\n\n");
+        let tomorrow = run(&daily, &settings, now + chrono::Duration::days(1)).unwrap();
+        assert_eq!(fs::read_to_string(tomorrow).unwrap(), "custom 2026-03-05");
+        let without_default = Settings {
+            templates_dir: "empty".into(),
+            ..Settings::default()
+        };
+        let plain_daily = run(&daily, &without_default, now).unwrap();
+        assert_eq!(fs::read_to_string(plain_daily).unwrap(), "# 2026-03-04\n\n");
+        let plain = run(&new("Plan", None), &settings, now).unwrap();
+        assert_eq!(fs::read_to_string(plain).unwrap(), "custom Plan");
+        let other = run(&new("Other", Some("daily".into())), &settings, now).unwrap();
+        assert_eq!(fs::read_to_string(other).unwrap(), "default");
+        assert!(run(&new("Cycle", Some("loop".into())), &settings, now).is_err());
+        assert!(!root.join("Journal/Cycle.md").exists());
         fs::remove_dir_all(root).unwrap();
     }
 

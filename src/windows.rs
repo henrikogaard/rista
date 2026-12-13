@@ -11,6 +11,9 @@ const MAX_RESTORED_WINDOWS: usize = 64;
 
 const LOCAL_FIELDS: &[&str] = &[
     "last_vault",
+    "panel_layout",
+    "vault_panels",
+    "properties_visibility",
     "active_folder",
     "open_tabs",
     "active_tab",
@@ -24,6 +27,7 @@ const LOCAL_FIELDS: &[&str] = &[
     "inspector_open",
     "graph_dock_open",
     "agent_open",
+    "toolbar_layout",
     "panes",
     "expanded_folders",
     "window_sessions",
@@ -245,6 +249,15 @@ pub(crate) fn open_paths_checked(
     if paths.is_empty() {
         open_paths(paths, cx);
         return Ok(());
+    }
+    // An incoming clip is a review dialog in the existing session. Preserve
+    // the last vault and tabs on cold launch, including when the user cancels.
+    if paths
+        .iter()
+        .any(|path| crate::web_clip::is_clip(path) && path.is_file())
+        && cx.global::<WindowManager>().records.is_empty()
+    {
+        restore_startup(cx);
     }
     let record = {
         let manager = cx.global::<WindowManager>();
@@ -764,7 +777,11 @@ fn create_workspace(
     let initial_geometry = session
         .as_ref()
         .and_then(|session| session.geometry.clone());
-    let mut settings = cx.global::<WindowManager>().settings.clone();
+    let mut settings = cx
+        .global::<WindowManager>()
+        .settings
+        .clone()
+        .for_vault(None);
     if let Some(session) = &session {
         apply_session(&mut settings, session);
     } else if !restore_session {
@@ -1088,6 +1105,7 @@ pub(crate) fn quit(cx: &mut App) {
 
 pub(crate) fn publish(
     id: u64,
+    root: Option<&Path>,
     baseline: &Settings,
     current: &Settings,
     cx: &mut Context<Workspace>,
@@ -1098,7 +1116,12 @@ pub(crate) fn publish(
     }
     let (settings, shared_settings, changed) = {
         let manager = cx.global::<WindowManager>();
-        let (mut merged, changed) = merge_shared_settings(baseline, current, &manager.settings);
+        let (mut merged, changed) = merge_preferences(
+            baseline,
+            current,
+            &manager.settings,
+            root.map(crate::scoped_preferences::Change::Edit),
+        );
         let mut session = WindowSession::from_settings(id, current);
         session.geometry = manager.session(id).and_then(|session| session.geometry);
         update_session(&mut merged, session);
@@ -1117,12 +1140,9 @@ pub(crate) fn publish(
     settings
 }
 
-pub(crate) fn publish_checked(
-    id: u64,
-    baseline: &Settings,
-    current: &Settings,
-    cx: &mut Context<Workspace>,
-) -> std::io::Result<Settings> {
+/// Commit a change prepared against the current app snapshot, without
+/// replacing any window session with this caller's projected preferences.
+pub(crate) fn save_preferences(settings: Settings, cx: &mut App) -> std::io::Result<()> {
     let manager = cx.global::<WindowManager>();
     if manager.restoring || manager.quitting {
         return Err(std::io::Error::new(
@@ -1130,29 +1150,13 @@ pub(crate) fn publish_checked(
             "workspace lifecycle transition in progress",
         ));
     }
-    let (settings, shared_settings, changed) = {
-        let manager = cx.global::<WindowManager>();
-        let (merged, changed) = merge_shared_settings(baseline, current, &manager.settings);
-        let mut merged = merged;
-        let mut session = WindowSession::from_settings(id, current);
-        session.geometry = manager.session(id).and_then(|session| session.geometry);
-        update_session(&mut merged, session);
-        sync_compatibility_facade(&mut merged);
-        (merged.clone(), merged, changed)
-    };
     settings.save_checked()?;
-    cx.update_global::<WindowManager, _>(|manager, _cx| {
-        manager.settings = settings.clone();
-    });
-    if changed {
-        cx.update_global::<SharedPreferences, _>(|shared, _cx| {
-            shared.settings = shared_settings;
-        });
-    }
-    Ok(with_caller_facade(settings, current))
+    cx.global_mut::<WindowManager>().settings = settings.clone();
+    cx.global_mut::<SharedPreferences>().settings = settings;
+    Ok(())
 }
 
-fn with_caller_facade(settings: Settings, current: &Settings) -> Settings {
+pub(crate) fn with_caller_facade(settings: Settings, current: &Settings) -> Settings {
     let sessions = settings.window_sessions.clone();
     let active_window_id = settings.active_window_id;
     let mut local = with_local_settings(settings, current);
@@ -1192,6 +1196,9 @@ fn replace_session_snapshot(
     has_live_windows: bool,
 ) {
     if has_live_windows {
+        for session in &live_sessions {
+            remember_panels(settings, session);
+        }
         settings.window_sessions = live_sessions;
     }
 }
@@ -1236,16 +1243,33 @@ pub(crate) fn merge_shared_settings(
     updated: &Settings,
     authoritative: &Settings,
 ) -> (Settings, bool) {
+    merge_preferences(baseline, updated, authoritative, None)
+}
+
+pub(crate) fn merge_preferences(
+    baseline: &Settings,
+    updated: &Settings,
+    authoritative: &Settings,
+    change: Option<crate::scoped_preferences::Change<'_>>,
+) -> (Settings, bool) {
     let Ok(baseline) = serde_json::to_value(baseline) else {
         return (authoritative.clone(), false);
     };
-    let Ok(updated) = serde_json::to_value(updated) else {
+    let Ok(mut updated) = serde_json::to_value(updated) else {
         return (authoritative.clone(), false);
     };
     let Ok(mut authoritative_value) = serde_json::to_value(authoritative) else {
         return (authoritative.clone(), false);
     };
-    let changed = merge_object(&baseline, &updated, &mut authoritative_value, true);
+    let mut changed = change.is_some_and(|change| {
+        crate::scoped_preferences::capture(
+            change,
+            &baseline,
+            &mut updated,
+            &mut authoritative_value,
+        )
+    });
+    changed |= merge_object(&baseline, &updated, &mut authoritative_value, true);
     if !changed {
         return (authoritative.clone(), false);
     }
@@ -1274,6 +1298,9 @@ pub(crate) fn with_local_settings(mut settings: Settings, local: &Settings) -> S
     serde_json::from_value(settings_value).unwrap_or_else(|_| {
         settings.window_sessions = local.window_sessions.clone();
         settings.active_window_id = local.active_window_id;
+        settings.panel_layout = local.panel_layout.clone();
+        settings.vault_panels = local.vault_panels.clone();
+        settings.properties_visibility = local.properties_visibility;
         settings.last_vault = local.last_vault.clone();
         settings.active_folder = local.active_folder.clone();
         settings.open_tabs = local.open_tabs.clone();
@@ -1285,6 +1312,7 @@ pub(crate) fn with_local_settings(mut settings: Settings, local: &Settings) -> S
         settings.inspector_open = local.inspector_open;
         settings.graph_dock_open = local.graph_dock_open;
         settings.agent_open = local.agent_open;
+        settings.toolbar_layout = local.toolbar_layout.clone();
         settings.panes = local.panes.clone();
         settings.expanded_folders = local.expanded_folders.clone();
         settings.sidebar_width = local.sidebar_width;
@@ -1355,6 +1383,19 @@ fn merge_object(baseline: &Value, updated: &Value, target: &mut Value, top_level
 }
 
 pub(crate) fn apply_session(settings: &mut Settings, session: &WindowSession) {
+    settings.panel_layout = session.panel_layout.clone();
+    if let Some(visibility) = session.properties_visibility {
+        settings.properties_visibility = visibility;
+    }
+    // Legacy flat profiles and sessions stored these outside the inspector.
+    for (open, panel) in [
+        (session.graph_dock_open, crate::panel_layout::Panel::Graph),
+        (session.agent_open, crate::panel_layout::Panel::Agent),
+    ] {
+        if open && !settings.panel_layout.shown(panel) {
+            settings.panel_layout.select(panel);
+        }
+    }
     settings.dock_width = session
         .dock_width
         .filter(|width| crate::settings::valid_dock_width(*width));
@@ -1368,8 +1409,13 @@ pub(crate) fn apply_session(settings: &mut Settings, session: &WindowSession) {
     settings.pinned_tabs = session.pinned_tabs.clone();
     settings.sidebar_collapsed = session.sidebar_collapsed;
     settings.inspector_open = session.inspector_open;
-    settings.graph_dock_open = session.graph_dock_open;
-    settings.agent_open = session.agent_open;
+    settings.toolbar_layout = session.toolbar_layout.clone();
+    settings.graph_dock_open = settings
+        .panel_layout
+        .shown(crate::panel_layout::Panel::Graph);
+    settings.agent_open = settings
+        .panel_layout
+        .shown(crate::panel_layout::Panel::Agent);
     settings.panes = session.panes.clone();
     settings.expanded_folders = session.expanded_folders.clone();
     settings.sidebar_width = session
@@ -1377,7 +1423,17 @@ pub(crate) fn apply_session(settings: &mut Settings, session: &WindowSession) {
         .filter(|width| crate::settings::valid_sidebar_width(*width));
 }
 
+fn remember_panels(settings: &mut Settings, session: &WindowSession) {
+    if let Some(root) = &session.last_vault {
+        settings.vault_panels.insert(
+            root.clone(),
+            crate::panel_layout::VaultPanels::capture(session),
+        );
+    }
+}
+
 pub(crate) fn update_session(settings: &mut Settings, session: WindowSession) {
+    remember_panels(settings, &session);
     if let Some(existing) = settings
         .window_sessions
         .iter_mut()
@@ -1402,6 +1458,26 @@ mod tests {
         collections::{BTreeSet, HashMap},
         path::PathBuf,
     };
+
+    #[test]
+    fn toolbar_preferences_follow_the_window_instead_of_leaking_to_other_windows() {
+        let mut settings: Settings = serde_json::from_str(
+            r#"{"toolbar_layout":{"show_developer_tools":false,"pinned":["words","path"]}}"#,
+        )
+        .unwrap();
+        normalize_sessions(&mut settings);
+        let snapshot = serde_json::to_value(&settings.window_sessions[0]).unwrap();
+        assert_eq!(snapshot["toolbar_layout"]["show_developer_tools"], false);
+        assert_eq!(
+            snapshot["toolbar_layout"]["pinned"],
+            serde_json::json!(["words", "path"])
+        );
+        let other = with_local_settings(settings, &Settings::default());
+        assert_eq!(
+            serde_json::to_value(other).unwrap()["toolbar_layout"]["show_developer_tools"],
+            true
+        );
+    }
 
     #[test]
     fn old_flat_settings_migrate_to_one_window() {
