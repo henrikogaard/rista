@@ -609,7 +609,7 @@ pub(crate) fn markdown_targets(
             LinkKind::Markdown if body.starts_with("file:") => {
                 let Some(file) = url::Url::parse(body)
                     .ok()
-                    .and_then(|u| u.to_file_path().ok())
+                    .and_then(|u| crate::native_path::vault_file(&u, root))
                 else {
                     continue;
                 };
@@ -617,7 +617,7 @@ pub(crate) fn markdown_targets(
                     continue;
                 };
                 kind = LinkKind::FileUrl;
-                relative.to_string_lossy().into_owned()
+                crate::native_path::portable(relative)
             }
             LinkKind::Markdown => percent_decode(&links::markdown_unescape(body)),
             LinkKind::Quoted(quote) | LinkKind::Cover(Some(quote)) => {

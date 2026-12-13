@@ -748,7 +748,9 @@ impl Render for PdfView {
                                 .label(language.text("Open in default app", "Åpne i standardappen"))
                                 .on_click({
                                     let path = self.path.clone();
-                                    move |_, _, _| crate::app::open_in_default_app(&path)
+                                    move |_, _, cx| {
+                                        cx.open_with_system(crate::native_path::desktop(&path))
+                                    }
                                 }),
                         ),
                 )

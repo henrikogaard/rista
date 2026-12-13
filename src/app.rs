@@ -2771,19 +2771,25 @@ impl Workspace {
                 }),
         )
         .item(
-            PopupMenuItem::new("Reveal in Finder")
-                .icon(assets::IconName::FolderOpen)
-                .on_click({
-                    let path = path.clone();
-                    move |_, _window, _cx| reveal_in_file_manager(&path)
-                }),
+            PopupMenuItem::new(if cfg!(target_os = "macos") {
+                language.text("Reveal in Finder", "Vis i Finder")
+            } else if cfg!(windows) {
+                language.text("Show in File Explorer", "Vis i Filutforsker")
+            } else {
+                language.text("Show in file manager", "Vis i filbehandler")
+            })
+            .icon(assets::IconName::FolderOpen)
+            .on_click({
+                let path = path.clone();
+                move |_, _window, cx| cx.reveal_path(crate::native_path::desktop(&path))
+            }),
         )
         .item(
             PopupMenuItem::new("Open in default app")
                 .icon(assets::IconName::ExternalLink)
                 .on_click({
                     let path = path.clone();
-                    move |_, _window, _cx| open_in_default_app(&path)
+                    move |_, _, cx| cx.open_with_system(crate::native_path::desktop(&path))
                 }),
         )
         .item(
@@ -11082,7 +11088,7 @@ impl Workspace {
                         .on_click(move |ev, window, cx| {
                             let workspace = workspace.clone();
                             let open = open.clone();
-                            let new_tab = ev.modifiers().platform;
+                            let new_tab = ev.modifiers().secondary();
                             window.close_dialog(cx);
                             window.defer(cx, move |window, cx| {
                                 workspace.update(cx, |ws, cx| {
@@ -12549,7 +12555,7 @@ impl Workspace {
                             )
                             .on_click(cx.listener(
                                 move |this, ev: &gpui::ClickEvent, window, cx| {
-                                    if ev.modifiers().platform {
+                                    if ev.modifiers().secondary() {
                                         this.open_document_new_tab(open.clone(), window, cx);
                                     } else {
                                         this.open_document_pub(open.clone(), window, cx);
@@ -12626,7 +12632,7 @@ impl Workspace {
                                 )
                                 .on_click(cx.listener(
                                     move |this, ev: &gpui::ClickEvent, window, cx| {
-                                        if ev.modifiers().platform {
+                                        if ev.modifiers().secondary() {
                                             this.open_document_new_tab(open.clone(), window, cx);
                                         } else {
                                             this.open_document_pub(open.clone(), window, cx);
@@ -12751,7 +12757,7 @@ impl Workspace {
                             .child(div().text_sm().truncate().child(rel))
                             .on_click(cx.listener(
                                 move |this, ev: &gpui::ClickEvent, window, cx| {
-                                    if ev.modifiers().platform {
+                                    if ev.modifiers().secondary() {
                                         this.open_document_new_tab(open.clone(), window, cx);
                                     } else {
                                         this.open_document_pub(open.clone(), window, cx);
@@ -13271,7 +13277,7 @@ impl Workspace {
                                 .hover(|s| s.bg(theme.muted.opacity(0.5)))
                                 .on_click(cx.listener(
                                     move |this, ev: &gpui::ClickEvent, window, cx| {
-                                        if ev.modifiers().platform {
+                                        if ev.modifiers().secondary() {
                                             this.open_document_new_tab(path.clone(), window, cx);
                                         } else {
                                             this.open_document(path.clone(), window, cx);
@@ -14186,7 +14192,7 @@ impl Workspace {
                                                 let path = path.clone();
                                                 move |this, ev: &gpui::ClickEvent, window, cx| {
                                                     if is_file {
-                                                        if ev.modifiers().platform {
+                                                        if ev.modifiers().secondary() {
                                                             this.open_document_new_tab(
                                                                 path.clone(),
                                                                 window,
@@ -15548,7 +15554,7 @@ impl Workspace {
                     .label(self.tr("Open in default app", "Åpne i standardappen"))
                     .on_click({
                         let path = path.clone();
-                        move |_, _, _| open_in_default_app(&path)
+                        move |_, _, cx| cx.open_with_system(crate::native_path::desktop(&path))
                     }),
             );
         if let Some(text) = &text {
@@ -15789,7 +15795,7 @@ impl Workspace {
             .capture_any_mouse_down(cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                 if event.button == MouseButton::Right {
                     context_doc.update(cx, |doc, cx| doc.prepare_spell_menu(event.position, cx));
-                } else if event.button == MouseButton::Left && event.modifiers.platform {
+                } else if event.button == MouseButton::Left && event.modifiers.secondary() {
                     // ⌘+click in Source mode follows [[wikilinks]] and URLs under the clicked offset.
                     let doc = context_doc.clone();
                     let view = cx.entity();
@@ -17430,49 +17436,6 @@ fn render_linked_mentions(
                     ))
                 }),
         )
-}
-
-/// Open `path`'s containing folder in the OS file manager, with the
-/// entry selected where the platform supports it.
-fn reveal_in_file_manager(path: &std::path::Path) {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open")
-            .arg("-R")
-            .arg(path)
-            .spawn();
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let _ = std::process::Command::new("explorer")
-            .arg(format!("/select,{}", path.to_string_lossy()))
-            .spawn();
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        if let Some(dir) = path.parent() {
-            let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
-        }
-    }
-    let _ = path;
-}
-
-/// Open `path` in the OS default application — the "Open in
-/// default app" file context item.
-pub(crate) fn open_in_default_app(path: &std::path::Path) {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open").arg(path).spawn();
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let _ = std::process::Command::new("explorer").arg(path).spawn();
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
-    }
-    let _ = path;
 }
 
 /// Whether the file is an `.base` database spec.

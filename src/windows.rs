@@ -826,7 +826,7 @@ fn create_workspace(
         // (WM_CLASS / xdg app_id); macOS takes both from the bundle.
         app_id: Some("no.ogard.rista".to_string()),
         titlebar: Some(TitlebarOptions {
-            title: linux.then(|| "Rísta".into()),
+            title: (linux || cfg!(windows)).then(|| "Rísta".into()),
             traffic_light_position: Some(point(px(12.), px(13.))),
             ..TitleBar::title_bar_options()
         }),
@@ -847,7 +847,9 @@ fn create_workspace(
             )
         })
     });
-    let Ok((window, workspace)) = result else {
+    let Ok((window, workspace)) = result.inspect_err(|error| {
+        eprintln!("Rísta could not create a window: {error:#}");
+    }) else {
         cx.update_global::<WindowManager, _>(|manager, _cx| {
             manager.records.retain(|record| record.id != id);
             if reserved {
@@ -862,7 +864,9 @@ fn create_workspace(
                     manager.settings.active_window_id =
                         manager.records.last().map(|record| record.id);
                 }
-                manager.settings.save();
+                if cfg!(target_os = "macos") || !manager.records.is_empty() {
+                    manager.settings.save();
+                }
             }
         });
         if let Some(record) = cx

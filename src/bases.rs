@@ -110,7 +110,7 @@ fn open_path_click(
     cx: &mut App,
 ) {
     let _ = workspace.update(cx, |ws, cx| {
-        if ev.modifiers().platform {
+        if ev.modifiers().secondary() {
             ws.open_document_new_tab(path, window, cx)
         } else {
             ws.open_document_pub(path, window, cx)

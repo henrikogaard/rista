@@ -308,7 +308,7 @@ pub(crate) fn prepare_trash_transaction(
                 trashed.components().next(),
                 Some(std::path::Component::Normal(_))
             )
-            || original.is_absolute()
+            || original.has_root()
             || original.components().any(|component| {
                 matches!(
                     component,
@@ -341,7 +341,7 @@ pub(crate) fn prepare_trash_transaction(
     };
     let entry = TrashEntry {
         trashed: unique,
-        original: relative.to_string_lossy().to_string(),
+        original: crate::native_path::portable(relative),
     };
     entries.push(entry.clone());
     let index_after = serde_json::to_vec_pretty(&entries)
@@ -465,7 +465,7 @@ pub fn move_to_trash(root: &Path, path: &Path) -> io::Result<String> {
     let mut index = read_index(root);
     index.push(TrashEntry {
         trashed: trashed.clone(),
-        original: rel.to_string_lossy().to_string(),
+        original: crate::native_path::portable(rel),
     });
     write_index(root, &index);
     Ok(trashed)
@@ -490,7 +490,7 @@ pub fn restore(root: &Path, trashed_name: &str) -> io::Result<()> {
     };
     let entry = index.remove(ix);
     let relative = Path::new(&entry.original);
-    if relative.is_absolute()
+    if relative.has_root()
         || relative.components().any(|component| {
             matches!(
                 component,
@@ -561,6 +561,25 @@ mod tests {
                 Err(error) => panic!("could not create test vault: {error}"),
             }
         }
+    }
+
+    #[test]
+    fn native_nested_history_and_trash_keep_portable_paths_and_exact_bytes() {
+        let root = temp_vault();
+        let dir = root.join("Ægir").join("東京");
+        std::fs::create_dir_all(&dir).unwrap();
+        let note = dir.join("Blå øy.md");
+        let bytes = "før\r\nå\r\n".as_bytes();
+        std::fs::write(&note, bytes).unwrap();
+        let snapshot = snapshot_before_write_checked(&root, &note, bytes, b"after")
+            .unwrap()
+            .unwrap();
+        assert_eq!(std::fs::read(snapshot).unwrap(), bytes);
+        let trashed = move_to_trash(&root, &note).unwrap();
+        assert_eq!(trash_entries(&root)[0].original, "Ægir/東京/Blå øy.md");
+        restore(&root, &trashed).unwrap();
+        assert_eq!(std::fs::read(note).unwrap(), bytes);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
