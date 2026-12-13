@@ -1,0 +1,10 @@
+filters:
+  and:
+    - 'file.ext == "md"'
+    - 'file.inFolder("Logbook")'
+views:
+  - type: table
+    name: Journal
+    order:
+      - file.name
+      - status

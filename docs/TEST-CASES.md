@@ -4,10 +4,15 @@ This is a manual regression checklist for native Rísta. Items are deliberately 
 
 ## Fixtures and settings
 
+Start with the [Coast Journal walkthrough](rendered-checks.md). It includes a
+clean macOS profile, a disposable vault, expected results, byte comparisons
+and instructions for saving native window captures. Add the extra cases below
+as needed for the affected features.
+
 - [ ] Back up the active settings file before changing preferences: `~/Library/Application Support/no.ogard.rista/settings.json`.
 - [ ] Prepare a disposable vault containing ordinary Markdown, frontmatter, Unicode filenames, duplicate note stems in different folders, wiki links, local images, `.base` files, and notes with relations/rollups.
 - [ ] Record fixture file bytes before each save test so comparisons are exact, not visual-only.
-- [ ] Change theme and source/split/preview preferences; restart and confirm they persist without modifying unrelated note files.
+- [ ] Change appearance and switch between Live, Source, Split and Preview. Restart and confirm the theme and pane mode persist without modifying unrelated note files.
 
 ## Editing, saving, and document lifecycle
 
@@ -45,6 +50,7 @@ This is a manual regression checklist for native Rísta. Items are deliberately 
 - [ ] Check `.base` query/formula results in table, cards, gallery, kanban, board, and calendar views.
 - [ ] Mutate a `.base` source row that is not selected in the current view; confirm derived views, relations, and rollups refresh correctly.
 - [ ] Re-run preview and `.base` regression after changing a note's frontmatter properties.
+- [ ] In a timeline view, change a note's date and verify that it moves to the corresponding month.
 
 ## Themes, input, and accessibility
 

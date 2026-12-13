@@ -67,7 +67,8 @@ editor backgrounds, fenced-code background, inline-code background, and table
 header colors. Other note-local tokens do not affect workspace chrome. Source
 editor syntax colors remain unchanged. Local typography and readable width
 affect only the note. `wide` disables the width cap; `narrow` and `readable`
-force it. A snippet `readable_width` replaces the normal 760 px cap.
+force it. A snippet `readable_width` replaces the normal 720 px cap.
+The example above sets it to 760 px.
 
 For sparse heading size or weight arrays, `null` preserves the value from an
 earlier snippet or the built-in style.
