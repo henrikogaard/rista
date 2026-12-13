@@ -1,14 +1,20 @@
 # Architecture
 
-Rísta v0.1.0 is a Rust 2021 single-binary desktop application built with GPUI through `gpui-kit` 0.7. The runtime is a native workspace and editor; the pre-GPUI renderer architecture is retained only in the [archive](archive/pre-gpui/README.md).
+Rísta is a Rust 2021 desktop binary built with GPUI through `gpui-kit` 0.7.
+The [release history](../CHANGELOG.md) records the introduction of Live in
+0.4.0. Earlier renderer designs live in the [archive](archive/pre-gpui/README.md).
 
 ## Runtime map
 
 | Module | Responsibility |
 | --- | --- |
 | `src/main.rs` | Bootstraps the app, themes, menus, key bindings, application-level file URLs, and workspace recreation after the last window closes. |
-| `src/app.rs` | Workspace, tabs, vault UI, dialogs, and application interactions. |
+| `src/windows.rs`, `src/editor_layout.rs` | Window creation and session restore, split tree, tab groups, selected tab and view mode per group. |
+| `src/app.rs` | Workspace destinations, active pane, focus, dialogs, palette and action routing. |
+| `src/actions.rs`, `src/hotkeys.rs` | Action types, command IDs, default shortcuts, keymap overrides and conflict checks. |
 | `src/document.rs` | Editor state, dirty baseline, save/conflict handling, autosave, and preview synchronization. |
+| `src/live_editor.rs` | Markdown blocks, focused block editor, folds and the floating selection toolbar. |
+| `src/search.rs`, `src/search_query.rs`, `src/search_service.rs` | Project search UI, query parsing, matching and replacement plans. |
 | `src/canvas.rs`, `src/canvas_view.rs`, `src/canvas_history.rs` | Loss-preserving JSON Canvas model, native board interaction, and per-document Canvas history. |
 | `src/vault.rs` | Vault indexing and the 250 ms filesystem watcher; note and image indexes include cached wikilink aliases. |
 | `src/folder.rs`, `src/folder_dashboard.rs` | Direct-child filesystem snapshots, folder introductions, dashboard rendering and breadcrumbs. |
@@ -16,16 +22,41 @@ Rísta v0.1.0 is a Rust 2021 single-binary desktop application built with GPUI t
 | `src/extensions.rs`, `src/tools_panel.rs` | Bounded declarative JSON manifests, command registration, and per-launch process confirmation. |
 | `src/terminal_session.rs`, `src/terminal.rs` | Portable PTY lifecycle, bounded VT screen/scrollback, and native terminal input/rendering. |
 | `src/preview.rs` | Markdown preview and its `MarkdownPlugin` processing pipeline. |
-| `src/bases.rs` | YAML `.base` queries and formulas; table, cards, gallery, kanban, board, and calendar views; relations and rollups. |
+| `src/bases.rs` | YAML `.base` queries, formulas, relations, rollups and views including calendar and timeline. |
 | `src/properties.rs` | Frontmatter properties. |
 | `src/history.rs` | Vault-local history under `.rista/history` and trash. |
 | `src/graph.rs` | Note and link graph. |
 | `src/slash.rs` | Slash-command completions. |
 | `src/emoji.rs` | Emoji support. |
 | `src/decorations.rs` | Editor decorations. |
-| `src/settings.rs` | Persisted settings and runtime theme, source, split, and preview preferences. |
+| `src/settings.rs`, `src/settings_panel.rs` | Preferences, saved window state and the Settings sheet. |
+| `src/theme.rs`, `src/style_snippets.rs` | Built-in and custom palettes, global snippets and per-note style resolution. |
 
-On macOS, settings are stored at `~/Library/Application Support/no.ogard.rista/settings.json`.
+## From a shortcut to a saved note
+
+1. `main.rs` installs menus and initializes the [shortcut registry](../src/hotkeys.rs)
+   with the internal focus-context bindings. The registry applies user overrides.
+   The active workspace handles view actions such as `ViewSplit` and routes
+   palette commands to the current pane or document.
+2. Each editor group in `EditorLayout` owns a mode. Live projects Markdown
+   blocks from the document and writes edits back to the underlying editor.
+   Source edits that buffer directly. Split pairs Source with a synchronized
+   rendering of the same buffer. Preview displays the rendered page. Splitting
+   the workspace into two independent groups is a separate layout operation.
+3. The document tracks the bytes last observed on disk. An edit schedules
+   preview updates and a debounced save after 800 ms. Explicit save and
+   lifecycle flushes use the [conflict guard](#save-and-conflict-behavior).
+   In the 0.4.0 release, `LiveHistory` kept its own block snapshots. Check
+   the current editor code when investigating Undo across modes.
+
+## Persistence boundaries
+
+| Scope | Storage and examples |
+| --- | --- |
+| App | On macOS, `~/Library/Application Support/no.ogard.rista/` contains `settings.json`, `keymap.json`, `themes/` and `snippets/`. This directory holds app defaults for appearance, language and shortcuts. See [import scope](vault-settings-import.md#scope). |
+| Window and pane | Window sessions in `settings.json` retain vault, tabs, active folder, sidebar and inspector. The editor layout records pane groups and modes. See `LOCAL_FIELDS` in [windows.rs](../src/windows.rs). |
+| Vault | Markdown, attachments, `.base` and `.canvas` files stay in the selected folder. Vault history and trash use `.rista/`. Folder dashboard preferences live in the introduction's frontmatter. |
+| Note | Properties, links and `cssclasses` travel with the Markdown. The matching snippet files belong to the app configuration. [Snippet resolution](style-snippets.md) applies enabled global snippets before note classes. |
 
 ## Files and workspace lifecycle
 
@@ -61,6 +92,25 @@ The comparison is a guarded check followed by a write, not an atomic compare-and
 
 ## Preview and structured notes
 
+### Live editing
+
+Live and Source share the document editor's UTF-8 selection and native undo
+transactions. `src/live_editor/prose.rs` maps painted text runs to Markdown
+offsets. `src/live_editor/selection.rs` projects one block or the complete span
+of a selection into the focused editor. A selection across blocks includes the
+original Markdown between its endpoints. Rich embeds and tables retain their
+preview plugins and block editing controls.
+
+`src/document/edit.rs` applies the changed bytes to the document and remembers
+selection adjustments for structural edits. Undo and redo travel through the
+same editor and file-conflict checks in both modes. The workspace routes
+commands and manages focus.
+
+Run `python3 scripts/dev/live-selection.py SPACE /path/to/rista` with Cua Spaces
+and a dedicated macOS test desktop. The binary path is on the test machine.
+The script creates a temporary profile and synthetic note, checks saved
+Markdown, and prints the capture directory for checking the visible selection.
+
 ### Moving tabs between windows
 
 **Move to New Window** / **Flytt til nytt vindu** is available from the tab context menu, command palette and File menu. It saves pending edits with the normal conflict guard, opens the saved document in a new window, and removes the original tab only after the destination loads matching content. Save failures, conflicts or a destination mismatch keep the original tab. The last source tab may move without closing its window; an empty split pane collapses normally.
@@ -88,4 +138,8 @@ images. Image files themselves are never modified.
 
 ## Platform and release scope
 
-The v0.1.0 package was tested on Apple Silicon macOS. Its declared minimum is macOS 13; not every OS version has been tested. Linux and Windows are intended targets, but their builds, packages, and keyboard mappings are not verified. See the [release checklist](RELEASE-CHECKLIST.md) and [test cases](TEST-CASES.md) for validation work.
+The bundle declares macOS 13 as its minimum. The 0.4.0 release candidate
+was tested on Apple Silicon with macOS 27. The [rendered checks](rendered-checks.md)
+exercise development builds. Signed packages and updates have a separate
+[release checklist](RELEASE-CHECKLIST.md). Linux and Windows builds, packages
+and keyboard mappings remain unverified.

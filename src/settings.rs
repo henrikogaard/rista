@@ -159,6 +159,9 @@ pub enum LinkFormat {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    #[serde(default)]
+    pub(crate) vault_preferences:
+        std::collections::BTreeMap<PathBuf, crate::scoped_preferences::Overrides>,
     #[serde(deserialize_with = "crate::panel_layout::read_layout")]
     pub panel_layout: crate::panel_layout::PanelLayout,
     pub vault_panels: std::collections::BTreeMap<PathBuf, crate::panel_layout::VaultPanels>,
@@ -185,10 +188,14 @@ pub struct Settings {
     /// Hops from the active note the local graph shows (1–3).
     #[serde(deserialize_with = "deserialize_graph_depth")]
     pub local_graph_depth: usize,
-    /// Editor font family — a writing-first set, resolved by name.
+    /// Source editor font, resolved by name.
     pub editor_font_family: String,
+    /// Shared note size. Keep the existing on-disk key for older profiles.
     pub editor_font_size: f32,
     pub ui_font_size: f32,
+    #[serde(deserialize_with = "crate::typography::deserialize")]
+    pub typography: crate::style_snippets::Typography,
+    pub column_width: Option<f32>,
     pub soft_wrap: bool,
     pub show_line_numbers: bool,
     #[serde(default)]
@@ -205,9 +212,9 @@ pub struct Settings {
     pub dock_width: Option<f32>,
     #[serde(default)]
     pub dock_heights: std::collections::BTreeMap<String, f32>,
-    /// the reference-editor style: reveal markup around the cursor (live preview).
-    /// Kept off — the raw buffer stays honest.
+    /// Sentence focus and its remembered strength are app preferences.
     pub focus_mode: bool,
+    pub focus_dimming: crate::sentence_focus::Dimming,
     /// Typewriter mode: keep the caret vertically centred while typing.
     pub typewriter_mode: bool,
     /// The folder that was open last — reopened on launch.
@@ -393,7 +400,25 @@ impl Period {
     }
 }
 
+pub const DEFAULT_NOTE_SIZE: f32 = 14.;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct NoteMetrics {
+    pub size: f32,
+    pub line_height: f32,
+}
+
 impl Settings {
+    pub(crate) fn note_metrics(
+        &self,
+        typography: &crate::style_snippets::Typography,
+    ) -> NoteMetrics {
+        NoteMetrics {
+            size: typography.body_size.unwrap_or(self.editor_font_size),
+            line_height: typography.line_height.unwrap_or(1.5),
+        }
+    }
+
     /// Folder and Moment filename format for `period`'s notes.
     pub fn period(&self, period: Period) -> (&str, &str) {
         match period {
@@ -453,6 +478,7 @@ impl Default for SidebarPanes {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            vault_preferences: Default::default(),
             panel_layout: Default::default(),
             vault_panels: Default::default(),
             terminal_shell: String::new(),
@@ -480,8 +506,10 @@ impl Default for Settings {
             graph_colors: GraphColors::default(),
             local_graph_depth: 1,
             editor_font_family: "SF Mono".to_string(),
-            editor_font_size: 14.0,
+            editor_font_size: DEFAULT_NOTE_SIZE,
             ui_font_size: 13.0,
+            typography: Default::default(),
+            column_width: None,
             soft_wrap: true,
             show_line_numbers: false,
             vim_mode: false,
@@ -495,6 +523,7 @@ impl Default for Settings {
             dock_width: None,
             dock_heights: Default::default(),
             focus_mode: false,
+            focus_dimming: Default::default(),
             typewriter_mode: false,
             last_vault: None,
             recent_vaults: Vec::new(),
@@ -689,6 +718,38 @@ pub const EDITOR_FONTS: &[&str] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn note_zoom_uses_existing_preferences_and_respects_explicit_snippets() {
+        let mut settings: Settings =
+            serde_json::from_str(r#"{"editor_font_size":22,"ui_font_size":11}"#).unwrap();
+        let mut typography = crate::style_snippets::Typography::default();
+        assert_eq!(
+            settings.note_metrics(&typography),
+            NoteMetrics {
+                size: 22.,
+                line_height: 1.5
+            }
+        );
+        settings.ui_font_size = 14.;
+        typography.line_height = Some(1.8);
+        assert_eq!(
+            settings.note_metrics(&typography),
+            NoteMetrics {
+                size: 22.,
+                line_height: 1.8
+            }
+        );
+        typography.body_size = Some(32.);
+        settings.editor_font_size = DEFAULT_NOTE_SIZE;
+        assert_eq!(
+            settings.note_metrics(&typography),
+            NoteMetrics {
+                size: 32.,
+                line_height: 1.8
+            }
+        );
+    }
 
     #[test]
     fn editor_font_falls_back_to_an_installed_monospace_family() {

@@ -51,9 +51,11 @@ mod preview;
 mod properties;
 mod query_embed;
 mod schedule_tasks;
+mod scoped_preferences;
 mod search;
 pub mod search_query;
 pub mod search_service;
+mod sentence_focus;
 mod settings;
 mod settings_panel;
 mod slash;
@@ -63,8 +65,10 @@ mod templater;
 mod terminal;
 mod terminal_session;
 mod theme;
+mod typography;
 mod updater;
 mod vault;
+mod vault_move;
 mod vault_settings_import;
 mod vim;
 mod windows;
@@ -72,7 +76,6 @@ mod workspace_design;
 
 use crate::actions::*;
 use gpui_kit::component::input;
-use gpui_kit::component::Theme;
 use gpui_kit::*;
 
 fn install_style_snippet_runtime(cx: &mut App) {
@@ -296,7 +299,7 @@ fn main() {
     let ipc_thread = std::thread::spawn(move || {
         cli_ipc::serve(ipc_listener, ipc_tx, ipc_server_running);
     });
-    let app = gpui_kit::application()
+    let app = typography::spacing::application()
         // AllAssets embeds the full lucide set — the default `Assets` bundle
         // only covers ~100 icons, which silently blanked several IconName
         // variants we use (Table, SquareKanban, ListTodo, FileClock…).
@@ -307,6 +310,7 @@ fn main() {
     });
     app.on_reopen(|cx| open_paths(Vec::new(), cx));
     app.run(move |cx| {
+        theme::register_window_theme(cx);
         gpui_kit::init(cx);
         pdf::init(cx);
         theme::install_themes(cx);
@@ -466,19 +470,9 @@ fn dispatch_cli_requests(requests: Vec<cli::CliRequest>, cx: &mut App) -> cli::C
     cli::CliResponse::success(output)
 }
 
-/// Font-size globals live on the Theme; the editor reads `mono_*` tokens.
+/// The interface and Source font family are global. Note sizes resolve per document.
 fn apply_ui_settings(settings: &settings::Settings, cx: &mut App) {
-    let installed = cx.text_system().all_font_names();
-    let mono_family = SharedString::from(
-        settings::resolve_editor_font(&settings.editor_font_family, &installed).to_string(),
-    );
-    let mono_size = px(settings.editor_font_size);
-    let ui_size = px(settings.ui_font_size);
-    Theme::update(cx, move |theme| {
-        theme.mono_font_family = mono_family;
-        theme.mono_font_size = mono_size;
-        theme.font_size = ui_size;
-    });
+    typography::apply(settings, cx);
 }
 
 pub(crate) fn internal_keymap() -> Vec<KeyBinding> {
@@ -837,21 +831,21 @@ fn menus(language: settings::Language) -> Vec<Menu> {
             },
             MenuItem::separator(),
             MenuItem::Action {
-                name: "Zoom In".into(),
+                name: language.text("Zoom In", "Zoom inn").into(),
                 action: Box::new(ZoomIn),
                 os_action: None,
                 checked: false,
                 disabled: false,
             },
             MenuItem::Action {
-                name: "Zoom Out".into(),
+                name: language.text("Zoom Out", "Zoom ut").into(),
                 action: Box::new(ZoomOut),
                 os_action: None,
                 checked: false,
                 disabled: false,
             },
             MenuItem::Action {
-                name: "Reset Zoom".into(),
+                name: language.text("Reset Zoom", "Tilbakestill zoom").into(),
                 action: Box::new(ZoomReset),
                 os_action: None,
                 checked: false,
@@ -888,12 +882,24 @@ fn menus(language: settings::Language) -> Vec<Menu> {
                 disabled: false,
             },
             MenuItem::Action {
-                name: "Zen Mode".into(),
+                name: language.text("Zen Mode", "Zen-modus").into(),
                 action: Box::new(ToggleZen),
                 os_action: None,
                 checked: false,
                 disabled: false,
             },
+            MenuItem::action(
+                language.text("Sentence Focus", "Setningsfokus"),
+                ToggleSentenceFocus,
+            ),
+            MenuItem::action(
+                language.text("Typewriter Mode", "Skrivemaskinmodus"),
+                ToggleTypewriter,
+            ),
+            MenuItem::action(
+                language.text("Writing Focus…", "Skrivefokus…"),
+                WritingFocus,
+            ),
             MenuItem::separator(),
             MenuItem::Action {
                 name: "Command Palette…".into(),

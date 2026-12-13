@@ -79,10 +79,13 @@ pub fn text_style(ctx: &PreviewCtx, cx: &App) -> gpui_kit::base::TextViewStyle {
     table.corner_radii.top_right = Some(radius.into());
     table.corner_radii.bottom_left = Some(radius.into());
     table.corner_radii.bottom_right = Some(radius.into());
-    let code_block = StyleRefinement {
+    let mut code_block = StyleRefinement {
         corner_radii: table.corner_radii.clone(),
         ..Default::default()
     };
+    if let Some(color) = crate::theme::note_color("rista.code", cx) {
+        code_block = code_block.bg(resolved_color(ctx, "muted.background", color));
+    }
     let table_head_background = resolved_color(ctx, "table.head.background", theme.table_head);
     let table_head_foreground =
         resolved_color(ctx, "table.head.foreground", theme.table_head_foreground);
@@ -97,7 +100,6 @@ pub fn text_style(ctx: &PreviewCtx, cx: &App) -> gpui_kit::base::TextViewStyle {
         .with_selection(resolved_color(ctx, "selection", theme.selection))
         .with_code_background(resolved_color(ctx, "muted.background", theme.muted))
         .with_border(resolved_color(ctx, "border", theme.border))
-        .with_code_block(code_block.clone())
         .with_table(table)
         .with_table_head(
             StyleRefinement::default()
@@ -139,10 +141,16 @@ pub fn text_style(ctx: &PreviewCtx, cx: &App) -> gpui_kit::base::TextViewStyle {
             refinement
         });
     }
-    if let Some(font) = typography.code_font.as_ref() {
-        style = style.with_code_block(code_block.font_family(font.clone()));
+    if let Some(gap) = typography.paragraph_spacing {
+        style = style.with_paragraph_gap(rems(gap / f32::from(theme.font_size)));
     }
-    style
+    if let Some(family) = &typography.code_font {
+        code_block = code_block.font_family(family.clone());
+    }
+    if let Some(size) = typography.code_size.or(typography.body_size) {
+        code_block = code_block.text_size(px(size));
+    }
+    style.with_code_block(code_block.line_height(relative(typography.line_height.unwrap_or(1.5))))
 }
 
 pub fn styled_text_view(
@@ -154,6 +162,7 @@ pub fn styled_text_view(
     if let Some(ctx) = ctx {
         gpui_kit::base::TextView::markdown(id, markdown)
             .style(text_style(ctx, cx))
+            .map(|view| ctx.style.typography.spaced(view))
             .selectable(!ctx.live_mode)
             .when_some(ctx.style.typography.body_font.clone(), |view, font| {
                 view.font_family(font)
@@ -223,6 +232,8 @@ pub fn extensions(
                 folds: folds.clone(),
                 block: false,
             })
+            // Ordinary lists use our renderer only while a custom gap is set.
+            .parser_revision(u64::from(ctx.style.typography.list_spacing.is_some()))
             .plugin(TaskListPlugin {
                 ctx: Some(ctx.clone()),
                 folds: folds.clone(),
@@ -512,6 +523,26 @@ mod navigation_tests {
         headings, match_navigation_blocks, navigation_blocks, parse_tag_link, preprocess_mapped,
         slice_section, Transclude,
     };
+
+    #[test]
+    fn list_gap_preserves_relative_indentation_when_reparsing_items() {
+        for (source, column, task, expected) in [
+            ("- Parent\n    - Child", 0, false, "Parent\n  - Child"),
+            (
+                "10. Parent\n\n    next\n\n        code",
+                0,
+                false,
+                "Parent\n\nnext\n\n    code",
+            ),
+            ("- [x] Done\n    - Child", 0, true, "Done\n  - Child"),
+            ("+ A\r\n    B\r\nC", 2, false, "A\r\nB\r\nC"),
+            ("* A\n\t- B", 0, false, "A\n  - B"),
+            ("-     code\n      more", 0, false, "    code\n    more"),
+        ] {
+            let body = super::list_item_body(source, column, task).unwrap();
+            assert_eq!(body, expected, "{source:?}");
+        }
+    }
 
     #[test]
     fn image_resize_source_map_tracks_duplicate_images_after_rewrites() {
@@ -1102,7 +1133,7 @@ fn file_url(path: &Path) -> String {
 /// Split the `(...)` destination of a `[label](…)` link/image into
 /// (raw target, tail like ` "title"`, bytes consumed through `)`).
 /// Handles `<>`-wrapped targets and quoted titles.
-fn split_link_dest(s: &str) -> Option<(&str, &str, usize)> {
+pub(crate) fn split_link_dest(s: &str) -> Option<(&str, &str, usize)> {
     let lead = s.len() - s.trim_start().len();
     let s = &s[lead..];
     if let Some(a) = s.strip_prefix('<') {
@@ -1191,7 +1222,7 @@ fn rewrite_link_dest<'a>(
         Some((t, a)) => (t, Some(percent_decode(a))),
         None => (raw, None),
     };
-    let decoded = percent_decode(target);
+    let decoded = percent_decode(target.split('?').next()?);
     // `[x](#heading)` — same-document heading link.
     if target.is_empty() {
         let anchor = anchor.as_deref().filter(|a| !a.is_empty())?;
@@ -1204,7 +1235,8 @@ fn rewrite_link_dest<'a>(
         .unwrap_or_default()
         .to_ascii_lowercase();
     let is_note = ext == "md" || ext == "base" || !decoded.contains('.');
-    let joined = normalize_path(&doc_dir.join(&decoded));
+    let joined = crate::vault::markdown_target(vault_root, doc_dir, raw)
+        .unwrap_or_else(|| normalize_path(&doc_dir.join(&decoded)));
     let rel = vault_root.and_then(|r| vault_rel(&joined, r));
     if image {
         if is_note {
@@ -1723,7 +1755,7 @@ impl MarkdownPlugin for PropertiesPlugin {
                                                 {
                                                     ws.peek_at(
                                                         crate::app::PeekKind::Note(path),
-                                                        ev.position,
+                                                        ev,
                                                         cx,
                                                     );
                                                 }
@@ -2327,26 +2359,40 @@ fn callout_accent(kind: &str, ctx: Option<&PreviewCtx>, cx: &App) -> gpui_kit::H
         "success" | "check" | "done" | "tip" | "hint" | "important" => "success",
         _ => "info.background",
     });
+    if custom_role == Some("link") {
+        return ctx.map_or(cx.theme().link, |ctx| {
+            resolved_color(ctx, "link", cx.theme().link)
+        });
+    }
     let color = semantic_color(role, ctx, cx);
     let has_snippet_color = ctx.is_some_and(|ctx| {
         let token = crate::style_snippets::color_token_for_role(role);
         ctx.style.colors.contains_key(token)
     });
     let chroma = (1.0 - (2.0 * color.l - 1.0).abs()) * color.s;
-    if custom_role.is_none() && !has_snippet_color && role == "info.background" && chroma < 0.08 {
-        cx.theme().blue
-    } else {
-        color
+    if custom_role.is_none() && !has_snippet_color && role == "info.background" {
+        if let Some(accent) = crate::theme::note_color("rista.callout", cx) {
+            return accent;
+        }
+        if chroma < 0.08 {
+            return cx.theme().blue;
+        }
     }
+    color
 }
 
-fn semantic_color(role: &str, ctx: Option<&PreviewCtx>, cx: &App) -> Hsla {
+pub(crate) fn semantic_color(role: &str, ctx: Option<&PreviewCtx>, cx: &App) -> Hsla {
     let theme = cx.theme();
     let color_token = crate::style_snippets::color_token_for_role(role);
     ctx.and_then(|ctx| ctx.style.colors.get(color_token).copied())
         .unwrap_or_else(|| match role {
             "foreground" => theme.foreground,
             "muted.foreground" => theme.muted_foreground,
+            // An unstyled tag inherits the link colour. Explicit snippet roles
+            // and Markdown links keep their own colour.
+            "link" if !ctx.is_some_and(|ctx| ctx.style.tag_token.is_some()) => {
+                crate::theme::note_color("rista.tag", cx).unwrap_or(theme.link)
+            }
             "link" => theme.link,
             "info.background" => theme.info,
             "warning" => theme.warning,
@@ -3515,11 +3561,14 @@ impl MarkdownPlugin for TranscludePlugin {
                 nested.depth += 1;
                 nested.line_offset = 0;
                 if let Some(catalog) = &nested.catalog {
-                    nested.style = std::sync::Arc::new(crate::style_snippets::resolve(
-                        catalog,
-                        &nested.enabled_style_snippets,
-                        &embedded_classes,
-                        cx.theme().is_dark(),
+                    nested.style = std::sync::Arc::new(crate::typography::note(
+                        crate::style_snippets::resolve(
+                            catalog,
+                            &nested.enabled_style_snippets,
+                            &embedded_classes,
+                            cx.theme().is_dark(),
+                        ),
+                        cx,
                     ));
                 }
                 // `this` inside the transcluded note's embeds is the
@@ -3664,6 +3713,16 @@ struct WikiLinkPlugin {
     ctx: PreviewCtx,
 }
 
+impl PreviewCtx {
+    pub(crate) fn wiki_path(&self, target: &str, cx: &App) -> Option<PathBuf> {
+        let vault = self.vault.read(cx);
+        self.doc_path
+            .as_deref()
+            .and_then(|source| vault.resolve_wikilink_from(target, source))
+            .or_else(|| vault.resolve_wikilink(target))
+    }
+}
+
 /// Visible text of an mdast node — wiki labels are plain text almost
 /// always, but `[[x| *emphatic* ]]` nests inline children.
 fn mdast_plain_text(node: &mdast::Node) -> String {
@@ -3711,17 +3770,7 @@ impl MarkdownPlugin for WikiLinkPlugin {
 
     fn render(&self, node: &MarkdownNode, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let link = node.data::<WikiLink>().expect("wiki-link node data");
-        let resolved_path = self
-            .ctx
-            .doc_path
-            .as_deref()
-            .and_then(|source| {
-                self.ctx
-                    .vault
-                    .read(cx)
-                    .resolve_wikilink_from(&link.target, source)
-            })
-            .or_else(|| self.ctx.vault.read(cx).resolve_wikilink(&link.target));
+        let resolved_path = self.ctx.wiki_path(&link.target, cx);
         let resolved = resolved_path.is_some();
         let workspace = self.ctx.workspace.clone();
         let target = link.target.clone();
@@ -3764,9 +3813,8 @@ impl MarkdownPlugin for WikiLinkPlugin {
                     let workspace = self.ctx.workspace.clone();
                     let path = path.clone();
                     move |ev: &gpui::MouseMoveEvent, _window, cx| {
-                        let _ = workspace.update(cx, |ws, cx| {
-                            ws.peek_at(crate::app::PeekKind::Note(path.clone()), ev.position, cx)
-                        });
+                        let _ =
+                            workspace.update(cx, |ws, cx| ws.peek_wikilink(path.clone(), ev, cx));
                     }
                 })
                 .on_hover({
@@ -3775,7 +3823,7 @@ impl MarkdownPlugin for WikiLinkPlugin {
                         if !*hovered {
                             let path = path.clone();
                             let _ = workspace.update(cx, |ws, cx| {
-                                ws.hide_peek(&crate::app::PeekKind::Note(path.clone()), cx)
+                                ws.hide_peek(&crate::app::PeekKind::Wikilink(path.clone()), cx)
                             });
                         }
                     }
@@ -4413,21 +4461,58 @@ struct TaskItem {
 }
 
 struct TaskList {
+    start: u32,
     ordered: bool,
     items: Vec<TaskItem>,
 }
 
-fn strip_item_marker(src: &str) -> &str {
-    let t = src.trim_start();
-    if t.len() > 2 && matches!(t.as_bytes()[0], b'-' | b'*' | b'+') && t.as_bytes()[1] == b' ' {
-        return &t[2..];
-    }
-    if let Some(dot) = t.find(". ") {
-        if dot < 4 && t[..dot].chars().all(|c| c.is_ascii_digit()) {
-            return &t[dot + 2..];
+// node_source starts at the marker. Subsequent lines still include the
+// original indentation, so remove the item's prefix before reparsing.
+fn list_item_body(src: &str, column: usize, task: bool) -> Option<String> {
+    let digits = src.trim_start_matches(|c: char| c.is_ascii_digit());
+    let rest = if digits.len() == src.len() {
+        src.strip_prefix(['-', '*', '+'])?
+    } else {
+        digits.strip_prefix(['.', ')'])?
+    };
+    let marker_end = column + src.len() - rest.len();
+    let mut padding = 0;
+    for byte in rest.bytes() {
+        match byte {
+            b' ' => padding += 1,
+            b'\t' => padding += 4 - (marker_end + padding) % 4,
+            _ => break,
         }
     }
-    src
+    // CommonMark treats five or more spaces as one space and indented code.
+    let padding = if (1..=4).contains(&padding) {
+        padding
+    } else {
+        1
+    };
+    let mut body = String::with_capacity(rest.len());
+    for (i, line) in rest.split_inclusive('\n').enumerate() {
+        let mut pos = if i == 0 { marker_end } else { 0 };
+        let mut text = line;
+        while pos < marker_end + padding {
+            match text.as_bytes().first() {
+                Some(b' ') => pos += 1,
+                Some(b'\t') => pos += 4 - pos % 4,
+                _ => break,
+            }
+            text = &text[1..];
+        }
+        if i == 0 && task {
+            // A checkbox is content, not part of the continuation indent.
+            text = text.split_once(']')?.1.trim_start_matches([' ', '\t']);
+        }
+        body.extend(std::iter::repeat_n(
+            ' ',
+            pos.saturating_sub(marker_end + padding),
+        ));
+        body.push_str(text);
+    }
+    Some(body)
 }
 
 struct TaskListPlugin {
@@ -4450,10 +4535,15 @@ impl MarkdownPlugin for TaskListPlugin {
         let mdast::Node::List(list) = node else {
             return None;
         };
-        if !list
-            .children
-            .iter()
-            .any(|c| matches!(c, mdast::Node::ListItem(i) if i.checked.is_some()))
+        if self
+            .ctx
+            .as_ref()
+            .and_then(|ctx| ctx.style.typography.list_spacing)
+            .is_none()
+            && !list
+                .children
+                .iter()
+                .any(|c| matches!(c, mdast::Node::ListItem(i) if i.checked.is_some()))
         {
             return None;
         }
@@ -4463,14 +4553,9 @@ impl MarkdownPlugin for TaskListPlugin {
                 continue;
             };
             let src = cx.node_source(child)?;
-            let line = child.position().map(|p| p.start.line).unwrap_or(0);
-            let body = if item.checked.is_some() {
-                src.find(']')
-                    .map(|i| src[i + 1..].trim_start_matches(' ').to_string())
-                    .unwrap_or_else(|| src.to_string())
-            } else {
-                strip_item_marker(src).to_string()
-            };
+            let start = &child.position()?.start;
+            let line = start.line;
+            let body = list_item_body(src, start.column - 1, item.checked.is_some())?;
             items.push(TaskItem {
                 checked: item.checked,
                 line,
@@ -4481,6 +4566,7 @@ impl MarkdownPlugin for TaskListPlugin {
             MarkdownNode::new(
                 "task-list",
                 TaskList {
+                    start: list.start.unwrap_or(1),
                     ordered: list.ordered,
                     items,
                 },
@@ -4492,10 +4578,17 @@ impl MarkdownPlugin for TaskListPlugin {
     fn render(&self, node: &MarkdownNode, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let list = node.data::<TaskList>().expect("task-list node data");
         let theme = cx.theme();
-        let mut rows = v_flex().w_full().my_1().gap_0p5();
-        let mut ordinal = 0u32;
+        let gap = self
+            .ctx
+            .as_ref()
+            .and_then(|ctx| ctx.style.typography.list_spacing);
+        let mut rows = v_flex()
+            .w_full()
+            .my_1()
+            .gap_0p5()
+            .when_some(gap, |el, gap| el.gap(px(gap)));
         for (ix, item) in list.items.iter().enumerate() {
-            ordinal += 1;
+            let ordinal = list.start as usize + ix;
             let marker_el = match item.checked {
                 Some(checked) => {
                     let ctx = self.doc_anchored.then(|| self.ctx.clone()).flatten();
@@ -4537,7 +4630,7 @@ impl MarkdownPlugin for TaskListPlugin {
                     cb.into_any_element()
                 }
                 None if list.ordered => div()
-                    .w(px(20.))
+                    .min_w(px(20.))
                     .flex_none()
                     .text_sm()
                     .text_color(theme.muted_foreground)
@@ -4575,6 +4668,17 @@ impl MarkdownPlugin for TaskListPlugin {
                     .child(
                         div().flex_1().min_w_0().child(
                             styled_text_view(("task-item", ix), body, self.ctx.as_ref(), cx)
+                                .when_some(self.ctx.as_ref(), |view, ctx| {
+                                    let workspace = ctx.workspace.clone();
+                                    view.on_link_click(move |link, _, window, cx| {
+                                        crate::live_editor::LiveView::handle_link_click(
+                                            workspace.clone(),
+                                            link.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    })
+                                })
                                 .markdown_extensions(extensions(
                                     &self.folds,
                                     self.ctx.as_ref(),
@@ -4636,7 +4740,7 @@ impl MarkdownPlugin for FootnoteRefPlugin {
                     move |ev, _window, cx| {
                         if let Some(ws) = workspace.upgrade() {
                             ws.update(cx, |ws, cx| {
-                                ws.peek_footnote(label.clone(), ev.position, cx);
+                                ws.peek_footnote(label.clone(), ev, cx);
                             });
                         }
                     }
