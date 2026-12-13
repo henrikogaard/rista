@@ -4,6 +4,7 @@ mod edit;
 
 use crate::actions::{SpellCorrection, SpellIgnore, SpellLearn};
 use crate::canvas_history::CanvasHistory;
+use crate::external_file::{self, Reconcile, State as FileState};
 use crate::history;
 use crate::preview;
 use crate::sentence_focus::{Dimming, FocusLayer, Typewriter};
@@ -185,8 +186,11 @@ pub struct Document {
     pub preview: Entity<TextViewState>,
     pub(crate) preview_focus: FocusHandle,
     pub dirty: bool,
-    /// The file on disk changed while we hold unsaved edits.
+    /// Existing consumers treat all blocked files as unsafe to modify.
     pub conflict: bool,
+    pub(crate) file_state: Option<FileState>,
+    pub(crate) draft_failed: bool,
+    checkpoint_revision: Option<u64>,
     disk_bytes: Option<Vec<u8>>,
     /// Stamp (mtime, size) of the bytes last seen on disk — lets
     /// `check_external` skip the full read when nothing changed.
@@ -278,7 +282,10 @@ pub(crate) struct InitialDocument {
 /// change" check for `check_external`. Size backs up mtime so a
 /// same-timestamp write that changed length still re-reads.
 fn file_stamp(path: &Path) -> Option<(SystemTime, u64)> {
-    let meta = std::fs::metadata(path).ok()?;
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || external_file::dataless(&meta) {
+        return None;
+    }
     Some((meta.modified().ok()?, meta.len()))
 }
 
@@ -323,6 +330,9 @@ fn vault_change_effects(
 
 impl Document {
     pub(crate) fn load_initial(path: &Path) -> io::Result<InitialDocument> {
+        if let Some(state) = external_file::state(path) {
+            return Err(state.error());
+        }
         let is_image = crate::vault::is_image_file(path);
         let is_canvas = crate::canvas::is_canvas(path);
         let mtime = std::fs::metadata(path)
@@ -468,6 +478,9 @@ impl Document {
             preview_focus: cx.focus_handle(),
             dirty: false,
             conflict: false,
+            file_state: None,
+            draft_failed: false,
+            checkpoint_revision: None,
             disk_bytes,
             disk_stamp,
             reloading: false,
@@ -814,6 +827,8 @@ impl Document {
         self.is_canvas = crate::canvas::is_canvas(&path);
         *self.completion_path.borrow_mut() = path.clone();
         self.path = path;
+        self.checkpoint_revision = None;
+        self.disk_stamp = None;
     }
 
     pub fn file_name(&self) -> String {
@@ -893,8 +908,12 @@ impl Document {
             cx.spawn(async move |this: WeakEntity<Document>, cx| {
                 smol::Timer::after(std::time::Duration::from_millis(800)).await;
                 let _ = this.update(&mut *cx, |this, cx| {
-                    if this.revision == revision && this.dirty && !this.conflict {
-                        let _ = this.save(cx);
+                    if this.revision == revision && this.dirty {
+                        if this.conflict {
+                            let _ = this.preserve_draft(cx);
+                        } else {
+                            let _ = this.save(cx);
+                        }
                     }
                 });
             })
@@ -1644,28 +1663,54 @@ impl Document {
         self.save_inner(cx, false)
     }
 
-    /// Overwrite the file on disk with the local buffer after the user
-    /// explicitly chooses "Keep local" in the conflict diff viewer.
-    /// Snapshots the existing disk bytes to `.rista/history/` first when in a vault.
-    pub fn force_save_over_conflict(&mut self, cx: &mut Context<Self>) -> io::Result<()> {
-        let text = self.editor.read(cx).value().to_string();
-        if let Some(root) = &self.vault_root {
-            history::snapshot_before_write(root, &self.path, &text);
+    /// Decisions made in a dialog apply only to the exact versions shown.
+    pub(crate) fn resolve_comparison(
+        &mut self,
+        path: &Path,
+        local: &str,
+        disk: &str,
+        keep_local: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> io::Result<()> {
+        if self.path != path
+            || self.is_read_only()
+            || self.editor.read(cx).value().as_bytes() != local.as_bytes()
+            || external_file::read(path).as_deref() != Ok(disk)
+        {
+            self.invalidate_disk_stamp();
+            self.check_external(window, cx);
+            return Err(FileState::Conflict.error());
         }
-        std::fs::write(&self.path, text.as_bytes())?;
-        self.disk_bytes = Some(text.as_bytes().to_vec());
-        self.mtime = std::fs::metadata(&self.path)
-            .and_then(|m| m.modified())
-            .ok();
-        self.disk_stamp = file_stamp(&self.path);
-        self.dirty = false;
-        self.conflict = false;
-        self.revision += 1;
-        self.reschedule_spellcheck_for_revision(false, cx);
-        self.save_task.take();
-        self.sync_preview(cx);
-        cx.emit(DocumentEvent::Saved);
-        cx.notify();
+        if keep_local {
+            if let Some(root) = &self.vault_root {
+                history::snapshot_before_write_checked(
+                    root,
+                    path,
+                    disk.as_bytes(),
+                    local.as_bytes(),
+                )?;
+            } else {
+                external_file::checkpoint(path, disk)?;
+            }
+            guarded_write(path, disk.as_bytes(), local.as_bytes())?;
+            self.mark_composer_written(local.as_bytes().to_vec(), cx);
+        } else {
+            self.preserve_draft(cx)?;
+            self.disk_stamp = None;
+            self.load_observed(disk.to_owned(), window, cx);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn keep_both(&mut self, suffix: &str, cx: &mut Context<Self>) -> io::Result<()> {
+        if self.is_read_only() || self.is_untitled() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let text = self.composer_source(cx);
+        let copy = external_file::keep_both(&self.path, suffix, text.as_bytes())?;
+        self.set_path(copy);
+        self.mark_composer_written(text.into_bytes(), cx);
         Ok(())
     }
 
@@ -1694,44 +1739,51 @@ impl Document {
         cx: &mut Context<Self>,
         snapshot_history: bool,
     ) -> std::io::Result<()> {
-        let text = self.editor.read(cx).value();
+        let text = self.composer_source(cx);
         let Some(baseline) = self.disk_bytes.as_deref() else {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "This document cannot be saved as text",
-            ));
+            return Err(io::ErrorKind::InvalidInput.into());
         };
-        if let Err(err) = disk_matches_baseline(&self.path, baseline) {
-            self.mark_conflict(cx);
-            return Err(err);
+        let current = external_file::read(&self.path);
+        if current.as_deref() == Ok(text.as_str()) {
+            self.mark_composer_written(text.into_bytes(), cx);
+            return Ok(());
         }
-        if snapshot_history {
-            if let Some(root) = &self.vault_root {
-                history::snapshot_before_write(root, &self.path, &text);
-            }
+        if !matches!(&current, Ok(disk) if disk.as_bytes() == baseline) {
+            let state = current.err().unwrap_or(FileState::Conflict);
+            self.block_save(state, cx);
+            return Err(state.error());
         }
-        match guarded_write(&self.path, baseline, text.as_bytes()) {
-            Ok(()) => {
-                self.disk_bytes = Some(text.as_bytes().to_vec());
-                self.mtime = std::fs::metadata(&self.path)
-                    .and_then(|m| m.modified())
-                    .ok();
-                self.disk_stamp = file_stamp(&self.path);
-                self.dirty = false;
-                self.conflict = false;
-                self.revision += 1;
-                self.reschedule_spellcheck_for_revision(false, cx);
-                self.save_task.take();
-                self.sync_preview(cx);
-                cx.emit(DocumentEvent::Saved);
-                cx.notify();
-                Ok(())
+        // During publication a crash can leave a local draft, never a half-written note.
+        // Lack of a local profile must not prevent an ordinary filesystem save.
+        let staging = external_file::checkpoint(&self.path, &text).ok();
+        let result = (|| {
+            if let Some(root) = self.vault_root.as_ref().filter(|_| snapshot_history) {
+                history::snapshot_before_write_checked(
+                    root,
+                    &self.path,
+                    baseline,
+                    text.as_bytes(),
+                )?;
             }
-            Err(err) => {
-                self.mark_conflict(cx);
-                Err(err)
+            guarded_write(&self.path, baseline, text.as_bytes())
+        })();
+        if let Err(error) = result {
+            if staging.is_some() {
+                self.checkpoint_revision = Some(self.revision);
             }
+            let state = match external_file::read(&self.path) {
+                Ok(disk) if disk.as_bytes() != baseline => FileState::Conflict,
+                Ok(_) => FileState::Unavailable,
+                Err(state) => state,
+            };
+            self.block_save(state, cx);
+            return Err(error);
         }
+        if let Some(path) = staging {
+            let _ = std::fs::remove_file(path);
+        }
+        self.mark_composer_written(text.into_bytes(), cx);
+        Ok(())
     }
 
     pub(crate) fn cli_snapshot_before_write(
@@ -1812,7 +1864,12 @@ impl Document {
                 return self.save(cx);
             }
             let path = canonical_save_path(&path)?;
-            std::fs::write(&path, text.as_bytes())?;
+            if self.conflict || !path.exists() {
+                crate::cli::write_new_file(&path, text.as_bytes())?;
+            } else {
+                let before = external_file::read(&path).map_err(FileState::error)?;
+                guarded_write(&path, before.as_bytes(), text.as_bytes())?;
+            }
             path
         };
         self.set_path(path);
@@ -1823,7 +1880,7 @@ impl Document {
             .ok();
         self.disk_stamp = file_stamp(&self.path);
         self.dirty = false;
-        self.conflict = false;
+        self.clear_block();
         self.revision += 1;
         self.reschedule_spellcheck_for_revision(false, cx);
         self.save_task.take();
@@ -1852,10 +1909,37 @@ impl Document {
         cx.notify();
     }
 
-    fn mark_conflict(&mut self, cx: &mut Context<Self>) {
+    fn clear_block(&mut self) {
+        self.conflict = false;
+        self.file_state = None;
+        self.draft_failed = false;
+        self.checkpoint_revision = None;
+    }
+
+    pub(crate) fn preserve_draft(&mut self, cx: &mut Context<Self>) -> io::Result<()> {
+        if self.is_read_only() || self.checkpoint_revision == Some(self.revision) {
+            return Ok(());
+        }
+        let text = self.composer_source(cx);
+        let result = external_file::checkpoint(&self.path, &text);
+        self.draft_failed = result.is_err();
+        cx.notify();
+        result?;
+        self.checkpoint_revision = Some(self.revision);
+        Ok(())
+    }
+
+    fn block_save(&mut self, state: FileState, cx: &mut Context<Self>) {
         self.save_task.take();
-        self.dirty = true;
-        if !self.conflict {
+        self.disk_stamp = None;
+        if let Some(base) = &self.disk_bytes {
+            self.dirty = self.editor.read(cx).value().as_bytes() != base.as_slice();
+            if self.dirty || matches!(state, FileState::Missing | FileState::Pending) {
+                let _ = self.preserve_draft(cx);
+            }
+        }
+        if self.file_state != Some(state) {
+            self.file_state = Some(state);
             self.conflict = true;
             cx.emit(DocumentEvent::Changed);
             cx.notify();
@@ -2539,6 +2623,17 @@ impl Document {
         if self.is_untitled() {
             return;
         }
+        if self.is_read_only() {
+            if let Some(state) = external_file::state(&self.path) {
+                self.block_save(state, cx);
+                return;
+            }
+            if self.conflict {
+                self.clear_block();
+                self.mtime = None;
+                cx.notify();
+            }
+        }
         if let Some(pdf) = &self.pdf {
             pdf.update(cx, |pdf, cx| {
                 pdf.set_path(self.path.clone(), cx);
@@ -2570,44 +2665,60 @@ impl Document {
         // Cheap path: the stamp is unchanged, so the bytes are too —
         // skip the full read. Watcher bursts fire often; an untouched
         // tab then costs one `stat` per burst.
-        if let (Some(known), Some(current)) = (self.disk_stamp, file_stamp(&self.path)) {
+        let stamp = file_stamp(&self.path);
+        if let (Some(known), Some(current)) = (self.disk_stamp, stamp) {
             if known == current {
                 return;
             }
         }
-        let current = match std::fs::read(&self.path) {
-            Ok(bytes) => bytes,
-            Err(_) => {
-                self.disk_stamp = None;
-                self.mark_conflict(cx);
+        let disk = match external_file::read(&self.path) {
+            Ok(text) => text,
+            Err(state) => {
+                self.block_save(state, cx);
                 return;
             }
         };
-        self.disk_stamp = file_stamp(&self.path);
-        if current == baseline {
-            if self.conflict {
-                self.conflict = false;
-                cx.emit(DocumentEvent::Changed);
-                cx.notify();
+        self.disk_stamp = stamp;
+        match external_file::reconcile(
+            baseline,
+            self.editor.read(cx).value().as_bytes(),
+            disk.as_bytes(),
+        ) {
+            Reconcile::Conflict => self.block_save(FileState::Conflict, cx),
+            Reconcile::Reload => {
+                // Both clients may have saved successfully while offline. Keep
+                // the displaced local version even when this editor is clean.
+                if self.preserve_draft(cx).is_ok() {
+                    self.load_observed(disk, window, cx);
+                } else {
+                    self.block_save(FileState::Unavailable, cx);
+                }
             }
-            return;
-        }
-        if self.dirty || self.editor.read(cx).value().as_bytes() != baseline {
-            self.mark_conflict(cx);
-            return;
-        }
-        if self.reload(window, cx).is_err() {
-            self.mark_conflict(cx);
+            Reconcile::Saved => {
+                if self.conflict || self.dirty || disk.as_bytes() != baseline {
+                    self.disk_bytes = Some(disk.into_bytes());
+                    self.dirty = false;
+                    self.save_task.take();
+                    self.clear_block();
+                    cx.emit(DocumentEvent::Changed);
+                    cx.notify();
+                }
+            }
+            Reconcile::Resume => {
+                // A provider can briefly roll back to the baseline en route to
+                // another version. Require an explicit save after a blocked edit.
+                if self.conflict {
+                    self.clear_block();
+                    self.dirty = true;
+                    cx.emit(DocumentEvent::Changed);
+                    cx.notify();
+                }
+            }
         }
     }
 
-    pub fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) -> io::Result<()> {
-        if self.is_read_only() {
-            return Ok(());
-        }
-        let bytes = std::fs::read(&self.path)?;
-        let content = String::from_utf8(bytes.clone())
-            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+    fn load_observed(&mut self, content: String, window: &mut Window, cx: &mut Context<Self>) {
+        let bytes = content.as_bytes().to_vec();
         self.save_task.take();
         self.canvas_history.clear();
         self.revision += 1;
@@ -2625,14 +2736,12 @@ impl Document {
         self.mtime = std::fs::metadata(&self.path)
             .and_then(|meta| meta.modified())
             .ok();
-        self.disk_stamp = file_stamp(&self.path);
         self.reschedule_spellcheck_for_revision(true, cx);
         self.sync_preview(cx);
         self.dirty = false;
-        self.conflict = false;
+        self.clear_block();
         cx.emit(DocumentEvent::Changed);
         cx.notify();
-        Ok(())
     }
 
     pub fn is_read_only(&self) -> bool {
@@ -2645,7 +2754,7 @@ impl Document {
 
     pub(crate) fn disk_matches_loaded(&self) -> bool {
         self.disk_bytes.as_deref().is_some_and(|baseline| {
-            std::fs::read(&self.path).is_ok_and(|current| current == baseline)
+            external_file::read(&self.path).is_ok_and(|current| current.as_bytes() == baseline)
         })
     }
 
@@ -3656,7 +3765,7 @@ impl Document {
             .ok();
         self.disk_stamp = file_stamp(&self.path);
         self.dirty = false;
-        self.conflict = false;
+        self.clear_block();
         self.revision += 1;
         self.reschedule_spellcheck_for_revision(false, cx);
         self.save_task.take();
@@ -4813,18 +4922,9 @@ fn format_table_md(src: &str, caret: usize) -> Option<(usize, usize, String)> {
     Some((offs[s], offs[e] + lines[e].len(), out))
 }
 
-fn disk_matches_baseline(path: &Path, baseline: &[u8]) -> io::Result<()> {
-    let current = std::fs::read(path)?;
-    if current == baseline {
-        Ok(())
-    } else {
-        Err(io::Error::other("File changed on disk"))
-    }
-}
-
 pub(crate) fn guarded_write(path: &Path, baseline: &[u8], content: &[u8]) -> io::Result<()> {
-    disk_matches_baseline(path, baseline)?;
-    std::fs::write(path, content)
+    crate::note_composer::guarded_write(path, Some(baseline), content)
+        .map_err(|err| io::Error::other(err.message(false)))
 }
 
 fn same_existing_path(source: &Path, target: &Path) -> bool {

@@ -31,6 +31,7 @@ mod emoji;
 mod explorer;
 mod export;
 mod extensions;
+mod external_file;
 mod file_preview;
 mod folder;
 mod graph;

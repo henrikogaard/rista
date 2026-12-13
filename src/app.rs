@@ -83,6 +83,8 @@ mod performance;
 mod preset_picker;
 #[path = "prose_review.rs"]
 mod prose_review;
+#[path = "recovery_panel.rs"]
+mod recovery_panel;
 #[path = "replace.rs"]
 mod replace;
 #[path = "saved_workspaces.rs"]
@@ -160,7 +162,9 @@ struct FileMetadataSnapshot {
 }
 
 fn file_metadata_snapshot(path: &Path) -> Option<FileMetadataSnapshot> {
-    let metadata = std::fs::metadata(path).ok()?;
+    let metadata = std::fs::symlink_metadata(path)
+        .ok()
+        .or_else(|| std::fs::symlink_metadata(crate::external_file::marker_path(path)?).ok())?;
     #[cfg(unix)]
     let identity = {
         use std::os::unix::fs::MetadataExt;
@@ -267,6 +271,7 @@ pub struct Workspace {
     explorer_search: Entity<InputState>,
     explorer_search_open: bool,
     move_undo: Vec<Rc<crate::vault_move::MovePlan>>,
+    external_moves: Vec<crate::vault::ExternalMove>,
     inbox_undo: Vec<crate::inbox::InboxUndo>,
     terminals: Vec<tools_panel::TerminalTab>,
     active_terminal: Option<usize>,
@@ -1996,9 +2001,13 @@ impl Workspace {
         focus_handle.focus(window, cx);
 
         Self::start_reminder_clock(cx);
-        let vault_sub = cx.subscribe(&vault, |this, _v, event: &VaultEvent, cx| {
-            this.on_vault_event(event, cx);
-        });
+        let vault_sub = cx.subscribe_in(
+            &vault,
+            window,
+            |this, _v, event: &VaultEvent, window, cx| {
+                this.on_vault_event(event, window, cx);
+            },
+        );
 
         let mut this = Self {
             window_id,
@@ -2016,6 +2025,7 @@ impl Workspace {
             explorer_search,
             explorer_search_open: false,
             move_undo: Vec::new(),
+            external_moves: Vec::new(),
             inbox_undo: Vec::new(),
             terminals: Vec::new(),
             active_terminal: None,
@@ -2370,6 +2380,7 @@ impl Workspace {
         self.nav_pos = 0;
         self.nav_suppress = false;
         self.move_undo.clear();
+        self.external_moves.clear();
         self.inbox_undo.clear();
         self.select_preferences(Some(&root), window, cx);
         self.explorer_search
@@ -2428,6 +2439,7 @@ impl Workspace {
         self.nav_sections.clear();
         self.nav_pos = 0;
         self.nav_suppress = false;
+        self.external_moves.clear();
         self.vault.update(cx, |vault, cx| vault.close(cx));
         self.terminals.clear();
         self.active_terminal = None;
@@ -3157,7 +3169,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn on_vault_event(&mut self, event: &VaultEvent, cx: &mut Context<Self>) {
+    fn on_vault_event(&mut self, event: &VaultEvent, window: &mut Window, cx: &mut Context<Self>) {
         // Removed or recycled tree rows can't send a final hover-out.
         if matches!(
             event,
@@ -3180,6 +3192,7 @@ impl Workspace {
         // bursts carry their paths so untouched docs skip the work.
         match event {
             VaultEvent::TreeExpansion => {}
+            VaultEvent::Moved(moves) => self.follow_external_moves(moves, window, cx),
             VaultEvent::Starred => {
                 // Star toggling never changes file content — only `.base`
                 // views react, through their own subscription.
@@ -3587,6 +3600,9 @@ impl Workspace {
     }
 
     pub(crate) fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending_download(&path, cx) {
+            return;
+        }
         let path = match path.canonicalize() {
             Ok(path) => path,
             Err(err) => {
@@ -3715,6 +3731,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.peek = None;
+        if self.pending_download(&path, cx) {
+            return;
+        }
         let path = match path.canonicalize() {
             Ok(path) => path,
             Err(_) => {
@@ -3845,6 +3864,12 @@ impl Workspace {
             |this, changed_doc, event, window, cx| match event {
                 DocumentEvent::Saved | DocumentEvent::Changed => {
                     if matches!(event, DocumentEvent::Saved) {
+                        for moved in &mut this.external_moves {
+                            let saved = changed_doc.read(cx);
+                            if saved.path == moved.to && saved.disk_matches_loaded() {
+                                moved.follow_save();
+                            }
+                        }
                         this.add_linked_block_ids(changed_doc, window, cx);
                     }
                     if matches!(event, DocumentEvent::Changed) && changed_doc.read(cx).dirty {
@@ -6147,8 +6172,8 @@ impl Workspace {
             if let Err(err) = doc.update(cx, |doc, cx| doc.save(cx)) {
                 let message = if doc.read(cx).conflict {
                     self.tr(
-                        "Saving paused. Save a copy or reload from disk.",
-                        "Lagring er satt på pause. Lagre en kopi eller last inn fra disk.",
+                        "Saving paused. Check the file or save a copy.",
+                        "Lagring satt på pause. Kontroller filen eller lagre en kopi.",
                     )
                     .to_string()
                 } else {
@@ -6163,6 +6188,10 @@ impl Workspace {
         let Some(doc) = self.active_doc().cloned() else {
             return;
         };
+        self.save_as_for(doc, window, cx);
+    }
+
+    fn save_as_for(&mut self, doc: Entity<Document>, window: &mut Window, cx: &mut Context<Self>) {
         if doc.read(cx).is_read_only() {
             self.note_status(
                 self.tr(
@@ -6267,310 +6296,6 @@ impl Workspace {
             }
         })
         .detach();
-    }
-
-    fn confirm_reload_from_disk(
-        &mut self,
-        doc: Entity<Document>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let title = doc.read(cx).title();
-        let language = self.settings.language;
-        let view = cx.entity();
-        self.refocus(window, cx);
-        window.open_alert_dialog(cx, move |dialog, _window, _cx| {
-            let view = view.clone();
-            let close_view = view.clone();
-            let doc = doc.clone();
-            dialog
-                .title(match language {
-                    crate::settings::Language::Norwegian => format!("Last inn «{title}» fra disk?"),
-                    _ => format!("Reload “{title}” from disk?"),
-                })
-                .description(language.text(
-                    "This will discard your local changes.",
-                    "Dette forkaster de lokale endringene dine.",
-                ))
-                .show_cancel(true)
-                .cancel_text(language.text("Cancel", "Avbryt"))
-                .ok_text(language.text("Discard and reload", "Forkast og last inn"))
-                .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
-                .on_ok(move |_, window, cx| {
-                    let reload_result = doc.update(cx, |doc, cx| doc.reload(window, cx));
-                    view.update(cx, |this, cx| match reload_result {
-                        Ok(()) => this
-                            .note_status(this.tr("Reloaded from disk", "Lastet inn fra disk"), cx),
-                        Err(err) => this.note_status(
-                            format!(
-                                "{}: {err}",
-                                this.tr("Could not reload", "Kunne ikke laste inn på nytt")
-                            ),
-                            cx,
-                        ),
-                    });
-                    true
-                })
-                .on_close(move |_, window, cx| {
-                    close_view.update(cx, |this, cx| {
-                        this.focus_active_pane_after_mount(window, cx);
-                    });
-                })
-        });
-    }
-
-    /// Side-by-side / unified Conflict Diff Viewer comparing the version currently
-    /// on disk against unsaved local edits, with one-click resolution options.
-    fn show_conflict_diff_dialog(
-        &mut self,
-        doc: Entity<Document>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let (path, title, local_text) = {
-            let d = doc.read(cx);
-            (
-                d.path.clone(),
-                d.title(),
-                d.editor.read(cx).value().to_string(),
-            )
-        };
-        let disk_text = std::fs::read_to_string(&path).unwrap_or_default();
-        let file_label = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| title.clone());
-        let summary = crate::document::build_conflict_diff(&file_label, &disk_text, &local_text);
-        let identical = disk_text == local_text;
-        let language = self.settings.language;
-        let view = cx.entity();
-        self.refocus(window, cx);
-        window.open_dialog(cx, move |dialog, _window, cx| {
-            let theme = cx.theme();
-            let view_keep = view.clone();
-            let view_disk = view.clone();
-            let view_copy = view.clone();
-            let close_view = view.clone();
-            let doc_keep = doc.clone();
-            let doc_disk = doc.clone();
-            let patch_lines: Vec<String> = summary
-                .patch
-                .lines()
-                .skip(3)
-                .map(str::to_string)
-                .collect();
-            let dialog_title = match language {
-                Language::Norwegian => format!("Konflikt i «{title}»"),
-                Language::English => format!("Conflict in “{title}”"),
-            };
-            dialog
-                .named_dialog(dialog_title, language)
-                .w(px(700.))
-                .overlay_closable(true)
-                .child(
-                    v_flex()
-                        .w_full()
-                        .gap_3()
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(language.text(
-                                            "Red (-) = only on disk · Green (+) = your local edits",
-                                            "Rød (-) = bare på disk · Grønn (+) = dine lokale endringer",
-                                        )),
-                                )
-                                .child(
-                                    h_flex()
-                                        .gap_1p5()
-                                        .items_center()
-                                        .child(
-                                            div()
-                                                .px_1p5()
-                                                .py(px(1.))
-                                                .rounded(px(999.))
-                                                .bg(theme.success.opacity(0.14))
-                                                .text_xs()
-                                                .text_color(theme.success)
-                                                .child(format!("+{}", summary.added)),
-                                        )
-                                        .child(
-                                            div()
-                                                .px_1p5()
-                                                .py(px(1.))
-                                                .rounded(px(999.))
-                                                .bg(theme.danger.opacity(0.14))
-                                                .text_xs()
-                                                .text_color(theme.danger)
-                                                .child(format!("-{}", summary.removed)),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .id("conflict-diff-scroll")
-                                .w_full()
-                                .max_h(px(360.))
-                                .overflow_y_scroll()
-                                .p_2()
-                                .rounded(theme.radius)
-                                .bg(theme.muted.opacity(0.32))
-                                .border_1()
-                                .border_color(theme.border.opacity(0.65))
-                                .child(if identical {
-                                    div()
-                                        .p_2()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(language.text(
-                                            "Disk and local buffer have identical text.",
-                                            "Disk og lokal buffer har identisk tekst.",
-                                        ))
-                                        .into_any_element()
-                                } else if patch_lines.is_empty() {
-                                    div()
-                                        .p_2()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(language.text(
-                                            "Only line endings or trailing whitespace differ.",
-                                            "Bare linjeskift eller etterfølgende mellomrom skiller.",
-                                        ))
-                                        .into_any_element()
-                                } else {
-                                    v_flex()
-                                        .w_full()
-                                        .font_family("monospace")
-                                        .text_xs()
-                                        .gap_0p5()
-                                        .children(patch_lines.into_iter().map(|line| {
-                                            let display = match line.split_at_checked(1) {
-                                                Some((sign @ ("+" | "-"), rest)) => {
-                                                    format!("{sign} {rest}")
-                                                }
-                                                _ => line.clone(),
-                                            };
-                                            let row = div()
-                                                .w_full()
-                                                .px_1p5()
-                                                .py(px(1.))
-                                                .rounded(px(4.))
-                                                .child(display);
-                                            if line.starts_with('+') {
-                                                row.text_color(theme.success)
-                                                    .bg(theme.success.opacity(0.1))
-                                            } else if line.starts_with('-') {
-                                                row.text_color(theme.danger)
-                                                    .bg(theme.danger.opacity(0.1))
-                                            } else {
-                                                row.text_color(theme.muted_foreground)
-                                            }
-                                        }))
-                                        .into_any_element()
-                                }),
-                        )
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .items_center()
-                                .justify_end()
-                                .gap_2()
-                                .child(
-                                    Button::new("conflict-diff-save-copy")
-                                        .ghost()
-                                        .small()
-                                        .label(language.text("Save copy…", "Lagre kopi…"))
-                                        .on_click(move |_, window, cx| {
-                                            window.close_dialog(cx);
-                                            let ws = view_copy.clone();
-                                            window.defer(cx, move |window, cx| {
-                                                ws.update(cx, |this, cx| {
-                                                    this.on_save_as(&SaveFileAs, window, cx);
-                                                });
-                                            });
-                                        }),
-                                )
-                                .child(
-                                    Button::new("conflict-diff-use-disk")
-                                        .danger()
-                                        .small()
-                                        .label(language.text(
-                                            "Use disk version",
-                                            "Bruk diskversjon",
-                                        ))
-                                        .on_click(move |_, window, cx| {
-                                            let result = doc_disk
-                                                .update(cx, |doc, cx| doc.reload(window, cx));
-                                            view_disk.update(cx, |this, cx| match result {
-                                                Ok(()) => this.note_status(
-                                                    this.tr(
-                                                        "Reloaded from disk",
-                                                        "Lastet inn fra disk",
-                                                    ),
-                                                    cx,
-                                                ),
-                                                Err(err) => this.note_status(
-                                                    format!(
-                                                        "{}: {err}",
-                                                        this.tr(
-                                                            "Could not reload",
-                                                            "Kunne ikke laste inn på nytt"
-                                                        )
-                                                    ),
-                                                    cx,
-                                                ),
-                                            });
-                                            window.close_dialog(cx);
-                                        }),
-                                )
-                                .child(
-                                    Button::new("conflict-diff-keep-local")
-                                        .primary()
-                                        .small()
-                                        .label(language.text(
-                                            "Keep local (overwrite disk)",
-                                            "Behold lokal (overskriv disk)",
-                                        ))
-                                        .on_click(move |_, window, cx| {
-                                            let result = doc_keep.update(cx, |doc, cx| {
-                                                doc.force_save_over_conflict(cx)
-                                            });
-                                            view_keep.update(cx, |this, cx| match result {
-                                                Ok(()) => this.note_status(
-                                                    this.tr(
-                                                        "Saved local version to disk",
-                                                        "Lagret lokal versjon til disk",
-                                                    ),
-                                                    cx,
-                                                ),
-                                                Err(err) => this.note_status(
-                                                    format!(
-                                                        "{}: {err}",
-                                                        this.tr(
-                                                            "Could not save",
-                                                            "Kunne ikke lagre"
-                                                        )
-                                                    ),
-                                                    cx,
-                                                ),
-                                            });
-                                            window.close_dialog(cx);
-                                        }),
-                                ),
-                        ),
-                )
-                .on_close(move |_, window, cx| {
-                    close_view.update(cx, |this, cx| {
-                        this.focus_active_pane_after_mount(window, cx);
-                    });
-                })
-        });
     }
 
     fn on_move_line_up(&mut self, _: &MoveLineUp, window: &mut Window, cx: &mut Context<Self>) {
@@ -10813,13 +10538,15 @@ impl Workspace {
         let Some(doc) = self.active_doc().cloned() else {
             return;
         };
-        let (path, root) = {
-            let doc = doc.read(cx);
-            (doc.path.clone(), doc.vault_root.clone())
-        };
-        let Some(root) = root else {
+        self.history_for(doc, window, cx);
+    }
+
+    fn history_for(&mut self, doc: Entity<Document>, window: &mut Window, cx: &mut Context<Self>) {
+        if doc.read(cx).is_read_only() || doc.read(cx).is_untitled() {
             return;
-        };
+        }
+        let path = doc.read(cx).path.clone();
+        let root = doc.read(cx).vault_root.clone();
         let language = self.settings.language;
         let view = cx.new(|_| history_view::HistoryView::new(doc, root, path, language));
         window.open_dialog(cx, move |dialog, _window, _cx| {
@@ -11536,6 +11263,7 @@ impl Workspace {
             return;
         };
         let entries = crate::history::trash_entries(&root);
+        let language = self.settings.language;
         let view = cx.entity();
         window.open_dialog(cx, move |dialog, _window, cx| {
             let theme = cx.theme();
@@ -11547,7 +11275,7 @@ impl Workspace {
                         .py_2()
                         .text_sm()
                         .text_color(theme.muted_foreground)
-                        .child("Trash is empty."),
+                        .child(language.text("Trash is empty.", "Papirkurven er tom.")),
                 );
             }
             for (ix, entry) in entries.iter().enumerate() {
@@ -11564,6 +11292,7 @@ impl Workspace {
                     list.child(
                         div()
                             .id(("trash-row", ix))
+                            .named_action(format!("{} {}", language.text("Restore", "Gjenopprett"), entry.original), theme.ring)
                             .w_full()
                             .px_3()
                             .py_1p5()
@@ -11576,11 +11305,14 @@ impl Workspace {
                                     .child(entry.original.clone()),
                             )
                             .child(div().text_xs().text_color(theme.muted_foreground).child(
-                                format!("deleted {}", crate::history::format_epoch(deleted_at)),
+                                format!("{} {}", language.text("Deleted", "Slettet"), crate::history::format_epoch(deleted_at)),
                             ))
                             .on_click(move |_, window, cx| {
-                                let _ = crate::history::restore(&root, &trashed);
+                                let restored = crate::history::restore(&root, &trashed);
                                 view.update(cx, |this, cx| {
+                                    if restored.is_err() {
+                                        this.note_status(this.tr("Cannot restore. Check the original location and file availability.", "Kan ikke gjenopprette. Kontroller originalplasseringen og tilgangen til filen."), cx);
+                                    }
                                     this.vault.update(cx, |vault, cx| vault.refresh(cx));
                                     this.refocus(window, cx);
                                 });
@@ -11589,7 +11321,7 @@ impl Workspace {
                     );
             }
             dialog
-                .title("Restore deleted files")
+                .named_dialog(language.text("Restore deleted files", "Gjenopprett slettede filer"), language)
                 .w(px(440.))
                 .overlay_closable(true)
                 .child(
@@ -11601,25 +11333,22 @@ impl Workspace {
     }
 
     fn delete_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let root = self.vault.read(cx).root.clone();
-        let moved = root
-            .as_ref()
-            .is_some_and(|root| crate::history::move_to_trash(root, &path).is_ok());
-        if !moved {
-            // Outside the vault or trash failed — fall back to real delete.
-            if path.is_dir() {
-                let _ = std::fs::remove_dir_all(&path);
-            } else {
-                let _ = std::fs::remove_file(&path);
-            }
-        }
-        // Close any open tab pointing at it.
-        if let Some(ix) = self
-            .docs
-            .iter()
-            .position(|d| d.entity.read(cx).path == path)
+        let Some(root) = self.vault.read(cx).root.clone() else {
+            return;
+        };
+        let Some(unsaved) = self.unsaved_for_move(&root, cx) else {
+            return;
+        };
+        if unsaved.iter().any(|doc| doc.path.starts_with(&path))
+            || crate::history::move_to_trash(&root, &path).is_err()
         {
-            self.close_tab_now(ix, window, cx);
+            self.note_status(self.tr("Could not move to trash. Check the file and save your edits first.", "Kunne ikke flytte til papirkurven. Kontroller filen og lagre endringene først."), cx);
+            return;
+        }
+        for ix in (0..self.docs.len()).rev() {
+            if self.docs[ix].entity.read(cx).path.starts_with(&path) {
+                self.close_tab_now(ix, window, cx);
+            }
         }
         self.vault.update(cx, |vault, cx| vault.refresh(cx));
     }
@@ -11807,18 +11536,22 @@ impl Workspace {
                     }
                 }
                 None => {
-                    let Ok(target_text) = std::fs::read_to_string(&target) else {
+                    let Ok(target_text) = crate::external_file::read(&target) else {
                         continue;
                     };
                     if let Some((at, ins)) =
                         crate::document::linked_block_id_edit(&target_text, &id)
                     {
-                        let mut new_text = target_text;
+                        let mut new_text = target_text.clone();
                         new_text.insert_str(at, &ins);
                         if let Some(root) = self.vault.read(cx).root.clone() {
                             crate::history::snapshot_before_write(&root, &target, &new_text);
                         }
-                        let _ = std::fs::write(&target, new_text);
+                        let _ = crate::document::guarded_write(
+                            &target,
+                            target_text.as_bytes(),
+                            new_text.as_bytes(),
+                        );
                     }
                 }
             }
@@ -11899,6 +11632,9 @@ impl Workspace {
                 .unwrap_or_else(|| root.clone())
         };
         let path = dir.join(format!("{stem}.md"));
+        if self.pending_download(&path, cx) {
+            return;
+        }
         if path.exists() {
             // On disk but not indexed yet — just open it.
             self.open_document(path, window, cx);
@@ -15293,72 +15029,20 @@ impl Workspace {
                         ))
                         .into_any_element()
                 });
-            if !doc.read(cx).conflict {
-                return content;
-            }
-            let reload_doc = doc.clone();
-            return v_flex()
-                .size_full()
-                .child(
-                    h_flex()
-                        .w_full()
-                        .min_h(px(36.))
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .px_3()
-                        .bg(cx.theme().warning.opacity(0.12))
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_semibold()
-                                .text_color(cx.theme().warning)
-                                .child(self.tr(
-                                    "Changed on disk — saving paused",
-                                    "Filen er endret på disk — lagring er satt på pause",
-                                )),
-                        )
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap_1()
-                                .child(
-                                    Button::new("canvas-conflict-save-copy")
-                                        .ghost()
-                                        .xsmall()
-                                        .label(self.tr("Save copy…", "Lagre kopi…"))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.on_save_as(&SaveFileAs, window, cx);
-                                        })),
-                                )
-                                .child(
-                                    Button::new("canvas-conflict-reload")
-                                        .ghost()
-                                        .xsmall()
-                                        .label(self.tr("Reload from disk", "Last inn fra disk"))
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.confirm_reload_from_disk(
-                                                reload_doc.clone(),
-                                                window,
-                                                cx,
-                                            );
-                                        })),
-                                ),
-                        ),
-                )
-                .child(div().flex_1().min_h_0().child(content))
-                .into_any_element();
+            return self.with_recovery(doc, content, cx);
         }
         if let Some(pdf) = doc.read(cx).pdf.clone() {
-            return div().size_full().child(pdf).into_any_element();
+            return self.with_recovery(doc, div().size_full().child(pdf).into_any_element(), cx);
         }
         // Image files render the picture itself, not a
         // text editor over binary bytes.
         if doc.read(cx).is_image {
-            return self.render_image_view(doc, cx).into_any_element();
+            let content = self.render_image_view(doc, cx).into_any_element();
+            return self.with_recovery(doc, content, cx);
         }
         if doc.read(cx).file_preview.is_some() {
-            return self.render_file_preview(doc, cx);
+            let content = self.render_file_preview(doc, cx);
+            return self.with_recovery(doc, content, cx);
         }
 
         // `.base` files render their live view in Live/Preview/Split; Source
@@ -15443,72 +15127,7 @@ impl Workspace {
                 .into_any_element(),
             None => content,
         };
-        if !doc.read(cx).conflict {
-            return content;
-        }
-
-        let reload_doc = doc.clone();
-        let diff_doc = doc.clone();
-        let banner = h_flex()
-            .w_full()
-            .min_h(px(36.))
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .px_3()
-            .py_1()
-            .bg(cx.theme().warning.opacity(0.12))
-            .child(
-                div()
-                    .max_w_full()
-                    .text_sm()
-                    .font_semibold()
-                    .text_color(cx.theme().warning)
-                    .child(self.tr(
-                        "Changed on disk — saving paused",
-                        "Endret på disken — lagring satt på pause",
-                    )),
-            )
-            .child(
-                h_flex()
-                    .max_w_full()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        Button::new("conflict-compare")
-                            .primary()
-                            .xsmall()
-                            .label(self.tr("Compare changes…", "Sammenlign endringer…"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.show_conflict_diff_dialog(diff_doc.clone(), window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("conflict-save-copy")
-                            .ghost()
-                            .xsmall()
-                            .label(self.tr("Save copy…", "Lagre kopi…"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.on_save_as(&SaveFileAs, window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("conflict-reload")
-                            .ghost()
-                            .xsmall()
-                            .label(self.tr("Reload from disk", "Last inn fra disk på nytt"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.confirm_reload_from_disk(reload_doc.clone(), window, cx);
-                            })),
-                    ),
-            );
-        v_flex()
-            .size_full()
-            .child(banner)
-            .child(div().flex_1().min_h_0().child(content))
-            .into_any_element()
+        self.with_recovery(doc, content, cx)
     }
 
     /// Image document: the picture centered in the editor area with a
@@ -16580,7 +16199,7 @@ impl Render for Workspace {
             for doc in &self.docs {
                 doc.entity.update(cx, |doc, cx| {
                     if doc.vault_root.is_some() {
-                        if paths.contains(&doc.path) {
+                        if all || paths.contains(&doc.path) {
                             doc.invalidate_disk_stamp();
                         }
                         doc.check_external(window, cx);
@@ -16606,6 +16225,7 @@ impl Render for Workspace {
             for doc in &self.docs {
                 doc.entity.update(cx, |doc, cx| {
                     if doc.vault_root.is_none() {
+                        doc.invalidate_disk_stamp();
                         doc.check_external(window, cx);
                     }
                 });
@@ -17115,6 +16735,9 @@ impl Render for Workspace {
                     })
                     .into_any_element()
             }))
+            .when_some(self.external_moves.first(), |this, moved| {
+                this.child(self.render_external_move(moved, cx))
+            })
             .when(!self.zen && has_workspace, |this| {
                 this.child(self.render_status_bar(window.viewport_size().width - sheet_width, cx))
             })
@@ -17486,8 +17109,7 @@ pub(crate) fn is_base(path: &std::path::Path) -> bool {
 /// A name picked before a template prompt or a directory refresh may
 /// already be occupied by the time the note is ready to write.
 fn create_note_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    std::fs::File::create_new(path)?.write_all(bytes)
+    crate::cli::write_new_file(path, bytes)
 }
 
 /// `dir/name`, or `dir/<stem> N.<ext>` for the first free `N` —

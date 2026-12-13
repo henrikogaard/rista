@@ -138,6 +138,12 @@ pub(crate) fn validate_gui_startup(requests: &[CliRequest]) -> Result<(), CliErr
 }
 
 fn validate_readable_path(path: &Path) -> Result<(), CliError> {
+    if crate::external_file::state(path) == Some(crate::external_file::State::Pending) {
+        return Err(CliError::new(
+            "Download pending. Make the file available offline first.",
+            "Venter på nedlasting. Gjør filen tilgjengelig uten nett først.",
+        ));
+    }
     if path.is_dir() {
         let mut entries = fs::read_dir(path).map_err(io_error)?;
         if let Some(entry) = entries.next() {
@@ -1786,6 +1792,9 @@ pub(crate) fn write_new_file(destination: &Path, bytes: &[u8]) -> io::Result<()>
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
+        if crate::external_file::reserved(destination) {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
         fs::hard_link(&temporary, destination)
     })();
     let _ = fs::remove_file(temporary);

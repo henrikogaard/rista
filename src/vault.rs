@@ -1,6 +1,10 @@
 //! Vault: an opened folder. Owns the file tree, the flattened note index,
 //! and the filesystem watcher that keeps both honest.
 
+#[path = "external_move.rs"]
+mod external_move;
+pub(crate) use external_move::ExternalMove;
+
 use gpui_kit::component::tree::{TreeEvent, TreeItem, TreeState};
 use gpui_kit::*;
 use notify::{RecursiveMode, Watcher};
@@ -17,6 +21,7 @@ pub(crate) const SKIP_DIRS: &[&str] = &[".git", "node_modules", "target", "dist"
 /// Emitted after a filesystem burst settles — the tree was already refreshed.
 pub enum VaultEvent {
     TreeExpansion,
+    Moved(Vec<ExternalMove>),
     /// The file index was refreshed. `changed` carries the watcher's
     /// paths for incremental refreshes; `None` means a full rebuild, so
     /// consumers should treat every path as changed.
@@ -77,6 +82,9 @@ pub struct Vault {
     /// without touching the workspace borrow.
     pub starred: std::collections::BTreeSet<String>,
     watcher: Option<notify::RecommendedWatcher>,
+    watcher_task: Option<Task<()>>,
+    identities: external_move::Files,
+    missing: external_move::Files,
     pending_events: usize,
     /// Folder ids the user expanded — reapplied to rebuilt trees so
     /// watcher refreshes don't collapse the sidebar.
@@ -167,6 +175,9 @@ impl Vault {
             images: Rc::new(RefCell::new(std::collections::HashMap::new())),
             attachments: Rc::new(RefCell::new(std::collections::HashMap::new())),
             watcher: None,
+            watcher_task: None,
+            identities: Default::default(),
+            missing: Default::default(),
             pending_events: 0,
             tags: Vec::new(),
             tasks: Vec::new(),
@@ -264,8 +275,11 @@ impl Vault {
             notes,
             images,
             attachments,
+            identities,
+            pending,
             ..
         } = collect_files(&root, &self.ignore_filters);
+        self.identities = identities;
         // Template files are scaffolding, not notes — they stay in the
         // tree and resolve as links, but their tags/tasks/aliases don't
         // index (a `- [ ] {{cursor}}` placeholder is not a vault task).
@@ -276,7 +290,11 @@ impl Vault {
         self.by_rel.clear();
         self.by_stem.clear();
         self.stem_counts.clear();
-        for note in &notes {
+        for note in notes.iter().chain(
+            pending
+                .iter()
+                .filter(|p| crate::file_preview::is_document(p)),
+        ) {
             if let Some(rel) = note.strip_prefix(&root).ok().and_then(|rel| rel.to_str()) {
                 self.by_rel
                     .insert(rel.trim_end_matches(".md").to_lowercase(), note.clone());
@@ -410,6 +428,9 @@ impl Vault {
             return;
         };
         let tpl_root = root.join(&self.templates_dir);
+        for path in paths {
+            external_move::refresh(&mut self.identities, path);
+        }
         let content_changed =
             Self::refresh_watched_content(&mut self.content_cache, paths, &tpl_root);
         if content_changed {
@@ -477,7 +498,7 @@ impl Vault {
                 return false;
             }
         }
-        let Ok(text) = std::fs::read_to_string(note) else {
+        let Ok(text) = crate::external_file::read(note) else {
             return cache.remove(note).is_some();
         };
         let content = parse_note_content(&text, is_canvas);
@@ -544,9 +565,8 @@ impl Vault {
         let (tx, rx) = smol::channel::unbounded::<notify::Event>();
         let result =
             notify::recommended_watcher(move |res: Result<notify::Event, notify::Error>| {
-                if let Ok(event) = res {
-                    let _ = tx.send_blocking(event);
-                }
+                let event = res.unwrap_or_else(|_| notify::Event::new(notify::EventKind::Any));
+                let _ = tx.send_blocking(event);
             });
         let Ok(mut watcher) = result else {
             return;
@@ -560,7 +580,7 @@ impl Vault {
         // event paths decide between an incremental content refresh and
         // a full rebuild, so one edited note no longer re-walks the
         // vault or re-reads its neighbours.
-        cx.spawn(async move |this: WeakEntity<Vault>, cx| {
+        self.watcher_task = Some(cx.spawn(async move |this: WeakEntity<Vault>, cx| {
             while let Ok(first) = rx.recv().await {
                 // Let the dust settle — saves, renames and builds emit clusters.
                 smol::Timer::after(std::time::Duration::from_millis(250)).await;
@@ -574,8 +594,7 @@ impl Vault {
                     this.apply_watcher_batch(&batch, cx);
                 });
             }
-        })
-        .detach();
+        }));
     }
 
     /// Route one debounced watcher batch: content-only changes refresh
@@ -585,38 +604,29 @@ impl Vault {
         let Some(root) = self.root.clone() else {
             return;
         };
-        let mut paths: Vec<PathBuf> = Vec::new();
-        let mut structural = false;
-        for event in batch {
-            // Pure reads don't change files.
-            if matches!(event.kind, notify::EventKind::Access(_)) {
-                continue;
-            }
-            // An event without paths can't be attributed — rebuild
-            // rather than risk a stale index.
-            if event.paths.is_empty() {
-                structural = true;
-                continue;
-            }
-            for path in &event.paths {
-                if paths.contains(path) {
-                    continue;
-                }
-                match classify_path(&root, path, &self.ignore_filters, &self.known_paths) {
-                    PathChange::Ignore => {}
-                    PathChange::Content => paths.push(path.clone()),
-                    PathChange::Structural => {
-                        structural = true;
-                        paths.push(path.clone());
-                    }
-                }
-            }
-        }
+        let (paths, structural, rescan) =
+            watcher_changes(&root, batch, &self.ignore_filters, &self.known_paths);
         if paths.is_empty() && !structural {
             return;
         }
         if structural {
+            // A simultaneous rename must not hide a same-stamp edit in this burst.
+            if rescan {
+                self.content_cache.clear();
+            } else {
+                for path in &paths {
+                    self.content_cache.remove(path);
+                }
+                for path in paths.iter().filter(|path| path.is_dir()) {
+                    self.content_cache.retain(|note, _| !note.starts_with(path));
+                }
+            }
+            let previous = std::mem::take(&mut self.identities);
             self.refresh_tree(cx);
+            let moves = external_move::detect(previous, &self.identities, &mut self.missing);
+            if !moves.is_empty() {
+                cx.emit(VaultEvent::Moved(moves));
+            }
             cx.emit(VaultEvent::Files { changed: None });
         } else {
             self.refresh_changed_paths(&paths, cx);
@@ -624,6 +634,9 @@ impl Vault {
     }
 
     fn stop_watching(&mut self) {
+        self.watcher_task.take();
+        self.identities.clear();
+        self.missing.clear();
         if let Some(mut watcher) = self.watcher.take() {
             if let Some(root) = self.root.clone() {
                 let _ = watcher.unwatch(&root);
@@ -1148,6 +1161,20 @@ fn build_items(
     let mut dirs = Vec::new();
     let mut files = Vec::new();
     for entry in read.flatten() {
+        if let Some(path) = crate::external_file::logical_path(&entry.path()) {
+            if !path.exists()
+                && !ignore_filters.matches(root, &path)
+                && crate::file_preview::visible(&path, show_other_files)
+            {
+                let label = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string();
+                files.push(TreeItem::new(path.to_string_lossy().to_string(), label));
+            }
+            continue;
+        }
         if should_skip(&entry) || entry.file_type().map(|t| t.is_symlink()).unwrap_or(true) {
             continue;
         }
@@ -1157,6 +1184,12 @@ fn build_items(
         }
         let label = entry.file_name().to_string_lossy().to_string();
         if path.is_dir() {
+            if entry
+                .metadata()
+                .is_ok_and(|m| crate::external_file::dataless(&m))
+            {
+                continue;
+            }
             dirs.push(
                 TreeItem::new(path.to_string_lossy().to_string(), label).children(build_items(
                     root,
@@ -1332,6 +1365,47 @@ fn wiki_targets(text: &str) -> Vec<String> {
         .collect()
 }
 
+fn watcher_changes(
+    root: &Path,
+    batch: &[notify::Event],
+    filters: &IgnoreFilters,
+    known: &std::collections::HashSet<PathBuf>,
+) -> (Vec<PathBuf>, bool, bool) {
+    let mut paths: Vec<PathBuf> = Vec::new();
+    let mut structural = false;
+    let mut rescan = false;
+    let mut seen = std::collections::HashSet::new();
+    for event in batch {
+        // Pure reads don't change files.
+        if matches!(event.kind, notify::EventKind::Access(_)) {
+            continue;
+        }
+        // An event without paths can't be attributed — rebuild
+        // rather than risk a stale index.
+        if event.paths.is_empty() || event.need_rescan() {
+            rescan = true;
+            structural = true;
+            continue;
+        }
+        for path in &event.paths {
+            let logical = crate::external_file::logical_path(path);
+            let path = logical.as_ref().unwrap_or(path);
+            if !seen.insert(path.clone()) {
+                continue;
+            }
+            match classify_path(root, path, filters, known) {
+                PathChange::Ignore => {}
+                PathChange::Content => paths.push(path.clone()),
+                PathChange::Structural => {
+                    structural = true;
+                    paths.push(path.clone());
+                }
+            }
+        }
+    }
+    (paths, structural, rescan)
+}
+
 /// How one watcher path affects the index.
 enum PathChange {
     /// Hidden, ignored, or irrelevant — no index work.
@@ -1366,8 +1440,10 @@ fn classify_path(
     if ignore_filters.matches(root, path) {
         return PathChange::Ignore;
     }
-    match std::fs::metadata(path) {
-        Ok(meta) if meta.is_dir() => PathChange::Structural,
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if !meta.is_file() || crate::external_file::dataless(&meta) => {
+            PathChange::Structural
+        }
         Ok(_) if known.contains(path) => PathChange::Content,
         Ok(_) => PathChange::Structural,
         // Directories aren't in `known`, and a removal event may name
@@ -1849,6 +1925,116 @@ mod content_index_tests {
     }
 
     #[test]
+    fn external_file_watch_burst_coalesces_legacy_markers_and_reordered_paths() {
+        use notify::{Event, EventKind};
+        let root = temp_root("external-burst");
+        let note = root.join("Plan.md");
+        let marker = root.join(".Plan.md.icloud");
+        let other = root.join("Other.md");
+        std::fs::write(&marker, "metadata").unwrap();
+        std::fs::write(&other, "#other").unwrap();
+        let known = HashSet::from([note.clone(), other.clone()]);
+        let filters = IgnoreFilters::default();
+        let event = |path: &Path| Event::new(EventKind::Any).add_path(path.to_owned());
+        let mut batch = vec![event(&marker), event(&other), event(&note), event(&other)];
+        for _ in 0..2 {
+            let (mut paths, full, rescan) = super::watcher_changes(&root, &batch, &filters, &known);
+            paths.sort();
+            assert_eq!(paths, vec![other.clone(), note.clone()]);
+            assert!(full && !rescan);
+            batch.reverse();
+        }
+        let index = super::collect_files(&root, &filters);
+        assert!(index.incomplete);
+        assert_eq!(index.pending, vec![note.clone()]);
+        assert_eq!(index.notes, vec![other]);
+        assert!(index.attachment_paths.is_empty());
+        std::fs::rename(marker, &note).unwrap();
+        assert!(!super::watcher_changes(&root, &batch, &filters, &known).1);
+        let rescan = Event::new(EventKind::Any);
+        assert!(super::watcher_changes(&root, &[rescan], &filters, &known).2);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn external_file_move_across_batches_repairs_linked_notes_and_preserves_attachments() {
+        use super::{collect_files, external_move::detect};
+        use crate::vault_move::{MovePlan, Unsaved};
+        let root = temp_root("external-move").canonicalize().unwrap();
+        std::fs::create_dir(root.join("Logbook")).unwrap();
+        std::fs::create_dir(root.join("Assets")).unwrap();
+        let report = root.join("Logbook/Report.md");
+        let route = root.join("Logbook/Route.md");
+        let signal = root.join("Assets/signal.svg");
+        let original = include_str!("../docs/fixtures/External recovery/Logbook/Report.md");
+        let svg = include_bytes!("../docs/fixtures/External recovery/Assets/signal.svg");
+        std::fs::write(&report, original).unwrap();
+        std::fs::write(
+            &route,
+            include_bytes!("../docs/fixtures/External recovery/Logbook/Route.md"),
+        )
+        .unwrap();
+        std::fs::write(&signal, svg).unwrap();
+        let filters = IgnoreFilters::default();
+        let scan = || collect_files(&root, &filters).identities;
+        let before = scan();
+        let stage = root.join(".in-transit");
+        let dest = root.join("Voyage.md");
+        std::fs::rename(&route, &stage).unwrap();
+        let between = scan();
+        let mut missing = HashMap::new();
+        assert!(detect(before, &between, &mut missing).is_empty());
+        std::fs::rename(&stage, &dest).unwrap();
+        let mut moves = detect(between, &scan(), &mut missing);
+        assert_eq!(moves.len(), 1);
+        let moved = moves.pop().unwrap();
+        assert_eq!(moved.from, route);
+        assert_eq!(moved.to, dest);
+        let dirty = Unsaved {
+            path: report.clone(),
+            text: "unsaved".into(),
+        };
+        assert!(MovePlan::repair_external(&root, &moved, &filters, &[dirty]).is_err());
+        assert_eq!(std::fs::read_to_string(&report).unwrap(), original);
+        let changed = MovePlan::repair_external(&root, &moved, &filters, &[]).unwrap();
+        assert!(changed.contains(&report) && changed.contains(&dest));
+        let text = std::fs::read_to_string(&report).unwrap();
+        assert!(text.contains("[[Voyage]]") && text.contains("../Voyage.md#Pier"));
+        assert!(std::fs::read_to_string(&dest)
+            .unwrap()
+            .contains("](Assets/signal.svg)"));
+        assert_eq!(
+            std::fs::read(&crate::history::snapshots(&root, &report)[0].1).unwrap(),
+            original.as_bytes()
+        );
+        let before = scan();
+        let lamp = root.join("Assets/lamp.svg");
+        std::fs::rename(&signal, &lamp).unwrap();
+        let moved = detect(before, &scan(), &mut missing).pop().unwrap();
+        std::fs::write(&signal, "new file").unwrap();
+        assert!(MovePlan::repair_external(&root, &moved, &filters, &[]).is_err());
+        assert_eq!(std::fs::read(&signal).unwrap(), b"new file");
+        std::fs::remove_file(&signal).unwrap();
+        assert_eq!(
+            MovePlan::repair_external(&root, &moved, &filters, &[])
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(std::fs::read(&lamp).unwrap(), svg);
+        assert!(std::fs::read_to_string(&report)
+            .unwrap()
+            .contains("../Assets/lamp.svg"));
+        assert!(detect(scan(), &scan(), &mut missing).is_empty());
+        let before = scan();
+        std::fs::copy(&lamp, root.join("copy.svg")).unwrap();
+        std::fs::remove_file(lamp).unwrap();
+        assert!(detect(before, &scan(), &mut missing).is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn content_stamp_tracks_writes_and_missing_files() {
         let root = temp_root("stamp");
         let file = root.join("note.md");
@@ -2147,6 +2333,8 @@ mod link_diagnostics_tests {
 
 #[derive(Default)]
 struct FileIndex {
+    identities: external_move::Files,
+    pending: Vec<PathBuf>,
     notes: Vec<PathBuf>,
     images: std::collections::HashMap<String, PathBuf>,
     attachments: std::collections::HashMap<String, PathBuf>,
@@ -2177,8 +2365,27 @@ fn collect_files(root: &Path, ignore_filters: &IgnoreFilters) -> FileIndex {
                 continue;
             };
             let path = entry.path();
+            if let Some(logical) = crate::external_file::logical_path(&path) {
+                if !logical.exists() && !ignore_filters.matches(root, &logical) {
+                    files.incomplete = true;
+                    files.pending.push(logical);
+                }
+                continue;
+            }
             if kind.is_symlink() || should_skip(&entry) || ignore_filters.matches(root, &path) {
                 continue;
+            }
+            let Ok(meta) = entry.metadata() else {
+                files.incomplete = true;
+                continue;
+            };
+            if crate::external_file::dataless(&meta) {
+                files.incomplete = true;
+                files.pending.push(path);
+                continue;
+            }
+            if let Some(id) = external_move::identity(&meta) {
+                files.identities.insert(path.clone(), id);
             }
             if kind.is_dir() {
                 stack.push(path);
@@ -2192,7 +2399,7 @@ fn collect_files(root: &Path, ignore_filters: &IgnoreFilters) -> FileIndex {
                 .and_then(|e| e.to_str())
                 .map(|e| e.to_lowercase());
             match ext.as_deref() {
-                Some("md") | Some("base") | Some("canvas") => files.notes.push(path),
+                Some("md" | "markdown" | "base" | "canvas") => files.notes.push(path),
                 _ => {
                     files.attachment_paths.push(path.clone());
                     if let Some(name) = path.file_name().and_then(|n| n.to_str()) {

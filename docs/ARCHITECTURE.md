@@ -117,7 +117,11 @@ in new directories and routes them through the normal vault opener.
 
 Documents keep a byte baseline for the last observed on-disk content. Before writing, save compares current bytes with that baseline and rejects an external edit or deletion, including a same-length edit. Dirty-document lifecycle flushes abort when a save fails.
 
-The comparison is a guarded check followed by a write, not an atomic compare-and-swap. Do not promise that it eliminates every concurrent-write race or guarantees zero data loss.
+Saves stage and flush complete bytes, check the original again, then rename.
+Another writer can still intervene between the check and rename. The
+[external file recovery guide](external-file-recovery.md) covers provider
+placement, placeholders, move detection, local drafts, comparison, history
+and the two-client verification procedure.
 
 ## Preview and structured notes
 

@@ -163,7 +163,7 @@ impl SearchService {
             let Ok(metadata) = fs::metadata(path) else {
                 continue;
             };
-            if !metadata.is_file() {
+            if !metadata.is_file() || crate::external_file::dataless(&metadata) {
                 continue;
             }
             let is_text = path
@@ -248,7 +248,7 @@ impl SearchService {
             if !is_replaceable(path) {
                 continue;
             }
-            let Ok(content) = fs::read_to_string(path) else {
+            let Ok(content) = crate::external_file::read(path) else {
                 continue;
             };
             let (after, count) = replace_literal(&content, needle, replacement, match_case);
