@@ -229,10 +229,19 @@ impl Workspace {
         let mut row = h_flex()
             .flex_wrap()
             .max_w_full()
-            .min_h(ui.row)
-            .gap_0p5()
+            .gap_x(px(2.))
+            .gap_y(px(6.))
             .items_center();
+        let mut previous_mode = None;
         for tool in tools {
+            // Keep custom order and group adjacent view modes together.
+            let is_mode = matches!(
+                tool,
+                Tool::Live | Tool::Source | Tool::Split | Tool::Preview
+            );
+            let new_group = previous_mode
+                .replace(is_mode)
+                .is_some_and(|prev| prev != is_mode);
             let (id, icon, active) = match tool {
                 Tool::Live => (
                     "doc-mode-live",
@@ -274,6 +283,7 @@ impl Workspace {
             row = row.child(
                 ui.tool((id, group.value()), icon, label)
                     .when_some(active, |button, on| ui.choice(button, on, cx))
+                    .when(new_group, |button| button.ml(ui.gap - px(2.)))
                     .when(tool == Tool::Backlinks && mentions > 0, |button| {
                         button.label(mentions.to_string())
                     })

@@ -69,6 +69,22 @@ impl Metrics {
             .gap(self.gap)
     }
 
+    /// Navigation follows the pane edges, independent of the writing column.
+    /// Let tools wrap as a group before they run into the path.
+    pub fn page_header(self) -> Div {
+        h_flex()
+            .w_full()
+            .min_h(self.header)
+            .flex_shrink_0()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .px(self.inset)
+            .py((self.header - self.target) / 2.)
+            .gap_x(self.gap)
+            .gap_y(px(6.))
+    }
+
     pub fn section(self, label: impl Into<SharedString>, cx: &App) -> Div {
         div()
             .min_w_0()

@@ -14175,18 +14175,7 @@ impl Workspace {
         let undo_doc = doc.clone();
         let redo_doc = doc.clone();
         let images = doc.read(cx).image_preview.clone();
-        let (
-            state,
-            banner,
-            folds,
-            embeds,
-            query_embeds,
-            mentions,
-            mentions_open,
-            has_frontmatter,
-            doc_path,
-            style,
-        ) = {
+        let (state, banner, folds, embeds, query_embeds, has_frontmatter, doc_path, style) = {
             let doc = doc.read(cx);
             (
                 doc.preview.clone(),
@@ -14194,8 +14183,6 @@ impl Workspace {
                 doc.callout_folds.clone(),
                 doc.base_embeds.clone(),
                 doc.query_embeds.clone(),
-                doc.linked_mentions.clone(),
-                doc.mentions_open,
                 crate::properties::frontmatter_span(doc.editor.read(cx).value().as_ref()).is_some(),
                 doc.path.clone(),
                 self.settings.for_render(&doc.resolved_style),
@@ -14347,22 +14334,14 @@ impl Workspace {
                             .py_4(),
                     ),
             )
-            .when(!mentions.is_empty(), |this| {
-                this.child(render_linked_mentions(
-                    doc.clone(),
-                    mentions,
-                    mentions_open,
-                    (
-                        theme.foreground,
-                        theme.muted_foreground,
-                        theme.border,
-                        theme.muted,
-                    ),
-                    page,
-                    self.vault.read(cx).root.clone().unwrap_or_default(),
-                    view.clone(),
-                ))
-            })
+            .children(render_linked_mentions(
+                doc,
+                page,
+                self.vault.read(cx).root.as_deref(),
+                self.settings.language,
+                view.downgrade(),
+                cx,
+            ))
             .on_prepaint(move |_, _, cx| {
                 // Inline plugins are measured at max-content, so percentages
                 // cannot constrain an image to the actual text column.
@@ -15363,10 +15342,8 @@ impl Workspace {
             )
     }
 
-    /// Compact document header: quiet breadcrumb on the left and a
-    /// bordered segmented action pill (Source/Split/Preview, linked mentions,
-    /// readable-width toggle, properties) on the right, aligned with the
-    /// readable text column in single-column views.
+    /// The path and document tools stay in place when the view mode,
+    /// readable width or heading rail changes.
     fn render_document_header(
         &self,
         pane: Option<(GroupId, ViewMode)>,
@@ -15375,17 +15352,10 @@ impl Workspace {
     ) -> Option<Div> {
         let ui = Metrics::get(cx);
         let theme = cx.theme().colors;
-        let (path, classes, style, mentions_count) = {
+        let (path, mentions_count) = {
             let doc = doc.read(cx);
-            (
-                doc.path.clone(),
-                doc.css_classes.clone(),
-                doc.resolved_style.clone(),
-                doc.linked_mentions.len(),
-            )
+            (doc.path.clone(), doc.linked_mentions.len())
         };
-        let split = pane.is_some_and(|(_, mode)| mode == ViewMode::Split);
-        let page = self.settings.page(&style, &classes);
         let view = cx.entity();
 
         let mut crumbs = h_flex()
@@ -15464,18 +15434,7 @@ impl Workspace {
             pane.and_then(|(group, mode)| self.document_tools(group, mode, mentions_count, cx));
 
         Some(
-            h_flex()
-                .w_full()
-                .min_h(ui.header)
-                .flex_wrap()
-                .flex_shrink_0()
-                .px_6()
-                .when(!split, |el| page.column(el))
-                .pt_2()
-                .gap_x(ui.gap)
-                .gap_y(px(4.))
-                .items_center()
-                .justify_between()
+            ui.page_header()
                 .child(crumbs)
                 .when_some(document_tools, |row, tools| row.child(tools)),
         )
@@ -17055,106 +17014,166 @@ fn folder_accent_color(name: &str, theme: &gpui_kit::component::ThemeColor) -> H
     palette[hash % palette.len()].opacity(0.85)
 }
 
-/// The preview's linked-mentions footer — the "Linked mentions"
-/// section pinned under the note: a count header that expands into rows,
-/// each opening the note that links here.
-fn render_linked_mentions(
-    doc: Entity<Document>,
-    mentions: Vec<PathBuf>,
-    open: bool,
-    colors: (gpui::Hsla, gpui::Hsla, gpui::Hsla, gpui::Hsla),
+/// Keep the footer in the same reading column as Properties in both Live and Preview.
+pub(crate) fn render_linked_mentions(
+    doc: &Entity<Document>,
     page: crate::typography::Page,
-    root: PathBuf,
-    view: Entity<Workspace>,
-) -> impl IntoElement {
-    let (fg, muted, border, hover_bg) = colors;
-    let count = mentions.len();
-    let chevron = if open {
-        assets::IconName::ChevronDown
-    } else {
-        assets::IconName::ChevronRight
-    };
+    root: Option<&Path>,
+    language: Language,
+    view: WeakEntity<Workspace>,
+    cx: &App,
+) -> Option<Div> {
+    let mentions = &doc.read(cx).linked_mentions;
+    if mentions.is_empty() {
+        return None;
+    }
+    let open = doc.read(cx).mentions_open;
+    let ui = Metrics::get(cx);
+    let theme = cx.theme().colors;
+    let title = language.text("Linked mentions", "Tilkoblede omtaler");
+    let radius = cx.theme().radius;
+    let source = doc.entity_id();
+    let toggle_doc = doc.clone();
     let toggle_view = view.clone();
-    v_flex()
+    let toggle = h_flex()
+        .id("mentions-toggle")
+        .named_action(title, theme.ring)
+        .aria_expanded(open)
+        .aria_value(mentions.len().to_string())
         .w_full()
-        .flex_none()
-        .border_t_1()
-        .border_color(border.opacity(0.5))
+        .min_h(ui.row)
+        .py_1()
+        .gap(ui.gap / 2.)
+        .items_center()
+        .text_size(ui.label)
+        .text_color(theme.muted_foreground)
+        .rounded(radius)
+        .cursor_pointer()
+        .hover(move |s| s.bg(theme.muted.opacity(0.55)))
         .child(
-            v_flex()
-                .w_full()
-                .map(|el| page.column(el))
-                .child(
-                    div()
-                        .id("mentions-toggle")
-                        .w_full()
-                        .py_2()
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(hover_bg.opacity(0.35)))
-                        .child(
-                            h_flex()
-                                .gap_1p5()
-                                .items_center()
-                                .text_xs()
-                                .text_color(muted)
-                                .child(Icon::new(chevron).size_3p5())
-                                .child(format!(
-                                    "{count} linked mention{}",
-                                    if count == 1 { "" } else { "s" }
-                                )),
-                        )
-                        .on_click(move |_, _window, cx| {
-                            doc.update(cx, |doc, cx| {
-                                doc.mentions_open = !doc.mentions_open;
-                                cx.notify();
-                            });
-                            // The toggle lives on Document but the strip is rendered
-                            // by the workspace — notify it or nothing repaints.
-                            toggle_view.update(cx, |_, cx| cx.notify());
-                        }),
-                )
-                .when(open, |this| {
-                    this.child(v_flex().pb_2().px_4().gap_0p5().children(
-                        mentions.iter().enumerate().map(|(ix, path)| {
-                            let title = path
-                                .file_stem()
-                                .and_then(|s| s.to_str())
-                                .unwrap_or_default()
-                                .to_string();
-                            let rel = path
-                                .parent()
-                                .and_then(|p| p.strip_prefix(&root).ok())
-                                .map(|p| p.to_string_lossy().to_string())
-                                .filter(|s| !s.is_empty());
-                            let open_path = path.clone();
-                            let view = view.clone();
-                            div()
-                                .id(("mention-row", ix))
-                                .w_full()
-                                .px_2()
-                                .py_1()
-                                .rounded(px(6.))
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(hover_bg.opacity(0.45)))
-                                .child(
-                                    h_flex()
-                                        .justify_between()
-                                        .items_center()
-                                        .child(div().text_sm().text_color(fg).child(title))
-                                        .when_some(rel, |this, rel| {
-                                            this.child(div().text_xs().text_color(muted).child(rel))
-                                        }),
-                                )
-                                .on_click(move |_, window, cx| {
-                                    let open_path = open_path.clone();
-                                    view.update(cx, |ws, cx| {
-                                        ws.open_document_pub(open_path, window, cx);
-                                    });
-                                })
-                        }),
-                    ))
-                }),
+            Icon::new(if open {
+                assets::IconName::ChevronDown
+            } else {
+                assets::IconName::ChevronRight
+            })
+            .size_4(),
         )
+        .child(ui.section(title, cx))
+        .child(mentions.len().to_string())
+        .on_click(move |_, _, cx| {
+            toggle_doc.update(cx, |doc, cx| {
+                doc.mentions_open = !doc.mentions_open;
+                cx.notify();
+            });
+            // Preview belongs to the workspace, while Live observes the document.
+            let _ = toggle_view.update(cx, |_, cx| cx.notify());
+        });
+    Some(
+        page.column(v_flex().w_full().flex_none())
+            .border_t_1()
+            .border_color(theme.border.opacity(0.5))
+            .child(toggle)
+            .when(open, |footer| {
+                let rows = mentions.iter().enumerate().map(|(ix, path)| {
+                    let rel = root
+                        .and_then(|root| path.strip_prefix(root).ok())
+                        .unwrap_or(path);
+                    let title = rel
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
+                    let folder = rel.parent().filter(|p| !p.as_os_str().is_empty());
+                    let target = path.clone();
+                    let view = view.clone();
+                    h_flex()
+                        .id(("mention-row", ix))
+                        .named_action(rel.to_string_lossy().into_owned(), theme.ring)
+                        .w_full()
+                        .flex_shrink_0()
+                        .min_h(ui.target)
+                        .gap(ui.gap)
+                        .items_center()
+                        .pl(px(16.) + ui.gap / 2.)
+                        .pr_1()
+                        .rounded(radius)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(theme.muted.opacity(0.45)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(ui.label)
+                                .text_color(theme.foreground)
+                                .child(title),
+                        )
+                        .when_some(folder, |row, folder| {
+                            row.child(
+                                div()
+                                    .max_w(relative(0.5))
+                                    .truncate()
+                                    .text_size(ui.caption)
+                                    .text_color(theme.muted_foreground)
+                                    .child(folder.to_string_lossy().into_owned()),
+                            )
+                        })
+                        .on_click(move |_, window, cx| {
+                            let _ = view.update(cx, |ws, cx| {
+                                // Keyboard activation skips the pane's mouse-down handler.
+                                let Some(ix) =
+                                    ws.docs.iter().position(|d| d.entity.entity_id() == source)
+                                else {
+                                    return;
+                                };
+                                if let Some(group) = ws.layout.group_for(ws.doc_tokens[ix]) {
+                                    ws.focus_pane(group, cx);
+                                    ws.open_document(target.clone(), window, cx);
+                                }
+                            });
+                        })
+                });
+                footer.child(MentionList {
+                    rows: rows.collect(),
+                })
+            }),
+    )
+}
+
+#[derive(IntoElement)]
+struct MentionList {
+    rows: Vec<Stateful<Div>>,
+}
+
+impl RenderOnce for MentionList {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let count = self.rows.len();
+        let state = window.use_keyed_state(("mention-list", count), cx, |_, cx| {
+            let handles: Vec<_> = (0..count)
+                .map(|_| cx.focus_handle().tab_index(0).tab_stop(true))
+                .collect();
+            (handles, ScrollHandle::new(), std::cell::Cell::new(None))
+        });
+        let (handles, scroll, previous) = state.read(cx);
+        let focused = handles.iter().position(|handle| handle.is_focused(window));
+        // Only reveal on focus changes so a wheel gesture can scroll away.
+        if previous.replace(focused) != focused {
+            if let Some(index) = focused {
+                scroll.scroll_to_item(index);
+            }
+        }
+        v_flex()
+            .id("mention-rows")
+            .max_h(Metrics::get(cx).target * 4.)
+            .overflow_y_scroll()
+            .track_scroll(scroll)
+            .children(
+                self.rows
+                    .into_iter()
+                    .zip(handles)
+                    .map(|(row, handle)| row.track_focus(handle)),
+            )
+    }
 }
 
 /// Whether the file is an `.base` database spec.

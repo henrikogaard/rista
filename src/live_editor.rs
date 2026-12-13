@@ -2457,9 +2457,6 @@ impl Render for LiveView {
             images,
             style,
             note_classes,
-            mentions_count,
-            mentions_open,
-            mentions_paths,
         ) = {
             let doc = self.doc.read(cx);
             (
@@ -2474,9 +2471,6 @@ impl Render for LiveView {
                 doc.image_preview.clone(),
                 doc.resolved_style.clone(),
                 doc.css_classes.clone(),
-                doc.linked_mentions.len(),
-                doc.mentions_open,
-                doc.linked_mentions.clone(),
             )
         };
 
@@ -2999,9 +2993,6 @@ impl Render for LiveView {
         );
 
         let column = column.on_children_prepainted(self.keep_position(metrics, parsed, slots));
-        let doc_for_mentions = self.doc.clone();
-        let ws_for_mentions = self.workspace.clone();
-        let root_for_mentions = vault_root.unwrap_or_default();
 
         v_flex()
             .size_full()
@@ -3065,81 +3056,14 @@ impl Render for LiveView {
                     )
                     .vertical_scrollbar(&self.scroll),
             )
-            .when(mentions_count > 0, |this| {
-                this.child(
-                    v_flex()
-                        .w_full()
-                        .map(|el| page.column(el))
-                        .py_2()
-                        .border_t_1()
-                        .border_color(theme.border.opacity(0.5))
-                        .gap_1()
-                        .child(
-                            div()
-                                .id("live-mentions-toggle")
-                                .named_action(
-                                    settings_language.text("Linked mentions", "Tilkoblede omtaler"),
-                                    theme.ring,
-                                )
-                                .aria_expanded(mentions_open)
-                                .aria_value(mentions_count.to_string())
-                                .cursor_pointer()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .hover(|s| s.text_color(theme.foreground))
-                                .child(format!(
-                                    "{} {} {}",
-                                    if mentions_open { "▾" } else { "›" },
-                                    mentions_count,
-                                    if mentions_count == 1 {
-                                        settings_language.text("linked mention", "tilkoblet omtale")
-                                    } else {
-                                        settings_language
-                                            .text("linked mentions", "tilkoblede omtaler")
-                                    }
-                                ))
-                                .on_click(move |_, _, cx| {
-                                    doc_for_mentions.update(cx, |doc, cx| {
-                                        doc.mentions_open = !doc.mentions_open;
-                                        cx.notify();
-                                    });
-                                }),
-                        )
-                        .when(mentions_open, |container| {
-                            container.child(v_flex().gap_0p5().pl_2().children(
-                                mentions_paths.into_iter().enumerate().map(|(ix, path)| {
-                                    let label = path
-                                        .strip_prefix(&root_for_mentions)
-                                        .unwrap_or(&path)
-                                        .to_string_lossy()
-                                        .to_string();
-                                    let open = path.clone();
-                                    let ws = ws_for_mentions.clone();
-                                    div()
-                                        .id(("live-mention", ix))
-                                        .px_1p5()
-                                        .py_0p5()
-                                        .rounded(px(5.))
-                                        .cursor_pointer()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .hover(|s| {
-                                            s.bg(theme.muted.opacity(0.45))
-                                                .text_color(theme.foreground)
-                                        })
-                                        .child(label)
-                                        .on_click(move |_, window, cx| {
-                                            if let Some(ws) = ws.upgrade() {
-                                                ws.update(cx, |ws, cx| {
-                                                    ws.open_document(open.clone(), window, cx);
-                                                });
-                                            }
-                                        })
-                                }),
-                            ))
-                        }),
-                )
-            })
+            .children(crate::app::render_linked_mentions(
+                &self.doc,
+                page,
+                vault_root.as_deref(),
+                settings_language,
+                self.workspace.clone(),
+                cx,
+            ))
             .into_any_element()
     }
 }

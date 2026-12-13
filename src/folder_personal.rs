@@ -55,22 +55,24 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn folder_view_picker(
+    pub(super) fn folder_header(
         &self,
         page: &FolderPage,
         prefs: &Preferences,
+        show_path: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let ui = Metrics::get(cx);
         let files = prefs.files.unwrap_or(self.settings.folder_file_list);
         let current = (!files).then_some(prefs.layout.unwrap_or(page.config.layout));
-        let mut picker = h_flex().px_4().py_1().gap_1().flex_wrap().child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .mr_2()
-                .child(self.tr("My view", "Min visning")),
-        );
+        let label = self.tr("My view", "Min visning");
+        let mut picker = h_flex()
+            .max_w_full()
+            .items_center()
+            .gap_x(px(2.))
+            .gap_y(px(6.))
+            .flex_wrap()
+            .when(show_path, |row| row.child(ui.section(label, cx).mr(ui.gap)));
         for (ix, (layout, en, nb)) in [
             (Some(folder::Layout::List), "List", "Liste"),
             (Some(folder::Layout::Cards), "Cards", "Kort"),
@@ -102,13 +104,14 @@ impl Workspace {
                 })),
             );
         }
-        picker
+        let picker = picker
             .when(!files, |picker| {
                 picker.child(
                     ui.choice(
                         Button::new("folder-sections")
                             .ghost()
                             .small()
+                            .ml(ui.gap - px(2.))
                             .icon(assets::IconName::SlidersHorizontal)
                             .label(self.tr("Sections", "Seksjoner")),
                         page.customizing,
@@ -138,7 +141,15 @@ impl Workspace {
                             );
                         })),
                 )
-            })
+            });
+
+        // The vault home already shows its name in the title below this row.
+        let location = if show_path {
+            self.folder_breadcrumb(&page.path, cx)
+        } else {
+            ui.section(label, cx)
+        };
+        ui.page_header().child(location).child(picker)
     }
 
     pub(super) fn edit_sections(&self, prefs: &Preferences, cx: &mut Context<Self>) -> Div {
