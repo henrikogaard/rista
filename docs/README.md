@@ -19,6 +19,7 @@ records what shipped in each release, including the four modes in 0.4.0.
 - [Prose assistance / Skrivehjelp](prose-assistance.md) — punctuation, spelling and grammar in English and Norwegian.
 - [Sentence focus](sentence-focus.md) — dimming, typewriter scrolling and Zen.
 - [Vim mode](vim-mode.md) — the optional modal editing command subset and limitations.
+- [Export a note / Eksporter et notat](document-export.md) — PDF, offline HTML, DOCX and privacy limits.
 - [Writing typography](typography.md) — fonts, heading levels, spacing, page layout and reusable styles.
 - [Note text size and zoom](note-zoom.md) — sizing, wrapping and style overrides in Live, Source, Preview and Split.
 - [Command-line interface](cli.md) — local commands, URL actions, and installation.

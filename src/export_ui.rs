@@ -1,10 +1,15 @@
 use super::*;
-use crate::pdf_export::{ExportError, Options, Paper, Style};
+use crate::export::{ExportError, Format, Options, Output, Paper, Style};
 use std::sync::Arc;
 
 impl Workspace {
-    pub(super) fn export_pdf(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !cfg!(target_os = "macos") {
+    pub(super) fn export_note(
+        &mut self,
+        format: Format,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if format == Format::Pdf && !cfg!(target_os = "macos") {
             self.note_status(ExportError::Unsupported.message(self.settings.language), cx);
             return;
         }
@@ -31,20 +36,31 @@ impl Workspace {
         let root = doc.vault_root.clone();
         let files = self.vault.read(cx).attachment_path_snapshot();
         let language = self.settings.language;
-        let export_font = crate::pdf_export::font_family(&self.settings.editor_font_family);
-        let font_warning = (export_font != self.settings.editor_font_family).then(|| {
-            format!(
-                "{}: {} → {}",
-                language.text(
-                    "Selected font unavailable; export will use a fallback",
-                    "Valgt skrifttype er utilgjengelig; eksporten bruker en erstatning",
-                ),
-                self.settings.editor_font_family,
-                export_font
-            )
-        });
+        let note_style = doc.resolved_style.clone();
+        let title = match format {
+            Format::Pdf => language.text("Export PDF", "Eksporter PDF"),
+            Format::Html => language.text("Export HTML", "Eksporter HTML"),
+            Format::Docx => language.text("Export DOCX", "Eksporter DOCX"),
+        };
+        let detail = match format {
+            Format::Pdf => language.text(
+                "Fixed pages with the note’s fonts.",
+                "Faste sider med notatets skrifttyper.",
+            ),
+            Format::Html => language.text(
+                "One offline page. Fonts depend on the device.",
+                "Én frakoblet nettside. Skrifttypene avhenger av enheten.",
+            ),
+            Format::Docx => language.text(
+                "Editable text on light pages. Fonts and page breaks may vary.",
+                "Redigerbar tekst på lyse sider. Skrifttyper og sideskift kan variere.",
+            ),
+        };
         let view = cx.entity();
-        let options = Rc::new(RefCell::new(Options::default()));
+        let options = Rc::new(RefCell::new(Options {
+            format,
+            ..Default::default()
+        }));
         let error = Rc::new(RefCell::new(None::<SharedString>));
         let margin = cx.new(|cx| InputState::new(window, cx).default_value("20"));
         self.refocus(window, cx);
@@ -93,8 +109,8 @@ impl Workspace {
                 );
             }
             dialog
-                .title(language.text("Export PDF", "Eksporter PDF"))
-                .w(px(420.))
+                .title(title)
+                .w(px(460.))
                 .button_props(
                     gpui_kit::component::dialog::DialogButtonProps::default()
                         .show_cancel(true)
@@ -104,33 +120,37 @@ impl Workspace {
                 .child(
                     v_flex()
                         .gap_3()
-                        .child(language.text("Paper size", "Papirstørrelse"))
-                        .child(paper)
-                        .child(language.text("Margins (mm, 5–50)", "Marger (mm, 5–50)"))
-                        .child(Input::new(&margin).w(px(100.)))
-                        .child(theme)
+                        .child(detail)
+                        .when(format != Format::Html, |col| {
+                            col.child(
+                                h_flex()
+                                    .justify_between()
+                                    .child(language.text("Paper size", "Papirstørrelse"))
+                                    .child(paper),
+                            )
+                            .child(
+                                h_flex()
+                                    .justify_between()
+                                    .child(language.text("Margins (mm, 5–50)", "Marger (mm, 5–50)"))
+                                    .child(Input::new(&margin).w(px(100.))),
+                            )
+                        })
+                        .when(format != Format::Docx, |col| col.child(theme))
                         .child(
                             div()
                                 .text_sm()
                                 .text_color(cx.theme().muted_foreground)
                                 .child(language.text(
-                                    "Uses the current note and editor font. Local images only.",
-                                    "Bruker gjeldende notat og skrifttype. Kun lokale bilder.",
+                                    "Only this note. Properties and comments are skipped. Note links stay as text. Local images, math and Mermaid are static. Missing or unsupported embeds show a placeholder or source. Choose a new filename.",
+                                    "Bare dette notatet. Egenskaper og kommentarer utelates. Notatlenker blir tekst. Lokale bilder, matematikk og Mermaid blir statiske bilder. Andre eller manglende vedlegg vises som plassholder eller kildekode. Velg et nytt filnavn.",
                                 )),
                         )
-                        .when_some(font_warning.clone(), |col, warning| {
-                            col.child(
-                                div()
-                                    .text_sm()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(warning),
-                            )
-                        })
                         .when_some(error.borrow().clone(), |col, error| {
                             col.child(div().text_sm().text_color(cx.theme().danger).child(error))
                         }),
                 )
                 .on_ok({
+                    let note_style = note_style.clone();
                     let (view, options, margin, error, source, text, root, files) = (
                         view.clone(),
                         options.clone(),
@@ -164,7 +184,7 @@ impl Workspace {
                             window.refresh();
                             return false;
                         }
-                        let style = Style::new(&view.read(cx).settings, opts.active_theme, cx);
+                        let style = Style::new(&view.read(cx).settings, &note_style, opts.active_theme, cx);
                         let (view, source, text, root, files) = (
                             view.clone(),
                             source.clone(),
@@ -175,7 +195,7 @@ impl Workspace {
                         window.close_dialog(cx);
                         window.defer(cx, move |window, cx| {
                             view.update(cx, |this, cx| {
-                                this.save_pdf_snapshot(
+                                this.save_export_snapshot(
                                     source, text, root, files, style, opts, window, cx,
                                 );
                             });
@@ -194,7 +214,7 @@ impl Workspace {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn save_pdf_snapshot(
+    fn save_export_snapshot(
         &mut self,
         source: PathBuf,
         text: String,
@@ -205,9 +225,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let extension = options.format.extension();
         let dir = source.parent().unwrap_or(Path::new("."));
         let name = source
-            .with_extension("pdf")
+            .with_extension(extension)
             .file_name()
             .unwrap_or_default()
             .to_string_lossy()
@@ -218,12 +239,15 @@ impl Workspace {
             let Ok(Ok(Some(destination))) = receiver.await else {
                 return;
             };
-            if crate::file_preview::extension(&destination) != "pdf" {
+            if crate::file_preview::extension(&destination) != extension {
                 let _ = view.update(window, |this, cx| {
                     this.note_status(
-                        language.text(
-                            "Choose a filename ending in .pdf.",
-                            "Velg et filnavn som slutter med .pdf.",
+                        format!(
+                            "{} .{extension}",
+                            language.text(
+                                "Choose a filename ending in",
+                                "Velg et filnavn som slutter med"
+                            )
                         ),
                         cx,
                     )
@@ -231,26 +255,28 @@ impl Workspace {
                 return;
             }
             let _ = view.update(window, |this, cx| {
-                this.note_status(language.text("Preparing PDF…", "Klargjør PDF…"), cx)
+                this.note_status(language.text("Preparing export…", "Klargjør eksport…"), cx)
             });
-            let html = window
+            let output = window
                 .background_executor()
                 .spawn(async move {
-                    crate::pdf_export::html(
+                    crate::export::prepare(
                         &text,
                         &source,
                         root.as_deref(),
                         files.as_ref().as_slice(),
                         &style,
+                        options,
                     )
                 })
                 .await;
-            let result = match html {
+            let result = match output {
                 Err(error) => Err(error),
-                Ok(html) => {
+                Ok(Output::File(bytes)) => Ok(bytes),
+                Ok(Output::Print(html)) => {
                     #[cfg(target_os = "macos")]
                     {
-                        match crate::pdf_export::ExportJob::start(html, options) {
+                        match crate::export::ExportJob::start(html, options) {
                             Err(error) => Err(error),
                             Ok(mut job) => loop {
                                 if let Some(result) = job.poll() {
@@ -271,7 +297,7 @@ impl Workspace {
                 Ok(bytes) => {
                     window
                         .background_executor()
-                        .spawn(async move { crate::pdf_export::save(&destination, &bytes) })
+                        .spawn(async move { crate::export::save(&destination, &bytes) })
                         .await
                 }
                 Err(error) => Err(error),
@@ -279,7 +305,7 @@ impl Workspace {
             let _ = view.update(window, |this, cx| {
                 this.note_status(
                     match result {
-                        Ok(()) => language.text("PDF exported", "PDF eksportert"),
+                        Ok(()) => language.text("Note exported", "Notatet er eksportert"),
                         Err(error) => error.message(language),
                     },
                     cx,

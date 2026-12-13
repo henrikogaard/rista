@@ -25,6 +25,7 @@ helper and Share extension. The [release history](../CHANGELOG.md) records the i
 | `src/extensions.rs`, `src/tools_panel.rs` | Bounded declarative JSON manifests, command registration, and per-launch process confirmation. |
 | `src/terminal_session.rs`, `src/terminal.rs` | Portable PTY lifecycle, bounded VT screen/scrollback, and native terminal input/rendering. |
 | `src/preview.rs` | Markdown preview and its `MarkdownPlugin` processing pipeline. |
+| `src/export_ui.rs`, `src/export.rs`, `src/export/`, `src/pdf_export_macos.rs` | [Document export](document-export.md) from a single editor snapshot, local image handling, WordprocessingML packaging and macOS printing. |
 | `src/bases.rs`, `src/bases/` | YAML Bases, shared [report validation](structured-reports.md), native Dataview list, table and task previews, relations and rollups. |
 | `src/properties.rs` | Frontmatter properties. |
 | `src/history.rs` | Vault-local history under `.rista/history` and trash. |

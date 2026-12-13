@@ -78,6 +78,8 @@ links and tasks are written. Press `⌘1` to return to Live.
   edit a link.
 - Cover images, image embeds, callouts, tables, task lists, and note icons such
   as `:LiInbox:` — all from standard Markdown.
+- [Export the current note](docs/document-export.md) as a PDF on macOS, a
+  standalone HTML page or an editable Word document with local images.
 - A [heading rail and outline](docs/ARCHITECTURE.md#section-navigation)
   that follow your place in a note. Press **⌘K** and choose **Focus heading
   rail** to browse by keyboard or **Toggle heading rail** to hide or show it.

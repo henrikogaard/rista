@@ -37,3 +37,4 @@ notes from the previous renderer.
 - Check signing, installation and updates against the actual release
   artifacts under [#330](https://github.com/henrikogaard/rista/issues/330).
   Use the [release checklist](RELEASE-CHECKLIST.md) to record those results.
+- Cross-editor fidelity of [document exports](document-export.md), especially DOCX layout and font substitution.
