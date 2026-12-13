@@ -3,7 +3,7 @@
 use crate::note_composer::{self, links, ComposeError as Error};
 use crate::vault::{is_relative_link_path, percent_decode, IgnoreFilters};
 use markdown::mdast::Node;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
@@ -13,7 +13,7 @@ pub(crate) struct Unsaved {
     pub text: String,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 struct Edit {
     path: PathBuf,
     next: PathBuf,
@@ -21,11 +21,12 @@ struct Edit {
     after: String,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct MovePlan {
     pub source: PathBuf,
     pub destination: PathBuf,
     edits: Vec<Edit>,
+    attachment_stamp: Option<crate::vault::ContentStamp>,
 }
 
 impl MovePlan {
@@ -59,20 +60,30 @@ impl MovePlan {
         {
             return Err(Error::ExternalChange);
         }
+        let attachment_stamp = if source.is_file() && !crate::file_preview::is_document(source) {
+            Some(crate::vault::content_stamp(source).ok_or(Error::ExternalChange)?)
+        } else {
+            None
+        };
+        if undo.is_some_and(|plan| plan.attachment_stamp != attachment_stamp) {
+            return Err(Error::ExternalChange);
+        }
         let mut paths = MovePaths::new(root, source, destination);
         let mut documents = Vec::new();
-        for path in crate::vault::move_files(root, filters) {
+        let (files, incomplete) = crate::vault::move_files(root, filters);
+        if incomplete {
+            return Err(Error::UnreadableNote);
+        }
+        paths.covers = cover_keys(&files)?;
+        for path in files {
             let mut aliases = Vec::new();
-            if crate::canvas::is_canvas(&path)
-                || path
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
-            {
+            if reference_document(&path) {
                 let text = fs::read_to_string(&path).map_err(|_| Error::UnreadableNote)?;
                 if !crate::canvas::is_canvas(&path) {
                     aliases = crate::properties::frontmatter_aliases(&text);
                 }
-                if text.contains('[') || crate::canvas::is_canvas(&path) {
+                if text.contains('[') || text.starts_with("---") || crate::canvas::is_canvas(&path)
+                {
                     documents.push((path.clone(), text));
                 }
             }
@@ -125,6 +136,7 @@ impl MovePlan {
             source: source.to_owned(),
             destination: destination.to_owned(),
             edits,
+            attachment_stamp,
         })
     }
 
@@ -133,6 +145,11 @@ impl MovePlan {
     }
 
     pub fn apply(&self, root: &Path) -> Result<(), Error> {
+        if self.attachment_stamp.is_some()
+            && self.attachment_stamp != crate::vault::content_stamp(&self.source)
+        {
+            return Err(Error::ExternalChange);
+        }
         // Check the complete write set before creating directories or moving.
         for edit in &self.edits {
             if fs::read(&edit.path).ok().as_deref() != Some(edit.before.as_bytes()) {
@@ -170,15 +187,35 @@ impl MovePlan {
     }
 }
 
+pub(crate) fn reference_document(path: &Path) -> bool {
+    matches!(
+        crate::file_preview::extension(path).as_str(),
+        "md" | "markdown" | "canvas"
+    )
+}
+
+pub(crate) fn cover_keys(files: &[PathBuf]) -> Result<HashSet<String>, Error> {
+    let mut keys = HashSet::new();
+    for path in files
+        .iter()
+        .filter(|p| crate::file_preview::extension(p) == "base")
+    {
+        let yaml = fs::read_to_string(path).map_err(|_| Error::UnreadableNote)?;
+        serde_yaml::from_str::<serde_yaml::Value>(&yaml).map_err(|_| Error::InvalidFrontmatter)?;
+        keys.extend(crate::bases::view_image_properties(&yaml));
+    }
+    Ok(keys)
+}
+
 #[derive(Default)]
-struct Index {
+pub(crate) struct Index {
     files: HashMap<String, Vec<PathBuf>>,
     names: HashMap<String, Vec<PathBuf>>,
     aliases: HashMap<String, Vec<PathBuf>>,
 }
 
 impl Index {
-    fn add(&mut self, root: &Path, path: &Path, aliases: &[String]) {
+    pub(crate) fn add(&mut self, root: &Path, path: &Path, aliases: &[String]) {
         let relative = path
             .strip_prefix(root)
             .unwrap()
@@ -205,7 +242,8 @@ impl Index {
     fn resolve(&self, root: &Path, note: &Path, raw: &str, wiki: bool) -> &[PathBuf] {
         let relative = is_relative_link_path(raw);
         let key = raw.to_lowercase();
-        if relative || !wiki {
+        let pdf = wiki && key.ends_with(".pdf");
+        if relative || !wiki || pdf {
             let Some(dir) = note.parent().and_then(|p| p.strip_prefix(root).ok()) else {
                 return &[];
             };
@@ -229,10 +267,23 @@ impl Index {
         if let Some(paths) = self.file(&key, wiki) {
             return paths;
         }
-        if !wiki || key.contains('/') {
+        if !wiki {
             return &[];
         }
-        let name = key.strip_suffix(".md").unwrap_or(&key);
+        // Image embeds also try a document-relative path. PDF embeds
+        // fall back to the filename even when a folder was supplied.
+        if key.contains('/') && !pdf {
+            return if crate::vault::is_image_file(Path::new(raw)) {
+                self.resolve(root, note, raw, false)
+            } else {
+                &[]
+            };
+        }
+        let name = if pdf {
+            key.rsplit('/').next().unwrap()
+        } else {
+            key.strip_suffix(".md").unwrap_or(&key)
+        };
         self.names
             .get(name)
             .or_else(|| self.aliases.get(name))
@@ -260,6 +311,7 @@ struct MovePaths<'a> {
     destination: &'a Path,
     before: Index,
     after: Index,
+    covers: HashSet<String>,
 }
 
 impl<'a> MovePaths<'a> {
@@ -270,6 +322,7 @@ impl<'a> MovePaths<'a> {
             destination,
             before: Index::default(),
             after: Index::default(),
+            covers: HashSet::new(),
         }
     }
 
@@ -307,46 +360,16 @@ impl<'a> MovePaths<'a> {
     }
 
     fn markdown(&self, note: &Path, next: &Path, text: &str) -> Result<Option<String>, Error> {
-        if !text.contains('[') {
-            return Ok(None);
-        }
-        let mut spans = Vec::new();
-        // Rísta also accepts "..." as the YAML terminator, unlike Markdown.
-        let body_start = crate::properties::frontmatter_span(text).map_or(0, |r| r.end);
-        let body = &text[body_start..];
-        link_spans(&note_composer::parse(body)?, body, &mut spans);
-        if body_start > 0 {
-            for (range, _) in &mut spans {
-                range.start += body_start;
-                range.end += body_start;
-            }
-            property_links(&text[..body_start], &mut spans);
-        }
         let mut edits = Vec::new();
-        for (span, kind) in spans {
-            let wiki = !matches!(kind, LinkKind::Markdown);
-            let raw = &text[span.clone()];
-            let body = raw
-                .split(if wiki {
-                    &['#', '|'][..]
-                } else {
-                    &['#', '?'][..]
-                })
-                .next()
-                .unwrap()
-                .trim();
-            if body.is_empty() || body.starts_with(['/', '\\']) || body.contains(':') {
-                continue;
-            }
-            let path = match kind {
-                LinkKind::Markdown => percent_decode(&links::markdown_unescape(body)),
-                LinkKind::Quoted(quote) => {
-                    serde_yaml::from_str::<String>(&format!("{quote}{body}{quote}"))
-                        .map_err(|_| Error::InvalidFrontmatter)?
-                }
-                LinkKind::Wiki => body.to_string(),
-            };
-            let old = self.before.resolve(self.root, note, &path, wiki);
+        for link in markdown_targets(self.root, text, &self.covers)? {
+            let old = link.resolve(&self.before, self.root, note);
+            let Target {
+                span,
+                kind,
+                path,
+                wiki,
+            } = link;
+            let body = &text[span.clone()];
             // Explicit relative paths can also refer to a file in an
             // unindexed folder. Only the moving note itself needs checking.
             let unindexed;
@@ -371,6 +394,17 @@ impl<'a> MovePaths<'a> {
                 _ => continue,
             };
             let mapped = self.mapped(target);
+            if matches!(kind, LinkKind::FileUrl) {
+                if &mapped != target {
+                    edits.push((
+                        span,
+                        url::Url::from_file_path(mapped)
+                            .map_err(|_| Error::InvalidPath)?
+                            .to_string(),
+                    ));
+                }
+                continue;
+            }
             let resolves = |value: &str| {
                 self.after.resolve(self.root, next, value, wiki) == std::slice::from_ref(&mapped)
             };
@@ -419,13 +453,19 @@ impl<'a> MovePaths<'a> {
                 LinkKind::Markdown => encode_path(&value, body, text[..span.start].ends_with('<')),
                 LinkKind::Quoted('\'') => value.replace('\'', "''"),
                 LinkKind::Quoted(_) => value.replace('\\', "\\\\").replace('"', "\\\""),
-                LinkKind::Wiki => value,
+                LinkKind::PlainCover
+                    if value.contains([',', '{', '}'])
+                        || value.starts_with(['!', '&', '*', '%', '@', '\'', '"', '`']) =>
+                {
+                    format!("'{}'", value.replace('\'', "''"))
+                }
+                LinkKind::Wiki | LinkKind::PlainCover => value,
+                LinkKind::FileUrl => unreachable!(),
             };
             if value == body {
                 continue;
             }
-            let start = span.start + raw.len() - raw.trim_start().len();
-            edits.push((start..start + body.len(), value));
+            edits.push((span, value));
         }
         if edits.is_empty() {
             Ok(None)
@@ -476,6 +516,185 @@ enum LinkKind {
     Markdown,
     Wiki,
     Quoted(char),
+    PlainCover,
+    FileUrl,
+}
+
+pub(crate) struct Target {
+    pub span: Range<usize>,
+    pub path: String,
+    pub wiki: bool,
+    kind: LinkKind,
+}
+
+impl Target {
+    pub fn resolve<'a>(&self, index: &'a Index, root: &Path, note: &Path) -> &'a [PathBuf] {
+        if matches!(self.kind, LinkKind::FileUrl) {
+            index
+                .file(&self.path.to_lowercase(), false)
+                .unwrap_or_default()
+        } else {
+            index.resolve(root, note, &self.path, self.wiki)
+        }
+    }
+}
+
+pub(crate) fn markdown_targets(
+    root: &Path,
+    text: &str,
+    covers: &HashSet<String>,
+) -> Result<Vec<Target>, Error> {
+    if !text.contains('[') && !text.starts_with("---") {
+        return Ok(Vec::new());
+    }
+    let mut spans = Vec::new();
+    // Rísta also accepts "..." as the YAML terminator, unlike Markdown.
+    let body_start = crate::properties::frontmatter_span(text).map_or(0, |r| r.end);
+    let body = &text[body_start..];
+    link_spans(&note_composer::parse(body)?, body, &mut spans);
+    if body_start > 0 {
+        for (range, _) in &mut spans {
+            range.start += body_start;
+            range.end += body_start;
+        }
+        property_links(&text[..body_start], &mut spans);
+        image_properties(&text[..body_start], covers, &mut spans)?;
+    }
+    let mut targets = Vec::new();
+    for (span, mut kind) in spans {
+        let wiki = !matches!(kind, LinkKind::Markdown);
+        let raw = &text[span.clone()];
+        let body = raw
+            .split(if wiki {
+                &['#', '|'][..]
+            } else {
+                &['#', '?'][..]
+            })
+            .next()
+            .unwrap()
+            .trim();
+        if body.is_empty()
+            || body.starts_with(['/', '\\'])
+            || (body.contains(':') && (wiki || !body.starts_with("file:")))
+        {
+            continue;
+        }
+        let path = match kind {
+            LinkKind::Markdown if body.starts_with("file:") => {
+                let Some(file) = url::Url::parse(body)
+                    .ok()
+                    .and_then(|u| u.to_file_path().ok())
+                else {
+                    continue;
+                };
+                let Ok(relative) = file.strip_prefix(root) else {
+                    continue;
+                };
+                kind = LinkKind::FileUrl;
+                relative.to_string_lossy().into_owned()
+            }
+            LinkKind::Markdown => percent_decode(&links::markdown_unescape(body)),
+            LinkKind::Quoted(quote) => {
+                serde_yaml::from_str::<String>(&format!("{quote}{body}{quote}"))
+                    .map_err(|_| Error::InvalidFrontmatter)?
+            }
+            LinkKind::Wiki | LinkKind::PlainCover => body.to_string(),
+            LinkKind::FileUrl => unreachable!(),
+        };
+        let start = span.start + raw.len() - raw.trim_start().len();
+        targets.push(Target {
+            span: start..start + body.len(),
+            kind,
+            path,
+            wiki,
+        });
+    }
+    targets.sort_by_key(|t| t.span.start);
+    Ok(targets)
+}
+
+// Verify the exact scalar by changing a scratch copy and parsing it again.
+// This distinguishes a cover from identical prose, comments and other keys
+// without serializing a user's YAML or guessing where a list item ends.
+fn image_properties(
+    yaml: &str,
+    covers: &HashSet<String>,
+    spans: &mut Vec<(Range<usize>, LinkKind)>,
+) -> Result<(), Error> {
+    let body = crate::properties::frontmatter_yaml(yaml).ok_or(Error::InvalidFrontmatter)?;
+    let map: Option<serde_yaml::Mapping> =
+        serde_yaml::from_str(&body).map_err(|_| Error::InvalidFrontmatter)?;
+    for (key, value) in map.unwrap_or_default() {
+        let Some(key) = key
+            .as_str()
+            .filter(|k| crate::vault::is_image_key(k, covers))
+        else {
+            continue;
+        };
+        let values = value
+            .as_sequence()
+            .map_or(std::slice::from_ref(&value), Vec::as_slice);
+        for (i, value) in values.iter().enumerate() {
+            let Some(raw) = value.as_str().map(str::trim) else {
+                continue;
+            };
+            if raw.is_empty()
+                || raw.contains("://")
+                || raw.starts_with("[[")
+                || raw.starts_with("![[")
+            {
+                continue;
+            }
+            let name = raw
+                .strip_prefix("![](")
+                .or_else(|| raw.strip_prefix("[]("))
+                .and_then(|s| s.strip_suffix(')'))
+                .unwrap_or(raw);
+            if !crate::vault::is_image_file(Path::new(name.split('|').next().unwrap().trim())) {
+                continue;
+            }
+            let encoded = [
+                name.to_owned(),
+                name.replace('\'', "''"),
+                name.replace('\\', "\\\\").replace('"', "\\\""),
+            ];
+            let mut found = false;
+            'candidate: for candidate in &encoded {
+                for (at, _) in yaml.match_indices(candidate) {
+                    let range = at..at + candidate.len();
+                    let mut marked = yaml.to_string();
+                    marked.replace_range(range.clone(), "rista-marker");
+                    if !crate::properties::properties(&marked)
+                        .into_iter()
+                        .any(|(k, v)| {
+                            k == key
+                                && v.as_sequence()
+                                    .map_or(std::slice::from_ref(&v), Vec::as_slice)
+                                    .get(i)
+                                    .and_then(|v| v.as_str())
+                                    .is_some_and(|s| {
+                                        s.trim() == raw.replacen(name, "rista-marker", 1)
+                                    })
+                        })
+                    {
+                        continue;
+                    }
+                    let start = at.saturating_sub(raw.find(name).unwrap());
+                    let kind = match yaml[..start].trim_end().chars().next_back() {
+                        Some(c @ ('\'' | '"')) => LinkKind::Quoted(c),
+                        _ => LinkKind::PlainCover,
+                    };
+                    spans.push((range, kind));
+                    found = true;
+                    break 'candidate;
+                }
+            }
+            if !found {
+                return Err(Error::InvalidFrontmatter);
+            }
+        }
+    }
+    Ok(())
 }
 
 // Only accept openers in a text node, never code, math, or a URL. The label
@@ -654,6 +873,23 @@ mod tests {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.0).unwrap();
         }
+    }
+
+    #[test]
+    fn attachment_cover_move_updates_only_the_image_property_and_undo_restores_bytes() {
+        let f = Fixture::new();
+        f.write("assets/photo.png", "image");
+        f.write(
+            "cards.base",
+            "views:\n  - type: cards\n    name: Gallery\n    image: note.hero\n",
+        );
+        let before = "---\r\ntitle: assets/photo.png\r\ncover: assets/photo.png # keep\r\nhero: ['assets/photo.png']\r\n---\r\n";
+        f.write("notes/album.md", before);
+        let plan = f.plan("assets/photo.png", "archive/map.png", &[]).unwrap();
+        plan.apply(&f.0).unwrap();
+        assert_eq!(f.read("notes/album.md"), "---\r\ntitle: assets/photo.png\r\ncover: archive/map.png # keep\r\nhero: ['archive/map.png']\r\n---\r\n");
+        f.undo(&plan).unwrap();
+        assert_eq!(f.read("notes/album.md"), before);
     }
 
     #[test]
