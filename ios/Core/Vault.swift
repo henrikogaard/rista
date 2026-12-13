@@ -169,7 +169,9 @@ actor VaultFiles {
         try coordinated(path, writing: false) { url in
             let identity = try Vault.resourceID(url, type: .typeRegular)
             let bytes = try Self.read(url)
-            guard Markdown.isNote(path), let text = String(data: bytes, encoding: .utf8), !text.contains("\0"),
+            // Preserve a leading BOM. The byte comparison rejects any repaired UTF-8.
+            let text = String(decoding: bytes, as: UTF8.self)
+            guard Markdown.isNote(path), !text.contains("\0"),
                   bytes.elementsEqual(text.utf8) else { throw VaultError.unsupported }
             return Draft(vault: vault.id, path: path, baseline: bytes, text: text, fileID: identity)
         }

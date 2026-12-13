@@ -158,6 +158,33 @@ final class VaultTests: XCTestCase {
         do { try await files.deliver(pending); XCTFail("Replaced modified capture") } catch {}
     }
 
+    func testOpenEditAndSavePreserveUTF8BOM() async throws {
+        let path = "Log.md"
+        let original = Data("\u{feff}---\r\ntitle: Øy\r\n---\r\n- [ ] Ferry\r\n".utf8)
+        try await files.create(path, data: original)
+        var draft = try await files.open(path)
+        XCTAssertEqual(Data(draft.text.utf8), original)
+        XCTAssertFalse(draft.dirty)
+        let task = try XCTUnwrap(Markdown.tasks(draft.text).first)
+        draft.text = task.toggling(in: draft.text)
+        _ = try await files.save(draft)
+        let expected = Data("\u{feff}---\r\ntitle: Øy\r\n---\r\n- [x] Ferry\r\n".utf8)
+        XCTAssertEqual(try Data(contentsOf: folder.appending(path: path)), expected)
+        let reopened = try await files.open(path)
+        XCTAssertEqual(Data(reopened.text.utf8), expected)
+        XCTAssertFalse(reopened.dirty)
+    }
+
+    func testIndentedCodeIsLiteralButNestedTasksRemainEditable() throws {
+        let text = "    - [ ] sample\n\t- [x] tabbed\n\n- Parent 🎧\n    - [ ] nested\n"
+            + "  1. Sublist\n     - [x] deeper\n\n           - [ ] list code\n"
+            + "\nParagraph\n\n    - [ ] standalone\n\n- [ ] real\n"
+        let tasks = Markdown.tasks(text)
+        XCTAssertEqual(tasks.map(\.title), ["nested", "deeper", "real"])
+        let edited = try XCTUnwrap(tasks.first).toggling(in: text)
+        XCTAssertEqual(edited, text.replacingOccurrences(of: "[ ] nested", with: "[x] nested"))
+    }
+
     func testTaskEditPreservesBOMYAMLUnknownSyntaxFencesAndCRLF() throws {
         let text = "\u{feff}---\r\n- [ ] fake\r\n---\r\n🎧 [[Río]]\r\n~~~\r\n- [ ] code\r\n~~~\r\n- [ ] real ^id\r\n"
         let tasks = Markdown.tasks(text)

@@ -153,8 +153,9 @@ On 13 December 2026, Xcode 27.2 on Apple Silicon macOS 27.0.1 built
 `e687a42` and ran all 11 [vault tests](../ios/Tests/VaultTests.swift)
 on an iPhone 17e simulator. All passed. The tests cover interrupted
 capture, conflicting saves, draft recovery, unavailable files, search and
-attachments. Rendered checks with a synthetic vault covered both appearances
-and confirmed that restoring a note left the first line visible.
+attachments. An earlier walkthrough in both appearances exposed a clipped
+first line when restoring a note. The light appearance capture at `e687a42`
+shows the opening YAML delimiter in full. The dark capture predates the fix.
 
 The physical walkthrough above still requires a provisioned iPhone. Check
 Share, Shortcuts, the widget, Dynamic Type, VoiceOver, interaction latency

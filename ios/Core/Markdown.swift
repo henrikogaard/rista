@@ -15,6 +15,7 @@ enum Markdown {
         }
     }
 
+    private static let listMarker = try! NSRegularExpression(pattern: #"^(?:[-+*]|[0-9]{1,9}[.)])(?=[ \t]|$)"#)
     private static let taskPattern = try! NSRegularExpression(pattern: #"^\s*(?:[-+*]|\d+[.)])\s+\[([ xX])\]\s+(.*)$"#)
     private static let linkPattern = try! NSRegularExpression(
         pattern: #"\[\[([^\]|]+)(?:\|[^\]]*)?\]\]|\[[^\]]*\](?:\((?:<([^>]+)>|([^\s)]+))(?:\s+"[^"]*")?\)|\[([^\]]+)\])"#)
@@ -23,6 +24,7 @@ enum Markdown {
         let text = source as NSString
         var yaml = false
         var fence: String?
+        var listColumns = [Int]()
         var start = 0
         while start < text.length {
             var next = 0, end = 0
@@ -39,11 +41,28 @@ enum Markdown {
                 if stripped.hasPrefix(marker) && stripped.allSatisfy({ $0 == marker.first }) { fence = nil }
                 continue
             }
+            if stripped.isEmpty { continue }
+            // Code starts four columns beyond the containing list item's content.
+            let indent = contentColumn(line[...])
+            while let parent = listColumns.last, indent < parent { listColumns.removeLast() }
+            if indent >= (listColumns.last ?? 0) + 4 { continue }
             if stripped.hasPrefix("```") || stripped.hasPrefix("~~~") {
                 fence = String(stripped.prefix { $0 == stripped.first })
                 continue
             }
+            if let marker = listMarker.firstMatch(in: stripped, range: NSRange(location: 0, length: stripped.utf16.count)) {
+                let end = indent + marker.range.length
+                let column = contentColumn(stripped.dropFirst(marker.range.length), from: end)
+                listColumns.append((1...4).contains(column - end) ? column : end + 1)
+                if column > end + 4 { continue }
+            }
             visit(line as NSString, start)
+        }
+    }
+
+    private static func contentColumn(_ line: Substring, from start: Int = 0) -> Int {
+        line.prefix { $0 == " " || $0 == "\t" }.reduce(start) { column, character in
+            column + (character == "\t" ? 4 - column % 4 : 1)
         }
     }
 
