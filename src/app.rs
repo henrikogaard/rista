@@ -5063,12 +5063,8 @@ impl Workspace {
     fn period_path(&self, period: Period, date: NaiveDate, cx: &App) -> Option<PathBuf> {
         let root = self.vault.read(cx).root.clone()?;
         let (dir, format) = self.settings.period(period);
-        let name = crate::bases::format_moment(date.and_hms_opt(0, 0, 0)?, format);
-        let relative = if dir.is_empty() {
-            format!("{name}.md")
-        } else {
-            format!("{dir}/{name}.md")
-        };
+        let name = crate::settings::period_filename(date,format);
+        let relative = if dir.is_empty() { name } else { format!("{dir}/{name}") };
         crate::vault_settings_import::checked_vault_path(&root, &relative)
     }
 
@@ -11493,7 +11489,7 @@ impl Workspace {
 
     /// Create the note at `path` from `template` and open it — the
     /// template's prompts are asked first and `{{cursor}}` places the
-    /// caret. A missing template gives a `# Title` heading.
+    /// caret. A disabled template gives a `# Title` heading.
     fn create_note(
         &mut self,
         path: PathBuf,
@@ -11639,6 +11635,11 @@ impl Workspace {
         };
         match prompt {
             crate::templater::Prompt::Text { question, default } => {
+                let question = if question.is_empty() {
+                    self.tr("Value", "Verdi").to_owned()
+                } else {
+                    question
+                };
                 let input = self.cell_input.clone();
                 input.update(cx, |input, cx| input.set_value(default, window, cx));
                 window.open_dialog(cx, move |dialog, _window, _cx| {
@@ -11646,7 +11647,7 @@ impl Workspace {
                     dialog
                         .title(question.clone())
                         .w(px(400.))
-                        .child(div().w_full().child(Input::new(&input).appearance(true)))
+                        .child(Input::new(&input).aria_label(question.clone()).appearance(true))
                         .on_ok(move |_, window, cx| {
                             let answer = input.read(cx).value().to_string();
                             window.close_dialog(cx);
@@ -11664,26 +11665,16 @@ impl Workspace {
                 values,
                 placeholder,
             } => {
-                window.open_dialog(cx, move |dialog, _window, cx| {
-                    let theme = cx.theme();
+                let fallback = self.tr("Choose", "Velg");
+                window.open_dialog(cx, move |dialog, _, _| {
                     let mut list = v_flex().w_full().py_1();
                     for (ix, label) in labels.iter().enumerate() {
                         let value = values.get(ix).cloned().unwrap_or_else(|| label.clone());
                         let next = next.clone();
                         list = list.child(
-                            div()
-                                .id(("template-choice", ix))
-                                .w_full()
-                                .px_3()
-                                .py_1p5()
-                                .cursor_pointer()
-                                .hover(|s| s.bg(theme.muted))
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(theme.foreground)
-                                        .child(label.clone()),
-                                )
+                            Button::new(("template-choice", ix))
+                                .ghost()
+                                .label(label.clone())
                                 .on_click(move |_, window, cx| {
                                     window.close_dialog(cx);
                                     next(value.clone(), window, cx);
@@ -11691,7 +11682,7 @@ impl Workspace {
                         );
                     }
                     let title = if placeholder.is_empty() {
-                        "Choose"
+                        fallback
                     } else {
                         placeholder.as_str()
                     };
@@ -11699,7 +11690,7 @@ impl Workspace {
                         .title(title.to_string())
                         .w(px(400.))
                         .overlay_closable(true)
-                        .child(list)
+                        .child(list.max_h(px(360.)).overflow_y_scrollbar())
                 });
             }
         }
@@ -18363,6 +18354,20 @@ fn copy_into(dir: &Path, src: &Path) -> Option<PathBuf> {
     std::fs::create_dir_all(dir).ok()?;
     std::fs::copy(src, &dest).ok()?;
     Some(dest)
+}
+
+/// Slash suggestions are generated as the user types. Apply the same limits
+/// as the dialog, without asking questions or resolving includes on each key.
+pub(crate) fn template_snippet(
+    root: &Path,
+    path: &Path,
+    title: &str,
+    now: chrono::NaiveDateTime,
+) -> Option<String> {
+    use crate::templater::{expand_bounded, TemplateCtx, MAX_EXPANSION_BYTES};
+    let text = template_workflows::read_template(root, path).ok()?;
+    let ctx = TemplateCtx::new(title, now);
+    Some(expand_bounded(&text, &ctx, MAX_EXPANSION_BYTES).ok()?.text)
 }
 
 /// `<templates_dir>/**/*.md` under the vault root, sorted for a stable dialog list.

@@ -32,7 +32,7 @@ impl Rule {
             Self {
                 period,
                 folder: folder.into(),
-                name: "Untitled".into(),
+                name: settings.language.text("Untitled", "Uten tittel").into(),
                 template: Some(
                     settings
                         .folder_templates
@@ -72,30 +72,30 @@ impl Rule {
             }
             let mut literal = false;
             let mut variable = false;
-            for c in self.name.chars() {
+            for (index,c) in self.name.char_indices() {
                 match c {
                     '[' if !literal => literal = true,
                     ']' if literal => literal = false,
                     '[' | ']' => return None,
-                    'Y' | 'M' | 'D' | 'g' | 'G' | 'W' | 'w' | 'Q' | 'd' if !literal => {
-                        variable = true
+                    _ if !literal => {
+                        variable |= ["YY","M","D","ddd","GGGG","gggg","W","w","Q"]
+                            .iter()
+                            .any(|&token| self.name[index..].starts_with(token));
                     }
                     _ => {}
                 }
             }
+            // A constant name would silently reopen the same note every time.
             if literal || !variable {
                 return None;
             }
-            crate::bases::format_moment(date.and_hms_opt(0, 0, 0)?, &self.name)
+            crate::settings::period_filename(date, &self.name)
         } else {
             if self.name.contains('/') {
                 return None;
             }
-            self.name
-                .strip_suffix(".md")
-                .unwrap_or(&self.name)
-                .trim()
-                .to_owned()
+            let title = self.name.strip_suffix(".md").unwrap_or(&self.name).trim();
+            format!("{title}.md")
         };
         let path = if self.folder.is_empty() {
             name
@@ -107,7 +107,7 @@ impl Rule {
         }) {
             return None;
         }
-        checked_vault_path(root, &format!("{path}.md"))
+        checked_vault_path(root, &path)
     }
 
     pub fn source(&self, root: &Path, settings: &Settings) -> Result<Option<PathBuf>, Problem> {
@@ -146,15 +146,48 @@ pub(super) enum Problem {
 impl Problem {
     pub fn message(&self, lang: Language) -> String {
         match self {
-            Self::Destination => lang.text("Check the vault folder and filename. Use a Moment pattern for periodic notes.", "Sjekk mappen i hvelvet og filnavnet. Bruk et Moment-mønster for periodiske notater."),
-            Self::Source => lang.text("Cannot read this template. Choose a Markdown file inside the vault.", "Kan ikke lese malen. Velg en Markdown-fil i hvelvet."),
-            Self::TooLarge => lang.text("Template or output exceeds 4 MiB. Shorten the template or its includes.", "Malen eller resultatet er over 4 MiB. Forkort malen eller inkluderte notater."),
-            Self::Collision => lang.text("This path is taken. Choose another name or open the existing note.", "Stien er i bruk. Velg et annet navn eller åpne det eksisterende notatet."),
-            Self::Write => lang.text("Could not create the note. Check the destination and try again.", "Kunne ikke opprette notatet. Sjekk målmappen og prøv på nytt."),
-            Self::Stale => lang.text("The vault or rule changed. Reopen the preview.", "Hvelvet eller regelen er endret. Åpne forhåndsvisningen på nytt."),
-            Self::Save => lang.text("Could not save the rule. Check settings access and try again.", "Kunne ikke lagre regelen. Sjekk tilgangen til innstillingene og prøv på nytt."),
-            Self::Include(IncludeError::Missing(name)) => return format!("{} “{name}”.", lang.text("Missing, ambiguous or unreadable include. Check the path to", "Mangler, har flere treff eller kan ikke leses. Sjekk stien til")),
-            Self::Include(IncludeError::Recursive(name)) => return format!("{} “{name}”.", lang.text("Include cycle or limit reached. Check", "Sirkel eller grense for inkludering. Sjekk")),
+            Self::Destination => lang.text(
+                "Check the vault folder and filename. Use a Moment pattern for periodic notes.",
+                "Sjekk mappen i hvelvet og filnavnet. Bruk et Moment-mønster for periodiske notater.",
+            ),
+            Self::Source => lang.text(
+                "Cannot read this template. Choose a Markdown file inside the vault.",
+                "Kan ikke lese malen. Velg en Markdown-fil i hvelvet.",
+            ),
+            Self::TooLarge => lang.text(
+                "Template or output exceeds 4 MiB. Shorten the template or its includes.",
+                "Malen eller resultatet er over 4 MiB. Forkort malen eller inkluderte notater.",
+            ),
+            Self::Collision => lang.text(
+                "This path is taken. Choose another name or open the existing note.",
+                "Stien er i bruk. Velg et annet navn eller åpne det eksisterende notatet.",
+            ),
+            Self::Write => lang.text(
+                "Could not create the note. Check the destination and try again.",
+                "Kunne ikke opprette notatet. Sjekk målmappen og prøv på nytt.",
+            ),
+            Self::Stale => lang.text(
+                "The vault or rule changed. Reopen the preview.",
+                "Hvelvet eller regelen er endret. Åpne forhåndsvisningen på nytt.",
+            ),
+            Self::Save => lang.text(
+                "Could not save the rule. Check settings access and try again.",
+                "Kunne ikke lagre regelen. Sjekk tilgangen til innstillingene og prøv på nytt.",
+            ),
+            Self::Include(IncludeError::Missing(name)) => {
+                let help = lang.text(
+                    "Missing, ambiguous or unreadable include. Check the path to",
+                    "Filen mangler, har flere treff eller kan ikke leses. Sjekk stien til",
+                );
+                return format!("{help} “{name}”.");
+            }
+            Self::Include(IncludeError::Recursive(name)) => {
+                let help = lang.text(
+                    "Include cycle or limit reached. Check",
+                    "Et notat inkluderer seg selv, eller grensen er nådd. Sjekk",
+                );
+                return format!("{help} “{name}”.");
+            }
         }.into()
     }
 }
@@ -245,8 +278,7 @@ pub(super) fn write(root: &Path, path: &Path, text: &str) -> Result<(), Problem>
         .to_str()
         .ok_or(Problem::Destination)?;
     let path = checked_vault_path(root, relative).ok_or(Problem::Destination)?;
-    std::fs::create_dir_all(path.parent().ok_or(Problem::Destination)?)
-        .map_err(|_| Problem::Write)?;
+    crate::cli::create_parent_directories(root, &path).map_err(|_| Problem::Write)?;
     crate::cli::write_new_file(&path, text.as_bytes()).map_err(|err| {
         if err.kind() == std::io::ErrorKind::AlreadyExists {
             Problem::Collision
@@ -393,7 +425,7 @@ mod tests {
         let root = vault("recovery");
         let settings = Settings::default();
         let mut rule = Rule::current(&settings, Some(Period::Week), "");
-        for name in ["", "YYYY-[W", "%G", "[literal]", "../YYYY", "YYYY/../DD"] {
+        for name in ["", "Y", "YYYY-[W", "%G", "[literal]", "../YYYY", "YYYY/../DD"] {
             rule.name = name.into();
             assert!(rule.destination(&root, now().date()).is_none());
         }
@@ -404,6 +436,9 @@ mod tests {
             Err(Problem::Source)
         ));
         let path = root.join("templates/test.md");
+        fs::File::create(&path).unwrap().set_len(MAX_EXPANSION_BYTES as u64 + 1).unwrap();
+        assert!(matches!(prepare(&root, &settings, &rule), Err(Problem::TooLarge)));
+        assert!(crate::app::template_snippet(&root, &path, "Title", now()).is_none());
         for text in [
             "<% tp.file.include('Missing') %>",
             "<% tp.file.include('test') %>",

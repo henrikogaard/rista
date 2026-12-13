@@ -1267,7 +1267,7 @@ pub(crate) fn write_destination(
     let (vault, relative, allow_file) = match command {
         Command::New { vault, name, .. } => (vault, name, true),
         Command::Daily { vault } => {
-            let name = crate::bases::format_moment(now, &settings.daily_format);
+            let name = crate::settings::period_filename(now.date(), &settings.daily_format);
             let mut relative = PathBuf::from(&settings.daily_dir);
             relative.push(name);
             let root = canonical_vault(vault)?;
@@ -1344,7 +1344,7 @@ pub(crate) fn execute_write(
         }
         Command::Daily { vault } => {
             let root = canonical_vault(vault)?;
-            let name = crate::bases::format_moment(now, &settings.daily_format);
+            let name = crate::settings::period_filename(now.date(), &settings.daily_format);
             let mut relative = PathBuf::from(&settings.daily_dir);
             relative.push(name);
             let destination = note_path(&root, &relative, true)?;
@@ -1364,7 +1364,9 @@ pub(crate) fn execute_write(
                         configured_template_path(&root, &settings.templates_dir, "daily.md", true)?;
                     match fs::symlink_metadata(&path) {
                         Ok(_) => read_bounded_note(&path)?,
-                        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                            "# {{title}}\n\n".to_string()
+                        }
                         Err(error) => return Err(io_error(error)),
                     }
                 }
@@ -1533,7 +1535,7 @@ fn validate_destination(root: &Path, destination: &Path, allow_file: bool) -> Re
     Ok(())
 }
 
-fn create_parent_directories(root: &Path, destination: &Path) -> Result<(), CliError> {
+pub(crate) fn create_parent_directories(root: &Path, destination: &Path) -> Result<(), CliError> {
     let parent = destination.parent().ok_or_else(|| {
         CliError::new(
             "The note destination has no parent directory",
@@ -2377,6 +2379,11 @@ mod tests {
             root.canonicalize().unwrap().join("Journal/2026/03/04.md")
         );
         assert_eq!(fs::read_to_string(path).unwrap(), "04 — 2026-03-04");
+        settings.daily_format = "DD.MM.YYYY".into();
+        let daily = Command::Daily { vault: root.clone() };
+        let expected = root.canonicalize().unwrap().join("Journal/04.03.2026.md");
+        assert_eq!(write_destination(&daily,&settings,now).unwrap().1,expected);
+        assert_eq!(execute_write(&daily,&settings,now,&mut io::empty()).unwrap(),expected);
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -2423,6 +2430,12 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), "# 2026-03-04\n\n");
         let tomorrow = run(&daily, &settings, now + chrono::Duration::days(1)).unwrap();
         assert_eq!(fs::read_to_string(tomorrow).unwrap(), "custom 2026-03-05");
+        let without_default = Settings {
+            templates_dir: "empty".into(),
+            ..Settings::default()
+        };
+        let plain_daily = run(&daily, &without_default, now).unwrap();
+        assert_eq!(fs::read_to_string(plain_daily).unwrap(), "# 2026-03-04\n\n");
         let plain = run(&new("Plan", None), &settings, now).unwrap();
         assert_eq!(fs::read_to_string(plain).unwrap(), "custom Plan");
         let other = run(&new("Other", Some("daily".into())), &settings, now).unwrap();

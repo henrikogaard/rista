@@ -1128,6 +1128,18 @@ impl LiveView {
         self.refresh_block_decorations(cx);
     }
 
+    /// Live edits use a separate editor for the active block. The source
+    /// editor's selection can still describe a previous edit or pane.
+    pub(crate) fn selected_block_text(&self, cx: &App) -> Option<String> {
+        self.active_range.as_ref()?;
+        let editor = self.block_editor.read(cx);
+        let range = editor.selected_range();
+        if range.is_empty() {
+            return None;
+        }
+        editor.value().as_ref().get(range).map(str::to_owned)
+    }
+
     pub fn focus_block_for_line(
         &mut self,
         line: usize,
@@ -1978,17 +1990,7 @@ impl LiveView {
         language: crate::settings::Language,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let sel = self.block_editor.read(cx).selected_range();
-        if sel.is_empty() || self.active_range.is_none() {
-            return None;
-        }
-        let selected_text = {
-            let v = self.block_editor.read(cx).value();
-            v.as_ref()
-                .get(sel.clone())
-                .map(str::to_string)
-                .unwrap_or_default()
-        };
+        let selected_text = self.selected_block_text(cx)?;
         let theme = cx.theme().colors;
         Some(
             h_flex()

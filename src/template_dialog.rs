@@ -94,19 +94,25 @@ impl Workspace {
             cx,
         );
         let workspace = cx.entity().downgrade();
-        let selection = self
-            .active_doc()
-            .and_then(|doc| doc.read(cx).selected_text(cx))
-            .map(|(s, _)| s)
-            .unwrap_or_default();
+        let selection = match self.settings.view_mode {
+            ViewMode::Live => self.active
+                .and_then(|index| self.docs.get(index)?.live.as_ref())
+                .and_then(|live| live.read(cx).selected_block_text(cx)),
+            ViewMode::Source | ViewMode::Split => self.active_doc()
+                .and_then(|doc| doc.read(cx).selected_text(cx))
+                .map(|(s, _)| s),
+            ViewMode::Preview => None,
+        }.unwrap_or_default();
         let settings = self.settings.clone();
         let initial = TemplateRule::current(&settings, None, &initial);
-        let name = cx.new(|cx| InputState::new(window, cx));
+        let name = cx.new(|cx| InputState::new(window, cx).default_value(initial.name.clone()));
         let focus = name.clone();
         let folder = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(lang.text("Vault root", "Roten av hvelvet"))
+            InputState::new(window, cx)
+                .placeholder(lang.text("Vault root", "Roten av hvelvet"))
+                .default_value(initial.folder.clone())
         });
-        let source = picker(Vec::new(), 0, window, cx);
+        let source = Self::template_picker(&root, &settings, &initial, window, cx);
         let form = cx.new(|cx: &mut Context<Form>| {
             cx.subscribe_in(
                 &scope,
@@ -120,7 +126,7 @@ impl Workspace {
                 },
             )
             .detach();
-            let mut form = Form {
+            Form {
                 workspace,
                 root,
                 settings,
@@ -132,9 +138,7 @@ impl Workspace {
                 selection,
                 review: None,
                 error: None,
-            };
-            form.load(&initial, window, cx);
-            form
+            }
         });
         window.open_dialog(cx, move |dialog, _, _| {
             let submit = form.clone();
@@ -151,34 +155,16 @@ impl Workspace {
             focus.update(cx, |input, cx| input.focus(window, cx))
         });
     }
-}
 
-impl Form {
-    fn none(&self) -> &'static str {
-        self.settings.language.text("No template", "Ingen mal")
-    }
-
-    fn load(&mut self, rule: &TemplateRule, window: &mut Window, cx: &mut Context<Self>) {
-        self.period = rule.period;
-        self.error = None;
-        self.folder.update(cx, |input, cx| {
-            input.set_value(rule.folder.clone(), window, cx)
-        });
-        self.name.update(cx, |input, cx| {
-            input.set_value(rule.name.clone(), window, cx)
-        });
-        let mut choices = vec![self.none().to_string()];
+    fn template_picker(root: &Path, settings: &Settings, rule: &TemplateRule, window: &mut Window, cx: &mut App) -> Picker {
+        let mut choices = vec![settings.language.text("No template","Ingen mal").to_string()];
         if let Some(period) = rule.period {
-            choices.push(format!(
-                "{} · {}.md",
-                self.settings.language.text("Default", "Standard"),
-                period.name()
-            ));
+            choices.push(default_label(settings.language, period));
         }
         choices.extend(
-            template_files(&self.root, &self.settings.templates_dir)
+            template_files(root, &settings.templates_dir)
                 .iter()
-                .map(|p| vault_rel(&self.root, p)),
+                .map(|p| vault_rel(root, p)),
         );
         let index = match rule.template.as_deref() {
             None => 1,
@@ -188,7 +174,21 @@ impl Form {
                 choices.len() - 1
             }),
         };
-        self.source = picker(choices, index, window, cx);
+        picker(choices, index, window, cx)
+    }
+}
+
+fn default_label(lang: Language, period: Period) -> String {
+    format!("{} · {}.md", lang.text("Default", "Standard"), period.name())
+}
+
+impl Form {
+    fn load(&mut self, rule: &TemplateRule, window: &mut Window, cx: &mut Context<Self>) {
+        self.period = rule.period;
+        self.error = None;
+        self.folder.update(cx, |input, cx| input.set_value(rule.folder.clone(), window, cx));
+        self.name.update(cx, |input, cx| input.set_value(rule.name.clone(), window, cx));
+        self.source = Workspace::template_picker(&self.root,&self.settings,rule,window,cx);
         cx.notify();
     }
 
@@ -202,11 +202,9 @@ impl Form {
             .selected_value()
             .cloned()
             .and_then(|label| {
-                if label == self.none() {
+                if label == self.settings.language.text("No template", "Ingen mal") {
                     Some(String::new())
-                } else if self.period.is_some()
-                    && self.source.read(cx).selected_index(cx) == Some(IndexPath::new(1))
-                {
+                } else if self.period.is_some_and(|p| label == default_label(self.settings.language, p)) {
                     None
                 } else {
                     Some(label)
@@ -337,26 +335,54 @@ impl Render for Form {
             let rule = &review.rule;
             let current = TemplateRule::current(&self.settings, rule.period, &rule.folder);
             let label = |value: &TemplateRule| match value.template.as_deref() {
-                Some("") => self.none().to_owned(),
+                Some("") => lang.text("No template","Ingen mal").to_owned(),
                 Some(path) => path.to_string(),
-                None => format!(
-                    "{} · {}.md",
-                    lang.text("Default", "Standard"),
-                    value.period.unwrap().name()
-                ),
+                None => value.period.map(|p| default_label(lang,p)).unwrap_or_default(),
+            };
+            let summary = if current.template == rule.template {
+                label(rule)
+            } else {
+                format!("{} → {}", label(&current), label(rule))
+            };
+            let help = if rule.period.is_some() {
+                lang.text(
+                    "Save rule sets the folder, format and template for this period across vaults. Existing notes stay unchanged.",
+                    "Lagre regel angir mappe, format og mal for perioden i alle hvelv. Eksisterende notater forblir uendret.",
+                )
+            } else {
+                lang.text(
+                    "Save rule applies this template to new notes in this exact folder across vaults. The sample title and selection are never saved in the rule.",
+                    "Lagre regel gjelder nye notater i akkurat denne mappen i alle hvelv. Eksempeltittelen og utvalget lagres ikke i regelen.",
+                )
             };
             content = content
-                .child(div().font_semibold().child(vault_rel(&self.root,&review.path)))
-                .child(div().text_xs().text_color(muted).child(format!("{} → {}",label(&current),label(rule))))
-                .child(Textarea::new(&review.markdown).aria_label(lang.text("Expanded Markdown","Utvidet Markdown")).readonly(true).h(px(174.)))
-                .when(review.malformed, |col| col.child(lang.text("A malformed tag is kept as text.","En ugyldig variabel står igjen som tekst.")))
-                .when(review.expanded.unsupported > 0, |col| col.child(lang.text("Unsupported tags and scripts stay as written. Scripts never run.","Ukjente uttrykk og skript beholdes som tekst. Skript kjøres aldri.")))
-                .when(review.collision,|col| col.child(div().text_color(cx.theme().danger).child(TemplateProblem::Collision.message(lang))))
-                .child(div().text_xs().text_color(muted).child(if rule.period.is_some() {
-                    lang.text("Save rule sets the folder, format and template for this period across vaults. Existing notes stay unchanged.","Lagre regel angir mappe, format og mal for perioden i alle hvelv. Eksisterende notater forblir uendret.")
-                } else {
-                    lang.text("Save rule applies the template to new notes in this exact folder across vaults. The sample title and selection are never saved in the rule.","Lagre regel gjelder nye notater i akkurat denne mappen i alle hvelv. Eksempeltittelen og utvalget lagres ikke i regelen.")
-                }));
+                .child(div().font_semibold().child(vault_rel(&self.root, &review.path)))
+                .child(div().text_xs().text_color(muted).child(summary))
+                .child(
+                    Textarea::new(&review.markdown)
+                        .aria_label(lang.text("Expanded Markdown", "Utvidet Markdown"))
+                        .readonly(true)
+                        .h(px(174.)),
+                )
+                .when(review.malformed, |col| {
+                    col.child(lang.text(
+                        "A malformed tag is kept as text.",
+                        "En ugyldig variabel står igjen som tekst.",
+                    ))
+                })
+                .when(review.expanded.unsupported > 0, |col| {
+                    col.child(lang.text(
+                        "Unsupported tags and scripts stay as written. Scripts never run.",
+                        "Ukjente uttrykk og skript beholdes som tekst. Skript kjøres aldri.",
+                    ))
+                })
+                .when(review.collision, |col| {
+                    col.child(
+                        div().text_color(cx.theme().danger)
+                            .child(TemplateProblem::Collision.message(lang)),
+                    )
+                })
+                .child(div().text_xs().text_color(muted).child(help));
             actions = actions
                 .child(
                     Button::new("edit-rule")
@@ -393,15 +419,51 @@ impl Render for Form {
             } else {
                 lang.text("Note name", "Notatnavn")
             };
+            let template_dir = match self.settings.templates_dir.as_str() {
+                "" | "." => lang.text("the vault root", "roten av hvelvet"),
+                dir => dir,
+            };
+            let no_template = self.source.read(cx).selected_value()
+                .is_some_and(|label| label == lang.text("No template", "Ingen mal"));
             content = content
-                .child(v_flex().gap_1().child(workflow).child(Select::new(&self.scope).accessibility_label(workflow).w_full()))
-                .child(v_flex().gap_1().child(template).child(Select::new(&self.source).accessibility_label(template).w_full()))
-                .child(h_flex().gap_3()
-                    .child(v_flex().flex_1().min_w_0().gap_1().child(folder).child(Input::new(&self.folder).aria_label(folder)))
-                    .child(v_flex().flex_1().min_w_0().gap_1().child(name).child(Input::new(&self.name).aria_label(name))))
-                .child(div().text_xs().text_color(muted).child(lang.text("Moment formats · YYYY-MM-DD · GGGG-[W]WW · YYYY-[Q]Q","Moment-formater · YYYY-MM-DD · GGGG-[W]WW · YYYY-[Q]Q")))
-                .child(div().font_family(cx.theme().mono_font_family.clone()).text_xs().child("{{title}} · {{date:DD.MM.YYYY}} · {{time:HH:mm}} · {{cursor}}\n<% tp.file.selection() %> · <% tp.file.include('[[Note]]') %>"))
-                .child(div().text_xs().text_color(muted).child(lang.text("Preview uses the current selection. Only Insert template reads the clipboard.","Forhåndsvisningen bruker utvalget. Bare Sett inn mal leser utklippstavlen.")));
+                .child(
+                    v_flex().gap_1().child(workflow)
+                        .child(Select::new(&self.scope).accessibility_label(workflow).w_full()),
+                )
+                .child(
+                    v_flex().gap_1().child(template)
+                        .child(Select::new(&self.source).accessibility_label(template).w_full()),
+                )
+                .child(
+                    h_flex().gap_3()
+                        .child(
+                            v_flex().flex_1().min_w_0().gap_1().child(folder)
+                                .child(Input::new(&self.folder).aria_label(folder)),
+                        )
+                        .child(
+                            v_flex().flex_1().min_w_0().gap_1().child(name)
+                                .child(Input::new(&self.name).aria_label(name)),
+                        ),
+                )
+                .child(div().text_xs().text_color(muted).child(lang.text(
+                    "Moment formats · YYYY-MM-DD · GGGG-[W]WW · YYYY-[Q]Q",
+                    "Moment-formater · YYYY-MM-DD · GGGG-[W]WW · YYYY-[Q]Q",
+                )))
+                .child(
+                    div().font_family(cx.theme().mono_font_family.clone()).text_xs()
+                        .child("{{title}} · {{date:DD.MM.YYYY}} · {{time:HH:mm}} · {{cursor}}\n<% tp.file.selection() %> · <% tp.file.include('[[Note]]') %>"),
+                )
+                .child(div().text_xs().text_color(muted).child(lang.text(
+                    "Preview uses the current selection. Only Insert template reads the clipboard.",
+                    "Forhåndsvisningen bruker utvalget. Bare Sett inn mal leser utklippstavlen.",
+                )))
+                .when(no_template, |col| {
+                    let help = lang.text(
+                        "To add a template, put a Markdown file in",
+                        "Legg nye maler som Markdown-filer i",
+                    );
+                    col.child(div().text_xs().text_color(muted).child(format!("{help} {template_dir}.")))
+                });
             actions = actions.child(
                 Button::new("preview-rule")
                     .label(lang.text("Preview", "Forhåndsvis"))

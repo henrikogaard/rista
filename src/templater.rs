@@ -53,7 +53,7 @@ pub struct Expanded {
     pub text: String,
     /// Byte offset of the first `{{cursor}}` / `tp.file.cursor()`.
     pub cursor: Option<usize>,
-    /// `<% … %>` commands left as written (unsupported or scripts).
+    /// Variables, commands and scripts left as written.
     pub unsupported: usize,
     pub include_error: Option<IncludeError>,
 }
@@ -77,7 +77,7 @@ pub fn prompts(text: &str) -> Vec<Prompt> {
     for call in calls(text) {
         match (call.module.as_str(), call.name.as_str()) {
             ("system", "prompt") => out.push(Prompt::Text {
-                question: arg_str(&call.args, 0).unwrap_or_else(|| "Value".into()),
+                question: arg_str(&call.args, 0).unwrap_or_default(),
                 default: arg_str(&call.args, 1).unwrap_or_default(),
             }),
             ("system", "suggester") => {
@@ -212,7 +212,7 @@ fn calls(source: &str) -> impl Iterator<Item = Call> + '_ {
     })
 }
 
-/// Fill in a template — see the module docs for what's supported.
+#[cfg(test)]
 pub fn expand(text: &str, ctx: &TemplateCtx) -> Expanded {
     expand_bounded(text, ctx, usize::MAX).expect("unbounded template expansion")
 }
@@ -248,10 +248,8 @@ impl Expansion {
 
     fn render(&mut self, text: &str, ctx: &TemplateCtx) -> Result<(), ()> {
         let mut from = 0;
-        let mut answers =
-            ctx.answers
-                .iter()
-                .take(if self.stack.is_empty() { usize::MAX } else { 0 });
+        // Included prompts use their own defaults, never an outer answer.
+        let mut answers = if self.stack.is_empty() { ctx.answers } else { &[] }.iter();
         let start = self.result.text.len();
         for tag in tags(text) {
             self.append(&text[from..tag.start])?;
@@ -285,13 +283,15 @@ impl Expansion {
                         || self.remaining == 0
                     {
                         IncludeError::Recursive(name)
-                    } else if let Some(source) = ctx.include.and_then(|include| include(&name)) {
-                        self.remaining -= 1;
-                        self.stack.push(name);
-                        self.render(&source, ctx)?;
-                        self.stack.pop();
-                        continue;
                     } else {
+                        // A failed lookup can also traverse the whole vault.
+                        self.remaining -= 1;
+                        if let Some(source) = ctx.include.and_then(|include| include(&name)) {
+                            self.stack.push(name);
+                            self.render(&source, ctx)?;
+                            self.stack.pop();
+                            continue;
+                        }
                         IncludeError::Missing(name)
                     };
                     self.result.include_error.get_or_insert(error);
@@ -326,7 +326,6 @@ enum Arg {
 struct Call {
     module: String,
     name: String,
-    /// `None` for a property read (`tp.file.title`).
     args: Vec<Arg>,
     is_call: bool,
 }
@@ -464,11 +463,13 @@ impl Parser<'_> {
                     }
                     if !matches!(self.peek()?, '"' | '\'' | '`') {
                         return None;
-                    };
+                    }
                     items.push(self.string()?);
                     self.ws();
                     if self.peek() == Some(',') {
                         self.i += 1;
+                    } else if self.peek() != Some(']') {
+                        return None;
                     }
                 }
             }
@@ -924,6 +925,35 @@ mod tests {
         assert_eq!(out.cursor, Some("Aø".len()));
         assert_eq!(out.unsupported, 1);
         assert_eq!(out.text, "Aø<%* tp.file.title %>");
+    }
+
+    #[test]
+    fn includes_use_prompt_defaults_and_leave_outer_answers_literal() {
+        let include = |_: &str| Some("<% tp.system.prompt('Nested', 'default') %>".into());
+        let ctx = TemplateCtx {
+            include: Some(&include),
+            answers: &["{{title}}".into()],
+            ..TemplateCtx::new("Title", now())
+        };
+        let source = "<% tp.file.include('First') %> | <% tp.system.prompt('Outer') %>";
+        assert_eq!(prompts(source).len(), 1);
+        assert_eq!(expand(source, &ctx).text, "default | {{title}}");
+    }
+
+    #[test]
+    fn failed_include_lookups_also_count_towards_the_limit() {
+        let calls = std::cell::Cell::new(0);
+        let missing = |_: &str| {
+            calls.set(calls.get() + 1);
+            None
+        };
+        let ctx = TemplateCtx {
+            include: Some(&missing),
+            ..TemplateCtx::new("Title", now())
+        };
+        let source = "<% tp.file.include('Missing') %>".repeat(65);
+        assert!(expand(&source, &ctx).include_error.is_some());
+        assert_eq!(calls.get(), 64);
     }
 
     #[test]
