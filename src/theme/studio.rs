@@ -482,6 +482,13 @@ impl Render for Studio {
                     .flex_none()
                     .border_t_1()
                     .border_color(cx.theme().border)
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(t("After saving", "Etter lagring")),
+                    )
                     .child(
                         TabBar::new("use-mode")
                             .flex_none()
@@ -499,7 +506,7 @@ impl Render for Studio {
                                 cx.notify();
                             })),
                     )
-                    .child(div().flex_1())
+                    .child(div().w_2())
                     .child(
                         Button::new("cancel-pair")
                             .small()
