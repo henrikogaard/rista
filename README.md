@@ -59,6 +59,9 @@ the look and feel of the Mac.
   terminal, Raycast, or Shortcuts. The **Inbox** view lists captures oldest
   first, with **Open**, **Move to…** (links follow the note), and **Done**
   (moves it to the vault trash), each undoable.
+- The [local web clipper](docs/web-clipper.md) saves a selection, article,
+  image or bookmark. Open the download to review Markdown, source, date and
+  images before choosing a vault and saving to Inbox or another folder.
 - **Daily notes** carry yesterday's loose ends forward: **Carry over unfinished
   tasks** lists the open `- [ ]` tasks from the last seven daily notes, copies
   the ones you keep under `## Carried over` in today's note with a link back,
