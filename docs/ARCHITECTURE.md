@@ -52,7 +52,7 @@ The [release history](../CHANGELOG.md) records the introduction of Live in
 
 | Scope | Storage and examples |
 | --- | --- |
-| App | On macOS, `~/Library/Application Support/no.ogard.rista/` contains `settings.json`, `keymap.json`, `themes/` and `snippets/`. Appearance, language and shortcuts apply across vaults. |
+| App | On macOS, `~/Library/Application Support/no.ogard.rista/` contains `settings.json`, `keymap.json`, `themes/` and `snippets/`. This directory holds app defaults for appearance, language and shortcuts. See [import scope](vault-settings-import.md#scope). |
 | Window and pane | Window sessions in `settings.json` retain vault, tabs, active folder, sidebar and inspector. The editor layout records pane groups and modes. See `LOCAL_FIELDS` in [windows.rs](../src/windows.rs). |
 | Vault | Markdown, attachments, `.base` and `.canvas` files stay in the selected folder. Vault history and trash use `.rista/`. Folder dashboard preferences live in the introduction's frontmatter. |
 | Note | Properties, links and `cssclasses` travel with the Markdown. The matching snippet files belong to the app configuration. [Snippet resolution](style-snippets.md) applies enabled global snippets before note classes. |

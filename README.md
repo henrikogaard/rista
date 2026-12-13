@@ -172,7 +172,7 @@ sharing a note.
   colour.
 - **Create theme…** exports the active palette as JSON; edit it, reload, done.
   See [custom palettes](DESIGN.md#custom-palettes).
-- Settings (`⌘,`) holds app-wide appearance, font and language preferences.
+- Open Settings (`⌘,`) to adjust appearance, fonts and language.
   Windows remember their own vault, tabs and pane layout. See
   [what travels with a note](#personalise-notes-and-colours).
 - Navigation available in English and Norwegian.
@@ -231,12 +231,12 @@ replaced by browsing.
 - Settings → **Properties** controls whether frontmatter starts expanded,
   collapsed, or hidden. The inspector still provides editing when hidden.
 - [Style snippets](docs/style-snippets.md) live on this Mac. Turn one on in
-  Settings for all notes, or add its filename without `.json` to a note's
+  Settings to style multiple notes, or add its filename without `.json` to a note's
   `cssclasses`. The class names travel with the note. Copy the matching
   snippet to each Mac that should use it.
 - Vault history and dashboard settings stay with the folder. A
   [vault settings import](docs/vault-settings-import.md) previews compatible
-  preferences before applying them across vaults.
+  preferences and shows which settings will change before you confirm.
 - Choose independent light and dark palettes: Graphite (default), Slate, Fjord,
   Rose, Mono, Gruvbox, Nord, Solarized, or Catppuccin.
 - **Create theme…** copies the active palette to an editable JSON file.
