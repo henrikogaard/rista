@@ -2452,6 +2452,72 @@ mod tests {
     }
 
     #[test]
+    fn external_file_append_waits_for_a_pending_note() {
+        let root = temp_dir().canonicalize().unwrap();
+        let note = root.join("Report.md");
+        let marker = root.join(".Report.md.icloud");
+        fs::write(&marker, b"metadata").unwrap();
+        let command = Command::Append {
+            vault: root.clone(),
+            note: "Report.md".into(),
+            text: Some(" local".into()),
+        };
+        let append = || {
+            execute_write(
+                &command,
+                &Settings::default(),
+                chrono::Local::now().naive_local(),
+                &mut io::empty(),
+            )
+        };
+        let err = append().unwrap_err();
+        assert!(err.english.contains("Download pending"));
+        assert!(err.norwegian.contains("Venter på nedlasting"));
+        assert!(!note.exists());
+        assert_eq!(fs::read(&marker).unwrap(), b"metadata");
+
+        fs::remove_file(marker).unwrap();
+        fs::write(&note, b"peer").unwrap();
+        assert_eq!(append().unwrap(), note);
+        assert_eq!(fs::read(note).unwrap(), b"peer local");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn external_file_append_rechecks_a_pending_name_after_validation() {
+        let root = temp_dir().canonicalize().unwrap();
+        let note = root.join("Report.md");
+        validate_destination(&root, &note, true).unwrap();
+        let marker = root.join(".Report.md.icloud");
+        fs::write(&marker, b"metadata").unwrap();
+        assert!(append_atomically(&root, &note, b"local", false).is_err());
+        assert!(!note.exists());
+        assert_eq!(fs::read(&marker).unwrap(), b"metadata");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        fs::remove_file(marker).unwrap();
+        append_atomically(&root, &note, b"local", false).unwrap();
+        assert_eq!(fs::read(note).unwrap(), b"local");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn external_file_pending_folder_blocks_validation_and_creation() {
+        let root = temp_dir().canonicalize().unwrap();
+        let note = root.join("Inbox").join("Report.md");
+        validate_destination(&root, &note, false).unwrap();
+        let marker = root.join(".Inbox.icloud");
+        fs::write(&marker, b"metadata").unwrap();
+        assert!(create_parent_directories(&root, &note).is_err());
+        assert!(validate_destination(&root, &note, false).is_err());
+        assert!(!root.join("Inbox").exists());
+        assert_eq!(fs::read(&marker).unwrap(), b"metadata");
+        fs::remove_file(marker).unwrap();
+        create_parent_directories(&root, &note).unwrap();
+        assert!(root.join("Inbox").is_dir());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn append_preserves_exact_bytes_and_snapshots_the_previous_note() {
         let root = temp_dir();
         let note = root.join("note.md");
