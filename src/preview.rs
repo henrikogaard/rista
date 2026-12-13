@@ -2772,6 +2772,7 @@ fn decode_entities(s: &str) -> String {
 // ------------------------------------------------------------------
 
 struct BaseEmbed {
+    language: String,
     spec: String,
 }
 
@@ -2792,12 +2793,14 @@ impl MarkdownPlugin for BaseEmbedPlugin {
         let mdast::Node::Code(code) = node else {
             return None;
         };
-        if code.lang.as_deref() != Some("base") {
+        let language = code.lang.as_deref()?.to_ascii_lowercase();
+        if !matches!(language.as_str(), "base" | "dataview" | "dataviewjs") {
             return None;
         }
         Some(MarkdownNode::new(
             "base-embed",
             BaseEmbed {
+                language,
                 spec: code.value.clone(),
             },
         ))
@@ -2808,6 +2811,7 @@ impl MarkdownPlugin for BaseEmbedPlugin {
         let key = {
             use std::hash::{Hash, Hasher};
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            embed.language.hash(&mut hasher);
             embed.spec.hash(&mut hasher);
             // `this` differs per host — identical specs in different
             // notes must not share the cached view entity.
@@ -2821,7 +2825,7 @@ impl MarkdownPlugin for BaseEmbedPlugin {
                 None => {
                     let view = cx.new(|cx| {
                         crate::bases::BaseView::for_inline(
-                            embed.spec.clone(),
+                            crate::bases::SpecSrc::fence(&embed.language, embed.spec.clone()),
                             self.ctx.vault.clone(),
                             self.ctx.workspace.clone(),
                             self.ctx.doc_path.clone(),
@@ -2836,7 +2840,7 @@ impl MarkdownPlugin for BaseEmbedPlugin {
         };
         div()
             .w_full()
-            .h(px(320.))
+            .when(embed.language == "base", |d| d.h(px(320.)))
             .my_2()
             .border_1()
             .border_color(cx.theme().border)
@@ -3525,41 +3529,45 @@ impl MarkdownPlugin for TranscludePlugin {
             .or_else(|| self.ctx.vault.read(cx).resolve_wikilink(&embed.target));
         let anchor = embed.target.split_once('#').map(|(_, a)| a.to_string());
         // `![[db.base]]` embeds the live base view —
-        // keyed by spec text + view anchor so the view survives re-renders.
+        // key by target (including the anchor) so equal YAML in different files stays independent.
         if let Some(path) = resolved.as_ref().filter(|p| crate::app::is_base(p)) {
             if let Ok(spec) = std::fs::read_to_string(path) {
                 let key = {
                     use std::hash::{Hash, Hasher};
                     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-                    spec.hash(&mut hasher);
+                    "transclude".hash(&mut hasher);
+                    embed.target.hash(&mut hasher);
                     self.ctx.doc_path.hash(&mut hasher);
-                    anchor.hash(&mut hasher);
                     hasher.finish()
                 };
                 let view = {
                     let mut views = self.ctx.views.lock().expect("embed views");
                     match views.get(&key) {
-                        Some(view) => view.clone(),
-                        None => {
+                        Some(view) if view.read(cx).matches_transclusion(&spec) => view.clone(),
+                        _ => {
                             let view = cx.new(|cx| {
-                                crate::bases::BaseView::for_inline(
-                                    spec.clone(),
+                                let mut view = crate::bases::BaseView::for_inline(
+                                    crate::bases::SpecSrc::Transclusion {
+                                        target: embed.target.clone(),
+                                        spec,
+                                    },
                                     self.ctx.vault.clone(),
                                     self.ctx.workspace.clone(),
                                     self.ctx.doc_path.clone(),
                                     window,
                                     cx,
-                                )
+                                );
+                                // Apply the initial anchor only once, preserving later tab choices.
+                                if let Some(anchor) = anchor.as_deref() {
+                                    view.select_view_by_name(anchor, cx);
+                                }
+                                view
                             });
                             views.insert(key, view.clone());
                             view
                         }
                     }
                 };
-                // `![[db.base#View]]` opens on the named view.
-                if let Some(anchor) = anchor.as_deref() {
-                    view.update(cx, |view, cx| view.select_view_by_name(anchor, cx));
-                }
                 return div()
                     .w_full()
                     .h(px(embed.height.unwrap_or(320.).clamp(80., 4000.)))

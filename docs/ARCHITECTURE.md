@@ -23,7 +23,7 @@ The [release history](../CHANGELOG.md) records the introduction of Live in
 | `src/extensions.rs`, `src/tools_panel.rs` | Bounded declarative JSON manifests, command registration, and per-launch process confirmation. |
 | `src/terminal_session.rs`, `src/terminal.rs` | Portable PTY lifecycle, bounded VT screen/scrollback, and native terminal input/rendering. |
 | `src/preview.rs` | Markdown preview and its `MarkdownPlugin` processing pipeline. |
-| `src/bases.rs` | YAML `.base` queries, formulas, relations, rollups and views including calendar and timeline. |
+| `src/bases.rs`, `src/bases/` | YAML Bases, shared [report validation](structured-reports.md), native Dataview list, table and task previews, relations and rollups. |
 | `src/properties.rs` | Frontmatter properties. |
 | `src/history.rs` | Vault-local history under `.rista/history` and trash. |
 | `src/graph.rs` | Note and link graph. |

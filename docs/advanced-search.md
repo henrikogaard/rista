@@ -31,3 +31,8 @@ within one corresponding region.
 
 Choose **Bookmark search** to save the query, case setting and sort order
 for the current vault.
+
+In a note, use a `query` fence for a read-only preview of the first six
+matching files and their match counts. For example, `task-todo:review`
+lists files with outstanding reviews. For individual checkboxes, columns
+or sorted lists, see [structured reports](structured-reports.md).

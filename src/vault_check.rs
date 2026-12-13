@@ -71,6 +71,7 @@ impl Report {
                 let kind = match lang {
                     "query" if crate::search_query::parse_query(&code.value).is_ok() => Kind::Query,
                     "query" => Kind::QueryIssue,
+                    "dataview" if bases::dataview_diagnostic(&code.value).is_ok() => Kind::Query,
                     "dataview" => Kind::QueryIssue,
                     "base" => return self.base(path, &code.value),
                     "dataviewjs" => Kind::Script,
