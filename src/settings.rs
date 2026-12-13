@@ -207,6 +207,7 @@ pub struct Settings {
     pub show_line_numbers: bool,
     #[serde(default)]
     pub vim_mode: bool,
+    pub prose: crate::prose::Options,
     pub spellcheck_enabled: bool,
     pub spellcheck_languages: Vec<String>,
     #[serde(default)]
@@ -536,6 +537,7 @@ impl Default for Settings {
             soft_wrap: true,
             show_line_numbers: false,
             vim_mode: false,
+            prose: Default::default(),
             spellcheck_enabled: cfg!(target_os = "macos"),
             spellcheck_languages: Vec::new(),
             extract_behavior: crate::note_composer::ExtractBehavior::default(),

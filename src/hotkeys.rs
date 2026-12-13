@@ -357,6 +357,14 @@ const ACTION_COMMANDS: &[CommandSpec] = &[
         ToggleTypewriter
     ),
     action_command!(
+        "prose_assistance",
+        "Prose assistance…",
+        "Skrivehjelp…",
+        Some("secondary-;"),
+        None,
+        ProseAssistance
+    ),
+    action_command!(
         "writing_focus",
         "Writing focus…",
         "Skrivefokus…",
@@ -891,9 +899,12 @@ fn parse_config(source: &str) -> Result<KeymapConfig, HotkeyNotice> {
             );
         }
     }
-    // These palette commands used to have no defaults. A pre-existing
-    // assignment takes precedence over a new default on keymap load.
-    for id in ["toggle_focus_mode", "toggle_typewriter_mode"] {
+    // Existing assignments take precedence over defaults added later.
+    for id in [
+        "toggle_focus_mode",
+        "toggle_typewriter_mode",
+        "prose_assistance",
+    ] {
         if bindings.contains_key(id) {
             continue;
         }
@@ -1426,6 +1437,16 @@ mod tests {
             .id
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')));
+    }
+
+    #[test]
+    fn prose_shortcut_respects_existing_keymaps() {
+        let config = parse_config(r#"{"version":1,"bindings":{"save":"secondary-;"}}"#).unwrap();
+        assert_eq!(effective_shortcut(&config, "prose_assistance"), None);
+        assert_eq!(
+            effective_shortcut(&config, "save").as_deref(),
+            Some("secondary-;")
+        );
     }
 
     #[test]

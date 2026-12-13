@@ -216,7 +216,7 @@ pub struct Document {
     /// italic, dimmed markers. Lazily created on first refresh.
     decorations: Option<TextDecorationCollection>,
     spell_decorations: Option<TextDecorationCollection>,
-    spell_checker: Rc<dyn SpellChecker>,
+    pub(crate) spell_checker: Rc<dyn SpellChecker>,
     spell_enabled: bool,
     spell_languages: Vec<String>,
     spell_analysis: Option<(u64, Arc<Analysis>)>,

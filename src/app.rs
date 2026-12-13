@@ -79,6 +79,8 @@ mod pdf_export_ui;
 mod performance;
 #[path = "preset_picker.rs"]
 mod preset_picker;
+#[path = "prose_review.rs"]
+mod prose_review;
 #[path = "replace.rs"]
 mod replace;
 #[path = "saved_workspaces.rs"]
@@ -689,6 +691,7 @@ pub(crate) enum PaletteCmd {
     FocusRail,
     ToggleRail,
     WritingFocus,
+    ProseAssistance,
     ToggleFocus,
     WritingGoals,
     ToggleTypewriter,
@@ -824,6 +827,7 @@ impl PaletteCmd {
         Self::FocusRail,
         Self::ToggleRail,
         Self::WritingFocus,
+        Self::ProseAssistance,
         Self::ToggleFocus,
         Self::WritingGoals,
         Self::ToggleTypewriter,
@@ -955,6 +959,7 @@ impl PaletteCmd {
             FocusRail => "focus_heading_rail",
             ToggleRail => "toggle_heading_rail",
             WritingFocus => "writing_focus",
+            ProseAssistance => "prose_assistance",
             ToggleFocus => "toggle_focus_mode",
             WritingGoals => "writing_goals",
             ToggleTypewriter => "toggle_typewriter_mode",
@@ -1091,6 +1096,7 @@ impl PaletteCmd {
             FocusRail => "Fokuser på overskriftslisten",
             ToggleRail => "Vis eller skjul overskriftslisten",
             WritingFocus => "Skrivefokus…",
+            ProseAssistance => "Skrivehjelp…",
             ToggleFocus => "Veksle setningsfokus",
             WritingGoals => "Skrivemål…",
             ToggleTypewriter => "Veksle skrivemaskinmodus",
@@ -1618,6 +1624,23 @@ impl PaletteCmd {
                 "Toggle heading rail",
                 &["show", "hide", "minimap", "overskrifter"],
             ),
+            ProseAssistance => (
+                assets::IconName::Check,
+                "Prose assistance…",
+                &[
+                    "spelling",
+                    "spell check",
+                    "grammar",
+                    "smart quotes",
+                    "dashes",
+                    "punctuation",
+                    "language",
+                    "stavekontroll",
+                    "grammatikk",
+                    "tegnsetting",
+                    "språk",
+                ],
+            ),
             WritingFocus => (
                 assets::IconName::Frame,
                 "Writing focus…",
@@ -2050,6 +2073,7 @@ impl Workspace {
                 activation_sub,
                 theme_catalog_sub,
                 style_catalog_sub,
+                Self::observe_punctuation(cx),
             ],
         };
 
@@ -9207,6 +9231,7 @@ impl Workspace {
             PaletteCmd::Outline => self.defer_dialog(Self::show_outline, window, cx),
             PaletteCmd::FocusRail => self.focus_rail(window, cx),
             PaletteCmd::ToggleRail => self.toggle_rail(window, cx),
+            PaletteCmd::ProseAssistance => self.defer_dialog(Self::show_prose, window, cx),
             PaletteCmd::WritingFocus => self.on_writing_focus(&WritingFocus, window, cx),
             PaletteCmd::ToggleFocus => self.on_toggle_focus(&ToggleSentenceFocus, window, cx),
             PaletteCmd::ToggleTypewriter => {
@@ -16924,6 +16949,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_zoom_reset))
             .on_action(cx.listener(Self::on_open_palette))
             .on_action(cx.listener(Self::on_run_palette_command))
+            .on_action(
+                cx.listener(|this, _: &ProseAssistance, window, cx| this.show_prose(window, cx)),
+            )
             .on_action(cx.listener(Self::on_spell_correction))
             .on_action(cx.listener(Self::on_spell_ignore))
             .on_action(cx.listener(Self::on_spell_learn))

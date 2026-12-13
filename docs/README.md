@@ -16,6 +16,7 @@ records what shipped in each release, including the four modes in 0.4.0.
 - [Theme editor](theme-editor.md) — preview, save and exchange a pair of palettes.
 - [Structured reports](structured-reports.md) — Bases and Dataview compatibility, task queries and examples.
 - [Advanced search](advanced-search.md) — query operators, scopes, and embedded query blocks.
+- [Prose assistance / Skrivehjelp](prose-assistance.md) — punctuation, spelling and grammar in English and Norwegian.
 - [Sentence focus](sentence-focus.md) — dimming, typewriter scrolling and Zen.
 - [Vim mode](vim-mode.md) — the optional modal editing command subset and limitations.
 - [Writing typography](typography.md) — fonts, heading levels, spacing, page layout and reusable styles.

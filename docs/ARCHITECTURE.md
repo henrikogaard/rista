@@ -133,6 +133,17 @@ and a dedicated macOS test desktop. The binary path is on the test machine.
 The script creates a temporary profile and synthetic note, checks saved
 Markdown, and prints the capture directory for checking the visible selection.
 
+### Prose assistance
+
+`src/prose_review.rs` handles typed punctuation and explicit note review.
+`src/prose.rs` contains the opt-in rules. They share the Markdown spans in
+`src/spellcheck.rs`, which exclude metadata, code, math and link targets.
+Each substitution follows literal input in the document's native history.
+Review works on a snapshot and checks the document identity, content revision
+and UTF-8 source before applying an edit. Grammar runs locally. Only extracted
+words go to the existing macOS spelling service, in batches of up to 128 for
+review. See [Prose assistance](prose-assistance.md) for limits.
+
 ### Section navigation
 
 Live and Preview reserve a separate strip for notes with at least two

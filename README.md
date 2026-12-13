@@ -88,6 +88,8 @@ links and tasks are written. Press `⌘1` to return to Live.
 - Autosave, session restore, local page history, and a zen mode for focused
   writing. Combine [sentence focus](docs/sentence-focus.md) with typewriter
   scrolling to keep the current sentence in view as you type.
+- [Prose assistance](docs/prose-assistance.md) (`⌘;`) offers optional smart
+  punctuation, local grammar suggestions and macOS spelling in Live and Source.
 - **Quick capture** (`⌘⇧I`) saves a thought as its own note in `Inbox/`
   without leaving what you are writing; `rista inbox` does the same from the
   terminal, Raycast, or Shortcuts. The **Inbox** view lists captures oldest

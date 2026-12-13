@@ -51,6 +51,7 @@ mod pdf_backend;
 mod pdf_export;
 mod preview;
 mod properties;
+mod prose;
 mod query_embed;
 mod schedule_tasks;
 mod scoped_preferences;
@@ -781,6 +782,10 @@ fn menus(language: settings::Language, developer_tools: bool) -> Vec<Menu> {
                 disabled: false,
             },
             MenuItem::separator(),
+            MenuItem::action(
+                language.text("Prose Assistance…", "Skrivehjelp…"),
+                ProseAssistance,
+            ),
             MenuItem::Action {
                 name: language.text("Find in note…", "Finn i notat…").into(),
                 action: Box::new(input::Search),

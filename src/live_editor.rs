@@ -1160,6 +1160,22 @@ impl LiveView {
         self.sync_selection(cx);
     }
 
+    pub(crate) fn prose_caret(&self, window: &mut Window, cx: &mut App) -> Option<usize> {
+        if !self
+            .block_editor
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+            || self
+                .block_editor
+                .update(cx, |ed, cx| ed.marked_text_range(window, cx).is_some())
+        {
+            return None;
+        }
+        let selection = self.document_selection(cx)?;
+        selection.is_empty().then_some(selection.start)
+    }
+
     pub fn focus_active_or_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let sel = self.doc.read(cx).editor.read(cx).selected_range();
         if self.document_selection(cx) != Some(sel.clone())
