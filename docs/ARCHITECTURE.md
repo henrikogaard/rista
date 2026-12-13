@@ -1,7 +1,8 @@
 # Architecture
 
 Rísta is a Rust 2021 desktop binary built with GPUI through `gpui-kit` 0.7.
-The [release history](../CHANGELOG.md) records the introduction of Live in
+The macOS package also includes the optional [Desktop Capture](desktop-capture.md)
+helper and Share extension. The [release history](../CHANGELOG.md) records the introduction of Live in
 0.4.0. Earlier renderer designs live in the [archive](archive/pre-gpui/README.md).
 
 ## Runtime map
@@ -32,6 +33,7 @@ The [release history](../CHANGELOG.md) records the introduction of Live in
 | `src/decorations.rs` | Editor decorations. |
 | `src/settings.rs`, `src/settings_panel.rs` | Preferences, saved window state and the Settings sheet. |
 | `src/theme.rs`, `src/style_snippets.rs` | Built-in and custom palettes, global snippets and per-note style resolution. |
+| `macos/capture/`, `src/cli/desktop.rs` | The sandboxed Share extension passes one draft to the native panel. Only Save invokes the bundled executable with `--desktop-capture` and bounded JSON on stdin. The CLI lock and socket coordinate with open editors. |
 
 ## From a shortcut to a saved note
 

@@ -96,6 +96,9 @@ links and tasks are written. Press `⌘1` to return to Live.
 - The [local web clipper](docs/web-clipper.md) saves a selection, article,
   image or bookmark. Open the download to review Markdown, source, date and
   images before choosing a vault and saving to Inbox or another folder.
+- On macOS, [Desktop Capture](docs/desktop-capture.md) can stay in the menu
+  bar after the editor quits. Choose a global shortcut or use **Share → Rísta**
+  to review text, a link or an attachment before saving.
 - **[Task agenda](docs/task-agenda.md)** shows today's tasks, overdue dates,
   upcoming work and local reminders. Use **Edit task due date…** to keep
   a recurring checkbox in its project note, for example

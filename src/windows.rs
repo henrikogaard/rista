@@ -503,6 +503,17 @@ fn execute_cli_write_with_settings(
         ));
     }
     let path = crate::cli::execute_write(&request.command, &settings, now, &mut std::io::empty())?;
+    if open && matches!(request.command, crate::cli::Command::DesktopCapture(_)) {
+        // Commit to disk before updating any clean editor. A failed capture
+        // must never leave a partial append in an autosaving buffer.
+        for record in &records {
+            let _ = record.window.update(cx, |_, window, cx| {
+                let _ = record.workspace.update(cx, |workspace, cx| {
+                    workspace.cli_refresh_open_document(&path, window, cx);
+                });
+            });
+        }
+    }
     refresh_cli_vaults(&records, &root, cx);
     if request.origin == crate::cli::RequestOrigin::Url {
         focus_cli_vault(&records, &root, cx);
