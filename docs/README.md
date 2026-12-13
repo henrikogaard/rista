@@ -24,6 +24,7 @@ records what shipped in each release, including the four modes in 0.4.0.
 - [Keyboard and VoiceOver](accessibility.md) — writing, navigation, focus, and macOS test evidence.
 - [JSON Canvas](canvas.md) — native boards, supported controls, preservation, and current limitations.
 - [Settings](settings.md) — search preferences and shortcuts, preview changes and restore defaults.
+- [Task agenda](task-agenda.md) — checkbox dates, priorities, repeats, reminders, moves and Undo.
 - [Folder pages](folder-pages.md) — portable dashboard metadata, layouts, pins, and filters.
 - [Template workflows / Maler og regler](template-workflows.md) — preview a note and manage folder or periodic rules.
 - [Import note collections / Importer notatsamlinger](collection-import.md) — local Markdown exports from Notion, Bear and Apple Notes.

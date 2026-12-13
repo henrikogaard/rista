@@ -353,6 +353,21 @@ impl Workspace {
                 );
             }
         }
+        if self.reminders_due > 0 {
+            row = row.child(
+                Button::new("due-reminders")
+                    .ghost()
+                    .xsmall()
+                    .label(format!(
+                        "{} · {}",
+                        self.tr("Reminders", "Påminnelser"),
+                        self.reminders_due
+                    ))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_agenda(crate::task_plan::Filter::Reminders, window, cx)
+                    })),
+            );
+        }
         let mut overflow = vec![];
         for tool in self.settings.toolbar_layout.visible(Bar::Status) {
             match tool {

@@ -63,6 +63,7 @@ mod settings_panel;
 mod slash;
 mod spellcheck;
 mod style_snippets;
+mod task_plan;
 mod templater;
 mod terminal;
 mod terminal_session;

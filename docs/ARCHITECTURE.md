@@ -73,6 +73,12 @@ Users can open a vault with **⌘⇧O** or a standalone Markdown file with **⌘
 
 A vault watcher observes filesystem changes with a 250 ms debounce. Watcher bursts route by path: content edits refresh only the touched notes through a per-note stamp cache (mtime + size) that also feeds the tag, task, alias, and backlink indexes, while new, removed, or renamed files trigger a full tree and index rebuild. The standalone-document poll runs every 500 ms but invalidates only when the observed file metadata changes; it does not force an unconditional full content read or render each interval.
 
+The [task agenda](task-agenda.md) reads the same open-task index.
+`src/task_plan.rs` parses the Markdown suffix and computes the next date.
+`src/agenda.rs` derives in-app reminders from local time and validates the
+source line against the active editor before an undoable edit. There is no
+persisted reminder queue or operating-system notification registration.
+
 Folder dashboards are workspace destinations, not document tabs. They
 participate in navigation history and restore from `active_folder`; open document
 buffers remain intact while a folder is active. The filesystem snapshot refreshes

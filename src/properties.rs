@@ -230,6 +230,8 @@ pub struct VaultTask {
     pub line: usize,
     /// Task text after the marker.
     pub text: String,
+    /// Parsed once per note change, shared by the agenda and reminder clock.
+    pub plan: Option<crate::task_plan::Plan>,
 }
 
 /// Follows fenced code blocks line by line. A fence closes only on the same
@@ -273,7 +275,9 @@ pub fn open_task_lines(text: &str) -> Vec<(usize, String)> {
     let mut out = Vec::new();
     let mut fences = FenceTracker::default();
     let mut in_comment = false;
-    for (ix, line) in text.lines().enumerate() {
+    let start = frontmatter_span(text).map_or(0, |span| span.end);
+    let line_offset = text[..start].lines().count();
+    for (ix, line) in text[start..].lines().enumerate() {
         let trimmed = line.trim_start();
         if fences.in_fence(line) {
             continue;
@@ -286,7 +290,7 @@ pub fn open_task_lines(text: &str) -> Vec<(usize, String)> {
             continue;
         }
         if let Some(text) = task_line_text(trimmed) {
-            out.push((ix + 1, text));
+            out.push((line_offset + ix + 1, text));
         }
         // An odd number of `%%` on the line leaves a comment open.
         if trimmed.matches("%%").count() % 2 == 1 {

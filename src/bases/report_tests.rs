@@ -38,6 +38,7 @@ impl Fixture {
             properties::open_task_lines(text)
                 .into_iter()
                 .map(|(line, text)| properties::VaultTask {
+                    plan: crate::task_plan::split(&text).1,
                     path: path.clone(),
                     line,
                     text,
