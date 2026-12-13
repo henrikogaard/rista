@@ -1154,7 +1154,7 @@ impl LiveView {
     pub fn focus_active_or_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.active_range.is_some() {
             self.block_editor.update(cx, |ed, cx| ed.focus(window, cx));
-        } else if self.doc.read(cx).editor.read(cx).value().is_empty() {
+        } else if self.doc.read(cx).editor.read(cx).text().len() == 0 {
             self.activate_empty_line(0, window, cx);
         } else {
             self.focus_handle.focus(window, cx);

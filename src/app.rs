@@ -1975,6 +1975,33 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let root = match root.canonicalize() {
+            Ok(root) if root.is_dir() => root,
+            Ok(_) => {
+                self.note_status(
+                    self.tr("That path is not a folder.", "Stien er ikke en mappe."),
+                    cx,
+                );
+                return false;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                self.note_status(
+                    self.tr(
+                        "Folder missing. Choose Open vault to locate it.",
+                        "Finner ikke mappen. Velg Åpne hvelv for å finne den.",
+                    ),
+                    cx,
+                );
+                return false;
+            }
+            Err(_) => {
+                self.note_status(
+                    self.tr("Cannot access this folder.", "Får ikke tilgang til mappen."),
+                    cx,
+                );
+                return false;
+            }
+        };
         if self.save_all(cx).is_err() {
             self.note_status(
                 self.tr(
@@ -1985,28 +2012,6 @@ impl Workspace {
             );
             return false;
         }
-        self.agent_panel
-            .update(cx, |panel, cx| panel.vault_changed(cx));
-        let root = match root.canonicalize() {
-            Ok(root) if root.is_dir() => root,
-            Ok(_) => {
-                self.note_status(
-                    self.tr("That path is not a folder.", "Stien er ikke en mappe."),
-                    cx,
-                );
-                return false;
-            }
-            Err(err) => {
-                self.note_status(
-                    format!(
-                        "{}: {err}",
-                        self.tr("Could not open the vault", "Kunne ikke åpne hvelvet")
-                    ),
-                    cx,
-                );
-                return false;
-            }
-        };
         if !self.docs.iter().any(|open| {
             open.entity
                 .read(cx)
@@ -2023,6 +2028,8 @@ impl Workspace {
                 return false;
             }
         }
+        self.agent_panel
+            .update(cx, |panel, cx| panel.vault_changed(cx));
         self.close_all_docs(window, cx);
         self.clear_file_menu();
         self.graph = None;
@@ -4865,7 +4872,7 @@ impl Workspace {
     ) {
         let mut name = "Untitled.md".to_string();
         let mut n = 1;
-        while dir.join(&name).exists() {
+        while dir.join(&name).symlink_metadata().is_ok() {
             n += 1;
             name = format!("Untitled {}.md", n);
         }
@@ -4885,9 +4892,14 @@ impl Workspace {
             }
             body.push_str("---\n\n");
         }
-        if std::fs::write(&path, body.as_bytes()).is_ok() {
+        if create_note_file(&path, body.as_bytes()).is_ok() {
             self.vault.update(cx, |vault, cx| vault.refresh(cx));
             self.open_document(path, window, cx);
+        } else {
+            self.note_status(
+                self.tr("Could not create the note.", "Kunne ikke opprette notatet."),
+                cx,
+            );
         }
     }
 
@@ -11703,9 +11715,12 @@ impl Workspace {
         if path
             .parent()
             .is_some_and(|dir| std::fs::create_dir_all(dir).is_err())
-            || std::fs::write(&path, &expanded.text).is_err()
+            || create_note_file(&path, expanded.text.as_bytes()).is_err()
         {
-            self.note_status("Could not create the note", cx);
+            self.note_status(
+                self.tr("Could not create the note.", "Kunne ikke opprette notatet."),
+                cx,
+            );
             return;
         }
         self.vault.update(cx, |vault, cx| vault.refresh(cx));
@@ -12353,7 +12368,7 @@ impl Workspace {
             .parent()
             .map(|p| std::fs::create_dir_all(p).is_ok())
             .unwrap_or(false)
-            && std::fs::write(&path, b"").is_ok();
+            && create_note_file(&path, b"").is_ok();
         if !ok {
             self.note_status(format!("Couldn't create “{}”", target), cx);
             return;
@@ -18485,6 +18500,13 @@ pub(crate) fn is_base(path: &std::path::Path) -> bool {
         .unwrap_or(false)
 }
 
+/// A name picked before a template prompt or a directory refresh may
+/// already be occupied by the time the note is ready to write.
+fn create_note_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    std::fs::File::create_new(path)?.write_all(bytes)
+}
+
 /// `dir/name`, or `dir/<stem> N.<ext>` for the first free `N` —
 /// imports never overwrite.
 fn free_path(dir: &Path, name: &str) -> PathBuf {
@@ -18933,6 +18955,17 @@ mod import_tests {
                 Err(error) => panic!("could not create test directory: {error}"),
             }
         }
+    }
+
+    #[test]
+    fn creating_a_vault_note_cannot_replace_a_newly_occupied_name() {
+        let dir = unique_temp_dir("note");
+        let path = dir.join("Untitled.md");
+        super::create_note_file(&path, b"---\ntags: [keep]\n---\n").unwrap();
+        let error = super::create_note_file(&path, b"different").unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&path).unwrap(), b"---\ntags: [keep]\n---\n");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

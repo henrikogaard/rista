@@ -1793,7 +1793,7 @@ impl Document {
 
     pub fn flush_and_save(&mut self, cx: &mut Context<Self>) -> io::Result<()> {
         if self.is_untitled() {
-            return if self.editor.read(cx).value().is_empty() {
+            return if self.editor.read(cx).text().len() == 0 {
                 Ok(())
             } else {
                 Err(io::Error::new(

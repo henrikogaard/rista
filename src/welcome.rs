@@ -156,47 +156,145 @@ impl Workspace {
                 .into_any_element();
         }
 
-        let content = v_flex().w_full().max_w(px(384.)).gap_1()
-            .child(h_flex().items_center().gap_2().child(Icon::new(assets::IconName::BookOpen).size_6())
-                .child(div().text_xl().font_semibold().child("Rísta")))
-            .child(div().text_sm().text_color(muted).mb_3().child(self.tr(
-                "Write in plain Markdown. Your notes stay in local files. A vault is a folder of notes.",
-                "Skriv i vanlig Markdown. Notatene lagres som lokale filer. Et hvelv er en mappe med notater.",
-            )))
-            .child(action_button("new_file", self.tr("New note", "Nytt notat"), assets::IconName::FilePlus, cx)
-                .primary().on_click(cx.listener(|this, _, window, cx| this.on_new_file(&NewFile, window, cx))))
-            .child(action_button("new_folder", self.tr("Create vault…", "Opprett hvelv…"), assets::IconName::FolderPlus, cx)
-                .on_click(cx.listener(|this, _, window, cx| this.on_new_folder(&NewFolder, window, cx))))
-            .child(action_button("open_folder", self.tr("Open vault…", "Åpne hvelv…"), assets::IconName::FolderOpen, cx)
-                .on_click(cx.listener(|this, _, window, cx| this.on_open_folder(&OpenFolder, window, cx))))
-            .child(action_button("open_file", self.tr("Open file…", "Åpne fil…"), assets::IconName::FileText, cx)
-                .on_click(cx.listener(|this, _, window, cx| this.on_open_file(&OpenFile, window, cx))))
-            .child(div().mt_2().pt_2().border_t_1().border_color(cx.theme().border)
-                .child(Button::new("example-vault").ghost().w_full().icon(assets::IconName::BookOpen)
-                    .label(self.tr("Create example vault…", "Opprett eksempelhvelv…"))
-                    .child(div().flex_1())
-                    .on_click(cx.listener(|this, _, window, cx| this.prompt_new_vault(true, window, cx)))))
-            .child(div().px_3().text_xs().text_color(muted).child(self.tr(
-                "Explore links, properties, daily notes and folder pages in a new copy of Coast Journal.",
-                "Utforsk lenker, egenskaper, dagsnotater og mappesider i en ny kopi av Coast Journal.",
-            )))
+        let introduction = self.tr(
+            "Write in plain Markdown. Your notes stay in local files. A vault is a folder of notes.",
+            "Skriv i vanlig Markdown. Notatene lagres som lokale filer. Et hvelv er en mappe med notater.",
+        );
+        let example = self.tr(
+            "Explore links, properties, daily notes and folder pages in a new copy of Coast Journal.",
+            "Utforsk lenker, egenskaper, dagsnotater og mappesider i en ny kopi av Coast Journal.",
+        );
+        let content = v_flex()
+            .w_full()
+            .max_w(px(384.))
+            .gap_1()
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(Icon::new(assets::IconName::BookOpen).size_6())
+                    .child(div().text_xl().font_semibold().child("Rísta")),
+            )
+            .child(div().text_sm().text_color(muted).mb_3().child(introduction))
+            .child(
+                action_button(
+                    "new_file",
+                    self.tr("New note", "Nytt notat"),
+                    assets::IconName::FilePlus,
+                    cx,
+                )
+                .primary()
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.on_new_file(&NewFile, window, cx)),
+                ),
+            )
+            .child(
+                action_button(
+                    "new_folder",
+                    self.tr("Create vault…", "Opprett hvelv…"),
+                    assets::IconName::FolderPlus,
+                    cx,
+                )
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.on_new_folder(&NewFolder, window, cx)),
+                ),
+            )
+            .child(
+                action_button(
+                    "open_folder",
+                    self.tr("Open vault…", "Åpne hvelv…"),
+                    assets::IconName::FolderOpen,
+                    cx,
+                )
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.on_open_folder(&OpenFolder, window, cx)),
+                ),
+            )
+            .child(
+                action_button(
+                    "open_file",
+                    self.tr("Open file…", "Åpne fil…"),
+                    assets::IconName::FileText,
+                    cx,
+                )
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.on_open_file(&OpenFile, window, cx)),
+                ),
+            )
+            .child(
+                div()
+                    .mt_2()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        Button::new("example-vault")
+                            .ghost()
+                            .w_full()
+                            .icon(assets::IconName::BookOpen)
+                            .label(self.tr("Create example vault…", "Opprett eksempelhvelv…"))
+                            .child(div().flex_1())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.prompt_new_vault(true, window, cx)
+                            })),
+                    ),
+            )
+            .child(div().px_3().text_xs().text_color(muted).child(example));
+
+        let content = content
             .when(!self.settings.recent_vaults.is_empty(), |list| {
-                list.child(div().pt_3().pb_1().text_xs().font_semibold().text_color(muted)
-                    .child(self.tr("Recent vaults", "Nylig brukte hvelv")))
-                    .children(self.settings.recent_vaults.iter().enumerate().map(|(ix, root)| {
-                        let path = root.clone();
-                        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                        let location = path.display().to_string();
-                        Button::new(("welcome-recent", ix)).ghost().w_full().icon(assets::IconName::FolderOpen)
-                            .label(name).tooltip(location.clone())
-                            .child(div().flex_1().min_w_0().text_xs().text_color(muted).truncate().child(location))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_vault_at(path.clone(), window, cx);
-                            }))
-                    }))
+                list.child(
+                    div()
+                        .pt_3()
+                        .pb_1()
+                        .text_xs()
+                        .font_semibold()
+                        .text_color(muted)
+                        .child(self.tr("Recent vaults", "Nylig brukte hvelv")),
+                )
+                .children(
+                    self.settings
+                        .recent_vaults
+                        .iter()
+                        .enumerate()
+                        .map(|(ix, root)| {
+                            let path = root.clone();
+                            let name = path
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into_owned();
+                            let location = path.display().to_string();
+                            Button::new(("welcome-recent", ix))
+                                .ghost()
+                                .w_full()
+                                .icon(assets::IconName::FolderOpen)
+                                .accessibility_label(format!("{name}, {location}"))
+                                .label(name)
+                                .tooltip(location.clone())
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .text_color(muted)
+                                        .truncate()
+                                        .child(location),
+                                )
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_vault_at(path.clone(), window, cx);
+                                }))
+                        }),
+                )
             })
             .when_some(self.status_note.clone(), |list, message| {
-                list.child(div().pt_2().text_sm().text_color(cx.theme().danger).child(message))
+                list.child(
+                    div()
+                        .pt_2()
+                        .text_sm()
+                        .text_color(cx.theme().danger)
+                        .child(message),
+                )
             });
 
         div()
