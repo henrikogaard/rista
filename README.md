@@ -44,8 +44,8 @@ the look and feel of the Mac.
 
 ### Write in Markdown, beautifully
 
-- Source, live preview, or both side by side (`⌘1` / `⌘2` / `⌘3`), with the
-  preview following your place as you write.
+- Switch between Live (`⌘1`), Source (`⌘2`), Split (`⌘3`) and Preview
+  (`⌘4`). In Split, the preview can follow your place as you write.
 - Cover images, image embeds, callouts, tables, task lists, and note icons such
   as `:LiInbox:` — all from standard Markdown.
 - An outline for every note, link and image completion with `[[` and `![[`,
@@ -95,7 +95,7 @@ the look and feel of the Mac.
 - Wikilinks, aliases, note embeds, backlinks, outgoing links, and tags.
 - A local graph docked beside your note that follows you from page to page,
   plus a full vault graph (`⌘G`) with search, zoom, and drag.
-- A right-hand inspector for properties, outline, links, tasks, and calendar.
+- A [customizable sidebar and inspector](docs/workspace-design.md#arrange-panels) with tabs and stacked panels.
 
 ### Databases from your own files
 
@@ -152,6 +152,9 @@ the look and feel of the Mac.
 - **Create theme…** exports the active palette as JSON; edit it, reload, done.
   See [custom palettes](DESIGN.md#custom-palettes).
 - Adjustable fonts and sizes for the editor, interface, and terminal.
+- [Customize toolbars and the status bar](docs/settings.md#customize-the-toolbars-and-status-bar)
+  per window. Turn off **Show developer tools** to hide Agent, Terminal
+  and Tools while you write.
 - Navigation available in English and Norwegian.
 
 ## Get Rísta
@@ -196,8 +199,9 @@ An optional `<folder>/<folder>.md` introduction (or `README.md` fallback) suppor
 Markdown and local images, including frontmatter covers. **Edit introduction**
 opens the ordinary Markdown file; no separate dashboard format is created.
 
-The titlebar inspector button shows or hides properties, outline, links, tasks,
-calendar, and tags on the right. Settings preserve the inspector and active folder.
+Use **Arrange panels** in the command palette (⌘K) to hide the sidebar calendar,
+move Pinned below Notes or put Outline and Links in one tab group. Each vault
+remembers its layout. F6 brings back a hidden file tree.
 New navigation labels support English and Norwegian through **Navigation language**
 in Settings; translation of older app-wide controls is not yet complete.
 
@@ -210,8 +214,8 @@ replaced by browsing.
 
 - Use `:LiInbox:` or `:lucide-inbox:` in headings and prose for bundled note
   icons. Unknown icons stay readable as text; Markdown source stays unchanged.
-- Settings → **Properties** controls whether frontmatter starts expanded,
-  collapsed, or hidden. The inspector still provides editing when hidden.
+- Properties start collapsed in Live and Preview. Choose **Expanded** or
+  **Hidden** in Settings → **Properties**. The inspector keeps them editable.
 - Choose independent light and dark palettes: Graphite (default), Slate, Fjord,
   Rose, Mono, Gruvbox, Nord, Solarized, or Catppuccin.
 - **Create theme…** copies the active palette to an editable JSON file.
@@ -219,7 +223,7 @@ replaced by browsing.
   See [custom palette documentation](DESIGN.md#custom-palettes).
 Finder’s **Open With → Rísta** also opens `.md` and `.markdown` files.
 
-Use **Split** (`⌘2`) to see how a note renders. With `cover.jpg` next to
+Use **Split** (`⌘3`) to see how a note renders. With `cover.jpg` next to
 your note, try:
 
 ```markdown
@@ -264,7 +268,7 @@ not a promise of complete compatibility with other tools.
 |---|---|
 | New note / Open file / Open folder | `⌘N` / `⌘O` / `⌘⇧O` |
 | Save / Save as | `⌘S` / `⌘⇧S` |
-| Source / Split / Preview | `⌘1` / `⌘2` / `⌘3` |
+| Live / Source / Split / Preview | `⌘1` / `⌘2` / `⌘3` / `⌘4` |
 | Find / Search vault | `⌘F` / `⌘⇧F` |
 | Command palette | `⌘K` |
 | Quick open file/folder | `⌘P` |

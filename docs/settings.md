@@ -35,6 +35,29 @@ it tells you where the change applies.
 paths relative to each vault. Leave a note folder empty to use the vault
 root. Press Return or leave a text field to save a valid entry.
 
+## Customize the toolbars and status bar
+
+Open **Toolbars and status bar** or search for `toolbar` or `verktøylinje`.
+Each window remembers its own choices, including when you save a workspace.
+
+- Choose **Hide** to remove a button or a status item. Its shortcut still
+  works. Choose **Pin** at the end of its group to put it back.
+- Use **Move up** and **Move down** to move a pinned item left or right.
+  You can adjust each view mode, readable width, backlinks and properties
+  independently. The Settings button stays available.
+- **Reset toolbars and status bar** restores the original pins and order.
+  It leaves **Show developer tools** as you set it.
+
+Turn off **Show developer tools** for a writing window. This hides Agent,
+Terminal, Tools and the command-line installer, including their menu and
+selection actions. Their shortcuts no longer open those tools in this
+window. A key combination that also maps to another command on your
+keyboard can still run that command. Existing processes continue running.
+
+To restore access, press ⌘, and search for
+`agent` or `terminal`. Open **Toolbars and status bar** and turn the switch
+back on. Your pins and custom shortcuts are preserved.
+
 ## Find a keyboard shortcut
 
 Search for the command name, its identifier or its current shortcut.
