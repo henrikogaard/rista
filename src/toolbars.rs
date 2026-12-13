@@ -2,7 +2,6 @@
 //! buttons and compact menus. File state and warnings stay outside the pins.
 use super::*;
 use crate::toolbar_layout::{Bar, Tool, ToolbarLayout};
-use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::status_bar::StatusBar;
 
 pub(super) fn shortcut_tip(label: &str, command: &str, cx: &App) -> String {
@@ -125,8 +124,6 @@ impl Workspace {
     }
 
     fn more_tools(&self, bar: Bar, tools: Vec<Tool>, cx: &Context<Self>) -> impl IntoElement {
-        let workspace = cx.entity();
-        let language = self.settings.language;
         let label = if bar == Bar::Status {
             self.tr(
                 "More status bar actions",
@@ -144,24 +141,35 @@ impl Workspace {
                 assets::IconName::Ellipsis,
                 label,
             )
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, cx| {
-                for &tool in &tools {
-                    let (icon, active) = workspace.read(cx).tool_state(tool);
-                    let view = workspace.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(tool.tip(language, cx))
-                            .icon(icon)
-                            .checked(active.unwrap_or_default())
-                            .on_click(move |_, window, _| {
-                                let view = view.clone();
-                                window.on_next_frame(move |window, cx| {
-                                    view.update(cx, |ws, cx| ws.activate_tool(tool, window, cx))
-                                });
-                            }),
-                    );
-                }
-                menu
-            })
+            .on_click(
+                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                    let workspace = cx.weak_entity();
+                    let origin = window
+                        .focused(cx)
+                        .unwrap_or_else(|| this.focus_handle.clone());
+                    let menu = PopupMenu::build(window, cx, |mut menu, _, cx| {
+                        for &tool in &tools {
+                            let (icon, active) = this.tool_state(tool);
+                            let view = workspace.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(tool.tip(this.settings.language, cx))
+                                    .icon(icon)
+                                    .checked(active.unwrap_or_default())
+                                    .on_click(move |_, window, _| {
+                                        let view = view.clone();
+                                        window.on_next_frame(move |window, cx| {
+                                            let _ = view.update(cx, |ws, cx| {
+                                                ws.activate_tool(tool, window, cx)
+                                            });
+                                        });
+                                    }),
+                            );
+                        }
+                        menu.action_context(origin)
+                    });
+                    this.present_workspace_menu(menu, event.position(), window, cx);
+                }),
+            )
     }
 
     pub(super) fn workspace_tools(&self, width: Pixels, cx: &Context<Self>) -> Div {
@@ -170,7 +178,7 @@ impl Workspace {
             .toolbar_layout
             .visible(Bar::Workspace)
             .collect();
-        let overflow = tools.split_off(if width < px(660.) {
+        let overflow = tools.split_off(if width < px(740.) {
             tools.len().min(2)
         } else {
             tools.len()
@@ -389,7 +397,10 @@ impl Workspace {
                     }
                 }
                 Tool::Cursor => {
-                    if let Some(doc) = text.filter(|_| !compact) {
+                    if let Some(doc) = text.filter(|_| {
+                        !compact
+                            && matches!(self.settings.view_mode, ViewMode::Source | ViewMode::Split)
+                    }) {
                         let editor = doc.editor.read(cx);
                         let pos = editor.cursor_position();
                         let mut value = format!(
@@ -403,7 +414,7 @@ impl Workspace {
                         if !selected.is_empty() {
                             value.push_str(&format!(
                                 " ({} {})",
-                                selected.len(),
+                                editor.text().slice(selected).len_chars(),
                                 self.tr("selected", "valgt")
                             ));
                         }

@@ -2185,6 +2185,16 @@ impl Workspace {
             )
             .action_context(action_context)
         });
+        self.present_workspace_menu(menu, position, window, cx);
+    }
+
+    fn present_workspace_menu(
+        &mut self,
+        menu: Entity<PopupMenu>,
+        position: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         menu.focus_handle(cx).focus(window, cx);
         self.file_menu_sub = Some(cx.subscribe(
             &menu,
@@ -16784,13 +16794,6 @@ impl Workspace {
                 let readable_width = note_style.readable_width.unwrap_or(READABLE_WIDTH);
                 let sel_range = doc.read(cx).editor.read(cx).selected_range();
                 let source_selection_bar = (!sel_range.is_empty()).then(|| {
-                    let selected_text = self.settings.toolbar_layout.show_developer_tools.then(|| {
-                        let v = doc.read(cx).editor.read(cx).value();
-                        v.as_ref()
-                            .get(sel_range.clone())
-                            .map(str::to_string)
-                            .unwrap_or_default()
-                    });
                     let theme = cx.theme().colors;
                     let fmt_doc_link = doc.clone();
                     h_flex()
@@ -16884,24 +16887,26 @@ impl Workspace {
                                     this.heading_toggle(2, cx, window);
                                 })),
                         )
-                        .when_some(selected_text, |bar, selected_text| { bar
-                        .child(
-                            div()
-                                .w(px(1.))
-                                .h(px(14.))
-                                .mx_0p5()
-                                .bg(theme.border.opacity(0.6)),
-                        )
-                        .child(
-                            Button::new("src-fmt-agent")
-                                .ghost()
-                                .xsmall()
-                                .icon(assets::IconName::MessageSquareQuote)
-                                .label(language.text("Ask Agent", "Spør agent"))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.ask_agent_about_selection(selected_text.clone(), window, cx);
-                                })),
-                        )
+                        .when(self.settings.toolbar_layout.show_developer_tools, |bar| {
+                            let editor = doc.read(cx).editor.clone();
+                            bar.child(
+                                div()
+                                    .w(px(1.))
+                                    .h(px(14.))
+                                    .mx_0p5()
+                                    .bg(theme.border.opacity(0.6)),
+                            )
+                            .child(
+                                Button::new("src-fmt-agent")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(assets::IconName::MessageSquareQuote)
+                                    .label(language.text("Ask Agent", "Spør agent"))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        let text = editor.read(cx).selected_text().to_string();
+                                        this.ask_agent_about_selection(text, window, cx);
+                                    })),
+                            )
                         })
                 });
                 let editor_body = v_flex()

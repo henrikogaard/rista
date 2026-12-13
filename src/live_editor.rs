@@ -1985,13 +1985,6 @@ impl LiveView {
             .workspace
             .upgrade()
             .is_some_and(|ws| ws.read(cx).settings().toolbar_layout.show_developer_tools);
-        let selected_text = developer_tools.then(|| {
-            let v = self.block_editor.read(cx).value();
-            v.as_ref()
-                .get(sel.clone())
-                .map(str::to_string)
-                .unwrap_or_default()
-        });
         let theme = cx.theme().colors;
         Some(
             h_flex()
@@ -2079,7 +2072,7 @@ impl LiveView {
                             this.toggle_heading_block(2, window, cx);
                         })),
                 )
-                .when_some(selected_text, |bar, selected_text| {
+                .when(developer_tools, |bar| {
                     bar.child(
                         div()
                             .w(px(1.))
@@ -2095,12 +2088,10 @@ impl LiveView {
                             .label(language.text("Ask Agent", "Spør agent"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if let Some(ws) = this.workspace.upgrade() {
+                                    let text =
+                                        this.block_editor.read(cx).selected_text().to_string();
                                     ws.update(cx, |ws, cx| {
-                                        ws.ask_agent_about_selection(
-                                            selected_text.clone(),
-                                            window,
-                                            cx,
-                                        );
+                                        ws.ask_agent_about_selection(text, window, cx);
                                     });
                                 }
                             })),
