@@ -1644,13 +1644,17 @@ impl Workspace {
                 }
             },
         );
+        // Reloading a palette can change its colours without changing its name.
+        // Rebuild each window from its own vault preferences in that case too.
+        let refresh_theme = |this: &mut Self, cx: &mut Context<Self>| {
+            this.window_theme = theme::Snapshot::capture(&this.settings, cx);
+            this.retheme_previews(cx);
+            this.settings_view.update(cx, |_, cx| cx.notify());
+            cx.notify();
+        };
+        let theme_catalog_sub = cx.observe_global::<theme::ThemeCatalog>(refresh_theme);
         let style_catalog_sub =
-            cx.observe_global::<crate::style_snippets::StyleSnippetCatalog>(|this, cx| {
-                this.window_theme = theme::Snapshot::capture(&this.settings, cx);
-                this.retheme_previews(cx);
-                this.settings_view.update(cx, |_, cx| cx.notify());
-                cx.notify();
-            });
+            cx.observe_global::<crate::style_snippets::StyleSnippetCatalog>(refresh_theme);
         let window_id_for_activation = window_id;
         let activation_sub = cx.observe_window_activation(window, move |this, window, cx| {
             crate::windows::activate_window(window_id_for_activation, window, cx);
@@ -1809,6 +1813,7 @@ impl Workspace {
                 explorer_sub,
                 shared_settings_sub,
                 activation_sub,
+                theme_catalog_sub,
                 style_catalog_sub,
             ],
         };
