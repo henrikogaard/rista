@@ -230,7 +230,11 @@ fn matching_label_end(bytes: &[u8], start: usize, end: usize) -> Option<usize> {
     None
 }
 
-fn destination_range(text: &str, span: Range<usize>, definition: bool) -> Option<Range<usize>> {
+pub(crate) fn destination_range(
+    text: &str,
+    span: Range<usize>,
+    definition: bool,
+) -> Option<Range<usize>> {
     let bytes = text.as_bytes();
     let start = span.start.min(bytes.len());
     let end = span.end.min(bytes.len());
@@ -355,7 +359,7 @@ fn markdown_destinations(text: &str) -> Result<Vec<Destination>, ComposeError> {
     Ok(out)
 }
 
-fn markdown_unescape(value: &str) -> String {
+pub(crate) fn markdown_unescape(value: &str) -> String {
     let mut result = String::with_capacity(value.len());
     let mut escaped = false;
     for ch in value.chars() {
@@ -482,7 +486,10 @@ fn canonical_or_new_vault_path(target: &Path, root: &Path) -> Result<PathBuf, Co
         .ok_or(ComposeError::InvalidPath)
 }
 
-fn apply_edits(text: &str, mut edits: Vec<(Range<usize>, String)>) -> Result<String, ComposeError> {
+pub(crate) fn apply_edits(
+    text: &str,
+    mut edits: Vec<(Range<usize>, String)>,
+) -> Result<String, ComposeError> {
     edits.sort_by_key(|(range, _)| range.start);
     if edits.windows(2).any(|pair| pair[0].0.end > pair[1].0.start) {
         return Err(ComposeError::InvalidMarkdown);

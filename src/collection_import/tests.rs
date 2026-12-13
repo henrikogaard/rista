@@ -74,7 +74,10 @@ fn three_markdown_exports_round_trip_and_repeat() {
         assert_eq!(plan.apply().unwrap(), 6);
         let output = fs::read_to_string(export.destination.join(start)).unwrap();
         assert_eq!(output, body.replace("[[By#kai|By]]", "[By](År/By.md#kai)"));
-        assert_eq!(crate::properties::note_tags(&output), ["reise", "tur"]);
+        assert_eq!(
+            crate::properties::note_tags(&output, &crate::properties::properties(&output)),
+            ["reise", "tur"]
+        );
         assert_eq!(fs::read_to_string(export.source.join(start)).unwrap(), body);
         for path in [
             target,

@@ -233,6 +233,7 @@ impl Workspace {
             })
             .collect::<Vec<_>>();
         let commands = [
+            PaletteCmd::WorkspacePresets,
             PaletteCmd::SaveWorkspace,
             PaletteCmd::RenameWorkspace,
             PaletteCmd::DeleteWorkspace,
@@ -460,19 +461,14 @@ impl Workspace {
             }
             self.graph_dock = None;
         }
-        self.starred_open = session.panes.starred;
-        self.tags_open = session.panes.tags;
-        self.tasks_open = session.panes.tasks;
-        self.outline_open = session.panes.outline;
-        self.backlinks_open = session.panes.backlinks;
-        self.outgoing_open = session.panes.outgoing;
-        self.cal_open = session.panes.calendar;
+        self.sync_panel_state(cx);
         self.folder = None;
         self.graph = None;
         self.peek = None;
         self.clear_file_menu();
         self.pending_editor_focus = None;
         self.nav_stack.clear();
+        self.nav_sections.clear();
         self.nav_pos = 0;
         self.nav_suppress = false;
         if let Some(root) = &session.last_vault {

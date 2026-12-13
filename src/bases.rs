@@ -728,12 +728,13 @@ fn row_data(root: &Path, path: &Path) -> (RowData, Vec<String>, Vec<String>) {
         file_meta.insert("day".into(), Lit::Num(day.and_utc().timestamp() as f64));
     }
     let text = std::fs::read_to_string(path).unwrap_or_default();
+    let properties = properties::properties(&text);
     // `file.tags` — the `#name`-shaped tag list (frontmatter +
     // inline `#tag`s, code-span and fence safe).
     file_meta.insert(
         "tags".into(),
         Lit::List(
-            properties::note_tags(&text)
+            properties::note_tags(&text, &properties)
                 .into_iter()
                 .map(|t| Lit::Str(format!("#{t}")))
                 .collect(),
@@ -742,7 +743,7 @@ fn row_data(root: &Path, path: &Path) -> (RowData, Vec<String>, Vec<String>) {
     let targets = link_targets(&text);
     let embeds = embed_targets(&text);
     let mut link_props = std::collections::BTreeSet::new();
-    let props = properties::properties(&text)
+    let props = properties
         .into_iter()
         .map(|(k, v)| {
             if prop_had_links(&v) {
@@ -1674,6 +1675,53 @@ struct BaseSpec {
     properties: BTreeMap<String, String>,
     views: Vec<ViewSpec>,
     error: Option<String>,
+}
+
+/// Inspect structure and expression syntax without loading or evaluating notes.
+pub(crate) fn base_diagnostics(yaml: &str) -> Vec<Result<(), String>> {
+    fn filter(expr: &Value) -> Result<(), String> {
+        match expr {
+            Value::String(s) => parse_expr(s).map(|_| ()),
+            Value::Sequence(seq) => seq.iter().try_for_each(filter),
+            Value::Mapping(map) => map.iter().try_for_each(|(op, inner)| {
+                if matches!(op.as_str(), Some("and" | "or" | "not")) {
+                    filter(inner)
+                } else {
+                    Err("filters".into())
+                }
+            }),
+            _ => Err("filters".into()),
+        }
+    }
+    let spec = parse_spec(yaml);
+    if let Some(error) = spec.error {
+        return vec![Err(error)];
+    }
+    if let Some(Err(error)) = spec.filters.as_ref().map(filter) {
+        return vec![Err(error)];
+    }
+    spec.views
+        .into_iter()
+        .map(|v| {
+            if !matches!(
+                v.kind.as_str(),
+                "list"
+                    | "table"
+                    | "calendar"
+                    | "timeline"
+                    | "board"
+                    | "kanban"
+                    | "cards"
+                    | "gallery"
+            ) {
+                return Err(format!("{} · {}", v.name, v.kind));
+            }
+            if let Some(expr) = v.filters {
+                filter(&expr).map_err(|e| format!("{} · {e}", v.name))?;
+            }
+            Ok(())
+        })
+        .collect()
 }
 
 fn parse_spec(yaml: &str) -> BaseSpec {
@@ -4546,6 +4594,13 @@ impl BaseView {
         }
     }
 
+    #[cfg(feature = "perf-probe")]
+    pub(crate) fn rendered_paths(&self) -> Vec<&Path> {
+        let result = self.cached.as_ref().expect("Base was not rendered");
+        assert_eq!(result.error, None);
+        result.rows.iter().map(|row| row.path.as_path()).collect()
+    }
+
     fn computed(&mut self, cx: &App) -> std::rc::Rc<Computed> {
         let key = (self.doc_epoch, self.notes_epoch, self.view_ix);
         if self.cache_key == Some(key) {
@@ -7314,11 +7369,7 @@ impl Render for BaseView {
                             let path = row.path.clone();
                             move |ev: &gpui::MouseMoveEvent, _window, cx| {
                                 let _ = workspace.update(cx, |ws, cx| {
-                                    ws.peek_at(
-                                        crate::app::PeekKind::Note(path.clone()),
-                                        ev.position,
-                                        cx,
-                                    )
+                                    ws.peek_at(crate::app::PeekKind::Note(path.clone()), ev, cx)
                                 });
                             }
                         })
@@ -7484,11 +7535,7 @@ impl Render for BaseView {
                         let path = row.path.clone();
                         move |ev: &gpui::MouseMoveEvent, _window, cx| {
                             let _ = workspace.update(cx, |ws, cx| {
-                                ws.peek_at(
-                                    crate::app::PeekKind::Note(path.clone()),
-                                    ev.position,
-                                    cx,
-                                )
+                                ws.peek_at(crate::app::PeekKind::Note(path.clone()), ev, cx)
                             });
                         }
                     })
@@ -7635,11 +7682,7 @@ impl Render for BaseView {
                         let path = row.path.clone();
                         move |ev: &gpui::MouseMoveEvent, _window, cx| {
                             let _ = workspace.update(cx, |ws, cx| {
-                                ws.peek_at(
-                                    crate::app::PeekKind::Note(path.clone()),
-                                    ev.position,
-                                    cx,
-                                )
+                                ws.peek_at(crate::app::PeekKind::Note(path.clone()), ev, cx)
                             });
                         }
                     })
@@ -7938,11 +7981,7 @@ impl Render for BaseView {
                             let path = row.path.clone();
                             move |ev: &gpui::MouseMoveEvent, _window, cx| {
                                 let _ = workspace.update(cx, |ws, cx| {
-                                    ws.peek_at(
-                                        crate::app::PeekKind::Note(path.clone()),
-                                        ev.position,
-                                        cx,
-                                    )
+                                    ws.peek_at(crate::app::PeekKind::Note(path.clone()), ev, cx)
                                 });
                             }
                         })
