@@ -9226,10 +9226,10 @@ impl Workspace {
             .right_0()
             .bottom_0()
             .w(px(Self::SETTINGS_SHEET_WIDTH))
-            .bg(cx.theme().background)
+            .bg(cx.theme().group_box)
             .border_l_1()
             .border_color(cx.theme().border)
-            .shadow_xl()
+            .shadow_md()
             .child(
                 h_flex()
                     .px_4()
@@ -11939,7 +11939,12 @@ impl Workspace {
             .unwrap_or(260.)
     }
 
-    fn render_title_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_title_bar(
+        &self,
+        width: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let ui = Metrics::get(cx);
         let theme = cx.theme().colors;
         let vault_open = self.vault.read(cx).is_open();
@@ -12085,7 +12090,7 @@ impl Workspace {
                 .h_full()
                 .relative()
                 .overflow_hidden()
-                .child(div().absolute().inset_0().child(self.render_pill_tab_strip(
+                .child(div().absolute().inset_0().child(self.render_tab_strip(
                     self.layout.focused(),
                     true,
                     cx,
@@ -12106,7 +12111,7 @@ impl Workspace {
             .pl_2()
             .pr_3()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(self.workspace_tools(window.viewport_size().width, cx))
+            .child(self.workspace_tools(width, cx))
             .child(
                 ui.tool(
                     "settings",
@@ -12188,7 +12193,7 @@ impl Workspace {
                             .id(("outline-side", ix))
                             .min_h(px(26.))
                             .flex_shrink_0()
-                            .when(selected, |row| row.bg(theme.accent))
+                            .when(selected, |row| row.bg(theme.muted))
                             .w_full()
                             .px_2()
                             .pl(px(8. + 10. * (level as f32 - 1.)))
@@ -12197,7 +12202,9 @@ impl Workspace {
                             .items_center()
                             .rounded(px(4.))
                             .cursor_pointer()
-                            .hover(|s| s.bg(theme.muted.opacity(0.5)))
+                            .when(!selected, |row| {
+                                row.hover(|s| s.bg(theme.muted.opacity(0.5)))
+                            })
                             .child(
                                 div()
                                     .id(("outline-jump", ix))
@@ -12213,14 +12220,12 @@ impl Workspace {
                                     .min_w_0()
                                     .text_sm()
                                     .truncate()
-                                    .text_color(if selected {
-                                        theme.accent_foreground
-                                    } else if level == 1 {
+                                    .text_color(if selected || level == 1 {
                                         theme.foreground
                                     } else {
                                         theme.muted_foreground
                                     })
-                                    .when(selected, |row| row.font_semibold())
+                                    .when(selected, |row| row.font_medium())
                                     .child(if selected {
                                         format!("▸ {text}")
                                     } else {
@@ -13469,7 +13474,6 @@ impl Workspace {
             .as_ref()
             .and_then(|r| r.file_name().map(|n| n.to_string_lossy().to_string()))
             .unwrap_or_else(|| "Rísta".to_string());
-        let monogram = vault_monogram(&vault_name);
         let inbox_count = self.inbox_count(cx);
         // Six fixed actions share the rail, even at the minimum sidebar width.
         let rail_tool = |id: &'static str, icon, label: &'static str| {
@@ -13488,6 +13492,8 @@ impl Workspace {
             // ── Vault Identity Header (aligned flush with sidebar sections; drop zone for vault root) ──
             .child(
                 ui.header()
+                    .gap_0p5()
+                    .pr(ui.inset / 2.)
                     .drag_over::<PathBuf>(|style, _, _, cx| {
                         style.bg(cx.theme().accent.opacity(0.2))
                     })
@@ -13524,12 +13530,12 @@ impl Workspace {
                             .aria_value(vault_name.clone())
                             .flex_1()
                             .min_w_0()
-                            .gap_2()
+                            .gap_1()
                             .items_center()
                             .px_1()
                             .py_0p5()
                             .ml(px(-4.))
-                            .rounded(px(6.))
+                            .rounded(cx.theme().radius)
                             .cursor_pointer()
                             .hover(|s| s.bg(theme.muted.opacity(0.45)))
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -13541,28 +13547,10 @@ impl Workspace {
                             }))
                             .child(
                                 div()
-                                    .w(px(21.))
-                                    .h(px(21.))
-                                    .flex_shrink_0()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(px(6.))
-                                    .bg(theme.muted)
-                                    .border_1()
-                                    .border_color(theme.border)
-                                    .text_size(ui.caption)
-                                    .font_semibold()
-                                    .text_color(theme.secondary_foreground)
-                                    .child(monogram),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
                                     .min_w_0()
                                     .truncate()
                                     .text_sm()
-                                    .font_semibold()
+                                    .font_medium()
                                     .text_color(theme.foreground)
                                     .child(vault_name),
                             )
@@ -13790,6 +13778,8 @@ impl Workspace {
                                             .as_ref()
                                             .is_some_and(|page| page.path == path)
                                             || (is_file
+                                                && this.folder.is_none()
+                                                && this.graph.is_none()
                                                 && this
                                                     .active_doc()
                                                     .map(|d| d.read(cx).path == path)
@@ -13875,7 +13865,7 @@ impl Workspace {
                                                 .border_l_2().border_color(theme.ring))
                                             .w_full()
                                             .h(ui.row)
-                                            .rounded(px(6.))
+                                            .rounded(cx.theme().radius)
                                             .py_0()
                                             .px_2()
                                             .text_size(ui.label)
@@ -13884,7 +13874,7 @@ impl Workspace {
                                             } else {
                                                 theme.sidebar_foreground
                                             })
-                                            .when(is_active, |el| el.font_semibold())
+                                            .when(is_active, |el| el.font_medium())
                                             .selected(entry_state.is_selected() || is_active)
                                             .secondary_selected(entry_state.is_right_clicked())
                                             .disabled(entry.is_disabled())
@@ -14458,13 +14448,14 @@ impl Workspace {
             .h(Metrics::get(cx).header)
             .flex_shrink_0()
             .px_2()
-            .pt_1()
+            .border_b_1()
+            .border_color(cx.theme().border.opacity(0.55))
             .items_center()
-            .child(self.render_pill_tab_strip(group, false, cx))
+            .child(self.render_tab_strip(group, false, cx))
             .into_any_element()
     }
 
-    fn render_pill_tab_strip(
+    fn render_tab_strip(
         &self,
         group: GroupId,
         floating_in_title_bar: bool,
@@ -14496,8 +14487,8 @@ impl Workspace {
             *title_counts.entry(title).or_insert(0usize) += 1;
         }
         let view = cx.entity();
-        let tab_pills = tabs.into_iter().enumerate().map(|(index, (token, ix))| {
-            let (mut title, dirty, icon, icon_tint) = {
+        let tab_items = tabs.into_iter().enumerate().map(|(index, (token, ix))| {
+            let (mut title, dirty, icon) = {
                 let doc = self.docs[ix].entity.read(cx);
                 let title = if doc.is_read_only()
                     || doc.path.extension().and_then(|ext| ext.to_str()) == Some("base")
@@ -14517,20 +14508,20 @@ impl Workspace {
                     .extension()
                     .and_then(|ext| ext.to_str())
                     .map(str::to_ascii_lowercase);
-                let (icon, tint) = if doc.is_canvas {
-                    (assets::IconName::LayoutDashboard, Some(theme.magenta))
+                let icon = if doc.is_canvas {
+                    Some((assets::IconName::LayoutDashboard, theme.magenta))
                 } else if is_daily {
-                    (assets::IconName::CalendarDays, Some(theme.yellow))
+                    Some((assets::IconName::CalendarDays, theme.yellow))
                 } else {
                     match ext.as_deref() {
-                        Some("base") => (assets::IconName::Database, Some(theme.cyan)),
+                        Some("base") => Some((assets::IconName::Database, theme.cyan)),
                         Some(ext) if IMAGE_EXTS.contains(&ext) => {
-                            (assets::IconName::FileImage, Some(theme.green))
+                            Some((assets::IconName::FileImage, theme.green))
                         }
-                        _ => (assets::IconName::FileText, None),
+                        _ => None,
                     }
                 };
-                (title, doc.dirty, icon, tint)
+                (title, doc.dirty, icon)
             };
             if title_counts.get(&title).copied().unwrap_or(0) > 1 {
                 if let Some(parent) = self.docs[ix]
@@ -14548,61 +14539,55 @@ impl Workspace {
             let pinned_path = self.docs[ix].entity.read(cx).path.display().to_string();
             let pinned = self.settings.pinned_tabs.contains(&pinned_path);
             let is_selected = !showing_overlay && Some(token) == selected;
-            let icon_color = if is_selected {
-                icon_tint
-                    .map(|c| c.opacity(0.9))
-                    .unwrap_or(theme.foreground.opacity(0.85))
-            } else {
-                icon_tint
-                    .map(|c| c.opacity(0.65))
-                    .unwrap_or(theme.muted_foreground.opacity(0.75))
-            };
-            let tab_bg = if is_selected {
-                theme.tab_active
-            } else {
-                theme.tab
-            };
+            let active_pane = group == self.layout.focused();
+            let close_visible = is_selected && active_pane;
             h_flex()
                 .id(("pane-tab", token.value()))
+                .group("note-tab")
                 .named_action(
                     tab_label(&title, dirty, pinned, preview, self.settings.language),
                     theme.ring,
                 )
                 .role(Role::Tab)
                 .aria_selected(is_selected)
-                .h(ui.row)
-                .max_w(px(210.))
-                .min_w(px(72.))
-                .flex_shrink_0()
+                .h(ui.target + px(2.))
+                .max_w(px(208.))
+                .min_w(px(88.))
                 .items_center()
-                .gap(ui.gap / 2.)
-                .pl_2p5()
-                .pr_1p5()
-                .rounded(theme.radius)
-                .bg(tab_bg)
-                .border_b_2()
-                .border_color(tab_bg.opacity(0.))
-                .text_size(ui.label)
-                .text_color(if is_selected {
-                    theme.tab_active_foreground
-                } else {
-                    theme.muted_foreground
+                .map(|tab| {
+                    if floating_in_title_bar {
+                        tab.flex_shrink_0().gap_1().pl_2p5()
+                    } else {
+                        tab.gap_0p5().pl_1()
+                    }
                 })
+                .pr_0p5()
+                .rounded(cx.theme().radius)
+                .bg(theme.tab)
+                .text_size(ui.label)
+                .text_color(theme.muted_foreground)
                 .when(is_selected, |el| {
-                    el.font_semibold().border_color(theme.ring)
+                    el.when(active_pane, |el| el.font_medium())
+                        .bg(if active_pane {
+                            theme.tab_active
+                        } else {
+                            theme.tab_active.opacity(0.55)
+                        })
+                        .text_color(theme.tab_active_foreground)
                 })
                 .when(preview, |el| el.italic())
                 .cursor_pointer()
-                .hover({
-                    let colors = theme.colors;
-                    move |s| s.bg(colors.muted).text_color(colors.foreground)
+                .when(!is_selected, |el| {
+                    el.hover(|s| s.bg(theme.muted.opacity(0.55)).text_color(theme.foreground))
                 })
-                .child(
-                    Icon::new(icon)
-                        .with_size(ui.icon)
-                        .flex_shrink_0()
-                        .text_color(icon_color),
-                )
+                .when_some(icon, |tab, (icon, tint)| {
+                    tab.child(
+                        Icon::new(icon)
+                            .with_size(ui.caption + px(1.))
+                            .flex_shrink_0()
+                            .text_color(tint),
+                    )
+                })
                 .child(div().flex_1().min_w_0().truncate().child(title.clone()))
                 .when(dirty, |row| {
                     row.child(
@@ -14637,14 +14622,26 @@ impl Workspace {
                         .flex_shrink_0()
                         .items_center()
                         .justify_center()
-                        .rounded(px(4.))
+                        .rounded(cx.theme().radius)
+                        // Keep the target in the tab order and reserve its width.
+                        .when(!close_visible, |close| {
+                            close
+                                .opacity(0.)
+                                .group_hover("note-tab", |s| s.opacity(1.))
+                                .focus(|s| s.opacity(1.))
+                        })
                         .text_color(theme.muted_foreground)
-                        .hover(|s| s.bg(theme.muted).text_color(theme.foreground))
+                        .hover(|s| s.bg(theme.border).text_color(theme.foreground))
                         .child(Icon::new(assets::IconName::Close).size_3())
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |this, _, window, cx| {
+                        .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
                             cx.stop_propagation();
-                            this.close_tab_token(token, window, cx);
+                            // A touch screen has no hover to reveal the close icon first.
+                            if !close_visible && matches!(ev, gpui::ClickEvent::Touch(_)) {
+                                this.activate_pane(group, token, window, cx);
+                            } else {
+                                this.close_tab_token(token, window, cx);
+                            }
                         }))
                         .into_any_element()
                 })
@@ -14670,7 +14667,9 @@ impl Workspace {
                         })
                     }
                 })
-                .drag_over::<DraggedTab>(|style, _, _, cx| style.border_color(cx.theme().info))
+                .drag_over::<DraggedTab>(|style, _, _, cx| {
+                    style.border_l_2().border_color(cx.theme().info)
+                })
                 .on_drop::<DraggedTab>({
                     let view = view.clone();
                     move |source, window, cx| {
@@ -14705,7 +14704,7 @@ impl Workspace {
             .flex_shrink_0()
             .items_center()
             .justify_center()
-            .rounded(px(6.))
+            .rounded(cx.theme().radius)
             .cursor_pointer()
             .text_color(theme.muted_foreground)
             .hover(|s| s.bg(theme.muted.opacity(0.6)).text_color(theme.foreground))
@@ -14718,15 +14717,23 @@ impl Workspace {
 
         h_flex()
             .id(("pane-tab-strip", group.value()))
-            .role(Role::TabList)
-            .aria_label(self.tr("Open notes", "Åpne notater"))
             .w_full()
             .h_full()
-            .when(!floating_in_title_bar, |row| row.px_2())
-            .gap(ui.gap / 2.)
+            .gap_0p5()
             .items_center()
-            .overflow_x_scroll()
-            .children(tab_pills)
+            // Only the tabs scroll. Keep New note fully visible beside them.
+            .child(
+                h_flex()
+                    .id(("pane-open-tabs", group.value()))
+                    .role(Role::TabList)
+                    .aria_label(self.tr("Open notes", "Åpne notater"))
+                    .min_w_0()
+                    .h_full()
+                    .gap_0p5()
+                    .items_center()
+                    .overflow_x_scroll()
+                    .children(tab_items),
+            )
             .child(new_tab_btn)
             .drag_over::<PathBuf>(|style, _, _, cx| style.bg(cx.theme().accent.opacity(0.15)))
             .on_drop::<PathBuf>({
@@ -14943,15 +14950,6 @@ impl Workspace {
             .role(Role::Group)
             .aria_label(self.tr("Editor pane", "Redigeringsfelt"))
             .aria_selected(group == self.layout.focused())
-            .when(!self.single_editor_group(), |pane| {
-                // Reserve the rule in both panes so switching focus never moves the page.
-                pane.border_t_2()
-                    .border_color(if group == self.layout.focused() {
-                        cx.theme().ring
-                    } else {
-                        cx.theme().group_box
-                    })
-            })
             .overflow_hidden()
             .capture_any_mouse_down({
                 let group_view = group_view.clone();
@@ -15462,7 +15460,7 @@ impl Workspace {
             crumbs = crumbs.child(div().truncate().text_color(theme.foreground).child(name));
         }
 
-        let action_pill =
+        let document_tools =
             pane.and_then(|(group, mode)| self.document_tools(group, mode, mentions_count, cx));
 
         Some(
@@ -15479,7 +15477,7 @@ impl Workspace {
                 .items_center()
                 .justify_between()
                 .child(crumbs)
-                .when_some(action_pill, |row, pill| row.child(pill)),
+                .when_some(document_tools, |row, tools| row.child(tools)),
         )
     }
 
@@ -16579,7 +16577,11 @@ impl Render for Workspace {
         let workspace = root
             .on_action(cx.listener(Self::on_check_for_updates))
             .when(!self.zen || self.hotkey_warning.is_some(), |this| {
-                this.child(self.render_title_bar(window, cx))
+                this.child(self.render_title_bar(
+                    window.viewport_size().width - sheet_width,
+                    window,
+                    cx,
+                ))
             })
             // The macOS window buttons remain visible when Zen hides the tabs.
             .when(
@@ -16943,7 +16945,7 @@ impl Workspace {
             .border_1()
             .border_color(theme.border)
             .rounded(theme.radius)
-            .shadow_lg()
+            .shadow_md()
             .child(
                 div()
                     .text_sm()

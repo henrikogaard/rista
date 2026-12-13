@@ -185,14 +185,28 @@ impl SettingsView {
                             .gap_2()
                             .rounded(cx.theme().radius)
                             .when(ix == self.nav.selected, |row| {
-                                row.bg(colors.accent)
-                                    .text_color(colors.accent_foreground)
+                                row.bg(colors.muted)
+                                    .text_color(colors.foreground)
+                                    .font_medium()
                                     .aria_selected(true)
                             })
-                            .hover(move |row| row.bg(colors.muted).text_color(colors.foreground))
+                            .when(ix != self.nav.selected, |row| {
+                                row.hover(move |s| s.bg(colors.muted.opacity(0.55)))
+                            })
                             .child(div().flex_1().min_w_0().truncate().text_sm().child(name))
-                            .child(div().max_w(px(148.)).truncate().text_xs().child(hint))
-                            .child(Icon::new(IconName::ChevronRight).size_3p5())
+                            .child(
+                                div()
+                                    .max_w(px(148.))
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(colors.muted_foreground)
+                                    .child(hint),
+                            )
+                            .child(
+                                Icon::new(IconName::ChevronRight)
+                                    .size_3p5()
+                                    .text_color(colors.muted_foreground),
+                            )
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.navigate(Some(target), window, cx)
                             }))

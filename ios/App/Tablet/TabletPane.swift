@@ -26,9 +26,6 @@ struct TabletPane: ViewModifier {
                 content
             }
             .background(Color("Paper"))
-            .overlay(alignment: .top) {
-                if active { Rectangle().fill(.tint).frame(height: 2) }
-            }
             .overlay {
                 if targeted { Rectangle().stroke(.tint, lineWidth: 2).allowsHitTesting(false) }
             }
@@ -75,10 +72,12 @@ struct TabletPane: ViewModifier {
     private func bar(_ draft: Draft) -> some View {
         HStack(spacing: 0) {
             Button { workspace.focusEditor(path) } label: {
-                Text((path as NSString).lastPathComponent)
-                    .font(.subheadline).fontWeight(active ? .semibold : .regular)
+                Text(path)
+                    .font(.subheadline.weight(active ? .medium : .regular))
+                    .foregroundStyle(Color("Ink").opacity(active ? 1 : 0.68))
                     .lineLimit(1).truncationMode(.middle)
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(path)
@@ -106,11 +105,13 @@ struct TabletPane: ViewModifier {
                 Label(draft.dirty ? "Save" : "Saved", systemImage: draft.dirty ? "square.and.arrow.down" : "checkmark")
                     .frame(minWidth: 44, minHeight: 44)
             }
+            .tint(.accentColor)
             .disabled(!draft.dirty)
             .keyboardShortcut(active ? KeyboardShortcut("s") : nil)
         }
         .labelStyle(.iconOnly)
-        .padding(.horizontal, 8)
+        .tint(Color("Ink"))
+        .padding(.leading, 18).padding(.trailing, 8)
     }
 
     private func insert(into original: Draft, load: @escaping () async throws -> TabletDrop) {

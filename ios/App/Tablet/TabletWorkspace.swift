@@ -2,13 +2,24 @@ import SwiftUI
 
 struct TabletWorkspace: View {
     @Bindable var workspace: Workspace
-    @State private var columns = NavigationSplitViewVisibility.all
-    @State private var compact = NavigationSplitViewColumn.sidebar
+    @State private var columns: NavigationSplitViewVisibility
+    @State private var compact: NavigationSplitViewColumn
     @Environment(\.openWindow) private var openWindow
     @Environment(\.horizontalSizeClass) private var sizeClass
     @ScaledMetric private var paneWidth: CGFloat = 320
 
     private var layout: TabletLayout { workspace.session.layout }
+    private var showsVaultTitle: Bool {
+        !layout.inspector && (columns == .detailOnly || sizeClass == .compact)
+    }
+
+    init(workspace: Workspace) {
+        self.workspace = workspace
+        // Give a restored split the same room as one opened from the toolbar.
+        let restored = workspace.session.layout
+        _columns = State(initialValue: restored.secondary == nil ? .all : .detailOnly)
+        _compact = State(initialValue: restored.selected == nil ? .sidebar : .detail)
+    }
 
     var body: some View {
         NavigationSplitView(columnVisibility: $columns, preferredCompactColumn: $compact) {
@@ -16,7 +27,7 @@ struct TabletWorkspace: View {
                 .navigationSplitViewColumnWidth(min: 245, ideal: 280, max: 380)
         } detail: {
             VStack(spacing: 0) {
-                if let files = workspace.files, let path = layout.selected {
+                if let files = workspace.files, layout.selected != nil {
                     TabletTabs(workspace: workspace, vault: files.vault)
                     Divider()
                     GeometryReader { geometry in
@@ -32,7 +43,7 @@ struct TabletWorkspace: View {
                         .id(files.vault.id)
                         .accessibilityIdentifier("research-panes")
                     }
-                    .navigationTitle((path as NSString).lastPathComponent)
+                    .navigationTitle(showsVaultTitle ? files.vault.name : "")
                 } else {
                     ContentUnavailableView("Open a note", systemImage: "doc.text",
                         description: Text("Choose a note in the sidebar or create one to start writing."))
@@ -67,7 +78,7 @@ struct TabletWorkspace: View {
             compact = .detail
             if layout.secondary != nil { columns = .detailOnly }
         }
-        .onChange(of: layout.selected, initial: true) { _, path in
+        .onChange(of: layout.selected) { _, path in
             compact = path == nil ? .sidebar : .detail
             if path == nil { columns = .all }
         }
@@ -114,7 +125,6 @@ struct TabletWorkspace: View {
             workspace.remember()
         } else if let other = layout.tabs.last(where: { $0 != path }) {
             workspace.openTab(other, beside: true)
-            columns = .detailOnly
         }
     }
 }
@@ -122,29 +132,34 @@ struct TabletWorkspace: View {
 private struct TabletTabs: View {
     let workspace: Workspace
     let vault: Vault
+    @ScaledMetric(relativeTo: .subheadline) private var tabWidth: CGFloat = 240
 
     var body: some View {
         let layout = workspace.session.layout
-        let names = Dictionary(grouping: layout.tabs) { ($0 as NSString).lastPathComponent }
+        let names = Dictionary(grouping: layout.tabs, by: Markdown.noteTitle)
         ScrollViewReader { proxy in
             ScrollView(.horizontal) {
-                HStack(spacing: 0) {
+                HStack(spacing: 2) {
                     ForEach(layout.tabs, id: \.self) { path in
                         let selected = layout.selected == path
-                        let name = (path as NSString).lastPathComponent
+                        let name = Markdown.noteTitle(path)
                         Button { workspace.openTab(path) } label: {
-                            HStack(spacing: 5) {
+                            HStack(spacing: 6) {
                                 if workspace.session.drafts[path] != nil {
-                                    Image(systemName: "circle.fill").font(.caption2).accessibilityHidden(true)
+                                    Image(systemName: "circle.fill").font(.caption2).imageScale(.small)
+                                        .foregroundStyle(.tint).accessibilityHidden(true)
                                 }
-                                Text(names[name]?.count == 1 ? name : path).lineLimit(1)
-                                    .fontWeight(selected ? .semibold : .regular)
+                                Text(names[name]?.count == 1 ? name : path)
+                                    .font(.subheadline.weight(selected ? .medium : .regular))
+                                    .foregroundStyle(Color("Ink").opacity(selected ? 1 : 0.68))
+                                    .lineLimit(1).truncationMode(.middle)
                             }
-                            .padding(.horizontal, 12)
+                            .padding(.horizontal, 12).padding(.vertical, 7)
+                            .frame(minWidth: 44, maxWidth: tabWidth)
+                            .background(Color("Ink").opacity(selected ? 0.10 : 0),
+                                        in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                             .frame(minHeight: 44)
-                            .overlay(alignment: .bottom) {
-                                if selected { Rectangle().fill(.tint).frame(height: 2) }
-                            }
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .hoverEffect(.highlight)
@@ -162,9 +177,9 @@ private struct TabletTabs: View {
                             }
                         }
                         .id(path)
-                        Divider()
                     }
                 }
+                .padding(.horizontal, 8)
             }
             .scrollIndicators(.hidden)
             .fixedSize(horizontal: false, vertical: true)

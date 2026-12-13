@@ -196,7 +196,8 @@ impl Workspace {
             .toolbar_layout
             .visible(Bar::Workspace)
             .collect();
-        let overflow = tools.split_off(if width < px(740.) {
+        // Leave room for note titles and the active close button before scrolling.
+        let overflow = tools.split_off(if width < px(840.) {
             tools.len().min(2)
         } else {
             tools.len()
@@ -229,13 +230,8 @@ impl Workspace {
             .flex_wrap()
             .max_w_full()
             .min_h(ui.row)
-            .px_1()
             .gap_0p5()
-            .items_center()
-            .rounded(cx.theme().radius)
-            .bg(cx.theme().group_box)
-            .border_1()
-            .border_color(cx.theme().border);
+            .items_center();
         for tool in tools {
             let (id, icon, active) = match tool {
                 Tool::Live => (

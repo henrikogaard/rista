@@ -23,9 +23,12 @@ struct TabletInspector: View {
                         ForEach(headings) { heading in
                             Button { jump(draft.path, heading.id) } label: {
                                 Text(heading.title)
+                                    .fontWeight(heading.level == 1 ? .medium : .regular)
                                     .padding(.leading, CGFloat(heading.level - 1) * 8)
                                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                             }
+                            .listRowSeparator(.hidden)
+                            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
                             .accessibilityLabel("Heading \(heading.level), \(heading.title)")
                             .onDrag {
                                 guard let vault = workspace.session.vault else { return NSItemProvider() }
@@ -49,6 +52,9 @@ struct TabletInspector: View {
                         }
                     }
                 }
+                .listStyle(.plain)
+                .font(.subheadline)
+                .tint(Color("Ink"))
                 .disabled(indexedText != draft.text)
                 .scrollContentBackground(.hidden)
                 .task(id: draft.text) {

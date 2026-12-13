@@ -63,7 +63,15 @@ fn action_button(
         .child(div().flex_1())
         .when_some(
             crate::hotkeys::shortcut_label(cx, id),
-            |button, shortcut| button.child(div().text_xs().flex_shrink_0().child(shortcut)),
+            |button, shortcut| {
+                button.child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .flex_shrink_0()
+                        .child(shortcut),
+                )
+            },
         )
 }
 
@@ -192,7 +200,7 @@ impl Workspace {
         );
         let content = v_flex()
             .w_full()
-            .max_w(px(384.))
+            .max_w(px(408.))
             .gap_1()
             .child(
                 h_flex()
@@ -201,7 +209,14 @@ impl Workspace {
                     .child(Icon::new(assets::IconName::BookOpen).size_6())
                     .child(div().text_xl().font_semibold().child("Rísta")),
             )
-            .child(div().text_sm().text_color(muted).mb_3().child(introduction))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(muted)
+                    .mt_1()
+                    .mb_3()
+                    .child(introduction),
+            )
             .child(
                 action_button(
                     "new_file",

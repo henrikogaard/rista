@@ -8,6 +8,12 @@ struct MarkdownEditor: UIViewRepresentable {
     var tablet: TabletSelection? = nil
     @Environment(\.dynamicTypeSize) private var typeSize
 
+    private static let paragraph: NSParagraphStyle = {
+        let style = NSMutableParagraphStyle()
+        style.lineHeightMultiple = 1.16
+        return style
+    }()
+
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeUIView(context: Context) -> UITextView {
@@ -21,7 +27,8 @@ struct MarkdownEditor: UIViewRepresentable {
         view.autocorrectionType = .no
         view.keyboardDismissMode = .interactive
         view.contentInsetAdjustmentBehavior = .always
-        view.textContainerInset = UIEdgeInsets(top: 14, left: 13, bottom: 24, right: 13)
+        view.textContainerInset = UIEdgeInsets(top: 18, left: 15, bottom: 24, right: 15)
+        view.typingAttributes[.paragraphStyle] = Self.paragraph
         view.accessibilityLabel = String(localized: "Markdown source")
         view.delegate = context.coordinator
         return view
@@ -39,6 +46,8 @@ struct MarkdownEditor: UIViewRepresentable {
         let changed = !view.text.utf8.elementsEqual(text.utf8)
         if changed {
             view.text = text
+            view.textStorage.addAttribute(.paragraphStyle, value: Self.paragraph,
+                                          range: NSRange(location: 0, length: view.textStorage.length))
             view.selectedRange = NSRange(location: min(max(caret, 0), text.utf16.count), length: 0)
             if view.selectedRange.location == 0 {
                 view.setContentOffset(CGPoint(x: 0, y: -view.adjustedContentInset.top), animated: false)

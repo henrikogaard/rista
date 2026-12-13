@@ -76,7 +76,8 @@ related controls and the size of their icons.
 | --- | ---: | ---: | ---: |
 | Workspace tool target | 24 | 28 | 32 |
 | Tool icon | 14 | 16 | 18 |
-| File row and tab | 28 | 32 | 36 |
+| File row | 28 | 32 | 36 |
+| Note tab | 26 | 30 | 34 |
 | Pane header minimum | 40 | 44 | 48 |
 | Pane gutter and section gap | 8 | 10 | 12 |
 | Pane inset | 12 | 16 | 20 |
@@ -84,7 +85,7 @@ related controls and the size of their icons.
 
 At the default 13px interface size, captions use 11px, navigation labels
 use 12px and dialog titles use 14px. These scale with the interface size.
-A semibold section label separates navigation from individual items.
+A medium-weight section label separates navigation from individual items.
 The page title and heading levels keep their own type scale. Live adds
 space before a new section, including while its heading is being edited.
 Changing density preserves the margins and line breaks inside the
@@ -96,9 +97,12 @@ readable column at a given pane width.
   the chevron browses its contents. A shared fill and one vertical line
   join the two targets. Long paths scroll horizontally. The document
   tools wrap below the path when space runs out.
-- **Selection** uses a bottom rule on tabs, modes and folder views, a
-  heavier label for the open file and a top rule on the active editor
-  pane. A one-pixel separator divides adjacent editors.
+- **Selection** uses a quiet fill on tabs, modes and folder views and a
+  heavier label for the open file. A one-pixel separator divides adjacent
+  editors. The selected tab in the focused pane has a stronger fill and
+  a visible close button. On other tabs, hover or use Tab to focus the
+  button. Its space stays reserved, so the title stays in place. Pinned
+  tabs show a pin instead.
   Disclosure arrows point down when expanded. A preview tab is
   italic and a modified note carries a dot.
 - **Focus and hover** are separate states. Keyboard focus outlines the
@@ -120,7 +124,8 @@ readable column at a given pane width.
 - **Toolbars** give Local graph and Agent a single home in the title bar.
   Compact windows keep the first two workspace buttons and put the
   rest under **More workspace actions**, beside Settings. The tab strip
-  scrolls horizontally. Document actions belong to their own pane.
+  scrolls horizontally, keeping **New note** in view beside the tabs.
+  Document actions belong to their own pane.
   Change their order and visibility in
   [Settings](settings.md#customize-the-toolbars-and-status-bar).
 
@@ -162,6 +167,14 @@ isolated profile and a synthetic vault.
   without changing VoiceOver and did not cover Windows or Linux.
 
 ## Visual reference
+
+Compare the same note in [Graphite Night](screenshots/workspace-tabs-dark.png)
+and [Graphite Day](screenshots/workspace-tabs-light.png). These 1× renders
+show the app content at Comfortable density, using the Coast Journal example.
+The calendar icon identifies the daily note. Ordinary tabs use the title alone.
+The captures come from GPUI's Metal renderer and omit macOS window controls.
+
+### Earlier density comparison
 
 The native captures below show the density comparison before toolbar
 customization. They include the earlier status bar and its panel buttons.

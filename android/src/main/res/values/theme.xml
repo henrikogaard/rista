@@ -2,6 +2,7 @@
     <!-- Graphite Day from design/tokens.json -->
     <color name="paper">#f5f5f7</color>
     <color name="panel">#ffffff</color>
+    <color name="muted">#ededf0</color>
     <color name="ink">#1d1d1f</color>
     <color name="subtle">#626267</color>
     <color name="line">#d2d2d7</color>
@@ -10,9 +11,22 @@
     <style name="Rista" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/paper</item>
         <item name="android:colorAccent">@color/accent</item>
+        <item name="android:alertDialogTheme">@style/RistaDialog</item>
         <item name="android:windowLightStatusBar">@bool/light</item>
         <item name="android:windowLightNavigationBar">@bool/light</item>
         <item name="android:statusBarColor">@color/paper</item>
         <item name="android:navigationBarColor">@color/paper</item>
+    </style>
+    <style name="RistaDialog" parent="android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorBackground">@color/panel</item>
+        <item name="android:textColorPrimary">@color/ink</item>
+        <item name="android:textColorSecondary">@color/subtle</item>
+        <item name="android:buttonBarButtonStyle">@style/RistaAction</item>
+    </style>
+    <style name="RistaAction" parent="android:style/Widget.Material.Button.Borderless">
+        <item name="android:textAllCaps">false</item>
+        <item name="android:letterSpacing">0</item>
+        <item name="android:textColor">@color/ink</item>
+        <item name="android:minHeight">48dp</item>
     </style>
 </resources>

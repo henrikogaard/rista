@@ -9,11 +9,13 @@ requires no account. A Files provider may have its own requirements.
 
 Open two notes in the sidebar and choose **Split editor**. You can also
 touch and hold a note or a tab and choose **Open beside**. Select a tab
-or tap inside a pane to make it active. The underline marks the selected
-tab. A dot indicates a local draft. The **Workspace** menu includes **Show
-notes** and **Close tab**. Closing a tab keeps its draft in **Recover drafts**.
+or tap inside a pane to make it active. A subtle fill and medium-weight title
+mark the selected tab. A dot indicates a local draft. The **Workspace** menu
+includes **Show notes** and **Close tab**. Closing a tab keeps its draft in
+**Recover drafts**.
 
-When space is tight, only the selected pane is visible. Use the tabs to
+Reopening a split hides the sidebar to make room for both notes. When
+space is tight, only the selected pane is visible. Use the tabs to
 switch. Widen the window to return to both panes. Larger Dynamic Type
 sizes need more room. Use **Note tools** for Write, Tasks, Links and Attach
 file. **Inspector** shows the current draft’s outline, tasks and links.
@@ -41,9 +43,11 @@ Resuming another window’s draft creates a separate local copy.
 ## Skriv med kildene ved siden av
 
 Åpne to notater i sidepanelet og velg **Del skriveflaten**. Du kan også
-holde inne et notat eller en fane og velge **Åpne ved siden av**. En strek
-viser aktiv fane. En prikk viser et lokalt utkast. I et smalt vindu kan du
-bytte mellom fanene. Utvid vinduet for å se begge rutene igjen. Velg
+holde inne et notat eller en fane og velge **Åpne ved siden av**. Aktiv fane
+har dempet bakgrunn og litt kraftigere tekst. En prikk viser et lokalt
+utkast. Når du åpner en delt skriveflate igjen, skjules sidepanelet for
+å gi plass til begge notatene. I et smalt vindu kan du bytte mellom
+fanene. Utvid vinduet for å se begge rutene igjen. Velg
 **Notatverktøy** for å skrive, se oppgaver, følge lenker eller legge ved en fil.
 Åpne **Inspektør** og velg en overskrift eller oppgave for å hoppe til den.
 

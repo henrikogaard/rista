@@ -74,7 +74,7 @@ impl Metrics {
             .min_w_0()
             .truncate()
             .text_size(self.label)
-            .font_semibold()
+            .font_medium()
             .text_color(cx.theme().muted_foreground)
             .child(label.into())
     }
@@ -106,8 +106,9 @@ impl Metrics {
                 button
                     .bg(cx.theme().muted)
                     .text_color(cx.theme().foreground)
-                    .border_b_2()
-                    .border_color(cx.theme().ring)
+                    .border_1()
+                    .border_color(cx.theme().muted_foreground.opacity(0.45))
+                    .font_medium()
             })
     }
 

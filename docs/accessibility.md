@@ -16,10 +16,12 @@ use the top row for system controls, hold Fn when pressing F6.
 | Change workspace density | Press ⌘, type `density` and press Return. Tab moves between Compact, Comfortable and Spacious. Space applies the choice. |
 | Restore developer tools | Press ⌘, type `toolbar` and press Return. Space toggles **Show developer tools**. Tab reaches Reset and the move, hide and pin buttons. |
 
-The selected tab has a bottom rule, the active pane has a top rule when
-split, and the selected file has a line on the left. A tab's accessible name
-includes its unsaved, pinned or preview state when present. Icon buttons and
-tab close targets reserve at least 24 × 24 logical pixels.
+The selected tab has a filled background. In a split, the focused pane
+has the stronger fill and a heavier tab title. The close button stays
+visible there, except on pinned tabs. Other close buttons appear on
+pointer hover or keyboard focus. The selected file has a line on the left.
+A tab's accessible name includes its unsaved, pinned or preview state.
+Icon buttons and tab close targets reserve at least 24 × 24 logical pixels.
 
 ## Default Graphite contrast
 

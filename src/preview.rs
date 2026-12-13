@@ -2020,10 +2020,9 @@ impl MarkdownPlugin for PropertiesPlugin {
         v_flex()
             .w_full()
             .mb(ui.gap)
-            .bg(theme.background.opacity(0.45))
-            .border_1()
-            .border_color(theme.border.opacity(0.65))
-            .rounded(theme.radius)
+            .when(!folded, |card| {
+                card.border_b_1().border_color(theme.border.opacity(0.65))
+            })
             .overflow_hidden()
             .child(
                 h_flex()
@@ -2032,10 +2031,11 @@ impl MarkdownPlugin for PropertiesPlugin {
                     .aria_expanded(!folded)
                     .aria_value(entries.len().to_string())
                     .w_full()
-                    .px(ui.inset)
                     .min_h(ui.row)
                     .py_1()
-                    .gap(ui.gap)
+                    .gap(ui.gap / 2.)
+                    .rounded(theme.radius)
+                    .hover(|s| s.bg(theme.muted.opacity(0.55)))
                     .items_center()
                     .cursor_pointer()
                     .on_click(move |_, window, _cx| {
@@ -2054,7 +2054,7 @@ impl MarkdownPlugin for PropertiesPlugin {
                     .child(
                         div()
                             .text_size(ui.label)
-                            .font_semibold()
+                            .font_medium()
                             .text_color(theme.muted_foreground)
                             .child(language.text("Properties", "Egenskaper")),
                     )
