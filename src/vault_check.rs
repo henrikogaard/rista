@@ -364,6 +364,8 @@ mod tests {
         use Kind::*;
         let root = std::env::temp_dir().join(format!("rista-check-{}", std::process::id()));
         fs::create_dir_all(root.join(".obsidian/snippets")).unwrap();
+        // Match plan_import even when the temporary directory is a symlink on macOS.
+        let root = root.canonicalize().unwrap();
         let files=[
             ("Index.md","---\ncssclasses: [wide]\n---\n[[Harbour]] [[Port]] ![[waves.png]] [missing](absent.md)\n\n~~~query\nhello\n~~~\n~~~dataviewjs\ndv.list()\n~~~\n~~~tasks\nnot done\n~~~\n~~~rust\n[[skip]]\n~~~\n"),
             ("Harbour.md","---\naliases: [Port, PORT, Harbour, Harbour.md]\n---\n# Harbour\n"),
