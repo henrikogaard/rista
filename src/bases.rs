@@ -7314,11 +7314,7 @@ impl Render for BaseView {
                             let path = row.path.clone();
                             move |ev: &gpui::MouseMoveEvent, _window, cx| {
                                 let _ = workspace.update(cx, |ws, cx| {
-                                    ws.peek_at(
-                                        crate::app::PeekKind::Note(path.clone()),
-                                        ev.position,
-                                        cx,
-                                    )
+                                    ws.peek_at(crate::app::PeekKind::Note(path.clone()), ev, cx)
                                 });
                             }
                         })
@@ -7484,11 +7480,7 @@ impl Render for BaseView {
                         let path = row.path.clone();
                         move |ev: &gpui::MouseMoveEvent, _window, cx| {
                             let _ = workspace.update(cx, |ws, cx| {
-                                ws.peek_at(
-                                    crate::app::PeekKind::Note(path.clone()),
-                                    ev.position,
-                                    cx,
-                                )
+                                ws.peek_at(crate::app::PeekKind::Note(path.clone()), ev, cx)
                             });
                         }
                     })
@@ -7635,11 +7627,7 @@ impl Render for BaseView {
                         let path = row.path.clone();
                         move |ev: &gpui::MouseMoveEvent, _window, cx| {
                             let _ = workspace.update(cx, |ws, cx| {
-                                ws.peek_at(
-                                    crate::app::PeekKind::Note(path.clone()),
-                                    ev.position,
-                                    cx,
-                                )
+                                ws.peek_at(crate::app::PeekKind::Note(path.clone()), ev, cx)
                             });
                         }
                     })
@@ -7938,11 +7926,7 @@ impl Render for BaseView {
                             let path = row.path.clone();
                             move |ev: &gpui::MouseMoveEvent, _window, cx| {
                                 let _ = workspace.update(cx, |ws, cx| {
-                                    ws.peek_at(
-                                        crate::app::PeekKind::Note(path.clone()),
-                                        ev.position,
-                                        cx,
-                                    )
+                                    ws.peek_at(crate::app::PeekKind::Note(path.clone()), ev, cx)
                                 });
                             }
                         })

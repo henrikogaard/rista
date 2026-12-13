@@ -1711,7 +1711,7 @@ impl MarkdownPlugin for PropertiesPlugin {
                                                 {
                                                     ws.peek_at(
                                                         crate::app::PeekKind::Note(path),
-                                                        ev.position,
+                                                        ev,
                                                         cx,
                                                     );
                                                 }
@@ -3725,9 +3725,8 @@ impl MarkdownPlugin for WikiLinkPlugin {
                     let workspace = self.ctx.workspace.clone();
                     let path = path.clone();
                     move |ev: &gpui::MouseMoveEvent, _window, cx| {
-                        let _ = workspace.update(cx, |ws, cx| {
-                            ws.peek_at(crate::app::PeekKind::Note(path.clone()), ev.position, cx)
-                        });
+                        let _ =
+                            workspace.update(cx, |ws, cx| ws.peek_wikilink(path.clone(), ev, cx));
                     }
                 })
                 .on_hover({
@@ -3736,7 +3735,7 @@ impl MarkdownPlugin for WikiLinkPlugin {
                         if !*hovered {
                             let path = path.clone();
                             let _ = workspace.update(cx, |ws, cx| {
-                                ws.hide_peek(&crate::app::PeekKind::Note(path.clone()), cx)
+                                ws.hide_peek(&crate::app::PeekKind::Wikilink(path.clone()), cx)
                             });
                         }
                     }
@@ -4589,7 +4588,7 @@ impl MarkdownPlugin for FootnoteRefPlugin {
                     move |ev, _window, cx| {
                         if let Some(ws) = workspace.upgrade() {
                             ws.update(cx, |ws, cx| {
-                                ws.peek_footnote(label.clone(), ev.position, cx);
+                                ws.peek_footnote(label.clone(), ev, cx);
                             });
                         }
                     }
