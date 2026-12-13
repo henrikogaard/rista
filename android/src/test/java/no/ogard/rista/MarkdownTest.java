@@ -31,6 +31,35 @@ public class MarkdownTest {
         assertNull(Markdown.links("[x](../../Places/Herføl.md)").get(0).resolve(from, paths));
     }
 
+    @Test public void extensionlessWikiLinksFindLongMarkdownExtensions() {
+        String from = "Logbook/Start.md";
+        var files = Collections.singletonList("Places/Herføl.markdown");
+        var links = Markdown.links("[[Places/Herføl]] [[Herføl]] [[../Places/Herføl]]");
+        assertEquals(3, links.size());
+        for (var link : links) assertEquals("Places/Herføl.markdown", link.resolve(from, files));
+        assertNull(Markdown.links("[note](../Places/Herføl)").get(0).resolve(from, files));
+    }
+
+    @Test public void bareWikiNameCannotSilentlyPickASibling() {
+        String from = "Logbook/Start.md";
+        var files = Arrays.asList("Logbook/Herføl.md", "Places/Herføl.md");
+        var links = Markdown.links("[[Herføl]] [[./Herføl.md]] [sibling](Herføl.md) [[Places/Herføl]]");
+        assertNull(links.get(0).resolve(from, files));
+        assertEquals("Logbook/Herføl.md", links.get(1).resolve(from, files));
+        assertEquals("Logbook/Herføl.md", links.get(2).resolve(from, files));
+        assertEquals("Places/Herføl.md", links.get(3).resolve(from, files));
+    }
+
+    @Test public void wikiStemSharedByBothExtensionsNeedsAnExplicitSuffix() {
+        String from = "Logbook/Start.md";
+        var files = Arrays.asList("Places/Herføl.md", "Places/Herføl.markdown");
+        var links = Markdown.links("[[Herføl]] [[Places/Herføl]] [[Places/Herføl.md]] [[Places/Herføl.markdown]]");
+        assertNull(links.get(0).resolve(from, files));
+        assertNull(links.get(1).resolve(from, files));
+        assertEquals("Places/Herføl.md", links.get(2).resolve(from, files));
+        assertEquals("Places/Herføl.markdown", links.get(3).resolve(from, files));
+    }
+
     @Test public void searchUsesOriginalUtf16OffsetsAndWraps() {
         String text = "İ🚢 Herføl\nHerføl";
         int first = Markdown.find(text, "HERFØL", 0);
