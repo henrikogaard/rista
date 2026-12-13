@@ -478,11 +478,15 @@ impl Render for Panel {
         };
         let mut panel = v_flex().gap_2().text_sm().child(controls).child(hint);
         if let Some(path) = &self.root {
-            panel = panel.child(div().text_xs().truncate().child(format!(
-                "{} · {}",
-                l.text("Vault", "Hvelv"),
-                path.display()
-            )));
+            panel = panel.child(
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .h(rems(1.35))
+                    .line_height(rems(1.35))
+                    .truncate()
+                    .child(format!("{} · {}", l.text("Vault", "Hvelv"), path.display())),
+            );
         }
         if total > PAGE {
             actions = actions
