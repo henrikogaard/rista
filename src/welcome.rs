@@ -1,0 +1,217 @@
+//! First launch uses the same actions, editors and vault opener as the workspace.
+
+use super::*;
+use std::{fs, io};
+
+pub(super) fn default_directory() -> PathBuf {
+    directories::UserDirs::new()
+        .map(|dirs| {
+            dirs.document_dir()
+                .filter(|dir| dir.is_dir())
+                .unwrap_or(dirs.home_dir())
+                .to_owned()
+        })
+        .unwrap_or_default()
+}
+
+macro_rules! coast_journal {
+    ($($name:literal),+ $(,)?) => {
+        &[$(($name, include_bytes!(concat!("../docs/fixtures/Coast Journal/", $name)) as &[u8])),+]
+    };
+}
+
+const EXAMPLE: &[(&str, &[u8])] = coast_journal![
+    "Start here.md",
+    "2026-06-12.md",
+    "Reading list.md",
+    "Places/Herføl.md",
+    "Places/Skjærhalden.md",
+    "Logbook/Logbook.md",
+    "Logbook/Index.base",
+    "Logbook/The last ferry.md",
+    "Logbook/Sound map.md",
+    "Logbook/Blue hour.md",
+    "Logbook/Granite paths.md",
+    "Logbook/Low water.md",
+    "Logbook/coast.svg",
+];
+
+fn create_vault(root: &Path, example: bool) -> io::Result<()> {
+    // Never populate a pre-existing directory, even an empty one.
+    fs::create_dir(root)?;
+    if example {
+        fs::create_dir(root.join("Places"))?;
+        fs::create_dir(root.join("Logbook"))?;
+        for (name, bytes) in EXAMPLE {
+            crate::cli::write_new_file(&root.join(name), bytes)?;
+        }
+    }
+    Ok(())
+}
+
+fn action_button(
+    id: &'static str,
+    label: &'static str,
+    icon: assets::IconName,
+    cx: &App,
+) -> Button {
+    Button::new(id)
+        .ghost()
+        .w_full()
+        .icon(icon)
+        .label(label)
+        .child(div().flex_1())
+        .when_some(
+            crate::hotkeys::shortcut_label(cx, id),
+            |button, shortcut| button.child(div().text_xs().flex_shrink_0().child(shortcut)),
+        )
+}
+
+impl Workspace {
+    pub(super) fn prompt_new_vault(
+        &mut self,
+        example: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = if example {
+            "Coast Journal"
+        } else {
+            self.tr("My notes", "Mine notater")
+        };
+        let receiver = cx.prompt_for_new_path(&default_directory(), Some(name));
+        cx.spawn_in(window, async move |view, window| {
+            let result = receiver.await;
+            let _ = window.update(|window, cx| {
+                view.update(cx, |this, cx| {
+                    let root = match result {
+                        Ok(Ok(Some(root))) => root,
+                        Ok(Ok(None)) => return,
+                        _ => {
+                            this.note_status(
+                                this.tr("Could not choose a folder.", "Kunne ikke velge mappe."),
+                                cx,
+                            );
+                            return;
+                        }
+                    };
+                    if this.save_all(cx).is_err() {
+                        this.note_status(
+                            this.tr(
+                                "Save your changes before creating a vault.",
+                                "Lagre endringene før du oppretter et hvelv.",
+                            ),
+                            cx,
+                        );
+                        return;
+                    }
+                    if let Err(err) = create_vault(&root, example) {
+                        let message = if err.kind() == io::ErrorKind::AlreadyExists {
+                            this.tr(
+                                "Choose a new folder name. This one is in use.",
+                                "Velg et nytt mappenavn. Dette er i bruk.",
+                            )
+                        } else {
+                            this.tr(
+                                "Could not create the vault. Try another location.",
+                                "Kunne ikke opprette hvelvet. Prøv et annet sted.",
+                            )
+                        };
+                        this.note_status(message, cx);
+                        return;
+                    }
+                    let start = root.join("Start here.md");
+                    if this.open_vault_at(root, window, cx) && example {
+                        this.open_document(start, window, cx);
+                    }
+                })
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn render_empty_editor(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = cx.theme().muted_foreground;
+        if self.vault.read(cx).is_open() {
+            return v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .child(
+                    Icon::new(assets::IconName::BookOpen)
+                        .size_8()
+                        .text_color(muted),
+                )
+                .child(
+                    action_button(
+                        "open_command_palette",
+                        self.tr("Search commands and notes", "Søk i kommandoer og notater"),
+                        assets::IconName::Search,
+                        cx,
+                    )
+                    .max_w(px(320.))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))),
+                )
+                .into_any_element();
+        }
+
+        let content = v_flex().w_full().max_w(px(384.)).gap_1()
+            .child(h_flex().items_center().gap_2().child(Icon::new(assets::IconName::BookOpen).size_6())
+                .child(div().text_xl().font_semibold().child("Rísta")))
+            .child(div().text_sm().text_color(muted).mb_3().child(self.tr(
+                "Write in plain Markdown. Your notes stay in local files. A vault is a folder of notes.",
+                "Skriv i vanlig Markdown. Notatene lagres som lokale filer. Et hvelv er en mappe med notater.",
+            )))
+            .child(action_button("new_file", self.tr("New note", "Nytt notat"), assets::IconName::FilePlus, cx)
+                .primary().on_click(cx.listener(|this, _, window, cx| this.on_new_file(&NewFile, window, cx))))
+            .child(action_button("new_folder", self.tr("Create vault…", "Opprett hvelv…"), assets::IconName::FolderPlus, cx)
+                .on_click(cx.listener(|this, _, window, cx| this.on_new_folder(&NewFolder, window, cx))))
+            .child(action_button("open_folder", self.tr("Open vault…", "Åpne hvelv…"), assets::IconName::FolderOpen, cx)
+                .on_click(cx.listener(|this, _, window, cx| this.on_open_folder(&OpenFolder, window, cx))))
+            .child(action_button("open_file", self.tr("Open file…", "Åpne fil…"), assets::IconName::FileText, cx)
+                .on_click(cx.listener(|this, _, window, cx| this.on_open_file(&OpenFile, window, cx))))
+            .child(div().mt_2().pt_2().border_t_1().border_color(cx.theme().border)
+                .child(Button::new("example-vault").ghost().w_full().icon(assets::IconName::BookOpen)
+                    .label(self.tr("Create example vault…", "Opprett eksempelhvelv…"))
+                    .child(div().flex_1())
+                    .on_click(cx.listener(|this, _, window, cx| this.prompt_new_vault(true, window, cx)))))
+            .child(div().px_3().text_xs().text_color(muted).child(self.tr(
+                "Explore links, properties, daily notes and folder pages in a new copy of Coast Journal.",
+                "Utforsk lenker, egenskaper, dagsnotater og mappesider i en ny kopi av Coast Journal.",
+            )))
+            .when(!self.settings.recent_vaults.is_empty(), |list| {
+                list.child(div().pt_3().pb_1().text_xs().font_semibold().text_color(muted)
+                    .child(self.tr("Recent vaults", "Nylig brukte hvelv")))
+                    .children(self.settings.recent_vaults.iter().enumerate().map(|(ix, root)| {
+                        let path = root.clone();
+                        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                        let location = path.display().to_string();
+                        Button::new(("welcome-recent", ix)).ghost().w_full().icon(assets::IconName::FolderOpen)
+                            .label(name).tooltip(location.clone())
+                            .child(div().flex_1().min_w_0().text_xs().text_color(muted).truncate().child(location))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_vault_at(path.clone(), window, cx);
+                            }))
+                    }))
+            })
+            .when_some(self.status_note.clone(), |list, message| {
+                list.child(div().pt_2().text_sm().text_color(cx.theme().danger).child(message))
+            });
+
+        div()
+            .id("welcome")
+            .size_full()
+            .overflow_y_scroll()
+            .child(
+                v_flex()
+                    .min_h_full()
+                    .w_full()
+                    .p_5()
+                    .items_center()
+                    .justify_center()
+                    .child(content),
+            )
+            .into_any_element()
+    }
+}

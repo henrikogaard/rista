@@ -913,7 +913,7 @@ fn walk_files(root: &Path) -> Result<Vec<PathBuf>, CliError> {
     Ok(out)
 }
 
-fn is_markdown(path: &Path) -> bool {
+pub(crate) fn is_markdown(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"))
@@ -1697,31 +1697,22 @@ fn create_exclusive(destination: &Path, bytes: &[u8]) -> Result<(), CliError> {
     if bytes.len() > MAX_NOTE_BYTES {
         return Err(size_error());
     }
-    let parent = destination.parent().ok_or_else(|| {
-        CliError::new(
-            "The note destination has no parent directory",
-            "Notatmålet mangler en overordnet mappe",
-        )
-    })?;
+    write_new_file(destination, bytes).map_err(io_error)
+}
+
+/// Publish complete bytes without replacing anything at the chosen path,
+/// including a symlink or a file created while a save panel was open.
+pub(crate) fn write_new_file(destination: &Path, bytes: &[u8]) -> io::Result<()> {
+    let parent = destination.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let temporary = temporary_path(parent);
-    let mut owns_temporary = false;
+    let mut file = fs::File::create_new(&temporary)?;
     let result = (|| {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-            .map_err(io_error)?;
-        owns_temporary = true;
-        file.write_all(bytes).map_err(io_error)?;
-        file.sync_all().map_err(io_error)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
         drop(file);
-        fs::hard_link(&temporary, destination).map_err(io_error)?;
-        let _ = fs::remove_file(&temporary);
-        Ok(())
+        fs::hard_link(&temporary, destination)
     })();
-    if result.is_err() && owns_temporary {
-        let _ = fs::remove_file(temporary);
-    }
+    let _ = fs::remove_file(temporary);
     result
 }
 

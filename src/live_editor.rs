@@ -1154,6 +1154,8 @@ impl LiveView {
     pub fn focus_active_or_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.active_range.is_some() {
             self.block_editor.update(cx, |ed, cx| ed.focus(window, cx));
+        } else if self.doc.read(cx).editor.read(cx).value().is_empty() {
+            self.activate_empty_line(0, window, cx);
         } else {
             self.focus_handle.focus(window, cx);
         }
@@ -2508,7 +2510,8 @@ impl Render for LiveView {
             self.active_kind.as_ref(),
             &self.folded_headings,
         );
-        let show_inline_title = !inline_title_duplicated(&doc_title, &parsed.blocks);
+        let show_inline_title = !self.doc.read(cx).is_untitled()
+            && !inline_title_duplicated(&doc_title, &parsed.blocks);
 
         let image_resolver = {
             let vault_ref = vault.read(cx);
