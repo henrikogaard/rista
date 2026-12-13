@@ -73,7 +73,8 @@ links and tasks are written. Press `⌘1` to return to Live.
 - Tabs that behave like a code editor's: single-click to preview, double-click or
   start typing to keep it open.
 - Autosave, session restore, local page history, and a zen mode for focused
-  writing. A typewriter mode keeps the caret vertically centred as you type.
+  writing. Combine [sentence focus](docs/sentence-focus.md) with typewriter
+  scrolling to keep the current sentence in view as you type.
 - **Quick capture** (`⌘⇧I`) saves a thought as its own note in `Inbox/`
   without leaving what you are writing; `rista inbox` does the same from the
   terminal, Raycast, or Shortcuts. The **Inbox** view lists captures oldest
@@ -308,6 +309,7 @@ choose **Edit in Source** to make changes. Use `⌘⇧F` for vault search.
 | Command palette | `⌘K` |
 | Quick open file/folder | `⌘P` |
 | Toggle sidebar / Zen mode | `⌘B` / `⌘⇧Enter` |
+| Sentence focus / Typewriter mode | `⌥⌘J` / `⌥⌘T` |
 | Daily note / Graph | `⌘⇧D` / `⌘G` |
 | Quick capture | `⌘⇧I` |
 | Schedule task | `⌘⇧M` |

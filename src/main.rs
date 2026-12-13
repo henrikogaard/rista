@@ -53,6 +53,7 @@ mod schedule_tasks;
 mod search;
 pub mod search_query;
 pub mod search_service;
+mod sentence_focus;
 mod settings;
 mod settings_panel;
 mod slash;
@@ -885,12 +886,24 @@ fn menus(language: settings::Language) -> Vec<Menu> {
                 disabled: false,
             },
             MenuItem::Action {
-                name: "Zen Mode".into(),
+                name: language.text("Zen Mode", "Zen-modus").into(),
                 action: Box::new(ToggleZen),
                 os_action: None,
                 checked: false,
                 disabled: false,
             },
+            MenuItem::action(
+                language.text("Sentence Focus", "Setningsfokus"),
+                ToggleSentenceFocus,
+            ),
+            MenuItem::action(
+                language.text("Typewriter Mode", "Skrivemaskinmodus"),
+                ToggleTypewriter,
+            ),
+            MenuItem::action(
+                language.text("Writing Focus…", "Skrivefokus…"),
+                WritingFocus,
+            ),
             MenuItem::separator(),
             MenuItem::Action {
                 name: "Command Palette…".into(),

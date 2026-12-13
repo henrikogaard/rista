@@ -197,9 +197,9 @@ pub struct Settings {
     pub dock_width: Option<f32>,
     #[serde(default)]
     pub dock_heights: std::collections::BTreeMap<String, f32>,
-    /// the reference-editor style: reveal markup around the cursor (live preview).
-    /// Kept off — the raw buffer stays honest.
+    /// Sentence focus and its remembered strength are app preferences.
     pub focus_mode: bool,
+    pub focus_dimming: crate::sentence_focus::Dimming,
     /// Typewriter mode: keep the caret vertically centred while typing.
     pub typewriter_mode: bool,
     /// The folder that was open last — reopened on launch.
@@ -502,6 +502,7 @@ impl Default for Settings {
             dock_width: None,
             dock_heights: Default::default(),
             focus_mode: false,
+            focus_dimming: Default::default(),
             typewriter_mode: false,
             last_vault: None,
             recent_vaults: Vec::new(),
