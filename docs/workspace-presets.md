@@ -20,6 +20,6 @@ For a more detailed arrangement, use **Arrange panels** and the toolbar settings
 
 ## What stays open
 
-A preset affects the current window and changes the view only in the focused pane. Other splits and tabs stay in place. Each view keeps its own scroll position. Switching leaves note contents, editor history and the ordinary autosave schedule alone. Open Home, Quick capture, the terminal or another tool explicitly when needed.
+A preset affects the current window and changes the view only in the focused pane. Other splits and tabs stay in place. Each view keeps its own scroll position. Your choice of expanded, collapsed or hidden note properties stays in effect. Switching leaves note contents, editor history and the ordinary autosave schedule alone. Open Home, Quick capture, the terminal or another tool explicitly when needed.
 
 Presets are stored under `workspace_presets` in the local settings file, keyed by vault path. The catalog does not contain note contents or tab paths. The existing `workspace_layouts` catalog is separate. If another window changes the same vault’s presets while the picker is open, reopen it before applying changes.

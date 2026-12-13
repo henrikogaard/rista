@@ -2,7 +2,7 @@
 use super::*;
 use crate::toolbar_layout::{Bar, Tool};
 use crate::workspace_design::Density;
-use crate::workspace_presets::{Catalog, Kind, Preset};
+use crate::workspace_presets::{apply_preset_panels, Catalog, Kind, Preset};
 
 struct Picker {
     workspace: WeakEntity<Workspace>,
@@ -83,7 +83,7 @@ impl Workspace {
         }
         self.apply_toolbar_layout(preset.toolbar, cx);
         self.restoring_session = restoring;
-        preset.panels.apply(&mut self.settings);
+        apply_preset_panels(preset.panels, &mut self.settings);
         self.apply_panel_layout(self.settings.panel_layout.clone(), cx);
     }
 }

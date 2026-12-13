@@ -133,6 +133,12 @@ struct Previous {
     workspace: Preset,
 }
 
+pub(crate) fn apply_preset_panels(mut panels: VaultPanels, settings: &mut Settings) {
+    // The Properties panel and inline metadata have separate visibility controls.
+    panels.properties = settings.properties_visibility;
+    panels.apply(settings);
+}
+
 fn read_saved<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<BTreeMap<String, Preset>, D::Error> {
@@ -251,6 +257,22 @@ mod tests {
             .saved
             .contains_key("Research"));
     }
+
+    #[test]
+    fn switching_presets_keeps_explicit_note_properties_visibility() {
+        use crate::settings::PropertiesVisibility::{Collapsed, Expanded, Hidden};
+        for visibility in [Hidden, Expanded, Collapsed] {
+            let mut settings = Settings {
+                properties_visibility: visibility,
+                ..Default::default()
+            };
+            for kind in Kind::ALL {
+                apply_preset_panels(Preset::original(kind).panels, &mut settings);
+                assert_eq!(settings.properties_visibility, visibility);
+            }
+        }
+    }
+
     #[test]
     fn factory_arrangements_keep_tools_idle() {
         for kind in Kind::ALL {
@@ -365,7 +387,7 @@ mod tests {
         let before = serde_json::to_value(&settings).unwrap();
         let preset = Preset::capture(Kind::Developer, &settings);
         assert!(!serde_json::to_string(&preset).unwrap().contains("draft.md"));
-        Preset::original(Kind::Projects).panels.apply(&mut settings);
+        apply_preset_panels(Preset::original(Kind::Projects).panels, &mut settings);
         let after = serde_json::to_value(&settings).unwrap();
         for key in [
             "workspace_layouts",
