@@ -330,14 +330,29 @@ impl Review {
     }
 
     pub fn apply(&self, root: &Path) -> Result<(), Problem> {
-        self.apply_with(root, &super::user_dir(), v2::forget)
+        self.apply_with(root, &super::user_dir(), |path| {
+            if self.before.is_none() {
+                return v2::forget(path);
+            }
+            // Resolve matching options through the same migration rules as
+            // Manage plugins. Even an exact restore needs a new permission grant.
+            let next = Installed {
+                plugin: self.plugin.clone(),
+                path: path.to_owned(),
+            };
+            let choices = v2::Access::load()?.choices(root, &next);
+            if choices.values.is_empty() {
+                return v2::forget(path);
+            }
+            v2::Access::save(root, &next, &choices, v2::Choices::default())
+        })
     }
 
     fn apply_with(
         &self,
         root: &Path,
         user: &Path,
-        forget: impl FnOnce(&Path) -> io::Result<()>,
+        revoke: impl FnOnce(&Path) -> io::Result<()>,
     ) -> Result<(), Problem> {
         if v2::safe_mode() {
             return Err(Problem::SafeMode);
@@ -365,7 +380,7 @@ impl Review {
             {
                 return Err(Problem::Conflict);
             }
-            forget(&self.target).map_err(|_| Problem::Access)?;
+            revoke(&self.target).map_err(|_| Problem::Access)?;
             return crate::cli::write_new_file(&self.target, &self.bytes)
                 .map_err(|_| Problem::Storage);
         };
@@ -404,7 +419,10 @@ impl Review {
             if read(&self.target, MAX_MANIFEST_BYTES).ok().as_ref() != Some(&original) {
                 return Err(Problem::Changed);
             }
-            forget(&self.target).map_err(|_| Problem::Access)?;
+            revoke(&self.target).map_err(|_| Problem::Access)?;
+            if read(&self.target, MAX_MANIFEST_BYTES).ok().as_ref() != Some(&original) {
+                return Err(Problem::Changed);
+            }
             fs::rename(&temp, &self.target).map_err(|_| Problem::Storage)
         })();
         if result.is_err() {

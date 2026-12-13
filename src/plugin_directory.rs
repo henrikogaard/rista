@@ -2,7 +2,7 @@
 use super::*;
 use crate::extensions::{
     self,
-    directory::{self, Action, Entries, Entry, Problem, Review},
+    directory::{self, Action, Entries, Entry, Problem},
     v2::{self, Capability},
 };
 
@@ -214,7 +214,10 @@ impl Directory {
         match result {
             Ok(()) => {
                 window.close_dialog(cx);
-                workspace.update(cx, |ws, cx| ws.open_plugins(window, cx));
+                workspace.update(cx, |ws, cx| {
+                    ws.palette_sections.clear();
+                    ws.open_plugins(window, cx);
+                });
             }
             Err(problem) => {
                 self.error = Some(problem);
@@ -223,7 +226,13 @@ impl Directory {
         }
     }
 
-    fn review(&self, index: usize, plan: &Review, window: &mut Window, cx: &mut Context<Self>) {
+    fn review(&self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Ok(entry)) = self.entries.get(index) else {
+            return;
+        };
+        let Ok(plan) = &entry.review else {
+            return;
+        };
         let l = self.language;
         let owner = cx.entity();
         let action = plan.action;
@@ -236,8 +245,16 @@ impl Directory {
             || plugin.version.clone(),
             |old| format!("{} → {}", old.plugin.version, plugin.version),
         );
-        let mut lines = vec![
-            format!("{name} · {version} · API {}", plugin.api_version),
+        let mut lines = vec![format!("{name} · {version} · API {}", plugin.api_version)];
+        if let Some(info) = &entry.listing {
+            lines.push(format!(
+                "{} · {} · {}",
+                l.text("Source", "Kilde"),
+                info.author,
+                info.source
+            ));
+        }
+        lines.extend([
             format!(
                 "{} · {}",
                 l.text("Destination", "Mål"),
@@ -248,7 +265,7 @@ impl Directory {
                 l.text("Requested access", "Ønsket tilgang"),
                 permissions(&plugin.permissions, l)
             ),
-        ];
+        ]);
         if plan.before.is_some() {
             lines.push(format!(
                 "{} · {}",
@@ -262,11 +279,7 @@ impl Directory {
             ));
         }
         for command in &plugin.commands {
-            lines.push(format!(
-                "{} · {}",
-                command.name.text(l),
-                command.action.capability().description(l)
-            ));
+            lines.push(plugin_panel::describe_command(command, l));
         }
         let notice = l.text("Only this vault changes. The plugin will be disabled. Review permissions in Manage plugins before enabling it.",
             "Bare dette hvelvet endres. Utvidelsen blir deaktivert. Se gjennom tillatelsene i Administrer utvidelser før du aktiverer den.");
@@ -365,11 +378,7 @@ impl Directory {
                         .accessibility_label(format!("{label} · {title}"))
                         .label(label)
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            if let Some(Ok(entry)) = this.entries.get(index) {
-                                if let Ok(plan) = &entry.review {
-                                    this.review(index, plan, window, cx);
-                                }
-                            }
+                            this.review(index, window, cx);
                         })),
                 );
             }

@@ -146,6 +146,20 @@ fn reject_replaced_manifests_duplicate_ids_and_conflicting_paths_before_revocati
 }
 
 #[test]
+fn an_edit_during_approval_is_never_overwritten() {
+    let (_temp, root, user, catalog) = fixture();
+    release(&root, &user, &catalog, 0)
+        .apply_with(&root, &user, |_| Ok(()))
+        .unwrap();
+    let update = release(&root, &user, &catalog, 1);
+    assert_eq!(
+        update.apply_with(&root, &user, |path| fs::write(path, "external edit")),
+        Err(Problem::Changed)
+    );
+    assert_eq!(fs::read_to_string(&update.target).unwrap(), "external edit");
+}
+
+#[test]
 fn malformed_mismatched_and_oversized_catalogs_never_offer_install() {
     let (_temp, root, user, catalog) = fixture();
     let rows: Vec<serde_json::Value> = serde_json::from_slice(SAMPLE).unwrap();
