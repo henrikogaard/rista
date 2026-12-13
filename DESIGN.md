@@ -85,18 +85,18 @@ Syntax colours live under `highlight.syntax`; retain that nested object.
 
 ## Typography
 
-- UI: system font (SF on macOS), 11–13px. Section labels uppercase, semibold, muted.
-- Editor: monospace stack (SF Mono default), 14px default, configurable 12–22.
-  An uninstalled family falls back to Menlo; on macOS SF Mono is only
-  available to apps that install it.
-- Preview: headings weight 600+, tight leading; body text is the UI size
-  plus 3px (16px by default) at the golden-ratio line height (about 1.6).
-- Readable line length is on by default: editor and preview text sit in a
-  centred 720px column. The `wide` cssclass lifts it for one note.
+- The UI defaults to the theme font at 13 px. Section labels are uppercase,
+  semibold and muted.
+- [Writing typography](docs/typography.md) sets independent local fonts and
+  sizes for prose, headings, fenced code, Source and the interface.
+- Live and Preview default to 14 px prose with 1.5 leading. Heading weight
+  defaults to 600. Source and code use a monospace fallback such as Menlo.
+- Notes default to a centred 720 px column. The `wide` class lifts the cap,
+  while `narrow` and `readable` force it on.
 - Wikilinks keep the surrounding text size and carry a faint underline that
   strengthens on hover, so they read as links in monochrome palettes too.
 - Style snippets can supply a shared theme-color overlay and note-scoped
-  typography/layout via JSON; note-local styles resolve from frontmatter
+  typography and layout via JSON. Note-local styles resolve from frontmatter
   classes and never mutate the application theme. See
   [Style snippets](docs/style-snippets.md).
 

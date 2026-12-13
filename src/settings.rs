@@ -181,6 +181,9 @@ pub struct Settings {
     /// Shared note size. Keep the existing on-disk key for older profiles.
     pub editor_font_size: f32,
     pub ui_font_size: f32,
+    #[serde(deserialize_with = "crate::typography::deserialize")]
+    pub typography: crate::style_snippets::Typography,
+    pub column_width: Option<f32>,
     pub soft_wrap: bool,
     pub show_line_numbers: bool,
     #[serde(default)]
@@ -489,6 +492,8 @@ impl Default for Settings {
             editor_font_family: "SF Mono".to_string(),
             editor_font_size: DEFAULT_NOTE_SIZE,
             ui_font_size: 13.0,
+            typography: Default::default(),
+            column_width: None,
             soft_wrap: true,
             show_line_numbers: false,
             vim_mode: false,

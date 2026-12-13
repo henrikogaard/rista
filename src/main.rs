@@ -61,6 +61,7 @@ mod templater;
 mod terminal;
 mod terminal_session;
 mod theme;
+mod typography;
 mod updater;
 mod vault;
 mod vault_settings_import;
@@ -69,7 +70,6 @@ mod windows;
 
 use crate::actions::*;
 use gpui_kit::component::input;
-use gpui_kit::component::Theme;
 use gpui_kit::*;
 
 fn install_style_snippet_runtime(cx: &mut App) {
@@ -293,7 +293,7 @@ fn main() {
     let ipc_thread = std::thread::spawn(move || {
         cli_ipc::serve(ipc_listener, ipc_tx, ipc_server_running);
     });
-    let app = gpui_kit::application()
+    let app = typography::spacing::application()
         // AllAssets embeds the full lucide set — the default `Assets` bundle
         // only covers ~100 icons, which silently blanked several IconName
         // variants we use (Table, SquareKanban, ListTodo, FileClock…).
@@ -465,15 +465,7 @@ fn dispatch_cli_requests(requests: Vec<cli::CliRequest>, cx: &mut App) -> cli::C
 
 /// The interface and Source font family are global. Note sizes resolve per document.
 fn apply_ui_settings(settings: &settings::Settings, cx: &mut App) {
-    let installed = cx.text_system().all_font_names();
-    let mono_family = SharedString::from(
-        settings::resolve_editor_font(&settings.editor_font_family, &installed).to_string(),
-    );
-    let ui_size = px(settings.ui_font_size);
-    Theme::update(cx, move |theme| {
-        theme.mono_font_family = mono_family;
-        theme.font_size = ui_size;
-    });
+    typography::apply(settings, cx);
 }
 
 pub(crate) fn internal_keymap() -> Vec<KeyBinding> {

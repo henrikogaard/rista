@@ -108,9 +108,6 @@ const PALETTE_SHORTCUT: &str = if cfg!(target_os = "macos") {
     "Ctrl+K"
 };
 
-/// Text column width when readable line length is on (editor and preview).
-const READABLE_WIDTH: f32 = 720.;
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct FileMetadataSnapshot {
     modified: Option<SystemTime>,
@@ -667,6 +664,7 @@ pub(crate) enum PaletteCmd {
     ExportHtml,
     ExportPdf,
     Settings,
+    WritingTypography,
     ImportVaultSettings,
     ToggleTheme,
     Quit,
@@ -789,6 +787,7 @@ impl PaletteCmd {
         Self::ExportPdf,
         Self::ToggleTheme,
         Self::Settings,
+        Self::WritingTypography,
         Self::ImportVaultSettings,
         Self::CloseFolder,
         Self::Quit,
@@ -907,6 +906,7 @@ impl PaletteCmd {
             ExportPdf => "export_pdf",
             ToggleTheme => "toggle_theme",
             Settings => "open_settings",
+            WritingTypography => "writing_typography",
             ImportVaultSettings => "import_vault_settings",
             CloseFolder => "close_folder",
             Quit => "quit",
@@ -1030,6 +1030,7 @@ impl PaletteCmd {
             ExportPdf => "Eksporter notat som PDF…",
             ToggleTheme => "Veksle tema",
             Settings => "Innstillinger",
+            WritingTypography => "Skrift og sideoppsett…",
             ImportVaultSettings => "Importer hvelvinnstillinger…",
             CloseFolder => "Lukk mappe",
             Quit => "Avslutt",
@@ -1551,6 +1552,19 @@ impl PaletteCmd {
                 assets::IconName::FileText,
                 "Export note as PDF…",
                 &["export", "pdf", "print", "share", "save"],
+            ),
+            WritingTypography => (
+                assets::IconName::Type,
+                "Writing typography…",
+                &[
+                    "font",
+                    "spacing",
+                    "headings",
+                    "margin",
+                    "width",
+                    "skrift",
+                    "typografi",
+                ],
             ),
             Settings => (
                 assets::IconName::Settings,
@@ -9041,6 +9055,11 @@ impl Workspace {
             }
             PaletteCmd::ExportHtml => self.export_html(window, cx),
             PaletteCmd::ExportPdf => self.export_pdf(window, cx),
+            PaletteCmd::WritingTypography => self.defer_dialog(
+                |_, window, cx| crate::typography::open(cx.entity().downgrade(), window, cx),
+                window,
+                cx,
+            ),
             PaletteCmd::Settings => self.defer_dialog(
                 |ws, window, cx| ws.on_open_settings(&OpenSettings, window, cx),
                 window,
@@ -9705,6 +9724,18 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.apply_settings_inner(settings, window, cx, true);
+    }
+
+    pub(crate) fn apply_typography(
+        &mut self,
+        settings: Settings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings_view.update(cx, |view, cx| {
+            view.sync_external_settings(&settings, window, cx)
+        });
+        self.apply_settings(settings, window, cx);
     }
 
     fn apply_settings_inner(
@@ -14803,7 +14834,7 @@ impl Workspace {
                 doc.mentions_open,
                 crate::properties::frontmatter_span(doc.editor.read(cx).value().as_ref()).is_some(),
                 doc.path.clone(),
-                doc.resolved_style.clone(),
+                self.settings.for_render(&doc.resolved_style),
             )
         };
         let base_ctx = preview::PreviewCtx {
@@ -14827,18 +14858,7 @@ impl Workspace {
         };
         let theme = cx.theme();
         let note_classes = doc.read(cx).css_classes.clone();
-        let readable = if note_classes.iter().any(|class| class == "wide") {
-            false
-        } else if note_classes
-            .iter()
-            .any(|class| class == "narrow" || class == "readable")
-            || base_ctx.style.readable_width.is_some()
-        {
-            true
-        } else {
-            self.settings.readable_width
-        };
-        let readable_width = base_ctx.style.readable_width.unwrap_or(READABLE_WIDTH);
+        let page = self.settings.page(&base_ctx.style, &note_classes);
         let headings = {
             let raw = doc.read(cx).editor.read(cx).value().to_string();
             preview::headings(&raw)
@@ -14885,8 +14905,7 @@ impl Workspace {
                         div()
                             .id("properties-empty")
                             .w_full()
-                            .when(readable, |el| el.max_w(px(readable_width)).mx_auto())
-                            .px_6()
+                            .map(|el| page.column(el))
                             .py_1()
                             .mt_1()
                             .cursor_pointer()
@@ -14916,6 +14935,7 @@ impl Workspace {
                             .when_some(base_ctx.style.typography.body_font.clone(), |this, font| {
                                 this.font_family(font)
                             })
+                            .map(|el| base_ctx.style.typography.spaced(el))
                             .text_size(px(metrics.size))
                             .line_height(relative(metrics.line_height))
                             .markdown_extensions(preview::extensions(&folds, Some(&base_ctx), true))
@@ -14957,8 +14977,7 @@ impl Workspace {
                             })
                             .w_full()
                             .h_full()
-                            .when(readable, |this| this.max_w(px(readable_width)).mx_auto())
-                            .px_6()
+                            .map(|el| page.column(el))
                             .py_4(),
                     )
                     .when(show_toc_rail, |container| {
@@ -15024,7 +15043,7 @@ impl Workspace {
                         theme.border,
                         theme.muted,
                     ),
-                    readable.then_some(readable_width),
+                    page,
                     self.vault.read(cx).root.clone().unwrap_or_default(),
                     view.clone(),
                 ))
@@ -16122,16 +16141,7 @@ impl Workspace {
             )
         };
         let split = pane.is_some_and(|(_, mode)| mode == ViewMode::Split);
-        let readable = if classes.iter().any(|c| c == "wide") {
-            false
-        } else if classes.iter().any(|c| c == "narrow" || c == "readable")
-            || style.readable_width.is_some()
-        {
-            true
-        } else {
-            self.settings.readable_width
-        };
-        let readable_width = style.readable_width.unwrap_or(READABLE_WIDTH);
+        let page = self.settings.page(&style, &classes);
         let view = cx.entity();
 
         let mut crumbs = h_flex()
@@ -16360,10 +16370,8 @@ impl Workspace {
                 .w_full()
                 .flex_shrink_0()
                 .h(px(40.))
-                .when(readable && !split, |this| {
-                    this.max_w(px(readable_width)).mx_auto()
-                })
                 .px_6()
+                .when(!split, |el| page.column(el))
                 .pt_2()
                 .gap_3()
                 .items_center()
@@ -16591,7 +16599,8 @@ impl Workspace {
                     .when_some(note_style.typography.editor_font.clone(), |this, font| {
                         this.font_family(font)
                     })
-                    .text_size(px(metrics.size))
+                    .map(|el| note_style.typography.spaced(el))
+                    .text_size(px(note_style.typography.editor_size.unwrap_or(metrics.size)))
                     .line_height(relative(metrics.line_height))
                     .context_menu(move |menu, _window, cx| {
                         let spell_context = spell_doc.read(cx).spell_menu_context();
@@ -16702,16 +16711,7 @@ impl Workspace {
                 // readable-width cap for this note, `narrow`/`readable`
                 // forces it on (the per-note styling hook).
                 let classes = &doc.read(cx).css_classes;
-                let readable = if classes.iter().any(|c| c == "wide") {
-                    false
-                } else if classes.iter().any(|c| c == "narrow" || c == "readable")
-                    || note_style.readable_width.is_some()
-                {
-                    true
-                } else {
-                    self.settings.readable_width
-                };
-                let readable_width = note_style.readable_width.unwrap_or(READABLE_WIDTH);
+                let page = self.settings.page(&note_style, classes);
                 let sel_range = doc.read(cx).editor.read(cx).selected_range();
                 let source_selection_bar = (!sel_range.is_empty()).then(|| {
                     let selected_text = {
@@ -16836,24 +16836,11 @@ impl Workspace {
                     .size_full()
                     .when_some(source_selection_bar, |col, bar| col.child(bar))
                     .child(div().flex_1().min_h_0().w_full().child(editor));
-                if readable {
-                    // Readable line length: cap the text column and
-                    // center it (the editor setting).
-                    div()
-                        .size_full()
-                        .flex()
-                        .justify_center()
-                        .child(
-                            div()
-                                .h_full()
-                                .w(px(readable_width))
-                                .max_w_full()
-                                .child(editor_body),
-                        )
-                        .into_any_element()
-                } else {
-                    editor_body.into_any_element()
-                }
+                div().size_full().flex()
+                    .when(!page.left, |el| el.justify_center())
+                    .child(editor_body
+                        .when_some(page.width, |el, width| el.max_w(px(width)))
+                        .when_some(page.margin, |el, margin| el.px(px(margin))))
             })
     }
 
@@ -18308,7 +18295,7 @@ fn render_linked_mentions(
     mentions: Vec<PathBuf>,
     open: bool,
     colors: (gpui::Hsla, gpui::Hsla, gpui::Hsla, gpui::Hsla),
-    readable_width: Option<f32>,
+    page: crate::typography::Page,
     root: PathBuf,
     view: Entity<Workspace>,
 ) -> impl IntoElement {
@@ -18328,12 +18315,11 @@ fn render_linked_mentions(
         .child(
             v_flex()
                 .w_full()
-                .when_some(readable_width, |el, w| el.max_w(px(w)).mx_auto())
+                .map(|el| page.column(el))
                 .child(
                     div()
                         .id("mentions-toggle")
                         .w_full()
-                        .px_6()
                         .py_2()
                         .cursor_pointer()
                         .hover(move |s| s.bg(hover_bg.opacity(0.35)))

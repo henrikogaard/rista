@@ -13,6 +13,7 @@ This index covers the native Rust/GPUI application shipped as Rísta v0.1.0. The
 - [Architecture](ARCHITECTURE.md) — current runtime structure and file behavior.
 - [Advanced search](advanced-search.md) — query operators, scopes, and embedded query blocks.
 - [Vim mode](vim-mode.md) — the optional modal editing command subset and limitations.
+- [Writing typography](typography.md) — fonts, heading levels, spacing, page layout and reusable styles.
 - [Note text size and zoom](note-zoom.md) — sizing, wrapping and style overrides in Live, Source, Preview and Split.
 - [Command-line interface](cli.md) — local commands, URL actions, and installation.
 - [JSON Canvas](canvas.md) — native boards, supported controls, preservation, and current limitations.
