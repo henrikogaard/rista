@@ -828,7 +828,11 @@ impl SettingsView {
         };
         let has_commands = !commands.is_empty();
         let unbound = language.text("Unbound", "Ikke tilordnet");
-        let mut rows = v_flex().max_h(px(320.)).overflow_y_scrollbar().gap_1();
+        let mut rows = v_flex()
+            .max_h(px(320.))
+            .overflow_y_scrollbar()
+            .p_1()
+            .gap_1();
         for spec in commands {
             rows = rows.child(self.hotkey_row(spec, language, unbound, cx));
         }
@@ -1165,7 +1169,7 @@ impl SettingsView {
             .overflow_y_scroll()
             .track_scroll(&self.nav.scroll)
             .gap_3()
-            .py_1();
+            .p_1();
         for &id in Setting::ALL.iter().filter(|id| page.shows(**id)) {
             let label = id.label(language);
             let control = match id {
@@ -1924,7 +1928,11 @@ impl SettingsView {
                                     .accessibility_label(format!("{reset} {label}"))
                                     .disabled(id.is_default(settings, &defaults))
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.update_setting(cx, |s| id.reset(s), window)
+                                        this.update_setting(cx, |s| id.reset(s), window);
+                                        // Reset becomes disabled. Keep Tab and Escape in the sheet.
+                                        this.nav
+                                            .search
+                                            .update(cx, |input, cx| input.focus(window, cx));
                                     })),
                             ),
                     )

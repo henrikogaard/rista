@@ -181,7 +181,17 @@ pub(super) fn key_label(shortcut: &str) -> String {
 
 fn shortcut_terms(spec: CommandSpec, shortcut: Option<String>) -> String {
     let shortcut = shortcut.unwrap_or_default();
-    let keys = shortcut.replace("secondary-", "cmd-");
+    // Record writes e.g. "alt-cmd-9". Retain that spelling and include
+    // Command-first notation, including for each stroke in a chord.
+    let keys = shortcut
+        .replace("secondary-", "cmd-")
+        .split_whitespace()
+        .map(|stroke| match stroke.split_once("cmd-") {
+            Some((modifiers, key)) => format!("cmd-{modifiers}{key}"),
+            None => stroke.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
     let symbols = keys
         .replace("cmd-", "⌘")
         .replace("alt-", "⌥")
@@ -357,6 +367,17 @@ mod tests {
             "cmd+alt+9",
         ] {
             assert!(item.matches(term), "{}", term);
+        }
+    }
+
+    #[test]
+    fn recorded_bindings_also_match_command_first_notation() {
+        let spec = hotkeys::command("open_project_search").unwrap();
+        for term in ["alt-cmd-9", "cmd-alt-9", "cmd+alt+9", "⌘⌥9"] {
+            assert!(
+                shortcut_matches(spec, term, Some("alt-cmd-9".into())),
+                "{term}"
+            );
         }
     }
 
