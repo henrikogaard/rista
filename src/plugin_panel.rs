@@ -81,14 +81,20 @@ impl Workspace {
                         target: target.clone(),
                         index,
                     }));
+                    let label = format!("{} · {}", plugin.name.text(lang), command.name.text(lang));
                     items.push(
                         CommandItem::new()
-                            .label(format!(
-                                "{} · {}",
-                                plugin.name.text(lang),
-                                command.name.text(lang)
-                            ))
-                            .keywords([plugin.id.clone(), command.id.clone()]),
+                            .label(label.clone())
+                            .keywords([plugin.id.clone(), command.id.clone()])
+                            .child(move |_, _| {
+                                div()
+                                    .id("plugin-command")
+                                    .role(Role::Label)
+                                    .aria_label(label.clone())
+                                    .flex_1()
+                                    .truncate()
+                                    .child(label.clone())
+                            }),
                     );
                 }
             }
