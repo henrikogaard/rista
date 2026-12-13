@@ -11,7 +11,8 @@ Rísta v0.1.0 is a Rust 2021 single-binary desktop application built with GPUI t
 | `src/document.rs` | Editor state, dirty baseline, save/conflict handling, autosave, and preview synchronization. |
 | `src/canvas.rs`, `src/canvas_view.rs`, `src/canvas_history.rs` | Loss-preserving JSON Canvas model, native board interaction, and per-document Canvas history. |
 | `src/vault.rs` | Vault indexing and the 250 ms filesystem watcher; note and image indexes include cached wikilink aliases. |
-| `src/folder.rs`, `src/folder_dashboard.rs` | Direct-child filesystem snapshots, folder introductions, dashboard rendering, breadcrumbs, and right inspector. |
+| `src/folder.rs`, `src/folder_dashboard.rs` | Direct-child filesystem snapshots, folder introductions, dashboard rendering and breadcrumbs. |
+| `src/panel_layout.rs`, `src/panel_navigation.rs` | Stable panel identities, sidebar order, inspector groups, resizing and keyboard controls. |
 | `src/extensions.rs`, `src/tools_panel.rs` | Bounded declarative JSON manifests, command registration, and per-launch process confirmation. |
 | `src/terminal_session.rs`, `src/terminal.rs` | Portable PTY lifecycle, bounded VT screen/scrollback, and native terminal input/rendering. |
 | `src/preview.rs` | Markdown preview and its `MarkdownPlugin` processing pipeline. |
@@ -27,6 +28,14 @@ Rísta v0.1.0 is a Rust 2021 single-binary desktop application built with GPUI t
 On macOS, settings are stored at `~/Library/Application Support/no.ogard.rista/settings.json`.
 
 ## Files and workspace lifecycle
+
+Panel edits leave the editor tree mounted. Each window session and saved
+workspace carries `panel_layout`, panel sizes, disclosure states and the
+property display choice. The window manager also keeps the latest panel
+settings per canonical vault path in `vault_panels`. Opening another vault
+restores that subset without loading a tab list from it. Only the active
+panel in each visible group renders. The graph and agent keep their existing
+views. Selecting an agent tab does not launch a process.
 
 Users can open a vault with **⌘⇧O** or a standalone Markdown file with **⌘O**. The app registers `.md` and `.markdown` documents for native opening. Application-level URL handling accepts file-open events, and Finder/Dock reopen events recreate a workspace after the final window has closed; no recovery click is required.
 

@@ -11,6 +11,60 @@ Rísta stores the choice in the app settings under `density`. Older profiles
 and unrecognized density names open in Compact. The choice adds nothing to
 the Markdown or its frontmatter.
 
+## Arrange panels
+
+Press ⌘K, search for **Arrange panels** (**Ordne paneler**) and press Return.
+You can also use the sliders beside the vault name or the inspector heading.
+Tab and Shift-Tab move between controls. Space activates the focused control.
+Escape closes the dialog. Changes take effect immediately.
+
+- **Sidebar** controls Navigation (the workspace shortcuts), Pinned, Notes
+  and Calendar. Drag a name onto a row or use the up and down arrows.
+  Choose **Shown** to hide a section and **Hidden** to restore it. F6 reveals
+  and focuses Notes even when the sidebar is closed. Folder icons, folder
+  colours and file tree density can differ from the rest of the workspace.
+- **Inspector** lists Properties, Outline, Links, Tasks, Tags, Local graph
+  and Agent. **Links** includes linked mentions and outgoing links.
+  **Tab above** joins a panel to the previous visible group. Choose a tab
+  to change the active panel. **Stack** separates a tab into a panel below
+  its group. Hiding a tab keeps its position.
+- Drag a panel's bottom edge to resize it or use **Shorter** and **Taller**.
+  The width controls resize an entire side. In a narrow window both sides
+  can temporarily shrink to leave room for the page. **Reset layout** restores
+  the original sections, panels and sizes. Your open notes and editor splits
+  stay in place.
+
+Each vault remembers these choices. Named workspace layouts also include
+the arrangement. In Live and Preview, note properties start collapsed
+unless you chose another state. **Settings → Properties** changes this
+choice for the workspace. Even with **Hidden**, use **Edit properties**
+in the inspector to change the YAML. Rearranging panels leaves Markdown
+and frontmatter untouched.
+
+### Panel verification
+
+On 13 December 2026 the arm64 debug build at `7c31cbf` ran on macOS 27.0
+with Rust 1.100.1, isolated profiles and synthetic vaults.
+
+- Expanded, collapsed and hidden properties rendered in dark English
+  (1180 × 650) and light Norwegian (785 × 650) windows. The inspector
+  opened the properties editor with the page card hidden. The two parts
+  of each folder button had matching 24px painted edges at 1×.
+- Checks covered the command palette, Tab and Space, macOS accessibility
+  labels and actions, drag reordering and a panel resized to 195px. The
+  selected Links tab and its height survived a restart.
+- After restarting two vaults, one kept its hidden calendar, tabbed Links,
+  active editor and 340/260 split sizes. The other retained its calendar,
+  separate panels and expanded properties. The note hashes stayed unchanged.
+- With the same two notes open at 1180 × 650, one startup sample used
+  126.3 MiB resident memory with the panels visible and 123.3 MiB with
+  Pinned, Calendar and the inspector hidden. Both used 0.19 seconds of
+  process CPU time. These samples include launch and initial rendering
+  and do not measure peak memory or interaction latency.
+
+The checks used the macOS accessibility tree without changing VoiceOver.
+They did not launch a live agent or cover Linux or Windows.
+
 ## Dimensions
 
 All measurements are logical pixels. The [shared metrics](../src/workspace_design.rs)

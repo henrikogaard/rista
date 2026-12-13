@@ -95,7 +95,7 @@ the look and feel of the Mac.
 - Wikilinks, aliases, note embeds, backlinks, outgoing links, and tags.
 - A local graph docked beside your note that follows you from page to page,
   plus a full vault graph (`⌘G`) with search, zoom, and drag.
-- A right-hand inspector for properties, outline, links, tasks, and calendar.
+- A [customizable sidebar and inspector](docs/workspace-design.md#arrange-panels) with tabs and stacked panels.
 
 ### Databases from your own files
 
@@ -196,8 +196,9 @@ An optional `<folder>/<folder>.md` introduction (or `README.md` fallback) suppor
 Markdown and local images, including frontmatter covers. **Edit introduction**
 opens the ordinary Markdown file; no separate dashboard format is created.
 
-The titlebar inspector button shows or hides properties, outline, links, tasks,
-calendar, and tags on the right. Settings preserve the inspector and active folder.
+Use **Arrange panels** in the command palette (⌘K) to hide the sidebar calendar,
+move Pinned below Notes or put Outline and Links in one tab group. Each vault
+remembers its layout. F6 brings back a hidden file tree.
 New navigation labels support English and Norwegian through **Navigation language**
 in Settings; translation of older app-wide controls is not yet complete.
 
@@ -210,8 +211,8 @@ replaced by browsing.
 
 - Use `:LiInbox:` or `:lucide-inbox:` in headings and prose for bundled note
   icons. Unknown icons stay readable as text; Markdown source stays unchanged.
-- Settings → **Properties** controls whether frontmatter starts expanded,
-  collapsed, or hidden. The inspector still provides editing when hidden.
+- Properties start collapsed in Live and Preview. Choose **Expanded** or
+  **Hidden** in Settings → **Properties**. The inspector keeps them editable.
 - Choose independent light and dark palettes: Graphite (default), Slate, Fjord,
   Rose, Mono, Gruvbox, Nord, Solarized, or Catppuccin.
 - **Create theme…** copies the active palette to an editable JSON file.
