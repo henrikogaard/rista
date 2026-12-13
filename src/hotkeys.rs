@@ -862,8 +862,7 @@ fn parse_config(source: &str) -> Result<KeymapConfig, HotkeyNotice> {
             );
         }
     }
-    // Preserve previously assigned shortcuts. A pre-existing
-    // assignment takes precedence over a new default on keymap load.
+    // Existing assignments take precedence over defaults added later.
     for id in [
         "toggle_focus_mode",
         "toggle_typewriter_mode",
@@ -1188,6 +1187,16 @@ mod tests {
             .id
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')));
+    }
+
+    #[test]
+    fn prose_shortcut_respects_existing_keymaps() {
+        let config = parse_config(r#"{"version":1,"bindings":{"save":"secondary-;"}}"#).unwrap();
+        assert_eq!(effective_shortcut(&config, "prose_assistance"), None);
+        assert_eq!(
+            effective_shortcut(&config, "save").as_deref(),
+            Some("secondary-;")
+        );
     }
 
     #[test]

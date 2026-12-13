@@ -46,7 +46,7 @@ pub(crate) fn norwegian_quotes(languages: &[String], ui: Language) -> bool {
 
 /// Only called for a direct, unmodified key at a single caret. First test the
 /// short trigger, then check the *resulting* source (even on an empty line).
-pub(crate) fn substitution(
+pub(crate) fn trigger(
     source: &str,
     caret: usize,
     key: &str,
@@ -87,12 +87,13 @@ pub(crate) fn substitution(
         _ => return None,
     };
     let range = caret - prefix.len()..caret + key.len();
-    let mut literal = source.to_owned();
-    literal.insert_str(caret, key);
-    prose_spans(&literal)
+    Some((range, replacement))
+}
+
+pub(crate) fn in_prose(literal: &str, range: &Range<usize>) -> bool {
+    prose_spans(literal)
         .iter()
         .any(|span| span.start <= range.start && range.end <= span.end)
-        .then_some((range, replacement))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,6 +125,7 @@ pub(crate) fn grammar(analysis: &Analysis, languages: &[String]) -> Vec<Finding>
         let second = &text[b.clone()];
         let replacement = match (first.to_lowercase().as_str(), second) {
             (a, b) if a == b.to_lowercase() => first.to_string(),
+            ("i", "is" | "are") if english && first == "I" => "I am".into(),
             ("we" | "they" | "you", "is") if english => format!("{first} are"),
             ("he" | "she" | "it", "are") if english => format!("{first} is"),
             ("jeg" | "du" | "hun" | "han" | "vi" | "dere" | "de", "være") if norwegian => {
@@ -146,8 +148,11 @@ mod tests {
     fn type_key(input: &str, key: &str, norwegian: bool) -> Option<String> {
         let caret = input.find('|').unwrap();
         let mut source = input.replacen('|', "", 1);
-        let (range, value) = substitution(&source, caret, key, norwegian)?;
+        let (range, value) = trigger(&source, caret, key, norwegian)?;
         source.insert_str(caret, key);
+        if !in_prose(&source, &range) {
+            return None;
+        }
         source.replace_range(range, value);
         Some(source)
     }
@@ -216,6 +221,15 @@ mod tests {
             assert_eq!(type_key(input, "-", false), None, "{input}");
         }
         assert_eq!(type_key("He said \\|", "\"", false), None);
+        assert_eq!(type_key("https://example.test/file..|", ".", false), None);
+        assert_eq!(
+            type_key("Open https://example.test/#here|", "'", false),
+            None
+        );
+        assert_eq!(
+            type_key("[doc](https://example.test/a(1)..|)", ".", false),
+            None
+        );
         assert_eq!(type_key("6|", "'", false), None);
         assert_eq!(type_key("See [x](url \"a|\")", "\"", true), None);
     }

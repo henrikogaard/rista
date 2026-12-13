@@ -137,27 +137,43 @@ pub(crate) fn prose_spans(text: &str) -> Vec<Range<usize>> {
     if let Ok(root) = markdown::to_mdast(text, &options) {
         prose_ranges(&root, &mut prose);
     }
+    // Match targets against the original source. In GFM the tail of a URL
+    // (e.g. three periods) may belong to a separate Text node.
     static EXCLUDED: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
-            r"!?\[\[[^\]\r\n]*(?:\]\])?|\]\([^\r\n]*|\x60[^\r\n]*|",
+            r"!?\[\[[^\]\r\n]*(?:\]\])?|",
             r"(?i:[a-z][a-z0-9+.\-]*://|www\.|mailto:)[^\s<>]+|",
             r"(?:^|[\s(])#[\p{L}\p{N}_/-]+|(?s:\\\[.*?\\\]|\\\(.*?\\\))|",
             r"&(?:#[0-9]+|#x[0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]+);",
         ))
         .expect("prose exclusion pattern")
     });
+    let mut excluded: Vec<_> = EXCLUDED.find_iter(text).map(|m| m.range()).collect();
+    // Complete link destinations and code are already outside Text nodes.
+    static UNFINISHED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?:\]\(|\x60)[^\r\n]*").expect("incomplete prose exclusion pattern")
+    });
+    for range in &prose {
+        excluded.extend(
+            UNFINISHED
+                .find_iter(&text[range.clone()])
+                .map(|m| range.start + m.start()..range.start + m.end()),
+        );
+    }
+    excluded.sort_unstable_by_key(|r| r.start);
+    let mut skip = excluded.into_iter().peekable();
     let mut spans = Vec::new();
     for range in prose {
         let mut start = range.start.max(frontmatter_end);
-        let Some(raw) = text.get(start..range.end) else {
-            continue;
-        };
-        let base = start;
-        for excluded in EXCLUDED.find_iter(raw) {
-            if start < base + excluded.start() {
-                spans.push(start..base + excluded.start());
+        while let Some(r) = skip.peek().filter(|r| r.start < range.end) {
+            if start < r.start {
+                spans.push(start..r.start);
             }
-            start = base + excluded.end();
+            start = start.max(r.end);
+            if r.end > range.end {
+                break;
+            }
+            skip.next();
         }
         if start < range.end {
             spans.push(start..range.end);

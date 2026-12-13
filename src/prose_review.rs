@@ -49,16 +49,54 @@ impl Workspace {
             }
             let value = editor.read(cx).value();
             let Some((range, replacement)) =
-                prose::substitution(&value, selection.start, key, norwegian)
+                prose::trigger(&value, selection.start, key, norwegian)
             else {
                 return;
             };
+            let mut literal = value.to_string();
+            literal.insert_str(selection.start, key);
             // Two native transactions. Undo restores literal input with the
             // insertion point after it, including in the projected Live block.
-            doc.update(cx, |doc, cx| {
-                doc.replace_live_range(selection, key, window, cx);
-                doc.replace_live_range(range, replacement, window, cx);
-            });
+            if literal.len() <= 32 * 1024 {
+                if !prose::in_prose(&literal, &range) {
+                    return;
+                }
+                doc.update(cx, |doc, cx| {
+                    doc.replace_live_range(selection, key, window, cx);
+                    doc.replace_live_range(range, replacement, window, cx);
+                });
+            } else {
+                // Parsing a long note can take several frames. Insert immediately
+                // and only substitute if the writer is still at this exact edit.
+                let focus = window.focused(cx);
+                doc.update(cx, |doc, cx| {
+                    let revision = doc.content_revision.wrapping_add(1);
+                    doc.replace_live_range(selection, key, window, cx);
+                    let check = cx.background_executor().spawn(async move {
+                        prose::in_prose(&literal, &range).then_some((literal, range))
+                    });
+                    cx.spawn_in(window, async move |doc, window| {
+                        let Some((literal, range)) = check.await else {
+                            return;
+                        };
+                        let _ = window.update(|window, cx| {
+                            if window.focused(cx) != focus {
+                                return;
+                            }
+                            let _ = doc.update(cx, |doc, cx| {
+                                let ed = doc.editor.read(cx);
+                                if doc.content_revision == revision
+                                    && ed.selected_range() == (range.end..range.end)
+                                    && ed.value().as_ref() == literal
+                                {
+                                    doc.replace_live_range(range, replacement, window, cx);
+                                }
+                            });
+                        });
+                    })
+                    .detach();
+                });
+            }
             window.prevent_default();
             cx.stop_propagation();
         })
@@ -350,6 +388,7 @@ impl Render for Review {
                 .small()
                 .label(label)
                 .selected(enabled)
+                .toggled(enabled)
                 .on_click(cx.listener(move |this, _, window, cx| this.change(patch, window, cx)))
         };
         let muted = cx.theme().muted_foreground;
@@ -387,8 +426,8 @@ impl Render for Review {
                     )),
             )
             .child(div().text_xs().text_color(muted).child(ui.text(
-                "Undo restores literal punctuation. Pasted text stays unchanged.",
-                "Angre gjenoppretter vanlige tegn. Innlimt tekst forblir uendret.",
+                "Undo restores typed punctuation. These rules skip pasted text.",
+                "Angre gjenoppretter tegnene du skrev. Reglene hopper over innlimt tekst.",
             )))
             .child(
                 div()
@@ -500,7 +539,11 @@ impl Render for Review {
                 .child(
                     Button::new("review-ignore")
                         .small()
-                        .label(ui.text("Ignore", "Ignorer"))
+                        .label(if f.grammar.is_some() {
+                            ui.text("Ignore once", "Ignorer én gang")
+                        } else {
+                            ui.text("Ignore word", "Ignorer ord")
+                        })
                         .on_click(cx.listener(|this, _, window, cx| this.act(None, window, cx))),
                 );
             if self.suggestions.is_empty() {
