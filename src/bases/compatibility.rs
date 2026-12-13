@@ -107,7 +107,13 @@ fn signature(name: &str, method: bool, count: usize) -> bool {
 }
 
 pub(super) fn validate(expr: &Expr, spec: &BaseSpec) -> Result<(), String> {
-    fn walk(expr: &Expr, spec: &BaseSpec, stack: &mut Vec<String>) -> Result<(), String> {
+    fn walk(
+        expr: &Expr,
+        spec: &BaseSpec,
+        stack: &mut Vec<String>,
+        budget: &mut usize,
+    ) -> Result<(), String> {
+        *budget = budget.checked_sub(1).ok_or("formula complexity")?;
         let args = match expr {
             Expr::Ref(Some(ns), name) => match ns.as_str() {
                 "note" | "this" => return Ok(()),
@@ -118,7 +124,7 @@ pub(super) fn validate(expr: &Expr, spec: &BaseSpec) -> Result<(), String> {
                         .get(name)
                         .ok_or_else(|| format!("formula.{name}"))?;
                     stack.push(name.clone());
-                    let result = walk(e, spec, stack);
+                    let result = walk(e, spec, stack, budget);
                     stack.pop();
                     return result;
                 }
@@ -127,8 +133,10 @@ pub(super) fn validate(expr: &Expr, spec: &BaseSpec) -> Result<(), String> {
             Expr::Method(target, name, args) => {
                 let valid = match target.as_ref() {
                     Expr::Ref(None, n) if n == "file" => {
-                        matches!(name.as_str(), "inFolder" | "hasLink" | "hasTag")
-                            && args.len() == 1
+                        matches!(
+                            name.as_str(),
+                            "inFolder" | "hasLink" | "hasBacklink" | "hasTag"
+                        ) && args.len() == 1
                     }
                     Expr::Ref(Some(ns), n) if ns == "this" && n == "file" => {
                         valid_file(name) && args.is_empty()
@@ -138,7 +146,7 @@ pub(super) fn validate(expr: &Expr, spec: &BaseSpec) -> Result<(), String> {
                 if !valid {
                     return Err(format!(".{name}()"));
                 }
-                walk(target, spec, stack)?;
+                walk(target, spec, stack, budget)?;
                 args
             }
             Expr::Call(name, args) => {
@@ -157,20 +165,23 @@ pub(super) fn validate(expr: &Expr, spec: &BaseSpec) -> Result<(), String> {
                 }
                 args
             }
-            Expr::Binary(_, lhs, rhs) => {
-                walk(lhs, spec, stack)?;
-                return walk(rhs, spec, stack);
+            Expr::Binary(op, lhs, rhs) => {
+                if matches!(*op, "/" | "%") && matches!(**rhs, Expr::Lit(Lit::Num(0.0))) {
+                    return Err("division by zero".into());
+                }
+                walk(lhs, spec, stack, budget)?;
+                return walk(rhs, spec, stack, budget);
             }
-            Expr::Unary(_, inner) => return walk(inner, spec, stack),
+            Expr::Unary(_, inner) => return walk(inner, spec, stack, budget),
             Expr::List(items) => items,
             _ => return Ok(()),
         };
         for e in args {
-            walk(e, spec, stack)?;
+            walk(e, spec, stack, budget)?;
         }
         Ok(())
     }
-    walk(expr, spec, &mut Vec::new())
+    walk(expr, spec, &mut Vec::new(), &mut 512)
 }
 
 pub(super) fn checked(src: &str, spec: &BaseSpec) -> Result<Expr, String> {
@@ -196,9 +207,7 @@ fn fields(map: &Mapping, accepts: impl Fn(&str, &Value) -> bool) -> Result<(), S
 pub(super) fn root(map: &Mapping, spec: &BaseSpec) -> Result<(), String> {
     fields(map, |k, v| match k {
         "filters" => true,
-        "views" => v
-            .as_sequence()
-            .is_some_and(|vs| vs.iter().all(Value::is_mapping)),
+        "views" => v.is_sequence(),
         "formulas" | "summaries" => v
             .as_mapping()
             .is_some_and(|m| fields(m, |_, v| string(v)).is_ok()),
@@ -208,6 +217,9 @@ pub(super) fn root(map: &Mapping, spec: &BaseSpec) -> Result<(), String> {
     if let Some(props) = map.get("properties").and_then(Value::as_mapping) {
         for (k, v) in props {
             let name = k.as_str().ok_or("properties")?;
+            if name.starts_with("file.") || name.starts_with("formula.") {
+                checked(name, spec)?;
+            }
             fields(v.as_mapping().ok_or("properties")?, |key, v| {
                 key == "displayName" && v.is_string()
             })
@@ -300,6 +312,11 @@ pub(super) fn condition(
         .chain(view.sort.iter().map(|k| &k.prop))
     {
         checked(prop, spec)?;
+    }
+    if let Some(image) = &view.image_prop {
+        if image.contains('.') && !image.starts_with("note.") {
+            return Err(format!("image: {image}"));
+        }
     }
     for (prop, name) in &view.summaries {
         if (!view.columns.is_empty() && !view.columns.contains(prop))

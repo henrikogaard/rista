@@ -2649,6 +2649,7 @@ fn decode_entities(s: &str) -> String {
 // ------------------------------------------------------------------
 
 struct BaseEmbed {
+    language: String,
     spec: String,
 }
 
@@ -2669,12 +2670,14 @@ impl MarkdownPlugin for BaseEmbedPlugin {
         let mdast::Node::Code(code) = node else {
             return None;
         };
-        if code.lang.as_deref() != Some("base") {
+        let language = code.lang.as_deref()?.to_ascii_lowercase();
+        if !matches!(language.as_str(), "base" | "dataview" | "dataviewjs") {
             return None;
         }
         Some(MarkdownNode::new(
             "base-embed",
             BaseEmbed {
+                language,
                 spec: code.value.clone(),
             },
         ))
@@ -2685,6 +2688,7 @@ impl MarkdownPlugin for BaseEmbedPlugin {
         let key = {
             use std::hash::{Hash, Hasher};
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            embed.language.hash(&mut hasher);
             embed.spec.hash(&mut hasher);
             // `this` differs per host — identical specs in different
             // notes must not share the cached view entity.
@@ -2698,6 +2702,7 @@ impl MarkdownPlugin for BaseEmbedPlugin {
                 None => {
                     let view = cx.new(|cx| {
                         crate::bases::BaseView::for_inline(
+                            &embed.language,
                             embed.spec.clone(),
                             self.ctx.vault.clone(),
                             self.ctx.workspace.clone(),
@@ -2713,7 +2718,7 @@ impl MarkdownPlugin for BaseEmbedPlugin {
         };
         div()
             .w_full()
-            .h(px(320.))
+            .when(embed.language == "base", |d| d.h(px(320.)))
             .my_2()
             .border_1()
             .border_color(cx.theme().border)
@@ -3420,6 +3425,7 @@ impl MarkdownPlugin for TranscludePlugin {
                         None => {
                             let view = cx.new(|cx| {
                                 crate::bases::BaseView::for_inline(
+                                    "base",
                                     spec.clone(),
                                     self.ctx.vault.clone(),
                                     self.ctx.workspace.clone(),

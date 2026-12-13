@@ -1,5 +1,6 @@
 use super::{
-    compute, forget_rows, parse_spec, BaseSpec, Computed, PathBuf, RowCache, VaultIndexes,
+    compute, dataview, forget_rows, parse_spec, properties, BaseSpec, Computed, PathBuf, RowCache,
+    VaultIndexes,
 };
 use std::{fs, time::Instant};
 
@@ -7,6 +8,8 @@ struct Fixture {
     root: PathBuf,
     notes: Vec<PathBuf>,
     cache: RowCache,
+    tasks: Vec<properties::VaultTask>,
+    host: Option<PathBuf>,
 }
 
 impl Fixture {
@@ -18,6 +21,8 @@ impl Fixture {
             root,
             notes: Vec::new(),
             cache: RowCache::new(),
+            tasks: vec![],
+            host: None,
         }
     }
 
@@ -25,10 +30,25 @@ impl Fixture {
         let path = self.root.join(file);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, text).unwrap();
-        if !self.cache.contains_key(&path) {
+        if !self.notes.contains(&path) {
             self.notes.push(path.clone());
         }
+        self.tasks.retain(|task| task.path != path);
+        self.tasks.extend(
+            properties::open_task_lines(text)
+                .into_iter()
+                .map(|(line, text)| properties::VaultTask {
+                    path: path.clone(),
+                    line,
+                    text,
+                }),
+        );
         forget_rows(&mut self.cache, &[path]);
+    }
+
+    fn query(&mut self, source: &str) -> Computed {
+        assert_eq!(super::dataview_diagnostic(source), Ok(()));
+        self.run(&dataview::parse(source).unwrap())
     }
 
     fn run(&mut self, spec: &BaseSpec) -> Computed {
@@ -40,9 +60,9 @@ impl Fixture {
             VaultIndexes {
                 images: &Default::default(),
                 starred: &Default::default(),
-                tasks: &[],
+                tasks: &self.tasks,
             },
-            None,
+            self.host.as_deref(),
             &mut self.cache,
         )
     }
@@ -142,8 +162,9 @@ fn diagnostics_match_native_plans_before_any_notes_exist() {
         "[",
         "views: 4",
         "filters: 'x =='",
-        "views: [{} , 3]",
+        "views: [3]",
         "formulas: {risk: 'script()'}",
+        "formulas: {risk: 'score / 0'}",
         "formulas: {a: formula.b, b: formula.a}",
         "views: [{type: list, extension: v}]",
         "views: [{order: [file.name], summaries: {file.name: Countish}}]",
@@ -156,7 +177,9 @@ fn diagnostics_match_native_plans_before_any_notes_exist() {
         "TASK WHERE completed",
         "dv.pages()",
         "TABLE file.bad",
+        "TABLE FROM",
         "LIST WHERE script()",
+        "LIST WHERE score / 0",
         "LIST WHERE x =",
         "LIST FLATTEN tags",
         "LIST GROUP BY status",
@@ -167,4 +190,160 @@ fn diagnostics_match_native_plans_before_any_notes_exist() {
     ] {
         assert!(dataview_diagnostic(source).is_err(), "{source}");
     }
+}
+
+#[test]
+fn dates_projects_and_missing_properties_follow_the_saved_notes() {
+    let mut f = Fixture::new("daily");
+    f.write(
+        "Daily/2026-12-05.md",
+        "---\nproject: '[[Nord]]'\nstatus: open\nrank: 1\n---\n#field\n",
+    );
+    f.write(
+        "Daily/Sub/2026-12-06.md",
+        "---\nstatus: open\nrank: 4\n---\n#field\n",
+    );
+    f.write("Daily/Scratch.md", "---\nrank: 9\nstatus: open\n---\n");
+    f.write("Nord.md", "---\nhours: 3\n---\n");
+    f.write(
+        "Index.md",
+        "```dataview\nLIST WHERE project = [[Nord]]\n```\n",
+    );
+    let table = r#"TABLE file.day AS "Day", project
+                     FROM "Daily"
+                     WHERE status = "open" AND file.day >= date(2026-12-05)
+                     SORT rank DESC, file.name ASC"#;
+    let result = f.query(table);
+    assert_eq!(result.headers[1], "Day");
+    assert_eq!(
+        matrix(result),
+        [
+            ["2026-12-06", "2026-12-06", ""],
+            ["2026-12-05", "2026-12-05", "Nord"]
+        ]
+    );
+    assert_eq!(
+        matrix(f.query("LIST FROM #field WHERE project = null")),
+        [["2026-12-06"]]
+    );
+    assert_eq!(
+        matrix(f.query("LIST WHERE project = [[Nord]]")),
+        [["2026-12-05"]]
+    );
+    assert!(matrix(f.query("LIST WHERE project = [[Missing]]")).is_empty());
+    let incoming = "LIST WHERE contains(file.outlinks, [[Nord]])";
+    assert_eq!(matrix(f.query(incoming)), [["2026-12-05"]]);
+    f.write(
+        "Daily/2026-12-05.md",
+        "---\nproject: '[[Øst]]'\nstatus: closed\n---\n",
+    );
+    assert!(matrix(f.query(incoming)).is_empty());
+    f.write("Øst.md", "");
+    assert_eq!(
+        matrix(f.query("LIST WHERE contains(file.outlinks, [[Øst]])")),
+        [["2026-12-05"]]
+    );
+    assert_eq!(matrix(f.query(table)), [["2026-12-06", "2026-12-06", ""]]);
+    let old = f.root.join("Daily/Sub/2026-12-06.md");
+    let new = f.root.join("2026-12-06.md");
+    fs::rename(&old, &new).unwrap();
+    *f.notes.iter_mut().find(|n| **n == old).unwrap() = new;
+    assert!(matrix(f.query(table)).is_empty());
+    assert!(!f.cache.contains_key(&old));
+    assert_eq!(
+        matrix(f.query("TABLE WITHOUT ID file.name, rank WHERE rank = 4")),
+        [["2026-12-06", "4"]]
+    );
+}
+
+#[test]
+fn task_limit_counts_checkboxes_and_retains_source_lines() {
+    let mut f = Fixture::new("task");
+    f.write(
+        "Team/A.md",
+        "- [x] Done\n- [ ] Finish\n```\n- [ ] Example\n```\n- [ ] Send\n",
+    );
+    f.write("Team/B.md", "- [ ] Archive");
+    f.write("Other.md", "- [ ] Private");
+    let source = r#"TASK FROM "Team" WHERE !completed SORT file.name LIMIT 2"#;
+    let result = f.query(source);
+    assert_eq!(result.rows[1].line, Some(6));
+    assert_eq!(matrix(result), [["A", "Finish"], ["A", "Send"]]);
+    f.write("Team/A.md", "- [x] Finish\n- [ ] Send\n");
+    assert_eq!(matrix(f.query(source)), [["A", "Send"], ["B", "Archive"]]);
+}
+
+#[test]
+fn grouped_rollups_refresh_related_values_and_keep_source_bytes() {
+    let mut f = Fixture::new("relations");
+    f.write("Work/A.md", "---\ntags: [work]\nproject: '[[Nord]]'\n---\n");
+    f.write("Work/B.md", "---\ntags: [work]\nproject: '[[Øst]]'\n---\n");
+    f.write("Nord.md", "---\nhours: 2\n---\n");
+    f.write("Øst.md", "---\nhours: 3\n---\n");
+    let yaml = r#"filters: 'file.hasTag("work")'
+formulas:
+  hours: 'rollup(project, "hours", "sum")'
+views:
+  - type: table
+    order: [file.name, project, formula.hours]
+    groupBy: {property: project, direction: DESC}
+    sort: -formula.hours
+    summaries: {formula.hours: Sum}
+  - type: map
+    pluginSetting: 42 # keep this
+"#;
+    let file = f.root.join("Metrics.base");
+    fs::write(&file, yaml).unwrap();
+    let source = fs::read_to_string(&file).unwrap();
+    let diagnostics = super::base_diagnostics(&source);
+    assert_eq!(diagnostics[0], Ok(()));
+    assert!(diagnostics[1].is_err());
+    let spec = parse_spec(&source);
+    let rows = f.run(&spec);
+    assert!(rows.grouped && rows.group_desc);
+    assert_eq!(rows.group_ix, Some(1));
+    assert_eq!(rows.summaries, [(2, "Sum".to_string(), "5".to_string())]);
+    assert_eq!(matrix(rows), [["B.md", "Øst", "3"], ["A.md", "Nord", "2"]]);
+    f.write("Nord.md", "---\nhours: 8\n---\n");
+    assert_eq!(
+        matrix(f.run(&spec)),
+        [["A.md", "Nord", "8"], ["B.md", "Øst", "3"]]
+    );
+    assert_eq!(fs::read(&file).unwrap(), yaml.as_bytes());
+}
+
+#[test]
+fn host_and_literal_links_compare_the_same_project_and_graph() {
+    let mut f = Fixture::new("host");
+    f.write("Projects/Nord.md", "# Nord");
+    f.write("Notes/A.md", "---\nproject: '[[Nord]]'\n---\n");
+    f.host = Some(f.root.join("Projects/Nord.md"));
+    for query in [
+        "LIST WHERE project = this.file.link",
+        "LIST WHERE contains(file.outlinks, this.file.link)",
+        "LIST WHERE file.link = [[Notes/A]]",
+        "TABLE file.name WHERE project = [[Nord]]",
+    ] {
+        assert_eq!(matrix(f.query(query)), [["A"]], "{query}");
+    }
+    assert_eq!(
+        matrix(f.query("LIST WHERE contains(file.inlinks, [[A]])")),
+        [["Nord"]]
+    );
+}
+
+#[test]
+fn migration_diagnostics_accept_each_example_in_the_guide() {
+    let guide = include_str!("../../docs/structured-reports.md");
+    let mut checked = 0;
+    for block in guide.split("```").skip(1).step_by(2) {
+        let (language, body) = block.split_once('\n').unwrap();
+        match language {
+            "dataview" => assert_eq!(super::dataview_diagnostic(body), Ok(()), "{body}"),
+            "base" => assert_eq!(super::base_diagnostics(body), [Ok(())], "{body}"),
+            _ => panic!("unexpected example {language}"),
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, 4);
 }

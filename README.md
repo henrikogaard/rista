@@ -255,8 +255,8 @@ views:
 ```
 
 Open it from the file tree. Rows come from your notes; properties remain in
-their frontmatter. `.base` implements a supported expression/view subset,
-not a promise of complete compatibility with other tools.
+their frontmatter. See [structured reports](docs/structured-reports.md) for
+the supported Bases and Dataview syntax, examples and limitations.
 
 ## Keyboard essentials
 

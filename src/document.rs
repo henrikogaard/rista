@@ -1106,6 +1106,9 @@ impl Document {
         if let Ok(mut views) = self.pdf_embeds.lock() {
             views.clear();
         }
+        if let Ok(mut views) = self.base_embeds.lock() {
+            views.retain(|_, view| view.read(cx).still_embedded(&raw));
+        }
         if let Ok(mut views) = self.query_embeds.lock() {
             for view in views.values() {
                 view.update(cx, |view, _cx| view.cancel());

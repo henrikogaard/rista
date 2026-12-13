@@ -1,8 +1,7 @@
 //! A deliberately bounded subset of Dataview Query Language. Build the
 //! native plan directly, never interpolate the source into YAML or code.
 use super::{
-    compatibility, parse_spec, tokenize, BaseSpec, Cell, Expr, Filter, Lit, Parser, Row, SortKey,
-    Tok,
+    compatibility, tokenize, BaseSpec, Cell, Expr, Filter, Lit, Parser, Row, SortKey, Tok, ViewSpec,
 };
 use crate::properties::VaultTask;
 use std::collections::HashMap;
@@ -24,13 +23,23 @@ fn keyword(parser: &mut Parser, word: &str) -> bool {
 fn normalize(expr: &mut Expr) -> Result<(), String> {
     match expr {
         Expr::Ref(ns @ None, name) => {
-            if name.starts_with('#') {
+            if name.starts_with('#')
+                || matches!(
+                    name.to_ascii_lowercase().as_str(),
+                    "from" | "where" | "sort" | "limit" | "group" | "flatten" | "as"
+                )
+            {
                 return Err(name.clone());
             }
             *ns = Some("note".into());
         }
         Expr::Ref(Some(ns), name) if ns == "file" => match name.as_str() {
-            "link" => *name = "path".into(),
+            "link" => {
+                *expr = Expr::Call(
+                    "link".into(),
+                    vec![Expr::Ref(Some("file".into()), "path".into())],
+                )
+            }
             "name" => *name = "basename".into(),
             "inlinks" => *name = "backlinks".into(),
             "outlinks" => *name = "links".into(),
@@ -42,18 +51,24 @@ fn normalize(expr: &mut Expr) -> Result<(), String> {
         }
         Expr::Unary(_, a) => normalize(a)?,
         Expr::Call(name, args) => {
-            if name == "contains"
-                && matches!(args.as_slice(), [Expr::Ref(Some(ns), field), Expr::Call(link, _)] if ns == "file" && field == "outlinks" && link == "link")
-            {
-                *expr = Expr::Method(
-                    Box::new(Expr::Ref(None, "file".into())),
-                    "hasLink".into(),
-                    vec![args.remove(1)],
-                );
-                return Ok(());
-            }
-            for arg in args {
+            for arg in args.iter_mut() {
                 normalize(arg)?;
+            }
+            // Graph cells display relative paths. Compare their resolved
+            // targets, just as relation properties compare resolved links.
+            if let [Expr::Ref(Some(ns), field), Expr::Call(link, _)] = args.as_slice() {
+                if name == "contains" && ns == "file" && link == "link" {
+                    let method = match field.as_str() {
+                        "links" => "hasLink",
+                        "backlinks" => "hasBacklink",
+                        _ => return Ok(()),
+                    };
+                    *expr = Expr::Method(
+                        Box::new(Expr::Ref(None, "file".into())),
+                        method.into(),
+                        vec![args.remove(1)],
+                    );
+                }
             }
         }
         Expr::Method(base, name, args) => {
@@ -61,7 +76,7 @@ fn normalize(expr: &mut Expr) -> Result<(), String> {
                 && name == "link"
                 && args.is_empty()
             {
-                *expr = Expr::Ref(None, "this".into());
+                *expr = Expr::Call("link".into(), vec![Expr::Ref(None, "this".into())]);
             } else {
                 normalize(base)?;
                 for arg in args {
@@ -77,6 +92,9 @@ fn normalize(expr: &mut Expr) -> Result<(), String> {
 
 fn field(p: &mut Parser, spec: &BaseSpec) -> Result<String, String> {
     let mut expr = p.postfix()?;
+    if matches!(&expr, Expr::Ref(Some(ns), name) if ns == "file" && name == "link") {
+        return Ok("file.path".into());
+    }
     normalize(&mut expr)?;
     compatibility::validate(&expr, spec)?;
     match expr {
@@ -94,18 +112,17 @@ pub(super) fn parse(source: &str) -> Result<BaseSpec, String> {
         return Err("LIST / TABLE / TASK".into());
     };
     let kind = kind.to_ascii_lowercase();
-    let mut spec = parse_spec("{}");
-    let mut view = spec.views.pop().unwrap();
-    view.name = format!("Dataview · {}", kind.to_ascii_uppercase());
-    view.kind = kind.clone();
-    view.columns = vec!["file.basename".into()];
+    let mut spec = BaseSpec::default();
+    let mut view = ViewSpec {
+        name: format!("Dataview · {}", kind.to_ascii_uppercase()),
+        kind: kind.clone(),
+        ..ViewSpec::default()
+    };
     match kind.as_str() {
         "table" => {
-            if keyword(&mut p, "without") {
-                if !keyword(&mut p, "id") {
-                    return Err("WITHOUT ID".into());
-                }
-                view.columns.clear();
+            let without_id = keyword(&mut p, "without");
+            if without_id && !keyword(&mut p, "id") {
+                return Err("WITHOUT ID".into());
             }
             loop {
                 let prop = field(&mut p, &spec).map_err(|e| format!("TABLE: {e}"))?;
@@ -124,8 +141,16 @@ pub(super) fn parse(source: &str) -> Result<BaseSpec, String> {
                 }
                 p.pos += 1;
             }
+            if !without_id
+                && !view
+                    .columns
+                    .iter()
+                    .any(|c| matches!(c.as_str(), "file.basename" | "file.path"))
+            {
+                view.columns.insert(0, "file.basename".into());
+            }
         }
-        "list" | "task" => {}
+        "list" | "task" => view.columns.push("file.basename".into()),
         _ => return Err(kind),
     }
     let mut conditions = vec![];
