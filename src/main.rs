@@ -69,6 +69,7 @@ mod toolbar_layout;
 mod typography;
 mod updater;
 mod vault;
+mod vault_check;
 mod vault_move;
 mod vault_settings_import;
 mod vim;

@@ -64,6 +64,8 @@ mod folder_dashboard;
 mod history_view;
 #[path = "inbox_panel.rs"]
 mod inbox_panel;
+#[path = "migration_panel.rs"]
+mod migration_panel;
 #[path = "note_find.rs"]
 mod note_find;
 #[path = "panel_navigation.rs"]
@@ -703,6 +705,7 @@ pub(crate) enum PaletteCmd {
     ExportPdf,
     Settings,
     WritingTypography,
+    AssessVault,
     ImportVaultSettings,
     ToggleTheme,
     Quit,
@@ -832,6 +835,7 @@ impl PaletteCmd {
         Self::ToggleTheme,
         Self::Settings,
         Self::WritingTypography,
+        Self::AssessVault,
         Self::ImportVaultSettings,
         Self::CloseFolder,
         Self::Quit,
@@ -957,6 +961,7 @@ impl PaletteCmd {
             ToggleTheme => "toggle_theme",
             Settings => "open_settings",
             WritingTypography => "writing_typography",
+            AssessVault => "assess_vault",
             ImportVaultSettings => "import_vault_settings",
             CloseFolder => "close_folder",
             Quit => "quit",
@@ -1087,6 +1092,7 @@ impl PaletteCmd {
             ToggleTheme => "Veksle tema",
             Settings => "Innstillinger",
             WritingTypography => "Skrift og sideoppsett…",
+            AssessVault => "Sjekk hvelvkompatibilitet…",
             ImportVaultSettings => "Importer hvelvinnstillinger…",
             CloseFolder => "Lukk mappe",
             Quit => "Avslutt",
@@ -1691,6 +1697,19 @@ impl PaletteCmd {
                 assets::IconName::Settings,
                 "Settings…",
                 &["preferences", "theme"],
+            ),
+            AssessVault => (
+                assets::IconName::FolderSearch,
+                "Check vault compatibility…",
+                &[
+                    "obsidian",
+                    "migration",
+                    "assess",
+                    "plugins",
+                    "dataview",
+                    "sjekk",
+                    "hvelv",
+                ],
             ),
             ImportVaultSettings => (
                 assets::IconName::FolderOpen,
@@ -9279,7 +9298,10 @@ impl Workspace {
                 window,
                 cx,
             ),
-            PaletteCmd::ImportVaultSettings => self.show_vault_settings_import(false, window, cx),
+            PaletteCmd::AssessVault => self.show_vault_settings_import(false, true, window, cx),
+            PaletteCmd::ImportVaultSettings => {
+                self.show_vault_settings_import(false, false, window, cx)
+            }
             PaletteCmd::ToggleTheme => self.on_toggle_theme(&ToggleTheme, window, cx),
             PaletteCmd::Quit => window.dispatch_action(Quit.boxed_clone(), cx),
         }
@@ -9423,7 +9445,7 @@ impl Workspace {
                 {
                     return;
                 }
-                this.show_vault_settings_import(true, window, cx);
+                this.show_vault_settings_import(true, false, window, cx);
             });
         });
     }
@@ -9431,14 +9453,15 @@ impl Workspace {
     fn show_vault_settings_import(
         &mut self,
         first_offer: bool,
+        scan: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(root) = self.vault.read(cx).root.clone() else {
             self.note_status(
                 self.tr(
-                    "Open a vault before importing vault settings.",
-                    "Åpne et hvelv før du importerer hvelvinnstillinger.",
+                    "Open a vault to check compatibility or import settings.",
+                    "Åpne et hvelv for å sjekke kompatibilitet eller importere innstillinger.",
                 ),
                 cx,
             );
@@ -9478,203 +9501,10 @@ impl Workspace {
         };
         plan.hotkey_baseline =
             crate::hotkeys::imported_bindings_snapshot(cx, &plan.root, &plan.hotkeys);
-        if first_offer && !plan.has_sources() {
+        if first_offer && !plan.has_sources() && !root.join(".obsidian").is_dir() {
             return;
         }
-        self.show_vault_import_preview(plan, first_offer, window, cx);
-    }
-
-    fn show_vault_import_preview(
-        &mut self,
-        plan: crate::vault_settings_import::ImportPlan,
-        first_offer: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let language = self.settings.language;
-        let scope = format!(
-            "{} {}. {}",
-            language.text(
-                "Preferences and shortcuts apply only to",
-                "Innstillinger og snarveier gjelder bare"
-            ),
-            plan.root.display(),
-            if plan.bookmarks.is_empty() {
-                language.text(
-                    "App defaults stay unchanged.",
-                    "Appens standardvalg beholdes.",
-                )
-            } else {
-                language.text(
-                    "Bookmarks are added to the app-wide list.",
-                    "Bokmerker legges til i appens felles liste.",
-                )
-            }
-        );
-        let mut rows = Vec::new();
-        if first_offer {
-            rows.push(language.text(
-                "Preview only. Cancel to skip. Retry with “Import vault settings…” in the command palette.",
-                "Bare forhåndsvisning. Avbryt for å hoppe over. Prøv igjen med «Importer hvelvinnstillinger…» i kommandopaletten.",
-            ).to_string());
-        }
-        if plan.preview.is_empty() {
-            rows.push(
-                language
-                    .text(
-                        "No supported changes were found.",
-                        "Fant ingen støttede endringer.",
-                    )
-                    .to_string(),
-            );
-        } else {
-            for change in &plan.preview {
-                let value = match (change.category, change.value.as_str()) {
-                    (crate::vault_settings_import::ImportCategory::Bookmarks, "1") => {
-                        language.text("1 item", "1 element").into()
-                    }
-                    (crate::vault_settings_import::ImportCategory::Bookmarks, count) => {
-                        format!("{} {}", count, language.text("items", "elementer"))
-                    }
-                    (crate::vault_settings_import::ImportCategory::Hotkeys, "1") => {
-                        language.text("1 command", "1 kommando").into()
-                    }
-                    (crate::vault_settings_import::ImportCategory::Hotkeys, count) => {
-                        format!("{} {}", count, language.text("commands", "kommandoer"))
-                    }
-                    (crate::vault_settings_import::ImportCategory::Links, "shortest") => {
-                        language.text("Shortest", "Korteste").to_string()
-                    }
-                    (crate::vault_settings_import::ImportCategory::Links, "relative") => {
-                        language.text("Relative", "Relativ").to_string()
-                    }
-                    (crate::vault_settings_import::ImportCategory::Links, "absolute") => {
-                        language.text("Absolute", "Absolutt").to_string()
-                    }
-                    (_, "(none)") => language.text("(none)", "(ingen)").to_string(),
-                    (_, value) => value.to_string(),
-                };
-                let category = Self::import_category_label(change.category, language);
-                let field = Self::import_field_label(&change.field, language);
-                rows.push(if category == field {
-                    format!("{category} · {value}")
-                } else {
-                    format!("{category} — {field} · {value}")
-                });
-            }
-        }
-        if plan.bookmarks_skipped > 0 {
-            rows.push(format!(
-                "{} {}",
-                language.text("Bookmarks skipped:", "Bokmerker som hoppes over:",),
-                plan.bookmarks_skipped
-            ));
-        }
-        for warning in &plan.warnings {
-            rows.push(Self::import_warning_label(warning, language));
-        }
-        if !plan.unsupported_plugins.is_empty() {
-            rows.push(format!(
-                "{} {}",
-                language.text(
-                    "Enabled plugins are not imported:",
-                    "Aktiverte programtillegg importeres ikke:",
-                ),
-                plan.unsupported_plugins.join(", ")
-            ));
-        }
-        let scroll = ScrollHandle::new();
-        let view = cx.entity();
-        let root = plan.root.clone();
-        let plan = std::sync::Arc::new(plan);
-        let title = language.text("Import vault settings…", "Importer hvelvinnstillinger…");
-        let cancel = language.text("Cancel", "Avbryt");
-        let import = language.text("Import", "Importer");
-        let dismiss = {
-            let view = view.clone();
-            let root = root.clone();
-            std::rc::Rc::new(move |window: &mut Window, cx: &mut App| {
-                let view = view.clone();
-                let root = root.clone();
-                if first_offer {
-                    window.defer(cx, move |window, cx| {
-                        view.update(cx, |this, cx| {
-                            this.persist_vault_import_dismissal(&root, cx);
-                            this.refocus(window, cx);
-                        });
-                    });
-                } else {
-                    window.defer(cx, move |window, cx| {
-                        view.update(cx, |this, cx| this.refocus(window, cx));
-                    });
-                }
-            })
-        };
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let preview = div()
-                .id("vault-settings-import-preview")
-                .h(px(300.))
-                .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(&scroll)
-                .child(
-                    v_flex()
-                        .w_full()
-                        .gap_2()
-                        .children(rows.iter().cloned().map(|row| div().flex_none().child(row))),
-                )
-                .vertical_scrollbar(&scroll);
-            dialog
-                .title(title)
-                .w(px(520.))
-                .description(scope.clone())
-                .confirm()
-                .child(preview)
-                .footer(
-                    h_flex()
-                        .justify_end()
-                        .gap_2()
-                        .child(Button::new("cancel").label(cancel).on_click({
-                            let dismiss = dismiss.clone();
-                            move |_, window, cx| {
-                                window.close_dialog(cx);
-                                dismiss(window, cx);
-                            }
-                        }))
-                        .child(Button::new("import").label(import).primary().on_click({
-                            let view = view.clone();
-                            let plan = plan.clone();
-                            let root = root.clone();
-                            move |_, window, cx| {
-                                window.close_dialog(cx);
-                                window.defer(cx, {
-                                    let view = view.clone();
-                                    let plan = plan.clone();
-                                    let root = root.clone();
-                                    move |window, cx| {
-                                        view.update(cx, |this, cx| {
-                                            this.apply_vault_import_plan(&plan, &root, window, cx);
-                                        });
-                                    }
-                                });
-                            }
-                        })),
-                )
-                .on_ok({
-                    let dismiss = dismiss.clone();
-                    move |_, window, cx| {
-                        dismiss(window, cx);
-                        true
-                    }
-                })
-                .on_cancel({
-                    let dismiss = dismiss.clone();
-                    move |_, window, cx| {
-                        dismiss(window, cx);
-                        true
-                    }
-                })
-        });
+        self.show_vault_import_preview(plan, first_offer, scan, window, cx);
     }
 
     fn import_category_label(
@@ -9907,12 +9737,12 @@ impl Workspace {
         if needs_settings_save {
             match crate::windows::save_preferences(proposed, cx) {
                 Ok(()) => {
-                    if imported_settings_changed {
+                    if plan.has_settings_changes() {
                         successes.push(
                             language
                                 .text(
-                                    "Vault preferences and bookmarks were imported.",
-                                    "Hvelvinnstillinger og bokmerker ble importert.",
+                                    "Selected vault settings were applied.",
+                                    "Valgte hvelvinnstillinger ble tatt i bruk.",
                                 )
                                 .to_string(),
                         );
@@ -9988,18 +9818,25 @@ impl Workspace {
     }
 
     fn persist_vault_import_dismissal(&mut self, root: &Path, cx: &mut Context<Self>) {
-        if self.vault.read(cx).root.as_deref() != Some(root) {
+        if self
+            .vault
+            .read(cx)
+            .root
+            .as_ref()
+            .and_then(|r| r.canonicalize().ok())
+            .as_deref()
+            != Some(root)
+        {
             return;
         }
         let key = root.to_string_lossy().to_string();
-        if self.settings.vault_settings_import_dismissed.contains(&key) {
-            return;
-        }
-        let latest = cx
+        let mut proposed = cx
             .global::<crate::windows::WindowManager>()
             .settings
             .clone();
-        let mut proposed = latest;
+        if proposed.vault_settings_import_dismissed.contains(&key) {
+            return;
+        }
         proposed.vault_settings_import_dismissed.push(key);
         match crate::windows::save_preferences(proposed, cx) {
             Ok(()) => {}

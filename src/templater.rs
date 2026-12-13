@@ -247,6 +247,60 @@ struct Tag<'a> {
     trim_after: bool,
 }
 
+/// Static compatibility only. Do not expand dates, includes, prompts or scripts.
+pub(crate) fn compatible_syntax(text: &str) -> Option<bool> {
+    let mut found = false;
+    for part in text.split("{{").skip(1) {
+        let Some((inner, _)) = part.split_once("}}") else {
+            continue;
+        };
+        let name = inner.trim().to_ascii_lowercase();
+        if matches!(name.as_str(), "title" | "cursor" | "date" | "time")
+            || name.starts_with("date:")
+            || name.starts_with("time:")
+        {
+            found = true;
+        } else {
+            return Some(false);
+        }
+    }
+    let commands = tags(text);
+    if commands.len() != text.matches("<%").count() {
+        return Some(false);
+    }
+    for tag in commands {
+        let Some(call) = parse_call(tag.code) else {
+            return Some(false);
+        };
+        if tag.script
+            || !matches!(
+                (call.module.as_str(), call.name.as_str(), call.is_call),
+                (
+                    "date",
+                    "now" | "today" | "tomorrow" | "yesterday" | "weekday",
+                    true
+                ) | (
+                    "file",
+                    "cursor"
+                        | "creation_date"
+                        | "last_modified_date"
+                        | "folder"
+                        | "path"
+                        | "selection"
+                        | "include",
+                    true
+                ) | ("system", "clipboard" | "prompt" | "suggester", true)
+                    | ("file", "title", false)
+                    | ("frontmatter", _, false)
+            )
+        {
+            return Some(false);
+        }
+        found = true;
+    }
+    found.then_some(true)
+}
+
 /// `<% … %>` tags in `text`, with Templater's `-` whitespace control
 /// and `*` script marker.
 fn tags(text: &str) -> Vec<Tag<'_>> {

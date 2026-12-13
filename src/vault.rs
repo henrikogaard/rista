@@ -1505,6 +1505,15 @@ fn backlinks_from_cache(
 }
 
 pub(crate) fn local_link_targets(text: &str) -> Vec<(String, bool)> {
+    let mut options = markdown::ParseOptions::gfm();
+    options.constructs.frontmatter = true;
+    let Ok(root) = markdown::to_mdast(text, &options) else {
+        return Vec::new();
+    };
+    local_targets_in(&root)
+}
+
+pub(crate) fn local_targets_in(root: &markdown::mdast::Node) -> Vec<(String, bool)> {
     use markdown::mdast::Node;
     fn definitions(node: &Node, out: &mut std::collections::HashMap<String, String>) {
         if let Node::Definition(def) = node {
@@ -1549,15 +1558,10 @@ pub(crate) fn local_link_targets(text: &str) -> Vec<(String, bool)> {
             walk(child, defs, out);
         }
     }
-    let mut options = markdown::ParseOptions::gfm();
-    options.constructs.frontmatter = true;
-    let Ok(root) = markdown::to_mdast(text, &options) else {
-        return Vec::new();
-    };
     let mut defs = std::collections::HashMap::new();
-    definitions(&root, &mut defs);
+    definitions(root, &mut defs);
     let mut out = Vec::new();
-    walk(&root, &defs, &mut out);
+    walk(root, &defs, &mut out);
     out
 }
 
@@ -1989,6 +1993,11 @@ mod content_index_tests {
 #[cfg(test)]
 mod link_diagnostics_tests {
     use std::path::PathBuf;
+
+    #[test]
+    fn literal_percent_before_unicode_is_not_an_escape() {
+        assert_eq!(super::percent_decode("100%雪%20❄.md"), "100%雪 ❄.md");
+    }
 
     #[test]
     fn relative_link_targets_round_trip_for_unicode_paths() {
