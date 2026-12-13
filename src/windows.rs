@@ -11,6 +11,9 @@ const MAX_RESTORED_WINDOWS: usize = 64;
 
 const LOCAL_FIELDS: &[&str] = &[
     "last_vault",
+    "panel_layout",
+    "vault_panels",
+    "properties_visibility",
     "active_folder",
     "open_tabs",
     "active_tab",
@@ -24,6 +27,7 @@ const LOCAL_FIELDS: &[&str] = &[
     "inspector_open",
     "graph_dock_open",
     "agent_open",
+    "toolbar_layout",
     "panes",
     "expanded_folders",
     "window_sessions",
@@ -1172,6 +1176,9 @@ fn replace_session_snapshot(
     has_live_windows: bool,
 ) {
     if has_live_windows {
+        for session in &live_sessions {
+            remember_panels(settings, session);
+        }
         settings.window_sessions = live_sessions;
     }
 }
@@ -1271,6 +1278,9 @@ pub(crate) fn with_local_settings(mut settings: Settings, local: &Settings) -> S
     serde_json::from_value(settings_value).unwrap_or_else(|_| {
         settings.window_sessions = local.window_sessions.clone();
         settings.active_window_id = local.active_window_id;
+        settings.panel_layout = local.panel_layout.clone();
+        settings.vault_panels = local.vault_panels.clone();
+        settings.properties_visibility = local.properties_visibility;
         settings.last_vault = local.last_vault.clone();
         settings.active_folder = local.active_folder.clone();
         settings.open_tabs = local.open_tabs.clone();
@@ -1282,6 +1292,7 @@ pub(crate) fn with_local_settings(mut settings: Settings, local: &Settings) -> S
         settings.inspector_open = local.inspector_open;
         settings.graph_dock_open = local.graph_dock_open;
         settings.agent_open = local.agent_open;
+        settings.toolbar_layout = local.toolbar_layout.clone();
         settings.panes = local.panes.clone();
         settings.expanded_folders = local.expanded_folders.clone();
         settings.sidebar_width = local.sidebar_width;
@@ -1352,6 +1363,19 @@ fn merge_object(baseline: &Value, updated: &Value, target: &mut Value, top_level
 }
 
 pub(crate) fn apply_session(settings: &mut Settings, session: &WindowSession) {
+    settings.panel_layout = session.panel_layout.clone();
+    if let Some(visibility) = session.properties_visibility {
+        settings.properties_visibility = visibility;
+    }
+    // Legacy flat profiles and sessions stored these outside the inspector.
+    for (open, panel) in [
+        (session.graph_dock_open, crate::panel_layout::Panel::Graph),
+        (session.agent_open, crate::panel_layout::Panel::Agent),
+    ] {
+        if open && !settings.panel_layout.shown(panel) {
+            settings.panel_layout.select(panel);
+        }
+    }
     settings.dock_width = session
         .dock_width
         .filter(|width| crate::settings::valid_dock_width(*width));
@@ -1365,8 +1389,13 @@ pub(crate) fn apply_session(settings: &mut Settings, session: &WindowSession) {
     settings.pinned_tabs = session.pinned_tabs.clone();
     settings.sidebar_collapsed = session.sidebar_collapsed;
     settings.inspector_open = session.inspector_open;
-    settings.graph_dock_open = session.graph_dock_open;
-    settings.agent_open = session.agent_open;
+    settings.toolbar_layout = session.toolbar_layout.clone();
+    settings.graph_dock_open = settings
+        .panel_layout
+        .shown(crate::panel_layout::Panel::Graph);
+    settings.agent_open = settings
+        .panel_layout
+        .shown(crate::panel_layout::Panel::Agent);
     settings.panes = session.panes.clone();
     settings.expanded_folders = session.expanded_folders.clone();
     settings.sidebar_width = session
@@ -1374,7 +1403,17 @@ pub(crate) fn apply_session(settings: &mut Settings, session: &WindowSession) {
         .filter(|width| crate::settings::valid_sidebar_width(*width));
 }
 
+fn remember_panels(settings: &mut Settings, session: &WindowSession) {
+    if let Some(root) = &session.last_vault {
+        settings.vault_panels.insert(
+            root.clone(),
+            crate::panel_layout::VaultPanels::capture(session),
+        );
+    }
+}
+
 pub(crate) fn update_session(settings: &mut Settings, session: WindowSession) {
+    remember_panels(settings, &session);
     if let Some(existing) = settings
         .window_sessions
         .iter_mut()
@@ -1399,6 +1438,26 @@ mod tests {
         collections::{BTreeSet, HashMap},
         path::PathBuf,
     };
+
+    #[test]
+    fn toolbar_preferences_follow_the_window_instead_of_leaking_to_other_windows() {
+        let mut settings: Settings = serde_json::from_str(
+            r#"{"toolbar_layout":{"show_developer_tools":false,"pinned":["words","path"]}}"#,
+        )
+        .unwrap();
+        normalize_sessions(&mut settings);
+        let snapshot = serde_json::to_value(&settings.window_sessions[0]).unwrap();
+        assert_eq!(snapshot["toolbar_layout"]["show_developer_tools"], false);
+        assert_eq!(
+            snapshot["toolbar_layout"]["pinned"],
+            serde_json::json!(["words", "path"])
+        );
+        let other = with_local_settings(settings, &Settings::default());
+        assert_eq!(
+            serde_json::to_value(other).unwrap()["toolbar_layout"]["show_developer_tools"],
+            true
+        );
+    }
 
     #[test]
     fn old_flat_settings_migrate_to_one_window() {

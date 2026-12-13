@@ -15,18 +15,35 @@
 ---
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/agent-review-dark.png" />
-  <img src="docs/screenshots/agent-review-light.png" alt="Rísta with a project brief in split view, its local graph, and an agent proposing a reviewable change" />
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/live-dark.png" />
+  <img src="docs/screenshots/live-light.png" alt="The last ferry in Live, with a lighthouse cover, links to island notes, a callout and a task list" />
 </picture>
 
-<p align="center"><sub>Write in Markdown, see how notes connect, and review every change an agent proposes before it lands.</sub></p>
+<p align="center"><sub>Coast Journal in Live · <a href="docs/rendered-checks.md">Try the sample vault</a></sub></p>
 
-Rísta turns a folder of Markdown files into a calm, fast workspace. Folders become
-pages, notes link into a graph, frontmatter becomes databases, and an agent can
-help with your writing — without your notes ever leaving ordinary files on disk.
+Open a folder and start writing. Rísta keeps each note in Markdown, follows
+links between pages and builds views from the properties in your files.
+The native app is written in Rust with GPUI.
 
-It is a native app written in Rust, not a web page in a window, and it follows
-the look and feel of the Mac.
+## Start writing
+
+1. Choose **Open file…** (`⌘O`) for a single document or **Open folder…**
+   (`⌘⇧O`) to use a folder as a vault. You can also open Markdown files from Finder.
+2. Choose a note in the sidebar or press `⌘N` to create one. **Live** is the
+   default on a fresh install. Click a paragraph to edit it and press `⌘S` to save.
+3. Type `[[` to link another note in the vault. Use `⌘P` to jump to a page,
+   `⌘⇧F` to [search the vault](docs/advanced-search.md) or `⌘K` to find a command.
+
+| Mode | macOS | Use it to |
+| --- | --- | --- |
+| Live | `⌘1` | Edit a block in place while the surrounding note stays rendered. |
+| Source | `⌘2` | Edit the full Markdown, including frontmatter and link definitions. |
+| Split | `⌘3` | Write in Source beside a rendered preview of the same note. |
+| Preview | `⌘4` | Read the rendered page and follow links. |
+
+Try the [Coast Journal fixture](docs/fixtures/Coast%20Journal) in a disposable
+folder. Open **Logbook → The last ferry**, then press `⌘2` to see how the cover,
+links and tasks are written. Press `⌘1` to return to Live.
 
 ## Why Rísta
 
@@ -44,16 +61,23 @@ the look and feel of the Mac.
 
 ### Write in Markdown, beautifully
 
-- Source, live preview, or both side by side (`⌘1` / `⌘2` / `⌘3`), with the
-  preview following your place as you write.
+- Switch between Live (`⌘1`), Source (`⌘2`), Split (`⌘3`) and Preview
+  (`⌘4`). In Split, the preview can follow your place as you write.
+- In Live, click where you want to write. Drag or use Shift and the arrow
+  keys to select across paragraphs, headings and lists. Option-click to
+  edit a link.
 - Cover images, image embeds, callouts, tables, task lists, and note icons such
   as `:LiInbox:` — all from standard Markdown.
-- An outline for every note, link and image completion with `[[` and `![[`,
-  and gentle warnings for links that point nowhere.
+- A [heading rail and outline](docs/ARCHITECTURE.md#section-navigation)
+  that follow your place in a note. Press **⌘K** and choose **Focus heading
+  rail** to browse by keyboard or **Toggle heading rail** to hide or show it.
+- Link and image completion with `[[` and `![[`, and gentle warnings for
+  links that point nowhere.
 - Tabs that behave like a code editor's: single-click to preview, double-click or
   start typing to keep it open.
 - Autosave, session restore, local page history, and a zen mode for focused
-  writing. A typewriter mode keeps the caret vertically centred as you type.
+  writing. Combine [sentence focus](docs/sentence-focus.md) with typewriter
+  scrolling to keep the current sentence in view as you type.
 - **Quick capture** (`⌘⇧I`) saves a thought as its own note in `Inbox/`
   without leaving what you are writing; `rista inbox` does the same from the
   terminal, Raycast, or Shortcuts. The **Inbox** view lists captures oldest
@@ -74,10 +98,10 @@ the look and feel of the Mac.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/folder-dashboard-dark.png" />
-  <img src="docs/screenshots/folder-dashboard-light.png" alt="A folder dashboard with pinned notes, project folders, filters, and open tasks" />
+  <img src="docs/screenshots/folder-dashboard-light.png" alt="Logbook dashboard with two pinned notes, three other entries, the Index database and open tasks" />
 </picture>
 
-<p align="center"><sub>Every folder is a page: pinned notes, subfolders, filters, and open tasks, all read from plain files.</sub></p>
+<p align="center"><sub>Logbook in Cards view · <a href="docs/rendered-checks.md#screenshot-record">Screenshot details</a></sub></p>
 
 - Click a folder to open its dashboard: an introduction written in Markdown,
   pinned notes, subfolder cards, notes, databases, and open tasks.
@@ -87,15 +111,17 @@ the look and feel of the Mac.
 - Turn on **Show non-Markdown files** to browse images, PDFs, and other files
   alongside your notes, with previews and *Open in default app*. **Unused
   attachments…** lists images no note references, largest first.
-- Layout and pins are stored in the folder's own Markdown frontmatter, so they
-  travel with your vault.
+- Open **Home** to continue writing, revisit recent notes and favourites,
+  or jump to today’s tasks. Choose **Sections** to hide or reorder groups.
+  Each folder remembers your view locally. The [shared introduction](docs/folder-pages.md)
+  carries the default layout, pins, sort order and filters with your vault.
 
 ### Notes that connect
 
 - Wikilinks, aliases, note embeds, backlinks, outgoing links, and tags.
 - A local graph docked beside your note that follows you from page to page,
   plus a full vault graph (`⌘G`) with search, zoom, and drag.
-- A right-hand inspector for properties, outline, links, tasks, and calendar.
+- A [customizable sidebar and inspector](docs/workspace-design.md#arrange-panels) with tabs and stacked panels.
 
 ### Databases from your own files
 
@@ -106,7 +132,11 @@ the look and feel of the Mac.
 - `.canvas` boards stay smooth when zoomed out: below 35% zoom, cards draw as
   flat shapes and edges as straight lines.
 
-### An agent that works with you
+### Optional agents
+
+Writing and searching work offline without an account. An adapter you launch
+can send attached context to its provider. Check its configuration before
+sharing a note.
 
 - Open the Agent panel next to your note. The active note is attached as context
   automatically; add more files or folders when you need them.
@@ -151,17 +181,20 @@ the look and feel of the Mac.
   colour.
 - **Create theme…** exports the active palette as JSON; edit it, reload, done.
   See [custom palettes](DESIGN.md#custom-palettes).
-- Adjustable fonts and sizes for the editor, interface, and terminal.
+- Open Settings (`⌘,`) to adjust appearance, fonts and language.
+  Windows remember their own vault, tabs and pane layout. See
+  [what travels with a note](#personalise-notes-and-colours).
+- [Customize toolbars and the status bar](docs/settings.md#customize-the-toolbars-and-status-bar)
+  per window. Turn off **Show developer tools** to hide Agent, Terminal
+  and Tools while you write.
 - Navigation available in English and Norwegian.
 
 ## Get Rísta
 
 [Download the latest release](https://github.com/henrikogaard/rista/releases/latest)
-for **macOS 13+ on Apple Silicon**. Releases are signed with Developer ID,
-notarized by Apple, and include signed automatic updates.
-
-macOS is the primary, tested platform. Linux and Windows are planned but not yet
-verified. See the [roadmap and limitations](docs/PRODUCT-ROADMAP.md).
+for **Apple Silicon Macs**. The bundle declares macOS 13 as its minimum.
+The 0.4.0 release candidate was tested on macOS 27. Other macOS versions,
+Linux and Windows have separate [verification limits](docs/PRODUCT-ROADMAP.md).
 
 On Linux, Rísta draws with Vulkan. Without a Vulkan driver it starts but never
 opens a window. Most desktops have one; on Debian and Ubuntu, `mesa-vulkan-drivers`
@@ -180,10 +213,7 @@ install -Dm644 public/icon.svg ~/.local/share/icons/hicolor/scalable/apps/no.oga
 Finder before updating, or install the latest DMG and remove the old copy.
 Later versions do not need this step.
 
-## Your first page
-
-Choose **Open File** (`⌘O`) for a standalone document, or
-**Open Folder** (`⌘⇧O`) for a vault: a normal folder of notes and attachments.
+## Working in a vault
 
 Folder names open live dashboards; the disclosure chevrons expand or collapse
 the sidebar independently. Each dashboard lists its immediate folders, notes,
@@ -193,11 +223,12 @@ default-app opening. macOS also offers Quick Look for supported formats such
 as PDF. See [other-file previews](docs/folder-pages.md#other-files).
 Use Home, breadcrumbs, or Back/Forward to navigate.
 An optional `<folder>/<folder>.md` introduction (or `README.md` fallback) supports
-Markdown and local images, including frontmatter covers. **Edit introduction**
+Markdown and local images, including frontmatter covers. **Customize page**
 opens the ordinary Markdown file; no separate dashboard format is created.
 
-The titlebar inspector button shows or hides properties, outline, links, tasks,
-calendar, and tags on the right. Settings preserve the inspector and active folder.
+Use **Arrange panels** in the command palette (⌘K) to hide the sidebar calendar,
+move Pinned below Notes or put Outline and Links in one tab group. Each vault
+remembers its layout. F6 brings back a hidden file tree.
 New navigation labels support English and Norwegian through **Navigation language**
 in Settings; translation of older app-wide controls is not yet complete.
 
@@ -210,16 +241,24 @@ replaced by browsing.
 
 - Use `:LiInbox:` or `:lucide-inbox:` in headings and prose for bundled note
   icons. Unknown icons stay readable as text; Markdown source stays unchanged.
-- Settings → **Properties** controls whether frontmatter starts expanded,
-  collapsed, or hidden. The inspector still provides editing when hidden.
+- Properties start collapsed in Live and Preview. Choose **Expanded** or
+  **Hidden** in Settings → **Properties**. The inspector keeps them editable.
+- [Style snippets](docs/style-snippets.md) live on this Mac. Turn one on in
+  Settings to style multiple notes, or add its filename without `.json` to a note's
+  `cssclasses`. The class names travel with the note. Copy the matching
+  snippet to each Mac that should use it.
+- Vault history and dashboard settings stay with the folder. A
+  [vault settings import](docs/vault-settings-import.md) previews compatible
+  preferences and shows which settings will change before you confirm.
 - Choose independent light and dark palettes: Graphite (default), Slate, Fjord,
   Rose, Mono, Gruvbox, Nord, Solarized, or Catppuccin.
 - **Create theme…** copies the active palette to an editable JSON file.
   Edit the colours, choose **Reload themes**, then select your palette.
   See [custom palette documentation](DESIGN.md#custom-palettes).
+
 Finder’s **Open With → Rísta** also opens `.md` and `.markdown` files.
 
-Use **Split** (`⌘2`) to see how a note renders. With `cover.jpg` next to
+Use **Split** (`⌘3`) to see how a note renders. With `cover.jpg` next to
 your note, try:
 
 ```markdown
@@ -258,6 +297,16 @@ Open it from the file tree. Rows come from your notes; properties remain in
 their frontmatter. `.base` implements a supported expression/view subset,
 not a promise of complete compatibility with other tools.
 
+### Find and replace in a note
+
+Press `⌘F` in Live, Source, Split, or Preview to search the current note's
+Markdown, including folded sections and frontmatter. Use Return and
+Shift-Return to move between matches, **Aa** to match case, and Escape
+to return to the note. In an editable view, Tab from the search field to
+the replacement field and press Return to replace the current match.
+**Replace all** changes just this note in one undo step. In Preview,
+choose **Edit in Source** to make changes. Use `⌘⇧F` for vault search.
+
 ## Keyboard essentials
 
 Use the **Quick switcher** in the sidebar to open files and folders by name
@@ -284,10 +333,14 @@ action stays available from its button or menu.
 | Command palette | `⌘K` |
 | Quick switcher | `⌘P` |
 | Toggle sidebar / Zen mode | `⌘B` / `⌘⇧Enter` |
+| Sentence focus / Typewriter mode | `⌥⌘J` / `⌥⌘T` |
 | Daily note / Graph | `⌘⇧D` / `⌘G` |
 | Quick capture | `⌘⇧I` |
 | Schedule task | `⌘⇧M` |
 | Settings | `⌘,` |
+
+These are the defaults. Check **Settings → Hotkeys** for the bindings on
+your Mac. The [shortcut registry](src/hotkeys.rs) defines the commands.
 
 ## Build from source
 
@@ -310,13 +363,14 @@ Before submitting a change:
 
 ```bash
 cargo fmt --check
-cargo clippy
-cargo test
+cargo clippy --locked -- -D warnings
+cargo test --locked
 ```
 
 Read [AGENTS.md](AGENTS.md) for code conventions and
 [the architecture guide](docs/ARCHITECTURE.md) for the module map.
-Use the [manual QA checklist](docs/TEST-CASES.md) for user-facing changes.
+Run the [Coast Journal walkthrough](docs/rendered-checks.md) for a quick
+rendered check and the [manual QA checklist](docs/TEST-CASES.md) for broader changes.
 
 ## Storage and safety
 

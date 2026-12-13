@@ -334,11 +334,35 @@ const ACTION_COMMANDS: &[CommandSpec] = &[
     ),
     action_command!(
         "toggle_zen",
-        "Toggle focus mode",
-        "Veksle fokusmodus",
+        "Toggle Zen mode",
+        "Veksle Zen-modus",
         Some("secondary-shift-enter"),
         None,
         ToggleZen
+    ),
+    action_command!(
+        "toggle_focus_mode",
+        "Toggle sentence focus",
+        "Veksle setningsfokus",
+        Some("secondary-alt-j"),
+        None,
+        ToggleSentenceFocus
+    ),
+    action_command!(
+        "toggle_typewriter_mode",
+        "Toggle typewriter mode",
+        "Veksle skrivemaskinmodus",
+        Some("secondary-alt-t"),
+        None,
+        ToggleTypewriter
+    ),
+    action_command!(
+        "writing_focus",
+        "Writing focus…",
+        "Skrivefokus…",
+        None,
+        None,
+        WritingFocus
     ),
     action_command!(
         "view_live",
@@ -392,7 +416,7 @@ const ACTION_COMMANDS: &[CommandSpec] = &[
         "zoom_out",
         "Zoom out",
         "Zoom ut",
-        Some("secondary-minus"),
+        Some("secondary--"),
         None,
         ZoomOut
     ),
@@ -824,6 +848,18 @@ fn resolve_bindings(
             resolved.push(binding_for(spec, shortcut, mapper)?);
         }
     }
+    // Some layouts have a dedicated + key. Keep the existing = shortcut
+    // and give custom bindings (including unbinding Zoom In) precedence.
+    if !config.bindings.contains_key("zoom_in") {
+        let plus = binding_for(command("zoom_in").unwrap(), "secondary-+", mapper)?;
+        let sequence = binding_sequence(&plus);
+        if !resolved
+            .iter()
+            .any(|b| sequences_conflict(&sequence, &binding_sequence(b)))
+        {
+            resolved.push(plus);
+        }
+    }
     Ok(resolved)
 }
 
@@ -844,16 +880,34 @@ fn parse_config(source: &str) -> Result<KeymapConfig, HotkeyNotice> {
     if file.version != 1 {
         return Err(HotkeyNotice::UnsupportedVersion(file.version));
     }
-    for (id, shortcut) in &file.bindings {
+    let mut bindings = file.bindings;
+    let mut assigned = Vec::new();
+    for (id, shortcut) in &bindings {
         let spec = command(id).ok_or_else(|| HotkeyNotice::UnknownCommand(id.clone()))?;
         if let Some(shortcut) = shortcut {
-            parse_keystrokes(shortcut)
-                .map_err(|_| HotkeyNotice::InvalidShortcut(spec.id.to_string()))?;
+            assigned.push(
+                parse_keystrokes(shortcut)
+                    .map_err(|_| HotkeyNotice::InvalidShortcut(spec.id.to_string()))?,
+            );
         }
     }
-    Ok(KeymapConfig {
-        bindings: file.bindings,
-    })
+    // These palette commands used to have no defaults. A pre-existing
+    // assignment takes precedence over a new default on keymap load.
+    for id in ["toggle_focus_mode", "toggle_typewriter_mode"] {
+        if bindings.contains_key(id) {
+            continue;
+        }
+        if let Some(default) = command(id).and_then(|spec| spec.default) {
+            let keys = parse_keystrokes(default)?;
+            if assigned
+                .iter()
+                .any(|other| sequences_conflict(&keys, other))
+            {
+                bindings.insert(id.into(), None);
+            }
+        }
+    }
+    Ok(KeymapConfig { bindings })
 }
 
 fn read_config(path: &Path) -> Result<KeymapConfig, HotkeyNotice> {
@@ -916,15 +970,37 @@ fn rebuild_runtime_with_mapper(
     )
 }
 
-fn replace_bindings(cx: &mut App, bindings: Vec<KeyBinding>) {
+pub(crate) fn developer_action(action: &dyn Action) -> bool {
+    ToggleAgentPanel.partial_eq(action)
+        || ToggleTerminal.partial_eq(action)
+        || OpenTools.partial_eq(action)
+        || InstallCli.partial_eq(action)
+}
+
+pub(crate) fn refresh(cx: &mut App) {
+    let runtime = cx.global::<HotkeyRuntime>();
+    if let Ok(bindings) = rebuild_runtime(runtime, &runtime.config, cx) {
+        replace_bindings(cx, bindings);
+    }
+}
+
+fn replace_bindings(cx: &mut App, mut bindings: Vec<KeyBinding>) {
+    let preferences = cx
+        .try_global::<crate::windows::WindowManager>()
+        .map(|manager| {
+            (
+                manager.settings.language,
+                manager.settings.toolbar_layout.show_developer_tools,
+            )
+        });
+    if matches!(preferences, Some((_, false))) {
+        bindings.retain(|binding| !developer_action(binding.action()));
+    }
     cx.clear_key_bindings();
     cx.bind_keys(bindings);
     // Native menu key equivalents are snapshots, not live keymap references.
-    if let Some(language) = cx
-        .try_global::<crate::windows::WindowManager>()
-        .map(|manager| manager.settings.language)
-    {
-        cx.set_menus(crate::menus(language));
+    if let Some((language, developer_tools)) = preferences {
+        cx.set_menus(crate::menus(language, developer_tools));
     }
 }
 
@@ -1279,6 +1355,60 @@ mod tests {
     }
 
     #[test]
+    fn note_zoom_shortcuts_match_the_printed_keys() {
+        for (id, key) in [("zoom_in", "="), ("zoom_out", "-"), ("zoom_reset", "0")] {
+            let binding = command(id).unwrap().default.unwrap();
+            assert_eq!(parse_keystrokes(binding).unwrap()[0].key, key);
+        }
+    }
+
+    #[test]
+    fn note_zoom_plus_respects_rebindings_and_explicit_unbinding() {
+        let defaults = test_bindings();
+        let has_plus = |config: &KeymapConfig| {
+            resolve_bindings(&[], &defaults, &[], config, &mapper())
+                .unwrap()
+                .iter()
+                .any(|b| {
+                    b.action().partial_eq(&crate::actions::ZoomIn)
+                        && binding_sequence(b) == parse_keystrokes("secondary-+").unwrap()
+                })
+        };
+        assert!(has_plus(&KeymapConfig::default()));
+        for config in [
+            r#"{"version":1,"bindings":{"zoom_in":null}}"#,
+            r#"{"version":1,"bindings":{"zoom_in":"secondary-9"}}"#,
+            r#"{"version":1,"bindings":{"save":"secondary-+"}}"#,
+        ] {
+            assert!(!has_plus(&parse_config(config).unwrap()));
+        }
+    }
+
+    #[test]
+    fn hiding_tools_filters_native_menus_and_remapped_actions_without_losing_bindings() {
+        let config = parse_config(r#"{"version":1,"bindings":{"toggle_agent_panel":"cmd-alt-8","open_command_palette":"cmd-alt-9"}}"#).unwrap();
+        let defaults = test_bindings();
+        let resolve = || resolve_bindings(&[], &defaults, &[], &config, &mapper()).unwrap();
+        let mut visible = resolve();
+        let bound = |bindings: &[KeyBinding], key: &str| {
+            bindings
+                .iter()
+                .any(|b| binding_sequence(b) == parse_keystrokes(key).unwrap())
+        };
+        assert!(bound(&visible, "cmd-alt-8"));
+        visible.retain(|binding| !super::developer_action(binding.action()));
+        assert!(!bound(&visible, "cmd-alt-8"));
+        assert!(bound(&visible, "cmd-alt-9"));
+        assert!(bound(&resolve(), "cmd-alt-8"));
+        for show in [false, true] {
+            let menus = crate::menus(crate::settings::Language::English, show);
+            assert_eq!(menus.iter().flat_map(|m| &m.items).any(|item| {
+                matches!(item, gpui_kit::MenuItem::Action { action, .. } if super::developer_action(action.as_ref()))
+            }), show);
+        }
+    }
+
+    #[test]
     fn hotkey_registry_has_unique_snake_case_ids() {
         let commands = commands();
         let mut ids = commands
@@ -1296,6 +1426,29 @@ mod tests {
             .id
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')));
+    }
+
+    #[test]
+    fn sentence_focus_defaults_yield_to_existing_keymaps() {
+        let config = parse_config(r#"{"version":1,"bindings":{"save":"secondary-alt-j","toggle_typewriter_mode":"ctrl-9"}}"#).unwrap();
+        resolve_bindings(&[], &test_bindings(), &[], &config, &mapper()).unwrap();
+        assert_eq!(
+            effective_shortcut(&config, "save").as_deref(),
+            Some("secondary-alt-j")
+        );
+        assert_eq!(effective_shortcut(&config, "toggle_focus_mode"), None);
+        assert_eq!(
+            effective_shortcut(&config, "toggle_typewriter_mode").as_deref(),
+            Some("ctrl-9")
+        );
+        let defaults = KeymapConfig::default();
+        for (id, key) in [
+            ("toggle_focus_mode", "secondary-alt-j"),
+            ("toggle_typewriter_mode", "secondary-alt-t"),
+            ("toggle_zen", "secondary-shift-enter"),
+        ] {
+            assert_eq!(effective_shortcut(&defaults, id).as_deref(), Some(key));
+        }
     }
 
     #[test]
@@ -1466,7 +1619,7 @@ mod tests {
             let bindings = resolve_bindings(&[], &defaults, &[], &config, &mapper()).unwrap();
             let keymap = gpui_kit::Keymap::new(bindings);
             for language in [super::Language::English, super::Language::Norwegian] {
-                let menus = crate::menus(language);
+                let menus = crate::menus(language, true);
                 for id in ["quick_open", "open_command_palette", "open_project_search"] {
                     let spec = command(id).unwrap();
                     let action = super::action_for(spec);

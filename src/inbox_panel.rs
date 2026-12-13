@@ -310,11 +310,8 @@ impl Workspace {
             );
             return;
         }
-        if self.move_with_links(path.clone(), destination.clone(), window, cx) {
-            self.inbox_undo.push(InboxUndo::Moved {
-                from: path,
-                to: destination,
-            });
+        if let Some(plan) = self.commit_move(&path, &destination, None, window, cx) {
+            self.inbox_undo.push(InboxUndo::Moved(plan));
             self.reload_inbox_page(cx);
         }
     }
@@ -380,8 +377,15 @@ impl Workspace {
             return;
         };
         let undone = match self.inbox_undo.last() {
-            Some(InboxUndo::Moved { from, to }) => {
-                self.move_with_links(to.clone(), from.clone(), window, cx)
+            Some(InboxUndo::Moved(plan)) => {
+                let plan = plan.clone();
+                if self
+                    .commit_move(&plan.destination, &plan.source, Some(&plan), window, cx)
+                    .is_none()
+                {
+                    return;
+                }
+                true
             }
             Some(InboxUndo::Trashed { trashed }) => crate::history::restore(&root, trashed).is_ok(),
             None => return,

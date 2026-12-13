@@ -5,7 +5,9 @@ folder is `~/Library/Application Support/no.ogard.rista/snippets`. Create the
 folder if it does not exist and keep one snippet per top-level `.json` file.
 Files contain data only; CSS, scripts, and network access are not supported.
 
-Save this JSON as `paper.json`:
+Choose **Save as snippet** in [Writing typography](typography.md) to create
+a reusable style without editing JSON. For a hand-written style, save the
+following example as `paper.json`.
 
 ```json
 {
@@ -80,10 +82,24 @@ editor backgrounds, fenced-code background, inline-code background, and table
 header colors. Other note-local tokens do not affect workspace chrome. Source
 editor syntax colors remain unchanged. Local typography and readable width
 affect only the note. `wide` disables the width cap; `narrow` and `readable`
-force it. A snippet `readable_width` replaces the normal 760 px cap.
+force it. A snippet `readable_width` replaces the normal 720 px cap.
+The example above sets it to 760 px.
 
 For sparse heading size or weight arrays, `null` preserves the value from an
 earlier snippet or the built-in style.
+
+The optional `typography` fields below share the controls in Writing typography.
+An omitted value inherits the previous layer.
+
+| Field | Values |
+| --- | --- |
+| `editor_size`, `code_size` | 8–72 px for Source and fenced code |
+| `ui_font`, `ui_size` | Family and 11–16 px for the interface, global snippets only |
+| `body_fallback`, `heading_fallback`, `code_fallback`, `editor_fallback`, `ui_fallback` | Local family names, up to 128 UTF-8 bytes each |
+| `letter_spacing` | 0–3 px, rounded to tenths |
+| `paragraph_spacing`, `list_spacing` | 0–64 px and 0–40 px |
+| `page_margin` | 0–96 px on each side |
+| `align_left` | `true` for a left-aligned column, `false` for centred |
 
 Files are reloaded while Rísta runs after changes settle. Invalid JSON, invalid
 values, unknown fields or color tokens, unreadable files, symbolic links,

@@ -41,6 +41,14 @@ Template references must resolve to Markdown files within the selected vault. An
 
 Attachment folders are vault-relative by default. `.` selects the vault root; `./` and `./subfolder` are relative to the active note's folder and must remain inside the vault. Ignore filters support vault-relative files/folders and bounded regular expressions; expressions use Rust's regex syntax. If any filter is malformed or unsupported, the entire imported filter list is preserved unchanged and a warning is shown. An empty valid list clears the imported filters.
 
-Link format supports shortest, relative, and vault-relative targets for generated wikilinks. Changing the format does not rewrite existing explicit links. Note rename rewrites links in the renamed note and links pointing to it; the existing tree-move path does not rewrite links. Relative links resolve from their originating note and are included in backlink analysis; copied links use vault-relative targets because their destination is unknown. Ordinary names continue to use the vault index.
+Link format supports shortest, relative, and vault-relative targets for generated wikilinks. Changing the format does not rewrite existing explicit links. Relative links resolve from their originating note and are included in backlink analysis; copied links use vault-relative targets because their destination is unknown. Ordinary names continue to use the vault index.
+
+## Moving linked files
+
+Dragging in the explorer, using **Rename / move**, editing a note title, and moving a note out of Inbox all check links before moving a vault entry. Rísta updates the affected Markdown paths, wikilinks, embeds and Canvas references, including links inside a moved folder. A short name stays short when it still resolves to the same file. For an ambiguous name, qualify the link with its folder and try again. Save or resolve conflicting edits in affected tabs first.
+
+Use **Undo last move** in the explorer for a drag or rename, or **Undo** in Inbox for a capture. Undo restores the original file locations and reference text together. It stops if a rewritten file changed or the old location is occupied. The move history belongs to the current vault session.
+
+## Applying settings
 
 The importer checks the vault, target paths, imported fields and shortcuts again before applying the preview. A shortcut conflict or stale preview stops the import. Preferences, vault shortcuts, bookmarks and first-offer state are saved together before changes appear in the windows. The app keymap file stays untouched.
