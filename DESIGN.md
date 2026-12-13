@@ -125,8 +125,12 @@ fallback such as Menlo.
 - **Window** — the tab strip shares the title bar with navigation and
   workspace actions, including the command palette. The open vault's name
   sits at the top of the sidebar.
-- **Note** — put the breadcrumb and view controls above the page. Keep Live,
-  Source, Split and Preview in that order. A selected view needs a visible
+- **Page header** — anchor the path to the left edge of the pane and the
+  tools to the right. Use the same 12/16/20px insets as the side panels
+  and 8px above and below the controls. In narrow panes, wrap the tools
+  below the path. Changing the reading width must leave the controls in place.
+- **Note** — keep Live, Source, Split and Preview together, followed by
+  the note actions. A selected view needs a visible
   shape and a name in the accessibility tree. Split shows the same document
   twice. Independent editor panes have their own tabs and view modes.
 - **Live** — display the cover, collapsible properties, title and note body.

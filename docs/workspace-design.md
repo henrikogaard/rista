@@ -93,10 +93,17 @@ readable column at a given pane width.
 
 ## Controls and states
 
+- **Page headers** put the path on the left and view controls on the
+  right. Notes, folder dashboards and file lists use the same pane insets.
+  Changing reading width or hiding the heading rail keeps the controls
+  in place. Narrow panes put the tools on a second row.
 - **Folder paths** have two actions. The name opens the folder page and
   the chevron browses its contents. A shared fill and one vertical line
-  join the two targets. Long paths scroll horizontally. The document
-  tools wrap below the path when space runs out.
+  join the two targets. Long paths scroll horizontally in a note and
+  wrap on a folder page.
+- **Linked mentions** line up with Properties in the reading column.
+  Live and Preview share the same disclosure, count and list of notes.
+  The list scrolls when it would otherwise cover the editor.
 - **Selection** uses a quiet fill on tabs, modes and folder views and a
   heavier label for the open file. A one-pixel separator divides adjacent
   editors. The selected tab in the focused pane has a stronger fill and
@@ -173,6 +180,20 @@ and [Graphite Day](screenshots/workspace-tabs-light.png). These 1× renders
 show the app content at Comfortable density, using the Coast Journal example.
 The calendar icon identifies the daily note. Ordinary tabs use the title alone.
 The captures come from GPUI's Metal renderer and omit macOS window controls.
+
+### Check pane alignment
+
+1. Open **Logbook → The last ferry** in a copy of [Coast Journal](rendered-checks.md).
+   At Comfortable density, check for 16px from the pane edge to the folder
+   button and 8px above and below it. Switch through all four modes, change
+   reading width, then hide the heading rail. The path and tools should stay
+   in place. Open Logbook and check the same left edge in Cards and Files.
+2. Narrow the window with two editors open. Verify that the controls wrap
+   clear of the path and both halves of each folder button stay aligned.
+3. Add six notes linking to `[[The last ferry]]` in the copy. Expand
+   **Linked mentions** and use Tab and Shift-Tab to move past the fourth
+   row and back. The focused note should stay visible. Press Enter on a
+   note that isn't open yet. It should open in the pane that owns the list.
 
 ### Earlier density comparison
 

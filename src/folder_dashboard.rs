@@ -363,7 +363,7 @@ impl Workspace {
             }
         }
         h_flex()
-            .w_full()
+            .max_w_full()
             .flex_wrap()
             .gap_1()
             .items_center()
@@ -698,11 +698,7 @@ impl Workspace {
         v_flex()
             .size_full()
             .tab_group()
-            .child(self.folder_view_picker(page, &prefs, cx))
-            // At the vault root the breadcrumb would only repeat the title.
-            .when(!root, |this| {
-                this.child(div().px_4().py_1().child(self.folder_breadcrumb(&path, cx)))
-            })
+            .child(self.folder_header(page, &prefs, !root, cx))
             .child(
                 div()
                     .id("folder-page-scroll")
@@ -954,15 +950,9 @@ impl Workspace {
         v_flex()
             .size_full()
             .tab_group()
-            .child(self.folder_view_picker(page, prefs, cx))
+            .child(self.folder_header(page, prefs, true, cx))
             .child(
-                div()
-                    .px_4()
-                    .py_1()
-                    .child(self.folder_breadcrumb(&page.path, cx)),
-            )
-            .child(
-                div().px_4().py_2().child(
+                div().px(ui.inset).py_2().child(
                     Input::new(&self.folder_search)
                         .aria_label(self.tr("Search this folder", "Søk i denne mappen"))
                         .small(),
