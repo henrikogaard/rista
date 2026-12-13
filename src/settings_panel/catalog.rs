@@ -48,7 +48,7 @@ catalog! {
         Mode("Appearance", "Utseende", "light dark system lys mørk theme tema") [appearance];
         Dark("Dark palette", "Mørk palett", "theme colours colors natt tema farger") [dark_theme];
         Light("Light palette", "Lys palett", "theme colours colors dag tema farger") [light_theme];
-        Themes("Create theme", "Lag tema", "custom reload themes last inn temaer på nytt palette palett") [];
+        Themes("Create theme", "Lag tema", "edit colours colors rediger farger edit colors custom reload themes last inn temaer på nytt palette palett") [];
     }
     Typography("Typography", "Typografi") {
         Font("Source font", "Skrifttype i kildevisning", "editor font typeface tekst skrift") [editor_font_family];
@@ -148,6 +148,23 @@ impl Entry {
             .split_whitespace()
             .all(|word| self.keywords.contains(word))
     }
+}
+
+pub(super) fn search(index: &[Entry], query: &str) -> Vec<Target> {
+    let query = query.trim().to_lowercase();
+    let mut matches: Vec<_> = index
+        .iter()
+        .filter(|entry| entry.matches(&query))
+        .map(|entry| entry.target)
+        .collect();
+    // For example, "line" should reach Line numbers before the "long lines"
+    // keyword for Soft wrap. Keep catalogue order within each rank.
+    matches.sort_by_cached_key(|target| {
+        ![Language::English, Language::Norwegian]
+            .iter()
+            .any(|&language| target.label(language).to_lowercase().starts_with(&query))
+    });
+    matches
 }
 
 pub(super) fn key_label(shortcut: &str) -> String {
@@ -307,6 +324,22 @@ mod tests {
                 && entry.matches("tekstbryting")
         }));
         assert!(!index.iter().any(|entry| entry.matches("zzzzzzzz")));
+    }
+
+    #[test]
+    fn control_names_come_before_related_keywords_in_either_language() {
+        let index = entries(Language::Norwegian, |_| None);
+        for (query, expected) in [
+            ("LINE", Setting::Lines),
+            ("Linjenumre", Setting::Lines),
+            ("Edit colours", Setting::Themes),
+            ("rediger farger", Setting::Themes),
+        ] {
+            assert!(
+                matches!(search(&index, query).first(), Some(Target::Setting(id)) if *id == expected),
+                "{query}"
+            );
+        }
     }
 
     #[test]

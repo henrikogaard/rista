@@ -90,15 +90,12 @@ impl SettingsView {
     }
 
     pub(super) fn refresh_results(&mut self, cx: &mut Context<Self>) {
-        let query = self.nav.search.read(cx).value().to_lowercase();
+        let query = self.nav.search.read(cx).value();
         self.nav.results = if query.trim().is_empty() {
             Navigation::categories()
         } else {
-            entries(self.settings_cache.language, |id| hotkeys::shortcut(cx, id))
-                .into_iter()
-                .filter(|entry| entry.matches(&query))
-                .map(|entry| entry.target)
-                .collect()
+            let index = entries(self.settings_cache.language, |id| hotkeys::shortcut(cx, id));
+            catalog::search(&index, &query)
         };
         self.nav.page = None;
         self.nav.selected = 0;
