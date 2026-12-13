@@ -31,9 +31,10 @@ impl Workspace {
         self.attachment_browser(true, window, cx);
     }
 
-    fn attachment_browser(&self, unused: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn attachment_browser(&mut self, unused: bool, window: &mut Window, cx: &mut Context<Self>) {
         let lang = self.settings.language;
         let Some(root) = self.vault.read(cx).root.clone() else {
+            self.note_status(lang.text("Open a folder first", "Åpne en mappe først"), cx);
             return;
         };
         let search = cx.new(|cx| {
@@ -236,16 +237,16 @@ impl Browser {
             return;
         };
         let vault = self.workspace.read(cx).vault.read(cx);
+        let filters = vault.ignore_filters.clone();
+        let same_vault = vault.root.as_ref() == Some(&self.root);
         let dest = attachments::destination(
             &self.root,
             source,
             &self.destination.read(cx).value(),
-            &vault.ignore_filters,
+            &filters,
         );
         let result = dest.and_then(|dest| {
-            if vault.root.as_ref() != Some(&self.root)
-                || crate::vault::content_stamp(source) != Some(*stamp)
-            {
+            if !same_vault || crate::vault::content_stamp(source) != Some(*stamp) {
                 return Err(ComposeError::ExternalChange);
             }
             if let Some(Ok(plan)) = &self.review {
@@ -268,7 +269,7 @@ impl Browser {
                     return Ok(None);
                 }
             }
-            MovePlan::prepare(&self.root, source, &dest, &vault.ignore_filters, &[], None).map(Some)
+            MovePlan::prepare(&self.root, source, &dest, &filters, &[], None).map(Some)
         });
         self.review = result.transpose();
         cx.notify();

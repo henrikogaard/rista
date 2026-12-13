@@ -876,6 +876,157 @@ mod tests {
     }
 
     #[test]
+    fn attachment_inventory_survives_move_undo_external_edit_and_rescan() {
+        use crate::attachments::{scan, Usage};
+        let f = Fixture::new();
+        let photo = f.write("assets/Coast map.png", "image");
+        f.write("other/Coast map.png", "other");
+        f.write("docs/Guide.pdf", &"x".repeat(2048));
+        f.write("spare.mov", "unused");
+        let url = url::Url::from_file_path(&photo).unwrap();
+        let body = format!("# Trip\n\n![coast](../assets/Coast%20map.png)\n![[assets/Coast map.png|100]]\n[guide](../docs/Guide.pdf#page=2)\n[local]({url})\n");
+        f.write("notes/trip.md", &body);
+        f.write(
+            "notes/cover.markdown",
+            "---\ncover: ../assets/Coast map.png\n---\n",
+        );
+        f.write(
+            "notes/index.md",
+            "![[Guide.pdf#page=3&height=400]]\n`![[spare.mov]]`",
+        );
+        let board = r##"{"nodes":[
+            {"id":"photo","type":"file","file":"assets/Coast map.png","x":0,"y":0,"width":20,"height":20},
+            {"id":"pdf","type":"text","text":"![[docs/Guide.pdf#page=5]]","x":0,"y":0,"width":20,"height":20},
+            {"id":"group","type":"group","background":"other/Coast map.png","x":0,"y":0,"width":20,"height":20}
+        ]}"##;
+        f.write("notes/board.canvas", board);
+        let get = |name: &str| {
+            let inventory = scan(&f.0, &Default::default());
+            assert!(!inventory.incomplete);
+            assert_eq!(inventory.files.len(), 4);
+            assert!(inventory.files[0].matches(&f.0, "docs type:pdf >1kb <0.1mb"));
+            assert!(!inventory.files[0].matches(&f.0, "type:image"));
+            assert!(!inventory.files[0].matches(&f.0, ">2kb"));
+            inventory
+                .files
+                .into_iter()
+                .find(|a| a.path == f.0.join(name))
+                .unwrap()
+        };
+        let image = get("assets/Coast map.png");
+        assert_eq!(image.usage(), Usage::Used);
+        assert!(image.matches(&f.0, "type:image coast map"));
+        assert_eq!(image.references.len(), 3);
+        assert_eq!(image.references[0].card.as_deref(), Some("photo"));
+        assert_eq!(image.references[1].line, 2);
+        assert_eq!(image.references[2].line, 3);
+        assert_eq!(
+            get("other/Coast map.png").references[0].card.as_deref(),
+            Some("group")
+        );
+        assert_eq!(get("docs/Guide.pdf").references.len(), 3);
+        assert_eq!(get("spare.mov").usage(), Usage::Unused);
+        let plan = f
+            .plan("assets/Coast map.png", "moved/New map.png", &[])
+            .unwrap();
+        assert_eq!(plan.changed_files().count(), 3);
+        assert!(photo.is_file());
+        plan.apply(&f.0).unwrap();
+        assert_eq!(get("moved/New map.png").references.len(), 3);
+        assert!(f.read("notes/trip.md").contains("/moved/New%20map.png)"));
+        f.undo(&plan).unwrap();
+        assert_eq!(f.read("notes/trip.md"), body);
+        assert_eq!(f.read("notes/board.canvas"), board);
+        assert_eq!(get("assets/Coast map.png").references.len(), 3);
+        f.write("notes/index.md", "![[spare.mov]]");
+        assert_eq!(get("spare.mov").usage(), Usage::Used);
+        assert_eq!(get("docs/Guide.pdf").references.len(), 2);
+    }
+
+    #[test]
+    fn attachment_ambiguity_and_scan_failures_never_become_unused() {
+        use crate::attachments::{scan, Usage};
+        let f = Fixture::new();
+        f.write("a/pic.png", "a");
+        f.write("b/pic.png", "b");
+        f.write("other.png", "other");
+        f.write("spare.jpg", "unused");
+        f.write("note.md", "![[pic.png]] ![[other.png]]");
+        let status = |name: &str| {
+            scan(&f.0, &Default::default())
+                .files
+                .into_iter()
+                .find(|a| a.path == f.0.join(name))
+                .unwrap()
+                .usage()
+        };
+        for file in ["a/pic.png", "b/pic.png"] {
+            assert_eq!(status(file), Usage::Unknown);
+            assert_eq!(
+                f.plan(file, "new.png", &[]).unwrap_err(),
+                Error::AmbiguousLink
+            );
+        }
+        assert_eq!(status("spare.jpg"), Usage::Unused);
+        f.write("bad.canvas", "{");
+        assert_eq!(status("spare.jpg"), Usage::Unknown);
+        assert_eq!(status("other.png"), Usage::Used);
+        f.write("bad.canvas", r#"{"nodes":[]}"#);
+        f.write("bad.md", "---\ncover: [\n---");
+        assert_eq!(status("spare.jpg"), Usage::Unknown);
+        fs::write(f.0.join("bad.md"), [0xff]).unwrap();
+        assert_eq!(status("spare.jpg"), Usage::Unknown);
+        assert_eq!(
+            f.plan("spare.jpg", "ok.jpg", &[]).unwrap_err(),
+            Error::UnreadableNote
+        );
+    }
+
+    #[test]
+    fn attachment_move_guards_review_destination_and_undo() {
+        let f = Fixture::new();
+        let path = f.write("images/pic.png", "image");
+        let filters = IgnoreFilters::default();
+        for invalid in [
+            "",
+            "../outside.png",
+            "/abs.png",
+            "test//file.png",
+            ".rista/t.png",
+            "test/.hidden/t.png",
+            "target/test.png",
+            "photo.md",
+            "a#b.png",
+        ] {
+            assert_eq!(
+                crate::attachments::destination(&f.0, &path, invalid, &filters),
+                Err(Error::InvalidPath)
+            );
+        }
+        assert_eq!(
+            crate::attachments::destination(&f.0, &path, "pic.png", &filters),
+            Ok(f.0.join("pic.png"))
+        );
+        f.write("occupied.png", "keep");
+        assert_eq!(
+            f.plan("images/pic.png", "occupied.png", &[]).unwrap_err(),
+            Error::DestinationExists
+        );
+        let plan = f.plan("images/pic.png", "new.png", &[]).unwrap();
+        f.write("ref.md", "![[images/pic.png]]");
+        let revised = f.plan("images/pic.png", "new.png", &[]).unwrap();
+        assert_ne!(plan, revised);
+        f.write("images/pic.png", "changed data");
+        assert_eq!(revised.apply(&f.0), Err(Error::ExternalChange));
+        let plan = f.plan("images/pic.png", "new.png", &[]).unwrap();
+        plan.apply(&f.0).unwrap();
+        f.write("new.png", "different");
+        assert_eq!(f.undo(&plan), Err(Error::ExternalChange));
+        assert_eq!(f.read("new.png"), "different");
+        assert_eq!(f.read("occupied.png"), "keep");
+    }
+
+    #[test]
     fn attachment_cover_move_updates_only_the_image_property_and_undo_restores_bytes() {
         let f = Fixture::new();
         f.write("assets/photo.png", "image");
