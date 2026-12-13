@@ -11,7 +11,7 @@ use crate::document::Document;
 use crate::preview;
 use crate::sentence_focus::{Dimming, FocusLayer, Typewriter};
 use gpui_kit::assets;
-use gpui_kit::base::StyledExt;
+use gpui_kit::base::{ElementExt, StyledExt};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{
     self, Editor, EditorState, Input, InputEvent, InputState, TabSize, TextDecorationCollection,
@@ -1098,8 +1098,10 @@ impl LiveView {
             .map(|(ix, _)| ix)
             .unwrap_or(0);
         sections::unfold_path(&parsed.blocks, target, &mut self.folded_headings);
-        self.section.reveal = Some(line);
+        self.section.line = line;
+        self.section.reveal = true;
         self.activate_block_index(target, true, window, cx);
+        self.sync_selection(cx);
     }
 
     pub fn focus_active_or_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2328,6 +2330,15 @@ impl LiveView {
 
         v_flex()
             .id(("live-active-block", slot_ix))
+            .on_prepaint(
+                self.measure_section(
+                    self.active_range
+                        .as_ref()
+                        .filter(|_| matches!(kind, BlockKind::Heading(_)))
+                        .map(|range| line_number_at(&self.last_doc_text, range.start)),
+                    true,
+                ),
+            )
             .relative()
             .w_full()
             .my(px(my_px))
@@ -2726,6 +2737,7 @@ impl Render for LiveView {
                 }));
 
             if is_heading {
+                row = row.on_prepaint(self.measure_section(Some(heading_line), false));
                 row = row.child(
                     div()
                         .id(("live-heading-fold", heading_line))
@@ -2823,6 +2835,7 @@ impl Render for LiveView {
         column = column.child(
             div()
                 .id("live-tail-canvas")
+                .on_prepaint(Self::finish_sections(cx))
                 .w_full()
                 .flex_1()
                 .min_h(px(280.))
@@ -2833,7 +2846,6 @@ impl Render for LiveView {
                 })),
         );
 
-        column = self.track_sections(column, &parsed, &slots, cx);
         let doc_for_mentions = self.doc.clone();
         let ws_for_mentions = self.workspace.clone();
         let root_for_mentions = vault_root.unwrap_or_default();

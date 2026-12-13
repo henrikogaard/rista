@@ -14846,60 +14846,69 @@ impl Workspace {
                 },
             )
             .child(
-                div().relative().w_full().flex_1().min_h_0().child(
-                    gpui_kit::base::TextView::new(&state)
-                        .style(preview::text_style(&base_ctx, cx))
-                        .when_some(base_ctx.style.typography.body_font.clone(), |this, font| {
-                            this.font_family(font)
-                        })
-                        .text_size(px(base_ctx
-                            .style
-                            .typography
-                            .body_size
-                            .unwrap_or(self.settings.ui_font_size + PREVIEW_BODY_STEP)))
-                        .when_some(base_ctx.style.typography.line_height, |this, height| {
-                            this.line_height(relative(height))
-                        })
-                        .markdown_extensions(preview::extensions(&folds, Some(&base_ctx), true))
-                        .selectable(true)
-                        .scrollable(true)
-                        .on_link_click({
-                            let view = view.clone();
-                            move |link, _event, window, cx| {
-                                let url = link.to_string();
-                                if let Some(target) = url.strip_prefix("wiki:") {
-                                    let target = target.to_string();
-                                    view.update(cx, |this, cx| {
-                                        this.open_wikilink(&target, window, cx);
-                                    });
-                                } else if let Some(target) = url.strip_prefix("missing:") {
-                                    // Unresolved `![[file]]` embed — not a note.
-                                    let target = target.to_string();
-                                    view.update(cx, |this, cx| {
-                                        this.note_status(format!("No file named “{}”", target), cx);
-                                    });
-                                } else if let Some(tag) = url.strip_prefix("tag:") {
-                                    // `#tag` in the note — project search for it,
-                                    // same as the sidebar tag pane.
-                                    let query = format!("#{tag}");
-                                    let view = view.clone();
-                                    crate::search::open_project_search_for(
-                                        view,
-                                        Some(query.as_str()),
-                                        window,
-                                        cx,
-                                    );
-                                } else {
-                                    cx.open_url(&url);
+                div()
+                    .relative()
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(
+                        gpui_kit::base::TextView::new(&state)
+                            .style(preview::text_style(&base_ctx, cx))
+                            .when_some(base_ctx.style.typography.body_font.clone(), |this, font| {
+                                this.font_family(font)
+                            })
+                            .text_size(px(base_ctx
+                                .style
+                                .typography
+                                .body_size
+                                .unwrap_or(self.settings.ui_font_size + PREVIEW_BODY_STEP)))
+                            .when_some(base_ctx.style.typography.line_height, |this, height| {
+                                this.line_height(relative(height))
+                            })
+                            .markdown_extensions(preview::extensions(&folds, Some(&base_ctx), true))
+                            .selectable(true)
+                            .scrollable(true)
+                            .on_link_click({
+                                let view = view.clone();
+                                move |link, _event, window, cx| {
+                                    let url = link.to_string();
+                                    if let Some(target) = url.strip_prefix("wiki:") {
+                                        let target = target.to_string();
+                                        view.update(cx, |this, cx| {
+                                            this.open_wikilink(&target, window, cx);
+                                        });
+                                    } else if let Some(target) = url.strip_prefix("missing:") {
+                                        // Unresolved `![[file]]` embed — not a note.
+                                        let target = target.to_string();
+                                        view.update(cx, |this, cx| {
+                                            this.note_status(
+                                                format!("No file named “{}”", target),
+                                                cx,
+                                            );
+                                        });
+                                    } else if let Some(tag) = url.strip_prefix("tag:") {
+                                        // `#tag` in the note — project search for it,
+                                        // same as the sidebar tag pane.
+                                        let query = format!("#{tag}");
+                                        let view = view.clone();
+                                        crate::search::open_project_search_for(
+                                            view,
+                                            Some(query.as_str()),
+                                            window,
+                                            cx,
+                                        );
+                                    } else {
+                                        cx.open_url(&url);
+                                    }
                                 }
-                            }
-                        })
-                        .w_full()
-                        .h_full()
-                        .when(readable, |this| this.max_w(px(readable_width)).mx_auto())
-                        .px_6()
-                        .py_4(),
-                ),
+                            })
+                            .w_full()
+                            .h_full()
+                            .when(readable, |this| this.max_w(px(readable_width)).mx_auto())
+                            .px_6()
+                            .py_4(),
+                    ),
             )
             .when(!mentions.is_empty(), |this| {
                 this.child(render_linked_mentions(
@@ -15733,7 +15742,12 @@ impl Workspace {
                 div().size_full().child(base.unwrap()).into_any_element()
             }
             ViewMode::Live => match live {
-                Some(live_view) => div().size_full().child(live_view).into_any_element(),
+                Some(live_view) => self.with_heading_rail(
+                    doc,
+                    mode,
+                    div().size_full().child(live_view).into_any_element(),
+                    cx,
+                ),
                 None => div()
                     .size_full()
                     .child(self.render_preview(doc, cx))
@@ -15743,10 +15757,13 @@ impl Workspace {
             ViewMode::Preview if base.is_some() => {
                 div().size_full().child(base.unwrap()).into_any_element()
             }
-            ViewMode::Preview => div()
-                .size_full()
-                .child(self.render_preview(doc, cx))
-                .into_any_element(),
+            ViewMode::Preview => {
+                let preview = div()
+                    .size_full()
+                    .child(self.render_preview(doc, cx))
+                    .into_any_element();
+                self.with_heading_rail(doc, mode, preview, cx)
+            }
             ViewMode::Split => div()
                 .size_full()
                 .child(
@@ -15778,7 +15795,6 @@ impl Workspace {
                 )
                 .into_any_element(),
         };
-        let content = self.with_heading_rail(doc, mode, content, cx);
         let content = match self.render_document_header(Some((group, mode)), doc, cx) {
             Some(header) => v_flex()
                 .size_full()

@@ -395,6 +395,9 @@ impl Workspace {
             .flex_shrink_0()
             .overflow_y_scroll()
             .track_scroll(&sections.rail)
+            // Mouse focus would insert the keyboard caption between mouse
+            // down and up, moving the target out from under the pointer.
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_key_down(cx.listener(move |ws, event: &KeyDownEvent, window, cx| {
                 let Some(tab) = ws.docs.iter_mut().find(|d| d.entity.entity_id() == id) else {
                     return;

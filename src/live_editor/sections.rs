@@ -1,13 +1,16 @@
 //! Map actual Live row geometry to source lines. The title, properties and
 //! variable-height blocks make a percentage of scroll distance unreliable.
 use super::*;
+use std::cell::Cell;
 
 #[derive(Default)]
 pub(super) struct Position {
     pub(super) line: usize,
-    pub(super) reveal: Option<usize>,
+    pub(super) reveal: bool,
     scroll_y: Pixels,
-    caret: Option<usize>,
+    caret: Option<(usize, usize)>,
+    reading: Rc<Cell<usize>>,
+    active_top: Rc<Cell<Option<Pixels>>>,
 }
 
 /// Open only the parents that hide the destination. A folded sibling or a
@@ -52,85 +55,95 @@ impl LiveView {
         self.section = Position {
             line,
             scroll_y: offset.y,
-            caret: self.active_range.as_ref().map(|r| r.start),
-            reveal: None,
+            caret: self.section_caret(cx),
+            ..Default::default()
         };
         cx.notify();
     }
 
-    pub(super) fn track_sections(
+    fn section_caret(&self, cx: &App) -> Option<(usize, usize)> {
+        Some((
+            self.active_range.as_ref()?.start,
+            self.block_editor.read(cx).cursor(),
+        ))
+    }
+
+    /// Observe each heading in paint order, including the editable row.
+    /// No dependence on the number of rows above the note or on how its
+    /// parent measures children for wrapping, zoom or typewriter scrolling.
+    pub(super) fn measure_section(
         &self,
-        column: Div,
-        parsed: &LiveDocument,
-        slots: &[RenderSlot],
-        cx: &Context<Self>,
-    ) -> Div {
-        let mut headings = Vec::new();
-        let mut active = None;
-        for (ix, slot) in slots.iter().enumerate() {
-            let block = match slot {
-                RenderSlot::Block { index, .. } => &parsed.blocks[*index],
-                RenderSlot::Active { range, .. } => {
-                    active = Some(ix);
-                    let i = parsed
-                        .blocks
-                        .partition_point(|b| b.range.start < range.start);
-                    let Some(b) = parsed
-                        .blocks
-                        .get(i)
-                        .filter(|b| b.range.start == range.start)
-                    else {
-                        continue;
-                    };
-                    b
+        line: Option<usize>,
+        active: bool,
+    ) -> impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) + 'static {
+        let scroll = self.scroll.clone();
+        let reading = self.section.reading.clone();
+        let active_top = self.section.active_top.clone();
+        move |bounds, _, _| {
+            if active {
+                active_top.set(Some(bounds.top()));
+            }
+            if let Some(line) = line {
+                let y = scroll.offset().y;
+                let end = y < px(0.) && -y >= scroll.max_offset().y - px(1.);
+                if end || bounds.top() <= scroll.bounds().top() + px(24.) {
+                    reading.set(line);
                 }
-                RenderSlot::EmptyLine { .. } => continue,
-            };
-            if matches!(block.kind, BlockKind::Heading(_)) {
-                headings.push((ix, block.start_line));
             }
         }
-        let count = slots.len();
+    }
+
+    /// Finish after the last row. GPUI ignores refreshes during prepaint, so
+    /// request the new viewport and highlight on the following frame.
+    pub(super) fn finish_sections(
+        cx: &Context<Self>,
+    ) -> impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) + 'static {
         let view = cx.entity();
-        column.on_children_prepainted(move |bounds, _, cx| {
-            // Each slot contributes one child immediately before the tail canvas.
-            let Some(first) = bounds.len().checked_sub(count + 1) else {
+        move |_, window, cx| {
+            let this = view.read(cx);
+            let reading = this.section.reading.take().max(1);
+            let active_top = this.section.active_top.take();
+            let y = this.scroll.offset().y;
+            let caret = this.section_caret(cx);
+            if !this.section.reveal
+                && y == this.section.scroll_y
+                && caret == this.section.caret
+                && this.section.line != 0
+            {
                 return;
-            };
-            let rows = &bounds[first..first + count];
-            view.update(cx, |this, cx| {
-                let scroll = &this.scroll;
-                let top = scroll.bounds().top();
-                let y = scroll.offset().y;
-                let previous = this.section_line();
+            }
+            let workspace = this.workspace.clone();
+            let prev = this.section_line();
+            let changed = view.update(cx, |this, cx| {
                 let position = &mut this.section;
-                let caret = this.active_range.as_ref().map(|r| r.start);
-                if let Some(line) = position.reveal.take() {
-                    position.line = line;
-                    if let Some(row) = active.and_then(|ix| rows.get(ix)) {
-                        let dest =
-                            (y + top + px(12.) - row.top()).clamp(-scroll.max_offset().y, px(0.));
+                let mut moved = false;
+                if std::mem::take(&mut position.reveal) {
+                    if let Some(row_top) = active_top {
+                        let scroll = &this.scroll;
+                        let dest = (y + scroll.bounds().top() + px(12.) - row_top)
+                            .clamp(-scroll.max_offset().y, px(0.));
                         if dest != y {
                             scroll.set_offset(point(px(0.), dest));
-                            cx.notify();
+                            moved = true;
                         }
                     }
                 } else if caret.is_some() && caret != position.caret {
                     position.line =
                         this.doc.read(cx).editor.read(cx).cursor_position().line as usize + 1;
                 } else if y != position.scroll_y || position.line == 0 {
-                    let end = y < px(0.) && -y >= scroll.max_offset().y - px(1.);
-                    let count =
-                        headings.partition_point(|(ix, _)| end || rows[*ix].top() <= top + px(24.));
-                    position.line = count.checked_sub(1).map_or(1, |ix| headings[ix].1);
+                    position.line = reading;
                 }
-                position.scroll_y = scroll.offset().y;
+                position.scroll_y = this.scroll.offset().y;
                 position.caret = caret;
-                if previous != this.section_line() {
-                    App::notify(cx, this.workspace.entity_id());
-                }
+                moved || prev != this.section_line()
             });
-        })
+            if changed {
+                window.on_next_frame(move |window, cx| {
+                    cx.notify(workspace.entity_id());
+                    window.refresh();
+                });
+            }
+        }
     }
 }
 
