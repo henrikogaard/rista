@@ -1365,31 +1365,30 @@ impl Render for SettingsView {
                         "Editor font",
                         Select::new(&self.font_select).w(px(180.)),
                     ))
-                    .child(v_flex().gap_2()
-                        .child(Self::row(
-                            cx,
-                            settings
-                                .language
-                                .text("Navigation language", "Navigasjonsspråk"),
-                            TabBar::new("navigation-language")
-                                .segmented()
-                                .selected_index(usize::from(settings.language == Language::Norwegian))
-                                .children([Tab::new().label("English"), Tab::new().label("Norsk")])
-                                .on_click(cx.listener(|this, &ix, window, cx| {
-                                    this.update_setting(
-                                        cx,
-                                        |s| {
-                                            s.language = if ix == 1 {
-                                                Language::Norwegian
-                                            } else {
-                                                Language::English
-                                            }
-                                        },
-                                        window,
-                                    );
-                                })),
-                        ))
-                        .child(crate::scoped_preferences::button(self.workspace.clone(), settings.language, cx)))
+                    .child(Self::row(
+                        cx,
+                        settings
+                            .language
+                            .text("Navigation language", "Navigasjonsspråk"),
+                        TabBar::new("navigation-language")
+                            .segmented()
+                            .selected_index(usize::from(settings.language == Language::Norwegian))
+                            .children([Tab::new().label("English"), Tab::new().label("Norsk")])
+                            .on_click(cx.listener(|this, &ix, window, cx| {
+                                this.update_setting(
+                                    cx,
+                                    |s| {
+                                        s.language = if ix == 1 {
+                                            Language::Norwegian
+                                        } else {
+                                            Language::English
+                                        }
+                                    },
+                                    window,
+                                );
+                            })),
+                    ))
+                    .child(crate::scoped_preferences::button(self.workspace.clone(), settings.language, cx))
                     .child(Self::row(
                         cx,
                         "Editor size",

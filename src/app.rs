@@ -1996,16 +1996,13 @@ impl Workspace {
             .clone();
         let settings = crate::windows::with_caller_facade(app.for_vault(root), &self.settings);
         self.settings_baseline = settings.clone();
-        self.settings = settings;
-        self.focus_mode = self.settings.focus_mode;
-        self.typewriter_mode = self.settings.typewriter_mode;
-        self.window_theme = theme::Snapshot::capture(&self.settings, cx);
+        // The outgoing documents are closed. Stage the new values before
+        // applying them so folder and filter changes never rescan the old vault.
+        self.settings.clone_from(&settings);
+        self.apply_settings_inner(settings, window, cx, false);
         if window.is_window_active() {
             crate::hotkeys::activate(root, cx);
         }
-        self.settings_view.update(cx, |view, cx| {
-            view.sync_external_settings(&self.settings, window, cx);
-        });
     }
 
     fn open_vault_at(
