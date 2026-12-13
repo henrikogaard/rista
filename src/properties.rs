@@ -63,7 +63,7 @@ pub fn properties(text: &str) -> Vec<(String, Value)> {
         .and_then(|body| serde_yaml::from_str::<Mapping>(&body).ok())
         .map(|map| {
             map.into_iter()
-                .filter_map(|(key, value)| key.as_str().map(|k| (k.to_string(), value.clone())))
+                .filter_map(|(key, value)| key.as_str().map(|k| (k.to_string(), value)))
                 .collect()
         })
         .unwrap_or_default()
@@ -183,9 +183,9 @@ fn value_from_text(kind: PropKind, raw: &str) -> Value {
 
 /// All of one note's tags — `tags:` frontmatter plus inline `#tag`s,
 /// deduplicated, bare names (no `#`). Bases expose this as `file.tags`.
-pub fn note_tags(text: &str) -> Vec<String> {
+pub fn note_tags(text: &str, props: &[(String, Value)]) -> Vec<String> {
     let mut found = std::collections::BTreeSet::new();
-    for tag in frontmatter_tags(text) {
+    for tag in property_list(props, &["tags"]) {
         found.insert(tag);
     }
     for tag in inline_tags(text) {
@@ -197,21 +197,21 @@ pub fn note_tags(text: &str) -> Vec<String> {
 /// A note's first tag as written — the first `tags:` entry, else the
 /// first inline `#tag`. The graph groups tag colors by it.
 pub fn first_tag(text: &str) -> Option<String> {
-    frontmatter_tags(text)
+    property_list(&properties(text), &["tags"])
         .into_iter()
         .next()
         .or_else(|| inline_tags(text).into_iter().next())
 }
 
-/// `tags:` entries from frontmatter — sequence, `[a, b]`, or
-/// comma-separated scalar all count.
-fn frontmatter_tags(text: &str) -> Vec<String> {
-    properties(text)
-        .into_iter()
-        .find(|(key, _)| key == "tags")
+/// Tags and aliases both accept YAML sequences and comma-separated scalars.
+/// If several names match, the first key in document order wins.
+fn property_list(props: &[(String, Value)], names: &[&str]) -> Vec<String> {
+    props
+        .iter()
+        .find(|(key, _)| names.contains(&key.as_str()))
         .map(|(_, value)| match value {
             Value::Sequence(items) => items.iter().map(scalar_text).collect::<Vec<_>>(),
-            other => scalar_text(&other)
+            other => scalar_text(other)
                 .split(',')
                 .map(|s| s.trim().to_string())
                 .collect(),
@@ -313,20 +313,11 @@ fn task_line_text(trimmed: &str) -> Option<String> {
 /// `aliases:` entries from frontmatter — sequence or comma-separated
 /// scalar, same shapes `vault_tags` accepts.
 pub fn frontmatter_aliases(text: &str) -> Vec<String> {
-    properties(text)
-        .into_iter()
-        .find(|(key, _)| key == "aliases" || key == "alias")
-        .map(|(_, value)| match value {
-            Value::Sequence(items) => items.iter().map(scalar_text).collect::<Vec<_>>(),
-            other => scalar_text(&other)
-                .split(',')
-                .map(|s| s.trim().to_string())
-                .collect(),
-        })
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|t| !t.is_empty())
-        .collect()
+    aliases_from_properties(&properties(text))
+}
+
+pub(crate) fn aliases_from_properties(props: &[(String, Value)]) -> Vec<String> {
+    property_list(props, &["aliases", "alias"])
 }
 
 /// `cssclasses:`/`cssclass:` frontmatter — the per-note styling

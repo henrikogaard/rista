@@ -1,7 +1,9 @@
 # Rísta Design System
 
-Quiet, modern-mythic. Nordic restraint: mineral surfaces, restrained accents,
-terse type, nothing ornamental. Files are the product; chrome recedes.
+Give the note the most space and the strongest type. Keep the sidebar,
+tab strip and status bar quiet. The
+[Coast Journal captures](docs/rendered-checks.md#screenshot-record)
+show the same note and folder in both appearances.
 
 The source of truth for UI tokens is `src/theme.rs`
 (Slate, Fjord, Rose, Graphite, Mono, Gruvbox, Nord, Solarized, and Catppuccin
@@ -18,7 +20,8 @@ Regenerate after editing `src/theme.rs` (see "Generating token exports").
 
 ## Principles
 
-1. **Dark first.** Graphite Night is the default; Day is a full peer, not an inversion.
+1. **Paired appearances.** Graphite Night is the default. Check Graphite Day
+   independently, including secondary text, focus and selected controls.
 2. **Quiet chrome.** Borderless pane cards and toolbar controls; canvas gutters
    separate the panes. Resize grips appear only on hover or drag. No gradients.
 3. **Compact by default.** Choose Compact, Comfortable or Spacious under
@@ -97,9 +100,15 @@ Syntax colours live under `highlight.syntax`; retain that nested object.
 - Wikilinks keep the surrounding text size and carry a faint underline that
   strengthens on hover, so they read as links in monochrome palettes too.
 - Style snippets can supply a shared theme-color overlay and note-scoped
-  typography/layout via JSON; note-local styles resolve from frontmatter
+  typography and layout via JSON. Note-local styles resolve from frontmatter
   classes and never mutate the application theme. See
   [Style snippets](docs/style-snippets.md).
+
+[Writing typography](docs/typography.md) sets independent local fonts and
+sizes for prose, headings, fenced code, Source and the interface. The UI
+defaults to the theme font at 13 px. Live and Preview default to 14 px prose
+with 1.5 leading and heading weight 600. Source and code use a monospace
+fallback such as Menlo.
 
 ## Spacing & radius
 
@@ -112,15 +121,24 @@ Syntax colours live under `highlight.syntax`; retain that nested object.
 
 ## Components
 
-- **TitleBar** — flat canvas chrome with traffic-light spacing, vault name
-  beside the sidebar toggle, and right-side search, theme, and settings actions.
+- **Window** — the tab strip shares the title bar with navigation and
+  workspace actions. The open vault's name sits at the top of the sidebar.
+- **Note** — put the breadcrumb and view controls above the page. Keep Live,
+  Source, Split and Preview in that order. A selected view needs a visible
+  shape and a name in the accessibility tree. Split shows the same document
+  twice. Independent editor panes have their own tabs and view modes.
+- **Live** — display the cover, collapsible properties, title and note body.
+  Suppress the extra title when the first heading repeats it. Keep the
+  selection toolbar above the text and the heading rail at the outer edge.
+  Test with a narrow column, large type and a long title.
 - **File tree** — `TreeItem` folders before files, depth ≤ 12, dotfiles and
   `.git/node_modules/target/dist` hidden. Context menu: New file here / Rename / Delete.
 - **Tabs** — single-click tree browsing reuses an italic preview tab. Double-click
   the file or tab to keep it; editing and pinning also keep it. Cmd-click opens a
   separate tab. Dirty, conflicted, and pinned documents cannot be replaced.
   Preview status is session-local; restored tabs are retained.
-- **Command palette** — centered `Command` dialog, Commands then Notes sections.
+- **Command palette** — group recent items, headings, commands and notes
+  as available. A leading `>` narrows the search to commands.
 - **Dialogs** — `open_dialog` for palette/search; `open_alert_dialog` for
   destructive confirms; `open_sheet_at(Placement::Right)` for settings.
 - **Status bar** — use a quiet row for the path, position, selection, word
@@ -135,8 +153,9 @@ Frontmatter renders as editable properties; `cover`/`banner` supplies a page
 header image. `[[links]]` become navigable note links. `![[note]]` transcludes
 note content, while `![[image]]` renders an inline image. Callouts become
 titled, collapsible boxes. `^block-id` markers are hidden from prose.
-Database embeds reuse native `.base` views. Math supports a Unicode-rendered
-subset, not a full TeX engine. See `src/preview.rs` for the rendering pipeline.
+Database embeds reuse native `.base` views. RaTeX renders supported math
+expressions offline with bundled fonts. See [the preview pipeline](src/preview.rs)
+and [math renderer](src/math.rs) for the supported syntax and fallback paths.
 
 Properties can default to expanded, collapsed, or hidden in Settings. This is
 presentation only: hidden properties remain editable through the inspector.

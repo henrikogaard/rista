@@ -11,7 +11,7 @@ pub(crate) type ComposerTransactionChange = (PathBuf, Option<Vec<u8>>, Option<Ve
 type ReferenceDefinitions = std::collections::HashMap<String, Vec<(String, Option<String>)>>;
 
 #[path = "note_composer_links.rs"]
-mod links;
+pub(crate) mod links;
 pub use links::{
     extract_reference_definitions, rebase_markdown_links, ExtractionAnchors, LinkSnapshot,
 };
@@ -242,13 +242,23 @@ fn read_bounded(path: &Path, total: &mut usize) -> Result<Vec<u8>, ComposeError>
 fn guarded_write(path: &Path, before: Option<&[u8]>, after: &[u8]) -> Result<(), ComposeError> {
     match before {
         Some(before) => {
-            if fs::metadata(path).map(|metadata| metadata.len()).ok() != Some(before.len() as u64)
-                || fs::read(path).ok().as_deref() != Some(before)
-            {
+            let metadata = fs::symlink_metadata(path).map_err(|_| ComposeError::ExternalChange)?;
+            if !metadata.is_file() || metadata.len() != before.len() as u64 {
                 return Err(ComposeError::ExternalChange);
             }
+            if metadata.permissions().readonly() {
+                return Err(ComposeError::TransactionFailed);
+            }
             let temp = write_temporary(path, after)?;
-            if fs::rename(&temp, path).is_err() {
+            // Staging may take time. Verify the original immediately before
+            // replacing it and keep the file's permissions on the new inode.
+            if fs::read(path).ok().as_deref() != Some(before) {
+                let _ = fs::remove_file(temp);
+                return Err(ComposeError::ExternalChange);
+            }
+            if fs::set_permissions(&temp, metadata.permissions()).is_err()
+                || fs::rename(&temp, path).is_err()
+            {
                 let _ = fs::remove_file(temp);
                 return Err(ComposeError::TransactionFailed);
             }

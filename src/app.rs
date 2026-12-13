@@ -61,10 +61,15 @@ mod folder_dashboard;
 mod history_view;
 #[path = "inbox_panel.rs"]
 mod inbox_panel;
+#[path = "note_find.rs"]
+mod note_find;
 #[path = "panel_navigation.rs"]
 mod panel_navigation;
 #[path = "pdf_export_ui.rs"]
 mod pdf_export_ui;
+#[cfg(feature = "perf-probe")]
+#[path = "performance.rs"]
+mod performance;
 #[path = "preset_picker.rs"]
 mod preset_picker;
 #[path = "replace.rs"]
@@ -76,6 +81,8 @@ mod toolbars;
 use toolbars::shortcut_tip;
 #[path = "tools_panel.rs"]
 mod tools_panel;
+#[path = "writing_focus.rs"]
+mod writing_focus;
 
 /// What a dialog's main button and its Enter key both run; false keeps the
 /// dialog open.
@@ -120,13 +127,6 @@ fn tab_label(title: &str, dirty: bool, pinned: bool, preview: bool, language: La
     }
     label
 }
-
-/// Text column width when readable line length is on (editor and preview).
-const READABLE_WIDTH: f32 = 720.;
-
-/// Preview body text sits this many points above the UI size: chrome stays
-/// compact while notes read at a comfortable size (16 pt by default).
-const PREVIEW_BODY_STEP: f32 = 1.5;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct FileMetadataSnapshot {
@@ -231,6 +231,7 @@ pub struct Workspace {
     window_id: u64,
     vault: Entity<Vault>,
     search_service: SearchService,
+    note_find: Option<note_find::NoteFind>,
     docs: Vec<OpenDoc>,
     doc_tokens: Vec<TabToken>,
     layout: EditorLayout,
@@ -241,7 +242,7 @@ pub struct Workspace {
     folder_search: Entity<InputState>,
     explorer_search: Entity<InputState>,
     explorer_search_open: bool,
-    move_undo: Vec<(PathBuf, PathBuf)>,
+    move_undo: Vec<Rc<crate::vault_move::MovePlan>>,
     inbox_undo: Vec<crate::inbox::InboxUndo>,
     terminals: Vec<tools_panel::TerminalTab>,
     active_terminal: Option<usize>,
@@ -249,6 +250,7 @@ pub struct Workspace {
     terminal_visible: bool,
     settings: Settings,
     settings_baseline: Settings,
+    pub(crate) window_theme: theme::Snapshot,
     zen: bool,
     palette_state: Entity<CommandState>,
     palette_sections: Vec<Vec<PaletteEntry>>,
@@ -278,10 +280,8 @@ pub struct Workspace {
     /// Right mouse-down handler (the strip-level context menu reads it
     /// when it builds its items on the next frame).
     tab_menu_token: Option<TabToken>,
-    /// Focus mode: dim every editor block except the one under the
-    /// caret. Toggled via the palette; applies to all open docs.
-    focus_mode: bool,
-    typewriter_mode: bool,
+    zen_origin: Option<writing_focus::Origin>,
+    typewriter_origin: Option<writing_focus::Origin>,
     /// Back/forward navigation: paths in visit order, `nav_pos` = the
     /// current entry. Recorded on every `open_document` activation and
     /// truncated past `nav_pos` like a browser history.
@@ -308,8 +308,7 @@ pub struct Workspace {
     cal_open: bool,
     /// Month the sidebar calendar is showing (year, month 1-12).
     cal_month: (i32, u32),
-    /// Wikilink hover preview — target + anchor point, rendered as a
-    /// floating card over the workspace (the page preview).
+    /// Shared by tree rows, wikilinks, footnotes and base rows.
     peek: Option<(PeekKind, gpui::Point<gpui::Pixels>)>,
     file_menu: Option<(Entity<PopupMenu>, gpui::Point<gpui::Pixels>)>,
     file_menu_sub: Option<Subscription>,
@@ -667,6 +666,7 @@ pub(crate) enum PaletteCmd {
     BrowseTags,
     Backlinks,
     Outline,
+    WritingFocus,
     ToggleFocus,
     ToggleTypewriter,
     GoBack,
@@ -689,6 +689,7 @@ pub(crate) enum PaletteCmd {
     ExportHtml,
     ExportPdf,
     Settings,
+    WritingTypography,
     ImportVaultSettings,
     ToggleTheme,
     Quit,
@@ -791,6 +792,7 @@ impl PaletteCmd {
         Self::BrowseTags,
         Self::Backlinks,
         Self::Outline,
+        Self::WritingFocus,
         Self::ToggleFocus,
         Self::ToggleTypewriter,
         Self::GoBack,
@@ -813,6 +815,7 @@ impl PaletteCmd {
         Self::ExportPdf,
         Self::ToggleTheme,
         Self::Settings,
+        Self::WritingTypography,
         Self::ImportVaultSettings,
         Self::CloseFolder,
         Self::Quit,
@@ -911,6 +914,7 @@ impl PaletteCmd {
             BrowseTags => "browse_tags",
             Backlinks => "open_backlinks",
             Outline => "open_outline",
+            WritingFocus => "writing_focus",
             ToggleFocus => "toggle_focus_mode",
             ToggleTypewriter => "toggle_typewriter_mode",
             GoBack => "navigate_back",
@@ -933,6 +937,7 @@ impl PaletteCmd {
             ExportPdf => "export_pdf",
             ToggleTheme => "toggle_theme",
             Settings => "open_settings",
+            WritingTypography => "writing_typography",
             ImportVaultSettings => "import_vault_settings",
             CloseFolder => "close_folder",
             Quit => "quit",
@@ -988,7 +993,7 @@ impl PaletteCmd {
             PreviewMode => "Forhåndsvisning",
             ArrangePanels => "Ordne paneler…",
             ToggleSidebar => "Veksle sidepanel",
-            ToggleZen => "Veksle fokusmodus",
+            ToggleZen => "Veksle Zen-modus",
             ProjectSearch => "Søk i prosjektet",
             Graph => "Åpne graf",
             LocalGraph => "Åpne lokal graf",
@@ -1036,7 +1041,8 @@ impl PaletteCmd {
             BrowseTags => "Bla gjennom emneknagger",
             Backlinks => "Åpne tilbakekoblinger",
             Outline => "Åpne disposisjon",
-            ToggleFocus => "Veksle fokusmodus",
+            WritingFocus => "Skrivefokus…",
+            ToggleFocus => "Veksle setningsfokus",
             ToggleTypewriter => "Veksle skrivemaskinmodus",
             GoBack => "Gå tilbake",
             GoForward => "Gå frem",
@@ -1058,6 +1064,7 @@ impl PaletteCmd {
             ExportPdf => "Eksporter notat som PDF…",
             ToggleTheme => "Veksle tema",
             Settings => "Innstillinger",
+            WritingTypography => "Skrift og sideoppsett…",
             ImportVaultSettings => "Importer hvelvinnstillinger…",
             CloseFolder => "Lukk mappe",
             Quit => "Avslutt",
@@ -1500,10 +1507,22 @@ impl PaletteCmd {
                 "Document outline…",
                 &["outline", "headings", "sections", "toc", "jump"],
             ),
+            WritingFocus => (
+                assets::IconName::Frame,
+                "Writing focus…",
+                &[
+                    "dimming",
+                    "strength",
+                    "zen",
+                    "sentence",
+                    "typewriter",
+                    "demping",
+                ],
+            ),
             ToggleFocus => (
                 assets::IconName::Frame,
-                "Toggle focus mode",
-                &["focus", "dim", "paragraph", "distraction", "writing"],
+                "Toggle sentence focus",
+                &["focus mode", "dim", "paragraph", "distraction", "writing"],
             ),
             ToggleTypewriter => (
                 assets::IconName::Frame,
@@ -1612,6 +1631,19 @@ impl PaletteCmd {
                 "Export note as PDF…",
                 &["export", "pdf", "print", "share", "save"],
             ),
+            WritingTypography => (
+                assets::IconName::Type,
+                "Writing typography…",
+                &[
+                    "font",
+                    "spacing",
+                    "headings",
+                    "margin",
+                    "width",
+                    "skrift",
+                    "typografi",
+                ],
+            ),
             Settings => (
                 assets::IconName::Settings,
                 "Settings…",
@@ -1666,8 +1698,7 @@ impl Workspace {
         let appearance_sub = window.observe_window_appearance(move |_, cx| {
             let _ = workspace.update(cx, |this, cx| {
                 if this.settings.appearance == Appearance::System {
-                    theme::apply(&this.settings, cx);
-                    crate::apply_ui_settings(&this.settings, cx);
+                    this.window_theme = theme::Snapshot::capture(&this.settings, cx);
                     this.retheme_previews(cx);
                     cx.notify();
                 }
@@ -1676,33 +1707,49 @@ impl Workspace {
         let shared_settings_sub = cx.observe_global_in::<crate::windows::SharedPreferences>(
             window,
             |this, window, cx| {
+                let root = this.vault.read(cx).root.clone();
                 let shared = cx
                     .global::<crate::windows::SharedPreferences>()
                     .settings
-                    .clone();
+                    .clone()
+                    .for_vault(root.as_deref());
+                if window.is_window_active() {
+                    crate::hotkeys::activate(root.as_deref(), cx);
+                }
                 let (settings, changed) = crate::windows::merge_shared_settings(
                     &this.settings_baseline,
                     &shared,
                     &this.settings,
                 );
                 if changed {
-                    this.settings_baseline = shared;
-                    let settings = crate::windows::with_local_settings(settings, &this.settings);
+                    let settings = crate::windows::with_caller_facade(settings, &this.settings);
+                    this.settings_baseline = settings.clone();
                     this.apply_settings_inner(settings, window, cx, false);
+                } else {
+                    // Shortcut-only changes are not part of the projection.
+                    this.settings_view.update(cx, |_, cx| cx.notify());
                 }
             },
         );
+        // Reloading a palette can change its colours without changing its name.
+        // Rebuild each window from its own vault preferences in that case too.
+        let refresh_theme = |this: &mut Self, cx: &mut Context<Self>| {
+            this.window_theme = theme::Snapshot::capture(&this.settings, cx);
+            this.retheme_previews(cx);
+            this.settings_view.update(cx, |_, cx| cx.notify());
+            cx.notify();
+        };
+        let theme_catalog_sub = cx.observe_global::<theme::ThemeCatalog>(refresh_theme);
         let style_catalog_sub =
-            cx.observe_global::<crate::style_snippets::StyleSnippetCatalog>(|this, cx| {
-                theme::apply(&this.settings, cx);
-                crate::apply_ui_settings(&this.settings, cx);
-                this.retheme_previews(cx);
-                this.settings_view.update(cx, |_, cx| cx.notify());
-                cx.notify();
-            });
+            cx.observe_global::<crate::style_snippets::StyleSnippetCatalog>(refresh_theme);
         let window_id_for_activation = window_id;
-        let activation_sub = cx.observe_window_activation(window, move |_, window, cx| {
+        let activation_sub = cx.observe_window_activation(window, move |this, window, cx| {
             crate::windows::activate_window(window_id_for_activation, window, cx);
+            if window.is_window_active() {
+                this.window_theme.install(cx);
+                let root = this.vault.read(cx).root.clone();
+                crate::hotkeys::activate(root.as_deref(), cx);
+            }
         });
         let vault = cx.new(Vault::new);
         let palette_state = cx.new(|cx| CommandState::new(window, cx));
@@ -1745,6 +1792,7 @@ impl Workspace {
                 this.explorer_filter_task = Some(cx.spawn(async move |this, cx| {
                     smol::Timer::after(std::time::Duration::from_millis(120)).await;
                     let _ = this.update(cx, |this, cx| {
+                        this.peek = None;
                         this.vault.update(cx, |vault, cx| {
                             vault.explorer_query = query;
                             vault.filter_tree(cx);
@@ -1771,6 +1819,7 @@ impl Workspace {
             window_id,
             vault,
             search_service: SearchService::new(),
+            note_find: None,
             docs: Vec::new(),
             doc_tokens: Vec::new(),
             layout: EditorLayout::empty(),
@@ -1802,8 +1851,8 @@ impl Workspace {
             recent: Vec::new(),
             closed_tabs: Vec::new(),
             tab_menu_token: None,
-            focus_mode: settings.focus_mode,
-            typewriter_mode: settings.typewriter_mode,
+            zen_origin: None,
+            typewriter_origin: None,
             nav_stack: Vec::new(),
             nav_pos: 0,
             nav_suppress: false,
@@ -1845,6 +1894,7 @@ impl Workspace {
             titlebar_left_x: Rc::new(std::cell::Cell::new(None)),
             measured_tab_inset: None,
             focus_handle,
+            window_theme: theme::Snapshot::capture(&settings, cx),
             settings_baseline: settings.clone(),
             settings,
             _subscriptions: vec![
@@ -1854,6 +1904,7 @@ impl Workspace {
                 explorer_sub,
                 shared_settings_sub,
                 activation_sub,
+                theme_catalog_sub,
                 style_catalog_sub,
             ],
         };
@@ -1964,6 +2015,10 @@ impl Workspace {
         );
         this.restoring_session = false;
         this.persist_tabs(cx);
+        if window.is_window_active() {
+            let root = this.vault.read(cx).root.clone();
+            crate::hotkeys::activate(root.as_deref(), cx);
+        }
         this.sync_graph_active(cx);
         this.focus_active_pane_after_mount(window, cx);
         this.queue_vault_settings_offer(window, cx);
@@ -1977,6 +2032,8 @@ impl Workspace {
             );
         }
 
+        #[cfg(feature = "perf-probe")]
+        performance::start(&this, window, cx);
         let workspace = cx.entity();
         window.on_window_should_close(cx, move |window, cx| {
             if cx.global::<crate::windows::WindowManager>().quitting {
@@ -2024,6 +2081,27 @@ impl Workspace {
     // ------------------------------------------------------------------
     // Vault plumbing
     // ------------------------------------------------------------------
+
+    fn select_preferences(
+        &mut self,
+        root: Option<&Path>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let app = cx
+            .global::<crate::windows::WindowManager>()
+            .settings
+            .clone();
+        let settings = crate::windows::with_caller_facade(app.for_vault(root), &self.settings);
+        self.settings_baseline = settings.clone();
+        // The outgoing documents are closed. Stage the new values before
+        // applying them so folder and filter changes never rescan the old vault.
+        self.settings.clone_from(&settings);
+        self.apply_settings_inner(settings, window, cx, false);
+        if window.is_window_active() {
+            crate::hotkeys::activate(root, cx);
+        }
+    }
 
     fn open_vault_at(
         &mut self,
@@ -2073,8 +2151,11 @@ impl Workspace {
         self.nav_suppress = false;
         self.move_undo.clear();
         self.inbox_undo.clear();
+        self.select_preferences(Some(&root), window, cx);
         self.explorer_search
             .update(cx, |input, cx| input.set_value("", window, cx));
+        #[cfg(feature = "perf-probe")]
+        let index_start = std::time::Instant::now();
         self.vault.update(cx, |vault, cx| {
             vault.tree_sort = self.settings.tree_sort;
             vault.show_other_files = self.settings.show_other_files;
@@ -2091,6 +2172,10 @@ impl Workspace {
                 cx,
             );
         });
+        #[cfg(feature = "perf-probe")]
+        if std::env::var_os("RISTA_PERF_NOTES").is_some() {
+            performance::metric("index", index_start);
+        }
         self.terminals.clear();
         self.active_terminal = None;
         self.terminal_visible = false;
@@ -2127,6 +2212,7 @@ impl Workspace {
         self.active_terminal = None;
         self.terminal_visible = false;
         self.settings.last_vault = None;
+        self.select_preferences(None, window, cx);
         self.persist_settings(cx);
         cx.notify();
         true
@@ -2842,6 +2928,13 @@ impl Workspace {
     }
 
     fn on_vault_event(&mut self, event: &VaultEvent, cx: &mut Context<Self>) {
+        // Removed or recycled tree rows can't send a final hover-out.
+        if matches!(
+            event,
+            VaultEvent::TreeExpansion | VaultEvent::Files { changed: None }
+        ) {
+            self.dismiss_peek(cx);
+        }
         if matches!(event, VaultEvent::TreeExpansion) {
             let vault = self.vault.read(cx);
             if let Some(root) = &vault.root {
@@ -2914,10 +3007,8 @@ impl Workspace {
     // Documents
     // ------------------------------------------------------------------
 
-    /// ⌘F when a `.base` view is rendered (Preview/Split) filters its
-    /// rows — otherwise the action is re-dispatched to the note editor
-    /// so its find bar opens even when the workspace held focus. In
-    /// Source the YAML editor's own binding handles it first.
+    /// Structured views keep their own filters. Markdown always searches
+    /// the document, including when focus is outside an editor.
     fn on_find(&mut self, _: &input::Search, window: &mut Window, cx: &mut Context<Self>) {
         // Graph open → ⌘F is the node filter, not the note find bar.
         if let Some(graph) = self.graph.clone() {
@@ -2939,7 +3030,11 @@ impl Workspace {
             return;
         }
         if self.panel_active(Panel::Graph) {
-            if let Some(graph) = self.graph_dock.clone() {
+            if let Some(graph) = self
+                .graph_dock
+                .clone()
+                .filter(|graph| graph.read(cx).focus_handle(cx).contains_focused(window, cx))
+            {
                 graph.update(cx, |g, cx| g.focus_filter(window, cx));
                 return;
             }
@@ -2954,27 +3049,10 @@ impl Workspace {
                 return;
             }
         }
-        // In Preview the editor is unmounted — forwarding would bounce
-        // the action straight back here, so stop instead.
-        if self.settings.view_mode == ViewMode::Preview {
-            return;
-        }
-        if self.settings.view_mode == ViewMode::Live {
-            self.set_view_mode(ViewMode::Source, window, cx);
-            window.defer(cx, |window, cx| {
-                window.dispatch_action(input::Search.boxed_clone(), cx);
-            });
-            return;
-        }
-        if let Some(doc) = self.active_doc().cloned() {
-            doc.update(cx, |doc, cx| {
-                doc.editor.update(cx, |editor, cx| editor.focus(window, cx))
-            });
-            window.dispatch_action(input::Search.boxed_clone(), cx);
-        }
+        self.open_note_find(window, cx);
     }
 
-    fn active_doc(&self) -> Option<&Entity<Document>> {
+    pub(crate) fn active_doc(&self) -> Option<&Entity<Document>> {
         self.active
             .and_then(|i| self.docs.get(i))
             .map(|d| &d.entity)
@@ -3227,28 +3305,30 @@ impl Workspace {
         }
     }
 
-    /// Preview wikilink hover → anchor the peek card at `pos`. Repeat
-    /// moves over the same link update silently — the card stays
-    /// anchored where the hover started, like the page preview.
-    pub fn peek_at(
+    pub fn peek_at(&mut self, kind: PeekKind, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if update_hover_preview(&mut self.peek, kind, event, cx.has_active_drag()) {
+            cx.notify();
+        }
+    }
+
+    fn dismiss_peek(&mut self, cx: &mut Context<Self>) {
+        if self.peek.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn peek_wikilink(
         &mut self,
-        kind: PeekKind,
-        pos: gpui::Point<gpui::Pixels>,
+        path: PathBuf,
+        event: &MouseMoveEvent,
         cx: &mut Context<Self>,
     ) {
-        match &mut self.peek {
-            Some((k, at)) if *k == kind => *at = pos,
-            _ => {
-                self.peek = Some((kind, pos));
-                cx.notify();
-            }
-        }
+        self.peek_at(PeekKind::Wikilink(path), event, cx);
     }
 
     pub fn hide_peek(&mut self, kind: &PeekKind, cx: &mut Context<Self>) {
         if self.peek.as_ref().is_some_and(|(k, _)| k == kind) {
-            self.peek = None;
-            cx.notify();
+            self.dismiss_peek(cx);
         }
     }
 
@@ -3260,19 +3340,13 @@ impl Workspace {
             Some((PeekKind::Footnote(l, _), _)) if l == label
         );
         if hit {
-            self.peek = None;
-            cx.notify();
+            self.dismiss_peek(cx);
         }
     }
 
     /// Footnote-ref hover → peek card showing the `[^label]:` body
     /// read from the active document.
-    pub fn peek_footnote(
-        &mut self,
-        label: String,
-        pos: gpui::Point<gpui::Pixels>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn peek_footnote(&mut self, label: String, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         let body = self
             .active_doc()
             .map(|doc| doc.read(cx).editor.read(cx).value().to_string())
@@ -3286,7 +3360,7 @@ impl Workspace {
                     .unwrap_or_default()
             })
             .unwrap_or_default();
-        self.peek_at(PeekKind::Footnote(label, body), pos, cx);
+        self.peek_at(PeekKind::Footnote(label, body), event, cx);
     }
 
     pub(crate) fn queue_preview_history_pub(
@@ -3681,10 +3755,7 @@ impl Workspace {
                 )
             })
         });
-        doc.update(cx, |doc, cx| doc.set_focus_mode(self.focus_mode, cx));
-        doc.update(cx, |doc, cx| {
-            doc.set_typewriter_mode(self.typewriter_mode, cx)
-        });
+        doc.update(cx, |doc, cx| doc.set_writing_modes(&self.settings, cx));
         let preview_group = self.layout.focused();
         let replacement = preview
             .then(|| {
@@ -4011,6 +4082,7 @@ impl Workspace {
     /// restore-on-launch list. Also keeps an open graph's active-note
     /// halo in step — this runs after every tab mutation.
     pub(crate) fn persist_tabs(&mut self, cx: &mut Context<Self>) {
+        self.peek = None;
         self.sync_active_facade();
         self.settings.active_folder = self.folder.as_ref().map(|p| p.path.clone());
         self.sync_graph_active(cx);
@@ -6350,6 +6422,12 @@ impl Workspace {
     /// Inline-formatting wrap — `**`, `*`, `~~`, `==` around the
     /// selection or the word under the caret (palette + ⌘I).
     fn wrap(&mut self, marker: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.view_mode == ViewMode::Live {
+            if let Some(live) = self.active.and_then(|ix| self.docs[ix].live.clone()) {
+                live.update(cx, |live, cx| live.apply_inline_wrap(marker, window, cx));
+                return;
+            }
+        }
         if let Some(doc) = self.active_doc().cloned() {
             doc.update(cx, |doc, cx| doc.toggle_wrap(marker, window, cx));
         }
@@ -7840,26 +7918,35 @@ impl Workspace {
         }
     }
 
-    /// ⌘+/⌘−/⌘0 — editor font zoom, clamped to a readable range.
-    fn adjust_editor_font(&mut self, delta: f32, window: &mut Window, cx: &mut Context<Self>) {
-        let mut s = self.settings.clone();
-        s.editor_font_size = (s.editor_font_size + delta).clamp(10.0, 28.0);
-        self.note_status(format!("Editor font {:.0}px", s.editor_font_size), cx);
-        self.apply_settings(s, window, cx);
+    fn set_note_size(&mut self, size: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let size = size.clamp(10., 28.);
+        self.settings.editor_font_size = size;
+        self.settings_view.update(cx, |view, cx| {
+            view.sync_external_settings(&self.settings, window, cx)
+        });
+        self.persist_settings(cx);
+        let pinned = self
+            .active_doc()
+            .and_then(|doc| doc.read(cx).resolved_style.typography.body_size);
+        let label = self.tr("Note text", "Notattekst");
+        let mut status = format!("{label} {size} px");
+        if let Some(size) = pinned {
+            let label = self.tr("This note uses", "Dette notatet bruker");
+            status.push_str(&format!(" · {label} {size} px"));
+        }
+        self.note_status(status, cx);
     }
 
     fn on_zoom_in(&mut self, _: &ZoomIn, w: &mut Window, cx: &mut Context<Self>) {
-        self.adjust_editor_font(1.0, w, cx);
+        self.set_note_size(self.settings.editor_font_size + 1., w, cx);
     }
 
     fn on_zoom_out(&mut self, _: &ZoomOut, w: &mut Window, cx: &mut Context<Self>) {
-        self.adjust_editor_font(-1.0, w, cx);
+        self.set_note_size(self.settings.editor_font_size - 1., w, cx);
     }
 
     fn on_zoom_reset(&mut self, _: &ZoomReset, w: &mut Window, cx: &mut Context<Self>) {
-        let mut s = self.settings.clone();
-        s.editor_font_size = 14.0;
-        self.apply_settings(s, w, cx);
+        self.set_note_size(crate::settings::DEFAULT_NOTE_SIZE, w, cx);
     }
 
     fn on_close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
@@ -7980,52 +8067,16 @@ impl Workspace {
     }
 
     fn on_toggle_sidebar(&mut self, _: &ToggleSidebar, _w: &mut Window, cx: &mut Context<Self>) {
+        self.peek = None;
         self.settings.sidebar_collapsed = !self.settings.sidebar_collapsed;
         self.persist_settings(cx);
         cx.notify();
     }
 
     fn on_toggle_zen(&mut self, _: &ToggleZen, _w: &mut Window, cx: &mut Context<Self>) {
+        self.peek = None;
         self.zen = !self.zen;
-        cx.notify();
-    }
-
-    fn toggle_focus_mode(&mut self, cx: &mut Context<Self>) {
-        self.focus_mode = !self.focus_mode;
-        let on = self.focus_mode;
-        for doc in &self.docs {
-            doc.entity.update(cx, |doc, cx| doc.set_focus_mode(on, cx));
-        }
-        self.settings.focus_mode = on;
-        self.persist_settings(cx);
-        self.note_status(
-            if on {
-                "Focus mode on"
-            } else {
-                "Focus mode off"
-            },
-            cx,
-        );
-        cx.notify();
-    }
-
-    fn toggle_typewriter_mode(&mut self, cx: &mut Context<Self>) {
-        self.typewriter_mode = !self.typewriter_mode;
-        let on = self.typewriter_mode;
-        for doc in &self.docs {
-            doc.entity
-                .update(cx, |doc, cx| doc.set_typewriter_mode(on, cx));
-        }
-        self.settings.typewriter_mode = on;
-        self.persist_settings(cx);
-        self.note_status(
-            if on {
-                "Typewriter mode on"
-            } else {
-                "Typewriter mode off"
-            },
-            cx,
-        );
+        self.zen_changed(_w, cx);
         cx.notify();
     }
 
@@ -8291,7 +8342,7 @@ impl Workspace {
             Appearance::Dark => Appearance::Light,
             _ => Appearance::Dark,
         };
-        theme::apply(&self.settings, cx);
+        self.window_theme = theme::Snapshot::capture(&self.settings, cx);
         self.retheme_previews(cx);
         self.persist_settings(cx);
         cx.notify();
@@ -9101,8 +9152,11 @@ impl Workspace {
             PaletteCmd::BrowseTags => self.defer_dialog(Self::show_tags, window, cx),
             PaletteCmd::Backlinks => self.defer_dialog(Self::show_backlinks, window, cx),
             PaletteCmd::Outline => self.defer_dialog(Self::show_outline, window, cx),
-            PaletteCmd::ToggleFocus => self.toggle_focus_mode(cx),
-            PaletteCmd::ToggleTypewriter => self.toggle_typewriter_mode(cx),
+            PaletteCmd::WritingFocus => self.on_writing_focus(&WritingFocus, window, cx),
+            PaletteCmd::ToggleFocus => self.on_toggle_focus(&ToggleSentenceFocus, window, cx),
+            PaletteCmd::ToggleTypewriter => {
+                self.on_toggle_typewriter(&ToggleTypewriter, window, cx)
+            }
             PaletteCmd::GoBack => self.nav_back(window, cx),
             PaletteCmd::GoForward => self.nav_forward(window, cx),
             PaletteCmd::FollowLink => self.on_follow_link(&FollowLink, window, cx),
@@ -9204,6 +9258,11 @@ impl Workspace {
             }
             PaletteCmd::ExportHtml => self.export_html(window, cx),
             PaletteCmd::ExportPdf => self.export_pdf(window, cx),
+            PaletteCmd::WritingTypography => self.defer_dialog(
+                |_, window, cx| crate::typography::open(cx.entity().downgrade(), window, cx),
+                window,
+                cx,
+            ),
             PaletteCmd::Settings => self.defer_dialog(
                 |ws, window, cx| ws.on_open_settings(&OpenSettings, window, cx),
                 window,
@@ -9406,7 +9465,8 @@ impl Workspace {
                 return;
             }
         };
-        plan.hotkey_baseline = crate::hotkeys::imported_bindings_snapshot(cx, &plan.hotkeys);
+        plan.hotkey_baseline =
+            crate::hotkeys::imported_bindings_snapshot(cx, &plan.root, &plan.hotkeys);
         if first_offer && !plan.has_sources() {
             return;
         }
@@ -9421,9 +9481,24 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let language = self.settings.language;
-        let app_wide = language.text(
-            "Imported preferences and shortcuts apply to the whole app, not only this vault.",
-            "Importerte innstillinger og snarveier gjelder hele appen, ikke bare dette hvelvet.",
+        let scope = format!(
+            "{} {}. {}",
+            language.text(
+                "Preferences and shortcuts apply only to",
+                "Innstillinger og snarveier gjelder bare"
+            ),
+            plan.root.display(),
+            if plan.bookmarks.is_empty() {
+                language.text(
+                    "App defaults stay unchanged.",
+                    "Appens standardvalg beholdes.",
+                )
+            } else {
+                language.text(
+                    "Bookmarks are added to the app-wide list.",
+                    "Bokmerker legges til i appens felles liste.",
+                )
+            }
         );
         let mut rows = Vec::new();
         if plan.preview.is_empty() {
@@ -9438,8 +9513,14 @@ impl Workspace {
         } else {
             for change in &plan.preview {
                 let value = match (change.category, change.value.as_str()) {
+                    (crate::vault_settings_import::ImportCategory::Bookmarks, "1") => {
+                        language.text("1 item", "1 element").into()
+                    }
                     (crate::vault_settings_import::ImportCategory::Bookmarks, count) => {
                         format!("{} {}", count, language.text("items", "elementer"))
+                    }
+                    (crate::vault_settings_import::ImportCategory::Hotkeys, "1") => {
+                        language.text("1 command", "1 kommando").into()
                     }
                     (crate::vault_settings_import::ImportCategory::Hotkeys, count) => {
                         format!("{} {}", count, language.text("commands", "kommandoer"))
@@ -9456,12 +9537,13 @@ impl Workspace {
                     (_, "(none)") => language.text("(none)", "(ingen)").to_string(),
                     (_, value) => value.to_string(),
                 };
-                rows.push(format!(
-                    "{} — {}: {}",
-                    Self::import_category_label(change.category, language),
-                    Self::import_field_label(&change.field, language),
-                    value
-                ));
+                let category = Self::import_category_label(change.category, language);
+                let field = Self::import_field_label(&change.field, language);
+                rows.push(if category == field {
+                    format!("{category} · {value}")
+                } else {
+                    format!("{category} — {field} · {value}")
+                });
             }
         }
         if plan.bookmarks_skipped > 0 {
@@ -9500,7 +9582,7 @@ impl Workspace {
                 if first_offer {
                     window.defer(cx, move |window, cx| {
                         view.update(cx, |this, cx| {
-                            this.persist_vault_import_dismissal(&root, window, cx);
+                            this.persist_vault_import_dismissal(&root, cx);
                             this.refocus(window, cx);
                         });
                     });
@@ -9528,7 +9610,7 @@ impl Workspace {
             dialog
                 .title(title)
                 .w(px(520.))
-                .description(app_wide)
+                .description(scope.clone())
                 .confirm()
                 .child(preview)
                 .footer(
@@ -9618,7 +9700,9 @@ impl Workspace {
             "monthly format" => language.text("Monthly format", "Månedlig format"),
             "quarterly format" => language.text("Quarterly format", "Kvartalsformat"),
             "yearly format" => language.text("Yearly format", "Årlig format"),
-            "attachments directory" => language.text("Attachments folder", "Vedleggsmappe"),
+            "attachmentFolderPath" | "attachments directory" => {
+                language.text("Attachments folder", "Vedleggsmappe")
+            }
             "link format" => language.text("Link format", "Lenkeformat"),
             "bookmarks" => language.text("Bookmarks", "Bokmerker"),
             "ignore filters" => language.text("Ignore filters", "Ignoreringsfiltre"),
@@ -9721,7 +9805,9 @@ impl Workspace {
             );
             return;
         }
-        if crate::hotkeys::imported_bindings_snapshot(cx, &plan.hotkeys) != plan.hotkey_baseline {
+        if crate::hotkeys::imported_bindings_snapshot(cx, &plan.root, &plan.hotkeys)
+            != plan.hotkey_baseline
+        {
             self.show_vault_import_report(
                 language.text(
                     "Shortcuts changed after preview. Nothing was imported; review a new preview.",
@@ -9737,7 +9823,8 @@ impl Workspace {
             .global::<crate::windows::WindowManager>()
             .settings
             .clone();
-        let mut proposed = crate::windows::with_local_settings(latest.clone(), &self.settings);
+        let effective = latest.clone().for_vault(Some(expected_root));
+        let mut proposed = effective.clone();
         if plan.apply_settings(&mut proposed).is_err() {
             self.show_vault_import_report(
                 language.text(
@@ -9750,6 +9837,31 @@ impl Workspace {
             );
             return;
         }
+        let (mut proposed, _) = crate::windows::merge_preferences(
+            &effective,
+            &proposed,
+            &latest,
+            Some(crate::scoped_preferences::Change::Import(expected_root)),
+        );
+        if !plan.hotkeys.is_empty() {
+            let overrides = proposed
+                .vault_preferences
+                .entry(expected_root.to_owned())
+                .or_default();
+            overrides.bindings.extend(plan.hotkeys.clone());
+            if let Err(error) = crate::hotkeys::validate(cx, &overrides.bindings) {
+                self.show_vault_import_report(
+                    language.text(
+                        "Shortcut conflict. Nothing was imported.",
+                        "Snarveiskonflikt. Ingenting ble importert.",
+                    ),
+                    vec![error.message(language)],
+                    window,
+                    cx,
+                );
+                return;
+            }
+        }
         let bookmarks_added = proposed.bookmarks.merge_imported(plan.bookmarks.clone());
         let root_key = expected_root.to_string_lossy().to_string();
         let dismissed_offer_added = if proposed.vault_settings_import_dismissed.contains(&root_key)
@@ -9760,7 +9872,8 @@ impl Workspace {
             true
         };
         let imported_settings_changed = plan.has_settings_changes() || bookmarks_added > 0;
-        let needs_settings_save = imported_settings_changed || dismissed_offer_added;
+        let needs_settings_save =
+            imported_settings_changed || dismissed_offer_added || !plan.hotkeys.is_empty();
         let mut successes: Vec<String> = Vec::new();
         let mut warnings = plan
             .warnings
@@ -9775,10 +9888,8 @@ impl Workspace {
             ));
         }
         if needs_settings_save {
-            match crate::windows::publish_checked(self.window_id, &latest, &proposed, cx) {
-                Ok(saved) => {
-                    self.apply_settings_inner(saved.clone(), window, cx, false);
-                    self.settings_baseline = saved;
+            match crate::windows::save_preferences(proposed, cx) {
+                Ok(()) => {
                     if imported_settings_changed {
                         successes.push(
                             language
@@ -9819,21 +9930,14 @@ impl Workspace {
             }
         }
         if !plan.hotkeys.is_empty() {
-            match crate::hotkeys::apply_imported_bindings(cx, &plan.hotkeys) {
-                Ok(()) => successes.push(
-                    language
-                        .text("Shortcuts were imported.", "Snarveier ble importert.")
-                        .to_string(),
-                ),
-                Err(error) => warnings.push(format!(
-                    "{}: {}",
-                    language.text(
-                        "Shortcuts were not imported",
-                        "Snarveier ble ikke importert"
-                    ),
-                    error.message(language)
-                )),
-            }
+            successes.push(
+                language
+                    .text(
+                        "Vault shortcuts were imported.",
+                        "Snarveier for hvelvet ble importert.",
+                    )
+                    .to_string(),
+            );
         }
         if !plan.unsupported_plugins.is_empty() {
             warnings.push(format!(
@@ -9866,12 +9970,7 @@ impl Workspace {
         );
     }
 
-    fn persist_vault_import_dismissal(
-        &mut self,
-        root: &Path,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn persist_vault_import_dismissal(&mut self, root: &Path, cx: &mut Context<Self>) {
         if self.vault.read(cx).root.as_deref() != Some(root) {
             return;
         }
@@ -9883,13 +9982,10 @@ impl Workspace {
             .global::<crate::windows::WindowManager>()
             .settings
             .clone();
-        let mut proposed = crate::windows::with_local_settings(latest.clone(), &self.settings);
+        let mut proposed = latest;
         proposed.vault_settings_import_dismissed.push(key);
-        match crate::windows::publish_checked(self.window_id, &latest, &proposed, cx) {
-            Ok(saved) => {
-                self.apply_settings_inner(saved.clone(), window, cx, false);
-                self.settings_baseline = saved;
-            }
+        match crate::windows::save_preferences(proposed, cx) {
+            Ok(()) => {}
             Err(error) => self.note_status(
                 format!(
                     "{}: {error}",
@@ -9971,6 +10067,18 @@ impl Workspace {
         self.apply_settings_inner(settings, window, cx, true);
     }
 
+    pub(crate) fn apply_typography(
+        &mut self,
+        settings: Settings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings_view.update(cx, |view, cx| {
+            view.sync_external_settings(&settings, window, cx)
+        });
+        self.apply_settings(settings, window, cx);
+    }
+
     fn apply_settings_inner(
         &mut self,
         settings: Settings,
@@ -9991,14 +10099,11 @@ impl Workspace {
         let link_format_changed = self.settings.link_format != settings.link_format;
         let ignore_filters_changed =
             self.settings.user_ignore_filters != settings.user_ignore_filters;
-        let focus_mode_changed = self.focus_mode != settings.focus_mode
-            || self.settings.focus_mode != settings.focus_mode;
-        let typewriter_mode_changed = self.typewriter_mode != settings.typewriter_mode
+        let writing_changed = self.settings.focus_mode != settings.focus_mode
+            || self.settings.focus_dimming != settings.focus_dimming
             || self.settings.typewriter_mode != settings.typewriter_mode;
         let language_changed = self.settings.language != settings.language;
         let starred_changed = self.settings.starred != settings.starred;
-        self.focus_mode = settings.focus_mode;
-        self.typewriter_mode = settings.typewriter_mode;
         self.settings = settings.clone();
         if starred_changed {
             self.vault.update(cx, |vault, cx| {
@@ -10045,22 +10150,18 @@ impl Workspace {
                     Some(self.load_folder_page(page.path.clone(), page.scroll.clone(), cx));
             }
         }
-        theme::apply(&settings, cx);
+        self.window_theme = theme::Snapshot::capture(&settings, cx);
         for tab in &self.terminals {
             tab.terminal
                 .update(cx, |terminal, cx| terminal.apply_settings(&settings, cx));
         }
-        crate::apply_ui_settings(&settings, cx);
         for doc in &self.docs {
             doc.entity.update(cx, |doc, cx| {
                 doc.apply_settings(&settings, window, cx);
-                if focus_mode_changed {
-                    doc.set_focus_mode(settings.focus_mode, cx);
-                }
-                if typewriter_mode_changed {
-                    doc.set_typewriter_mode(settings.typewriter_mode, cx);
-                }
             });
+        }
+        if writing_changed {
+            self.apply_writing_modes(window, cx);
         }
         self.retheme_previews(cx);
         // The agent panel is a cached view that reads settings such as the
@@ -10086,7 +10187,14 @@ impl Workspace {
         if self.restoring_session || cx.global::<crate::windows::WindowManager>().restoring {
             return;
         }
-        crate::windows::publish(self.window_id, &self.settings_baseline, &self.settings, cx);
+        let root = self.vault.read(cx).root.clone();
+        crate::windows::publish(
+            self.window_id,
+            root.as_deref(),
+            &self.settings_baseline,
+            &self.settings,
+            cx,
+        );
         self.settings_baseline = self.settings.clone();
     }
 
@@ -10238,256 +10346,6 @@ impl Workspace {
         self.agent_panel
             .update(cx, |panel, cx| panel.prefill_prompt(prompt, window, cx));
         cx.notify();
-    }
-
-    /// Rename or move `path` to `new_path`, retargeting inbound links and
-    /// the moved note's own relative links. Returns whether it moved.
-    pub(super) fn move_with_links(
-        &mut self,
-        path: PathBuf,
-        new_path: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if new_path == path || new_path.exists() {
-            return false;
-        }
-        if crate::canvas::rejects_canvas_kind_change(&path, &new_path, path.is_dir()) {
-            self.note_status(
-                self.tr(
-                    "Renaming cannot convert between Canvas and text documents.",
-                    "Et nytt filnavn kan ikke konvertere mellom Canvas- og tekstdokumenter.",
-                ),
-                cx,
-            );
-            return false;
-        }
-        let canvas_rewrites = match self.vault.read(cx).root.clone() {
-            Some(root) if path.starts_with(&root) && new_path.starts_with(&root) => {
-                match self.prepare_canvas_move_rewrites(&path, &new_path, cx) {
-                    Ok(rewrites) => rewrites,
-                    Err(_) => {
-                        self.note_status(
-                            self.tr(
-                                "Cannot rename or move because Canvas references have a conflict.",
-                                "Kan ikke gi nytt navn eller flytte fordi Canvas-referanser har en konflikt.",
-                            ),
-                            cx,
-                        );
-                        return false;
-                    }
-                }
-            }
-            _ => Vec::new(),
-        };
-        if let Some(parent) = new_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        // Collect inbound `[[link]]`/`![[embed]]` targets resolving to the
-        // file *before* it moves — resolution uses the pre-rename index.
-        // Notes retarget by stem, other files (images) by full filename.
-        let link_name = if path.extension().and_then(|e| e.to_str()) == Some("md") {
-            new_path
-                .file_stem()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default()
-        } else {
-            new_path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default()
-        };
-        let mut rewrites: Vec<(PathBuf, crate::vault::TextEdits)> = Vec::new();
-        // When the file changed directories, dir-prefixed and
-        // relative links need the new root-relative path, not a
-        // basename swap.
-        let moved = new_path.parent() != path.parent();
-        if path.is_file() {
-            let vault = self.vault.read(cx);
-            let file_name = new_path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
-            let link_rel = new_path
-                .strip_prefix(vault.root.as_deref().unwrap_or(std::path::Path::new("")))
-                .map(|p| p.to_string_lossy().replace('\\', "/"))
-                .unwrap_or_default();
-            let wiki_rel = link_rel.trim_end_matches(".md").to_string();
-            for note in vault
-                .notes
-                .iter()
-                .filter(|note| !crate::canvas::is_canvas(note))
-            {
-                let link_source = if moved && note == &path {
-                    new_path.as_path()
-                } else {
-                    note.as_path()
-                };
-                let text = match self.docs.iter().find(|d| d.entity.read(cx).path == *note) {
-                    Some(doc) => doc.entity.read(cx).editor.read(cx).value().to_string(),
-                    None => match std::fs::read_to_string(note) {
-                        Ok(text) => text,
-                        Err(_) => continue,
-                    },
-                };
-                let mut edits: Vec<_> = vault
-                    .link_spans_to(&text, note, &path)
-                    .into_iter()
-                    .map(|range| {
-                        (
-                            range.clone(),
-                            if moved {
-                                if crate::vault::is_relative_link_path(&text[range.clone()]) {
-                                    vault
-                                        .root
-                                        .as_deref()
-                                        .and_then(|root| {
-                                            crate::vault::relative_link_path_for(
-                                                root,
-                                                link_source,
-                                                &new_path,
-                                            )
-                                        })
-                                        .map(|relative| {
-                                            crate::vault::retarget_link_path(
-                                                &text[range.clone()],
-                                                &relative,
-                                            )
-                                        })
-                                        .unwrap_or_else(|| {
-                                            crate::vault::retarget_link_full(
-                                                &text[range.clone()],
-                                                &wiki_rel,
-                                            )
-                                        })
-                                } else {
-                                    crate::vault::retarget_link_full(
-                                        &text[range.clone()],
-                                        &wiki_rel,
-                                    )
-                                }
-                            } else {
-                                crate::vault::retarget_link(&text[range], &link_name)
-                            },
-                        )
-                    })
-                    .collect();
-                // Markdown `[label](path)` links too — resolved against
-                // the note's own dir, then the vault root.
-                if let Some(from_dir) = note.parent() {
-                    edits.extend(
-                        vault
-                            .md_link_spans_to(&text, from_dir, &path)
-                            .into_iter()
-                            .map(|range| {
-                                (
-                                    range.clone(),
-                                    if moved {
-                                        if crate::vault::is_relative_link_path(&text[range.clone()])
-                                        {
-                                            vault
-                                                .root
-                                                .as_deref()
-                                                .and_then(|root| {
-                                                    crate::vault::relative_markdown_link_path_for(
-                                                        root,
-                                                        link_source,
-                                                        &new_path,
-                                                    )
-                                                })
-                                                .map(|relative| {
-                                                    crate::vault::retarget_md_link_path(
-                                                        &text[range.clone()],
-                                                        &relative,
-                                                    )
-                                                })
-                                                .unwrap_or_else(|| {
-                                                    crate::vault::retarget_md_link_full(
-                                                        &text[range.clone()],
-                                                        &link_rel,
-                                                    )
-                                                })
-                                        } else {
-                                            crate::vault::retarget_md_link_full(
-                                                &text[range.clone()],
-                                                &link_rel,
-                                            )
-                                        }
-                                    } else {
-                                        crate::vault::retarget_md_link(
-                                            &text[range.clone()],
-                                            &file_name,
-                                        )
-                                    },
-                                )
-                            }),
-                    );
-                }
-                if note == &path {
-                    if let Some(root) = vault.root.as_deref() {
-                        edits.extend(crate::vault::relative_link_edits_for_move(
-                            root, &path, &new_path, &text,
-                        ));
-                    }
-                }
-                let edits = crate::vault::non_overlapping_text_edits(edits);
-                if !edits.is_empty() {
-                    rewrites.push((note.clone(), edits));
-                }
-            }
-        }
-        if std::fs::rename(&path, &new_path).is_ok() {
-            self.repoint_moved_entry(&path, &new_path, cx);
-            let canvas_complete = self.apply_canvas_move_rewrites(canvas_rewrites, window, cx);
-            let mut updated = 0;
-            for (note, edits) in rewrites {
-                updated += edits.len();
-                // The renamed file itself lives at `new_path` now.
-                let target = if note == path { &new_path } else { &note };
-                if let Some(doc) = self.docs.iter().find(|d| d.entity.read(cx).path == *target) {
-                    doc.entity
-                        .update(cx, |doc, cx| doc.apply_text_edits(edits, window, cx));
-                } else if let Ok(mut text) = std::fs::read_to_string(target) {
-                    for (range, rep) in edits.into_iter().rev() {
-                        text.replace_range(range, &rep);
-                    }
-                    let _ = std::fs::write(target, text);
-                }
-            }
-            // A move can leave the source folder(s) empty — remove them,
-            // climbing toward the vault root (never past it).
-            if moved {
-                let root = self.vault.read(cx).root.clone();
-                let mut dir = path.parent();
-                while let Some(d) = dir {
-                    if Some(d) == root.as_deref() || std::fs::remove_dir(d).is_err() {
-                        break;
-                    }
-                    dir = d.parent();
-                }
-            }
-            self.note_status(
-                if !canvas_complete {
-                    self.tr(
-                        "Renamed, but some Canvas references were not updated.",
-                        "Fikk nytt navn, men noen Canvas-referanser ble ikke oppdatert.",
-                    )
-                    .to_string()
-                } else if updated > 0 {
-                    format!(
-                        "Renamed — {updated} link{} updated",
-                        if updated == 1 { "" } else { "s" }
-                    )
-                } else {
-                    "Renamed".to_string()
-                },
-                cx,
-            );
-            self.vault.update(cx, |vault, cx| vault.refresh(cx));
-            self.persist_tabs(cx);
-            return true;
-        }
-        false
     }
 
     /// Edit `prop` on the active document — the preview's Properties
@@ -11051,53 +10909,7 @@ impl Workspace {
             );
             return;
         }
-        let Some(root) = self.vault.read(cx).root.clone() else {
-            return;
-        };
-        let rewrites = match self.prepare_canvas_move_rewrites(&src, &dest, cx) {
-            Ok(rewrites) => rewrites,
-            Err(_) => {
-                self.note_status(
-                    self.tr(
-                        "Cannot move this path because Canvas references have a conflict.",
-                        "Kan ikke flytte stien fordi Canvas-referanser har en konflikt.",
-                    ),
-                    cx,
-                );
-                return;
-            }
-        };
-        match crate::explorer::move_entry(&root, &src, &dest) {
-            Ok(()) => {
-                self.repoint_moved_entry(&src, &dest, cx);
-                let complete = self.apply_canvas_move_rewrites(rewrites, window, cx);
-                self.move_undo.push((src, dest));
-                self.note_status(
-                    self.tr(
-                        if complete {
-                            "Moved · Undo available in explorer"
-                        } else {
-                            "Moved, but some Canvas references were not updated."
-                        },
-                        if complete {
-                            "Flyttet · Angre er tilgjengelig i filutforskeren"
-                        } else {
-                            "Flyttet, men noen Canvas-referanser ble ikke oppdatert."
-                        },
-                    ),
-                    cx,
-                );
-            }
-            Err(_) => {
-                self.note_status(
-                    self.tr(
-                        "Could not move. Check the destination and permissions.",
-                        "Kunne ikke flytte. Kontroller målmappen og tilganger.",
-                    ),
-                    cx,
-                );
-            }
-        }
+        self.move_with_links(src, dest, window, cx);
         cx.notify();
     }
 
@@ -12340,6 +12152,22 @@ impl Workspace {
         self.vault.update(cx, |vault, cx| vault.refresh(cx));
     }
 
+    pub(crate) fn hover_live_link(
+        &mut self,
+        path: PathBuf,
+        event: &MouseMoveEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if update_hover_preview(
+            &mut self.peek,
+            PeekKind::Wikilink(path),
+            event,
+            cx.has_active_drag(),
+        ) {
+            cx.notify();
+        }
+    }
+
     /// Public hook used by preview plugins (wikilinks, transclusion
     /// fallback links) and ⌥⏎. the create-on-click: an
     /// unresolved `[[link]]` becomes a new note; `[[note#heading]]`
@@ -12411,6 +12239,9 @@ impl Workspace {
             }
             return;
         }
+        // `|` aliases arrive via ⌥⏎ on the raw `[[inner]]` — the alias
+        // is display text, never part of the target.
+        let target = target.split('|').next().unwrap_or(target);
         let (note, anchor) = match target.split_once('#') {
             Some((n, a)) => {
                 let a = a.trim();
@@ -12418,9 +12249,6 @@ impl Workspace {
             }
             None => (target.trim(), None),
         };
-        // `|` aliases arrive via ⌥⏎ on the raw `[[inner]]` — the alias
-        // is display text, never part of the target.
-        let note = note.split('|').next().unwrap_or(note).trim();
         let source_path = source_path
             .map(Path::to_path_buf)
             .or_else(|| self.active_doc().map(|doc| doc.read(cx).path.clone()));
@@ -13245,11 +13073,7 @@ impl Workspace {
                                 let path = path.clone();
                                 move |ev: &gpui::MouseMoveEvent, _window, cx| {
                                     let _ = ws.update(cx, |ws, cx| {
-                                        ws.peek_at(
-                                            crate::app::PeekKind::Note(path.clone()),
-                                            ev.position,
-                                            cx,
-                                        )
+                                        ws.peek_at(crate::app::PeekKind::Note(path.clone()), ev, cx)
                                     });
                                 }
                             })
@@ -13328,7 +13152,7 @@ impl Workspace {
                                         let _ = ws.update(cx, |ws, cx| {
                                             ws.peek_at(
                                                 crate::app::PeekKind::Note(path.clone()),
-                                                ev.position,
+                                                ev,
                                                 cx,
                                             )
                                         });
@@ -13451,11 +13275,7 @@ impl Workspace {
                                 let path = path.clone();
                                 move |ev: &gpui::MouseMoveEvent, _window, cx| {
                                     let _ = ws.update(cx, |ws, cx| {
-                                        ws.peek_at(
-                                            crate::app::PeekKind::Note(path.clone()),
-                                            ev.position,
-                                            cx,
-                                        )
+                                        ws.peek_at(crate::app::PeekKind::Note(path.clone()), ev, cx)
                                     });
                                 }
                             })
@@ -14890,7 +14710,7 @@ impl Workspace {
                                                                 crate::app::PeekKind::Note(
                                                                     path.clone(),
                                                                 ),
-                                                                ev.position,
+                                                                ev,
                                                                 cx,
                                                             )
                                                         });
@@ -15038,7 +14858,7 @@ impl Workspace {
                 doc.mentions_open,
                 crate::properties::frontmatter_span(doc.editor.read(cx).value().as_ref()).is_some(),
                 doc.path.clone(),
-                doc.resolved_style.clone(),
+                self.settings.for_render(&doc.resolved_style),
             )
         };
         let base_ctx = preview::PreviewCtx {
@@ -15062,23 +14882,13 @@ impl Workspace {
         };
         let theme = cx.theme();
         let note_classes = doc.read(cx).css_classes.clone();
-        let readable = if note_classes.iter().any(|class| class == "wide") {
-            false
-        } else if note_classes
-            .iter()
-            .any(|class| class == "narrow" || class == "readable")
-            || base_ctx.style.readable_width.is_some()
-        {
-            true
-        } else {
-            self.settings.readable_width
-        };
-        let readable_width = base_ctx.style.readable_width.unwrap_or(READABLE_WIDTH);
+        let page = self.settings.page(&base_ctx.style, &note_classes);
         let headings = {
             let raw = doc.read(cx).editor.read(cx).value().to_string();
             preview::headings(&raw)
         };
         let show_toc_rail = headings.len() >= 2 && self.settings.view_mode == ViewMode::Preview;
+        let metrics = self.settings.note_metrics(&base_ctx.style.typography);
         let toc_doc = doc.clone();
         let preview_group = self.layout.focused();
         v_flex()
@@ -15126,8 +14936,7 @@ impl Workspace {
                         div()
                             .id("properties-empty")
                             .w_full()
-                            .when(readable, |el| el.max_w(px(readable_width)).mx_auto())
-                            .px_6()
+                            .map(|el| page.column(el))
                             .py_1()
                             .mt_1()
                             .cursor_pointer()
@@ -15157,14 +14966,9 @@ impl Workspace {
                             .when_some(base_ctx.style.typography.body_font.clone(), |this, font| {
                                 this.font_family(font)
                             })
-                            .text_size(px(base_ctx
-                                .style
-                                .typography
-                                .body_size
-                                .unwrap_or(self.settings.ui_font_size + PREVIEW_BODY_STEP)))
-                            .when_some(base_ctx.style.typography.line_height, |this, height| {
-                                this.line_height(relative(height))
-                            })
+                            .map(|el| base_ctx.style.typography.spaced(el))
+                            .text_size(px(metrics.size))
+                            .line_height(relative(metrics.line_height))
                             .markdown_extensions(preview::extensions(&folds, Some(&base_ctx), true))
                             .selectable(true)
                             .scrollable(true)
@@ -15204,8 +15008,7 @@ impl Workspace {
                             })
                             .w_full()
                             .h_full()
-                            .when(readable, |this| this.max_w(px(readable_width)).mx_auto())
-                            .px_6()
+                            .map(|el| page.column(el))
                             .py_4(),
                     )
                     .when(show_toc_rail, |container| {
@@ -15225,7 +15028,7 @@ impl Workspace {
                         theme.border,
                         theme.muted,
                     ),
-                    readable.then_some(readable_width),
+                    page,
                     self.vault.read(cx).root.clone().unwrap_or_default(),
                     view.clone(),
                 ))
@@ -16109,6 +15912,14 @@ impl Workspace {
                 )
                 .into_any_element(),
         };
+        let content = match self.render_note_find(doc, cx) {
+            Some(bar) => v_flex()
+                .size_full()
+                .child(bar)
+                .child(div().flex_1().min_h_0().child(content))
+                .into_any_element(),
+            None => content,
+        };
         let content = match self.render_document_header(Some((group, mode)), doc, cx) {
             Some(header) => v_flex()
                 .size_full()
@@ -16342,16 +16153,7 @@ impl Workspace {
             )
         };
         let split = pane.is_some_and(|(_, mode)| mode == ViewMode::Split);
-        let readable = if classes.iter().any(|c| c == "wide") {
-            false
-        } else if classes.iter().any(|c| c == "narrow" || c == "readable")
-            || style.readable_width.is_some()
-        {
-            true
-        } else {
-            self.settings.readable_width
-        };
-        let readable_width = style.readable_width.unwrap_or(READABLE_WIDTH);
+        let page = self.settings.page(&style, &classes);
         let view = cx.entity();
 
         let mut crumbs = h_flex()
@@ -16435,10 +16237,8 @@ impl Workspace {
                 .min_h(ui.header)
                 .flex_wrap()
                 .flex_shrink_0()
-                .when(readable && !split, |this| {
-                    this.max_w(px(readable_width)).mx_auto()
-                })
                 .px_6()
+                .when(!split, |el| page.column(el))
                 .pt_2()
                 .gap_x(ui.gap)
                 .gap_y(px(4.))
@@ -16656,6 +16456,7 @@ impl Workspace {
                 // draw a second frame inside the pane card.
                 let language = self.settings.language;
                 let spell_doc = doc.clone();
+                let metrics = self.settings.note_metrics(&note_style.typography);
                 let editor = Editor::new(&doc.read(cx).editor)
                     .aria_label(format!("{} · {}", language.text("Markdown source", "Markdown-kilde"), doc.read(cx).file_name()))
                     .h_full()
@@ -16667,12 +16468,9 @@ impl Workspace {
                     .when_some(note_style.typography.editor_font.clone(), |this, font| {
                         this.font_family(font)
                     })
-                    .when_some(note_style.typography.body_size, |this, size| {
-                        this.text_size(px(size))
-                    })
-                    .when_some(note_style.typography.line_height, |this, height| {
-                        this.line_height(relative(height))
-                    })
+                    .map(|el| note_style.typography.spaced(el))
+                    .text_size(px(note_style.typography.editor_size.unwrap_or(metrics.size)))
+                    .line_height(relative(metrics.line_height))
                     .context_menu(move |menu, _window, cx| {
                         let spell_context = spell_doc.read(cx).spell_menu_context();
                         let spell_id = spell_doc.entity_id().as_non_zero_u64().get();
@@ -16782,16 +16580,7 @@ impl Workspace {
                 // readable-width cap for this note, `narrow`/`readable`
                 // forces it on (the per-note styling hook).
                 let classes = &doc.read(cx).css_classes;
-                let readable = if classes.iter().any(|c| c == "wide") {
-                    false
-                } else if classes.iter().any(|c| c == "narrow" || c == "readable")
-                    || note_style.readable_width.is_some()
-                {
-                    true
-                } else {
-                    self.settings.readable_width
-                };
-                let readable_width = note_style.readable_width.unwrap_or(READABLE_WIDTH);
+                let page = self.settings.page(&note_style, classes);
                 let sel_range = doc.read(cx).editor.read(cx).selected_range();
                 let source_selection_bar = (!sel_range.is_empty()).then(|| {
                     let theme = cx.theme().colors;
@@ -16913,24 +16702,11 @@ impl Workspace {
                     .size_full()
                     .when_some(source_selection_bar, |col, bar| col.child(bar))
                     .child(div().flex_1().min_h_0().w_full().child(editor));
-                if readable {
-                    // Readable line length: cap the text column and
-                    // center it (the editor setting).
-                    div()
-                        .size_full()
-                        .flex()
-                        .justify_center()
-                        .child(
-                            div()
-                                .h_full()
-                                .w(px(readable_width))
-                                .max_w_full()
-                                .child(editor_body),
-                        )
-                        .into_any_element()
-                } else {
-                    editor_body.into_any_element()
-                }
+                div().size_full().flex()
+                    .when(!page.left, |el| el.justify_center())
+                    .child(editor_body
+                        .when_some(page.width, |el, width| el.max_w(px(width)))
+                        .when_some(page.margin, |el, margin| el.px(px(margin))))
             })
     }
 
@@ -17338,10 +17114,12 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.graph_dock.is_none()
-            && self.settings.graph_dock_open
-            && self.panel_active(Panel::Graph)
-        {
+        // Follow GPUI's hover suppression even if the target disappeared.
+        // Escape and typing stay with the focused editor.
+        if window.last_input_was_keyboard() || cx.has_active_drag() {
+            self.peek = None;
+        }
+        if self.panel_active(Panel::Graph) && self.graph_dock.is_none() {
             self.ensure_graph_dock(window, cx);
         }
         for (index, tab) in self.terminals.iter().enumerate() {
@@ -17392,6 +17170,8 @@ impl Render for Workspace {
                 });
             }
         }
+
+        self.sync_note_find(window, cx);
 
         // Key events can draw before on_next_frame runs. Mount with focus and
         // the destination selection already set so the first input is not lost.
@@ -17588,6 +17368,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_follow_link))
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_toggle_zen))
+            .on_action(cx.listener(Self::on_toggle_focus))
+            .on_action(cx.listener(Self::on_toggle_typewriter))
+            .on_action(cx.listener(Self::on_writing_focus))
             .on_action(cx.listener(Self::on_view_live))
             .on_action(cx.listener(Self::on_view_source))
             .on_action(cx.listener(Self::on_view_split))
@@ -17880,8 +17663,10 @@ impl Render for Workspace {
             .when(!self.zen && has_workspace, |this| {
                 this.child(self.render_status_bar(window.viewport_size().width - sheet_width, cx))
             })
-            .when_some(self.peek.clone(), |this, (kind, pos)| {
-                this.child(self.render_peek_card(&kind, pos, window, cx))
+            .when_some(self.peek.as_ref(), |this, (kind, pos)| {
+                this.capture_any_mouse_down(cx.listener(|this, _, _, cx| this.dismiss_peek(cx)))
+                    .on_scroll_wheel(cx.listener(|this, _, _, cx| this.dismiss_peek(cx)))
+                    .child(self.render_peek_card(kind, *pos, window, cx))
             })
             .when_some(self.file_menu.clone(), |this, (menu, pos)| {
                 this.child(
@@ -17923,7 +17708,7 @@ impl Workspace {
                     .filter(|l| !l.is_empty())
                     .collect(),
             ),
-            PeekKind::Note(path) => {
+            PeekKind::Note(path) | PeekKind::Wikilink(path) => {
                 let title = path
                     .file_stem()
                     .map(|s| s.to_string_lossy().to_string())
@@ -18093,7 +17878,7 @@ fn render_linked_mentions(
     mentions: Vec<PathBuf>,
     open: bool,
     colors: (gpui::Hsla, gpui::Hsla, gpui::Hsla, gpui::Hsla),
-    readable_width: Option<f32>,
+    page: crate::typography::Page,
     root: PathBuf,
     view: Entity<Workspace>,
 ) -> impl IntoElement {
@@ -18113,12 +17898,11 @@ fn render_linked_mentions(
         .child(
             v_flex()
                 .w_full()
-                .when_some(readable_width, |el, w| el.max_w(px(w)).mx_auto())
+                .map(|el| page.column(el))
                 .child(
                     div()
                         .id("mentions-toggle")
                         .w_full()
-                        .px_6()
                         .py_2()
                         .cursor_pointer()
                         .hover(move |s| s.bg(hover_bg.opacity(0.35)))
@@ -18437,12 +18221,38 @@ struct DraggedTab(TabToken);
 #[derive(Clone)]
 struct DraggedBookmark(u64);
 
-/// What a hover-peek card shows: a note excerpt, or arbitrary text
-/// (footnote definitions carry their resolved body inline).
+/// A row can report hover-out after a wikilink to the same note has
+/// opened its own card. Keep their identities distinct when dismissing.
 #[derive(Clone, PartialEq)]
 pub enum PeekKind {
     Note(PathBuf),
+    Wikilink(PathBuf),
     Footnote(String, String),
+}
+
+/// Returns whether the visible card changed. Moving within the same target
+/// updates its position without requesting another render or note read.
+fn update_hover_preview(
+    peek: &mut Option<(PeekKind, gpui::Point<gpui::Pixels>)>,
+    kind: PeekKind,
+    event: &MouseMoveEvent,
+    dragging: bool,
+) -> bool {
+    // GPUI delivers mouse moves during drags but suppresses hover callbacks.
+    // Also cover the press before a drag passes the movement threshold.
+    if event.pressed_button.is_some() || dragging {
+        return peek.take().is_some();
+    }
+    match peek {
+        Some((k, at)) if *k == kind => {
+            *at = event.position;
+            false
+        }
+        _ => {
+            *peek = Some((kind, event.position));
+            true
+        }
+    }
 }
 
 impl Render for TreeDragPreview {
@@ -18604,6 +18414,58 @@ mod standalone_fs_check_tests {
             super::extract_note_preview_snippet(task, None).as_deref(),
             Some("Ship Live Preview")
         );
+    }
+}
+
+#[cfg(test)]
+mod hover_preview_tests {
+    use super::{update_hover_preview, MouseButton, MouseMoveEvent, PeekKind};
+
+    #[test]
+    fn pressing_or_dragging_clears_the_card_until_a_fresh_hover() {
+        let note = PeekKind::Note("Projects.md".into());
+        let hover = MouseMoveEvent::default();
+        let pressed = MouseMoveEvent {
+            pressed_button: Some(MouseButton::Left),
+            ..Default::default()
+        };
+        for (event, dragging) in [(&pressed, false), (&hover, true)] {
+            let mut peek = None;
+            assert!(update_hover_preview(&mut peek, note.clone(), &hover, false));
+            assert!(update_hover_preview(
+                &mut peek,
+                note.clone(),
+                event,
+                dragging
+            ));
+            assert!(peek.is_none());
+            assert!(!update_hover_preview(
+                &mut peek,
+                note.clone(),
+                event,
+                dragging
+            ));
+            assert!(peek.is_none());
+            assert!(update_hover_preview(&mut peek, note.clone(), &hover, false));
+            assert!(peek.is_some());
+        }
+    }
+
+    #[test]
+    fn rapid_hovers_replace_the_target_without_repainting_each_move() {
+        let mut peek = None;
+        let hover = MouseMoveEvent::default();
+        for target in [
+            PeekKind::Note("Alpha.md".into()),
+            PeekKind::Note("Projects.md".into()),
+            PeekKind::Wikilink("Projects.md".into()),
+            PeekKind::Note("Projects.md".into()),
+        ] {
+            let mut over = || update_hover_preview(&mut peek, target.clone(), &hover, false);
+            assert!(over());
+            assert!(!over());
+            assert!(matches!(&peek, Some((kind, _)) if kind == &target));
+        }
     }
 }
 

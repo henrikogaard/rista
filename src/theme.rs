@@ -7,6 +7,8 @@
 use gpui_kit::component::theme::{Theme, ThemeConfig, ThemeMode, ThemeSet};
 use gpui_kit::*;
 
+pub(crate) mod studio;
+
 pub const NIGHT_THEME_NAME: &str = "Graphite Night";
 pub const DAY_THEME_NAME: &str = "Graphite Day";
 
@@ -369,6 +371,8 @@ pub fn builtin_json() -> serde_json::Value {
 pub struct ThemeCatalog {
     pub themes: Vec<std::rc::Rc<ThemeConfig>>,
     pub errors: Vec<String>,
+    // Keep unknown JSON keys when duplicating a theme in the visual editor.
+    pub sources: std::collections::HashMap<String, serde_json::Value>,
 }
 impl Global for ThemeCatalog {}
 
@@ -377,7 +381,17 @@ pub fn themes_dir() -> std::path::PathBuf {
 }
 
 pub fn install_themes(cx: &mut App) {
-    let set: ThemeSet = serde_json::from_value(builtin_json()).expect("bundled themes must parse");
+    let mut sources = std::collections::HashMap::new();
+    let mut remember = |set: &serde_json::Value| {
+        for variant in set["themes"].as_array().into_iter().flatten() {
+            if let Some(name) = variant["name"].as_str() {
+                sources.insert(name.to_owned(), variant.clone());
+            }
+        }
+    };
+    let builtins = builtin_json();
+    remember(&builtins);
+    let set: ThemeSet = serde_json::from_value(builtins).expect("bundled themes must parse");
     let mut themes: Vec<_> = set.themes.into_iter().map(std::rc::Rc::new).collect();
     let mut errors = Vec::new();
     if let Ok(entries) = std::fs::read_dir(themes_dir()) {
@@ -390,14 +404,15 @@ pub fn install_themes(cx: &mut App) {
         for path in paths {
             let loaded = std::fs::read_to_string(&path)
                 .map_err(anyhow::Error::from)
-                .and_then(|raw| parse_custom(&raw));
+                .and_then(|raw| parse_with_source(&raw));
             match loaded {
-                Ok(set)
+                Ok((set, raw))
                     if set
                         .themes
                         .iter()
                         .all(|candidate| !themes.iter().any(|t| t.name == candidate.name)) =>
                 {
+                    remember(&raw);
                     themes.extend(set.themes.into_iter().map(std::rc::Rc::new));
                 }
                 _ => errors.push(
@@ -409,19 +424,32 @@ pub fn install_themes(cx: &mut App) {
             }
         }
     }
-    cx.set_global(ThemeCatalog { themes, errors });
+    cx.set_global(ThemeCatalog {
+        themes,
+        errors,
+        sources,
+    });
 }
 
-fn parse_custom(raw: &str) -> anyhow::Result<ThemeSet> {
+pub(crate) fn parse_custom(raw: &str) -> anyhow::Result<ThemeSet> {
+    parse_with_source(raw).map(|(set, _)| set)
+}
+
+pub(crate) fn parse_with_source(raw: &str) -> anyhow::Result<(ThemeSet, serde_json::Value)> {
     let json: serde_json::Value = serde_json::from_str(raw)?;
     for theme in json["themes"].as_array().into_iter().flatten() {
-        for value in theme["colors"]
+        for (role, value) in theme["colors"]
             .as_object()
             .into_iter()
-            .flat_map(|colors| colors.values())
+            .flat_map(|colors| colors.iter())
         {
             if let Some(color) = value.as_str() {
-                anyhow::ensure!(valid_hex(color), "Invalid colour");
+                anyhow::ensure!(
+                    valid_hex(color),
+                    "Invalid colour for {role}. Use #RRGGBB or #RRGGBBAA."
+                );
+            } else if matches!(role.as_str(), "rista.tag" | "rista.code" | "rista.callout") {
+                anyhow::bail!("Expected a hex colour for {role}");
             }
         }
     }
@@ -434,13 +462,22 @@ fn parse_custom(raw: &str) -> anyhow::Result<ThemeSet> {
             "Invalid name"
         );
     }
-    Ok(set)
+    Ok((set, json))
 }
 
-fn valid_hex(color: &str) -> bool {
+pub(crate) fn valid_hex(color: &str) -> bool {
     color
         .strip_prefix('#')
         .is_some_and(|hex| matches!(hex.len(), 6 | 8) && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+pub fn note_color(role: &str, cx: &App) -> Option<Hsla> {
+    use gpui_kit::component::{ActiveTheme, Colorize};
+    let variant = cx
+        .try_global::<ThemeCatalog>()?
+        .sources
+        .get(cx.theme().theme_name().as_ref())?;
+    Hsla::parse_hex(variant["colors"][role].as_str()?).ok()
 }
 
 pub fn theme_names(mode: ThemeMode, cx: &App) -> Vec<String> {
@@ -460,7 +497,11 @@ pub fn theme_names(mode: ThemeMode, cx: &App) -> Vec<String> {
     names
 }
 
-fn selected_theme(catalog: &ThemeCatalog, name: &str, mode: ThemeMode) -> std::rc::Rc<ThemeConfig> {
+pub(crate) fn selected_theme(
+    catalog: &ThemeCatalog,
+    name: &str,
+    mode: ThemeMode,
+) -> std::rc::Rc<ThemeConfig> {
     let name = match name {
         "Rísta Night" => "Slate Night",
         "Rísta Day" => "Slate Day",
@@ -485,6 +526,76 @@ fn selected_theme(catalog: &ThemeCatalog, name: &str, mode: ThemeMode) -> std::r
         .or_else(|| catalog.themes.first())
         .expect("theme catalog must not be empty")
         .clone()
+}
+
+// GPUI's component theme is an app global. Prepare each root before the
+// component plugin reads font size or builds overlays. Changing mode here
+// would refresh every window recursively, so swap cached snapshots only.
+struct WindowTheme;
+#[derive(Clone)]
+pub(crate) struct Snapshot(std::rc::Rc<Theme>);
+impl Global for Snapshot {}
+
+impl Snapshot {
+    pub(crate) fn capture(settings: &crate::settings::Settings, cx: &mut App) -> Self {
+        apply(settings, cx);
+        crate::apply_ui_settings(settings, cx);
+        let snapshot = Self(std::rc::Rc::new(Theme::global(cx).clone()));
+        cx.set_global(snapshot.clone());
+        snapshot
+    }
+
+    pub(crate) fn install(&self, cx: &mut App) {
+        if cx
+            .try_global::<Self>()
+            .is_some_and(|other| std::rc::Rc::ptr_eq(&self.0, &other.0))
+        {
+            return;
+        }
+        *Theme::global_mut(cx) = self.0.as_ref().clone();
+        Theme::sync_base(cx);
+        cx.set_global(self.clone());
+    }
+}
+
+pub(crate) fn register_window_theme(cx: &mut App) {
+    gpui_kit::base::Root::register_plugin(cx, |_, _| WindowTheme);
+}
+
+impl gpui_kit::base::RootPlugin for WindowTheme {
+    fn prepare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = cx
+            .global::<crate::windows::WindowManager>()
+            .records
+            .iter()
+            .find(|record| record.window.window_id() == window.window_handle().window_id())
+            .and_then(|record| record.workspace.upgrade())
+        else {
+            return;
+        };
+        let snapshot = workspace.read(cx).window_theme.clone();
+        snapshot.install(cx);
+        if !window.is_window_active() {
+            // A background repaint must not change the palette read by the
+            // next keyboard or document event in the foreground window.
+            cx.defer(|cx| {
+                if let Some(active) = cx
+                    .global::<crate::windows::WindowManager>()
+                    .active()
+                    .and_then(|record| record.workspace.upgrade())
+                {
+                    let snapshot = active.read(cx).window_theme.clone();
+                    snapshot.install(cx);
+                }
+            });
+        }
+    }
+}
+
+impl Render for WindowTheme {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
 }
 
 pub fn apply(settings: &crate::settings::Settings, cx: &mut App) {
@@ -536,7 +647,7 @@ pub fn create_custom(
     };
     let catalog = cx.global::<ThemeCatalog>();
     let selected = selected_theme(catalog, name, mode);
-    let mut theme = selected.as_ref().clone();
+    let mut variant = catalog.sources[selected.name.as_ref()].clone();
     std::fs::create_dir_all(themes_dir())?;
     for index in 1..10000 {
         let path = themes_dir().join(format!("custom-{index}.json"));
@@ -553,13 +664,9 @@ pub fn create_custom(
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(err) => return Err(err.into()),
         };
-        theme.name = name.into();
-        theme.is_default = false;
-        let set = ThemeSet {
-            name: "Custom".into(),
-            themes: vec![theme],
-            ..Default::default()
-        };
+        variant["name"] = name.into();
+        variant["is_default"] = false.into();
+        let set = serde_json::json!({"name": "Custom", "themes": [variant]});
         file.write_all(serde_json::to_string_pretty(&set)?.as_bytes())?;
         return Ok(path);
     }
@@ -831,6 +938,7 @@ mod tests {
         let catalog = super::ThemeCatalog {
             themes: set.themes.into_iter().map(std::rc::Rc::new).collect(),
             errors: Vec::new(),
+            sources: Default::default(),
         };
         assert_eq!(
             super::selected_theme(&catalog, "Rísta Night", ThemeMode::Dark)
@@ -858,6 +966,7 @@ mod tests {
                 .unwrap()
                 .clone()],
             errors: Vec::new(),
+            sources: Default::default(),
         };
         assert_eq!(
             super::selected_theme(&incomplete, "Missing", ThemeMode::Light)
