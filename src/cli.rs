@@ -9,6 +9,8 @@ use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+pub(crate) mod desktop;
+
 pub(crate) const MAX_NOTE_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 const MAX_URL_BYTES: usize = 64 * 1024;
@@ -48,6 +50,7 @@ pub(crate) enum Command {
         vault: PathBuf,
         text: Option<String>,
     },
+    DesktopCapture(desktop::Draft),
     Search {
         vault: PathBuf,
         query: String,
@@ -511,7 +514,7 @@ pub(crate) fn parse_url(value: &str) -> Result<CliRequest, CliError> {
         | Command::Inbox { vault, .. }
         | Command::Search { vault, .. } => Some(vault),
         Command::Links { vault, .. } | Command::Backlinks { vault, .. } => vault.as_ref(),
-        Command::OpenPaths { .. } => None,
+        Command::OpenPaths { .. } | Command::DesktopCapture(_) => None,
     };
     if vault.is_some_and(|vault| vault.as_os_str().is_empty() || !vault.is_absolute()) {
         return Err(CliError::new(
@@ -614,6 +617,8 @@ pub(crate) fn normalize_request_paths(request: &CliRequest) -> CliRequest {
                 *path = absolute(path);
             }
         }
+        // The helper pins an absolute, canonical vault. Never follow a replacement link.
+        Command::DesktopCapture(_) => {}
     }
     normalized
 }
@@ -1265,6 +1270,7 @@ pub(crate) fn write_destination(
     now: NaiveDateTime,
 ) -> Result<(PathBuf, PathBuf), CliError> {
     let (vault, relative, allow_file) = match command {
+        Command::DesktopCapture(draft) => return draft.destination(now),
         Command::New { vault, name, .. } => (vault, name, true),
         Command::Daily { vault } => {
             let name = crate::bases::format_moment(now, &settings.daily_format);
@@ -1304,6 +1310,7 @@ pub(crate) fn execute_write(
     stdin: &mut impl Read,
 ) -> Result<PathBuf, CliError> {
     match command {
+        Command::DesktopCapture(draft) => draft.write(settings, now),
         Command::New {
             vault,
             name,
@@ -1363,7 +1370,7 @@ pub(crate) fn execute_write(
             }
             validate_destination(&root, &destination, true)?;
             create_parent_directories(&root, &destination)?;
-            append_atomically(&root, &destination, &text)?;
+            append_atomically(&root, &destination, &text, false)?;
             Ok(destination)
         }
         Command::Inbox { vault, text } => {
@@ -1725,7 +1732,12 @@ fn create_exclusive(destination: &Path, bytes: &[u8]) -> Result<(), CliError> {
     result
 }
 
-fn append_atomically(root: &Path, destination: &Path, text: &[u8]) -> Result<(), CliError> {
+fn append_atomically(
+    root: &Path,
+    destination: &Path,
+    text: &[u8],
+    require_existing: bool,
+) -> Result<(), CliError> {
     let baseline = match fs::symlink_metadata(destination) {
         Ok(metadata) => {
             if metadata.file_type().is_symlink() || !metadata.is_file() {
@@ -1740,7 +1752,7 @@ fn append_atomically(root: &Path, destination: &Path, text: &[u8]) -> Result<(),
             }
             Some((bytes, metadata.permissions()))
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) if !require_existing && error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(io_error(error)),
     };
     let mut replacement = baseline
@@ -1875,7 +1887,7 @@ mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    fn temp_dir() -> PathBuf {
+    pub(super) fn temp_dir() -> PathBuf {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -1897,6 +1909,29 @@ mod tests {
             command,
             origin: RequestOrigin::Terminal,
         }
+    }
+
+    #[test]
+    fn desktop_capture_accepts_the_wire_format_and_preserves_an_existing_note() {
+        let vault = temp_dir().canonicalize().unwrap();
+        let note = vault.join("Æble.md");
+        let original = "---\nproject: 東京\n---\n# Draft";
+        fs::write(&note, original).unwrap();
+        let command: Command = serde_json::from_value(serde_json::json!({
+            "DesktopCapture": {
+                "vault": vault,
+                "note": note,
+                "text": "Husk 🌙 https://example.org/ø"
+            }
+        }))
+        .unwrap();
+        let now = chrono::Local::now().naive_local();
+        let saved = execute_write(&command, &Settings::default(), now, &mut io::empty()).unwrap();
+        assert_eq!(saved, note);
+        assert_eq!(
+            fs::read_to_string(&note).unwrap(),
+            format!("{original}\n\nHusk 🌙 https://example.org/ø\n")
+        );
     }
 
     #[test]

@@ -2669,8 +2669,17 @@ impl Workspace {
     ) {
         for tab in &self.docs {
             if same_canonical_path(&tab.entity.read(cx).path, destination) {
-                tab.entity
-                    .update(cx, |document, cx| document.check_external(window, cx));
+                tab.entity.update(cx, |document, cx| {
+                    let selection = document.editor.read(cx).selected_range();
+                    document.check_external(window, cx);
+                    document.editor.update(cx, |editor, cx| {
+                        if editor.selected_range() != selection
+                            && editor.value().get(selection.clone()).is_some()
+                        {
+                            editor.set_selected_range(selection, cx);
+                        }
+                    });
+                });
             }
         }
     }

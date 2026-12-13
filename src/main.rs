@@ -183,7 +183,13 @@ fn open_paths(paths: Vec<std::path::PathBuf>, cx: &mut App) {
 }
 
 fn main() {
-    let startup = match cli::parse_argv(std::env::args_os().skip(1).collect()) {
+    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    let startup = if args == ["--desktop-capture"] {
+        cli::desktop::read_request(&mut std::io::stdin().lock())
+    } else {
+        cli::parse_argv(args)
+    };
+    let startup = match startup {
         Ok(startup) => startup,
         Err(error) => {
             let settings = settings::Settings::load();
@@ -328,6 +334,20 @@ fn main() {
         cx.on_action(|_: &About, _cx| {
             about::show();
         });
+        #[cfg(target_os = "macos")]
+        cx.on_action(|_: &DesktopCapture, cx| {
+            if !cli::desktop::launch_helper() {
+                cx.defer(|cx| {
+                    windows::show_cli_error(
+                        &cli::CliError::new(
+                            "Open Desktop Capture from the packaged app, or use Quick Capture.",
+                            "Åpne skrivebordsnotat fra apppakken, eller bruk hurtignotat.",
+                        ),
+                        cx,
+                    )
+                });
+            }
+        });
         // Global actions still hold the dispatching window. Release that borrow
         // before visiting every workspace through its window handle.
         cx.on_action(|_: &Quit, cx| cx.defer(windows::quit));
@@ -439,6 +459,7 @@ fn dispatch_cli_requests(requests: Vec<cli::CliRequest>, cx: &mut App) -> cli::C
                     windows::show_cli_results(vault.as_deref(), title, lines.clone(), cx)?;
                     Ok(lines)
                 }
+                cli::Command::DesktopCapture(_) => windows::execute_cli_write(request.clone(), cx),
                 cli::Command::New { .. }
                 | cli::Command::Daily { .. }
                 | cli::Command::Append { .. }
@@ -455,7 +476,9 @@ fn dispatch_cli_requests(requests: Vec<cli::CliRequest>, cx: &mut App) -> cli::C
         match result {
             Ok(lines) => output.extend(lines),
             Err(error) => {
-                windows::show_cli_error(&error, cx);
+                if !matches!(request.command, cli::Command::DesktopCapture(_)) {
+                    windows::show_cli_error(&error, cx);
+                }
                 return cli::CliResponse::failure(error);
             }
         }
@@ -549,6 +572,16 @@ fn menus(language: settings::Language) -> Vec<Menu> {
         });
     }
     app_items.push(MenuItem::separator());
+    #[cfg(target_os = "macos")]
+    app_items.push(MenuItem::Action {
+        name: language
+            .text("Desktop Capture…", "Skrivebordsnotat…")
+            .into(),
+        action: Box::new(DesktopCapture),
+        os_action: None,
+        checked: false,
+        disabled: false,
+    });
     #[cfg(target_os = "macos")]
     app_items.push(MenuItem::Action {
         name: language

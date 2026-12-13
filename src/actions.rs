@@ -70,6 +70,7 @@ actions!(
         ToggleTerminal,
         OpenTools,
         ToggleTheme,
+        DesktopCapture,
         InstallCli,
         CheckForUpdates,
         Quit,
