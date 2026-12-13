@@ -10,7 +10,7 @@ dates attached.
 | [2 · Visual identity and personalization](https://github.com/henrikogaard/rista/milestone/2) | Adjust type, colour, spacing and focus behaviour directly, with predictable app, vault and note preferences. |
 | [3 · Workspace and navigation](https://github.com/henrikogaard/rista/milestone/3) | Start a note quickly, navigate a long document, save a layout and recover hidden tools. |
 | [4 · Productivity and migration](https://github.com/henrikogaard/rista/milestone/4) | Bring notes across, capture material, manage tasks and export finished work with clear compatibility limits. |
-| [5 · Mobile and cross-platform](https://github.com/henrikogaard/rista/milestone/5) | Use the same files across devices and recover concurrent edits. Optional encrypted sync is still under evaluation. |
+| [5 · Mobile and cross-platform](https://github.com/henrikogaard/rista/milestone/5) | Use the same files across devices and recover concurrent edits. The [sync review](optional-sync.md) recommends deferring a managed service. |
 | [6 · Ecosystem and publishing](https://github.com/henrikogaard/rista/milestone/6) | Extend the app, share reusable configurations and choose which writing to publish. |
 
 ## Available in 0.4.0
