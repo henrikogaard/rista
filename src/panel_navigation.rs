@@ -1,8 +1,12 @@
 //! Panel navigation never reconstructs an editor session or starts a tool.
 use super::*;
+use crate::panel_layout::{Group, Row};
+use crate::workspace_design::Density;
+use gpui_kit::base::{resize_handle, HandleEdge};
+use std::cell::Cell;
 
 impl Workspace {
-    pub(super) fn sync_panel_disclosures(&mut self) {
+    pub(super) fn sync_panel_state(&mut self, cx: &mut Context<Self>) {
         let panes = &self.settings.panes;
         self.starred_open = panes.starred;
         self.tags_open = panes.tags;
@@ -11,9 +15,17 @@ impl Workspace {
         self.backlinks_open = panes.backlinks;
         self.outgoing_open = panes.outgoing;
         self.cal_open = panes.calendar;
+        if self.settings.properties_visibility != self.settings_baseline.properties_visibility {
+            for doc in &self.docs {
+                doc.entity.update(cx, |doc, cx| {
+                    doc.callout_folds = preview::CalloutFolds::default();
+                    doc.refresh_preview_style(cx);
+                });
+            }
+        }
     }
 
-    pub(super) fn restore_vault_panels(&mut self, root: &Path, cx: &App) {
+    pub(super) fn restore_vault_panels(&mut self, root: &Path, cx: &mut Context<Self>) {
         let catalog = &cx
             .global::<crate::windows::WindowManager>()
             .settings
@@ -28,7 +40,7 @@ impl Workspace {
             }
             defaults.apply(&mut self.settings);
         }
-        self.sync_panel_disclosures();
+        self.sync_panel_state(cx);
         self.layout_epoch = self.layout_epoch.wrapping_add(1);
     }
 
@@ -36,16 +48,13 @@ impl Workspace {
         layout.normalize();
         self.settings.graph_dock_open = layout.shown(Panel::Graph);
         self.settings.agent_open = layout.shown(Panel::Agent);
-        self.settings.panel_layout = layout;
-        self.sync_panel_disclosures();
-        if self.settings.properties_visibility != self.settings_baseline.properties_visibility {
-            for doc in &self.docs {
-                doc.entity.update(cx, |doc, cx| {
-                    doc.callout_folds = preview::CalloutFolds::default();
-                    doc.refresh_preview_style(cx);
-                });
-            }
+        if self.settings.sidebar_width != self.settings_baseline.sidebar_width
+            || self.settings.dock_width != self.settings_baseline.dock_width
+        {
+            self.layout_epoch = self.layout_epoch.wrapping_add(1);
         }
+        self.settings.panel_layout = layout;
+        self.sync_panel_state(cx);
         self.persist_settings(cx);
         cx.notify();
     }
@@ -73,9 +82,7 @@ impl Workspace {
     }
 
     pub(super) fn hide_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
-        let mut layout = self.settings.panel_layout.clone();
-        layout.hide(panel);
-        self.apply_panel_layout(layout, cx);
+        self.change_panels(cx, |layout| layout.hide(panel));
     }
 
     pub(super) fn panel_active(&self, panel: Panel) -> bool {
@@ -99,11 +106,6 @@ impl Workspace {
         }
     }
 }
-
-use crate::panel_layout::Group;
-use crate::workspace_design::Density;
-use gpui_kit::base::{resize_handle, HandleEdge};
-use std::cell::Cell;
 
 #[derive(Clone)]
 struct ResizePanel(Panel);
@@ -274,6 +276,14 @@ impl Workspace {
             )
     }
 
+    fn finish_panel_resize(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some((panel, height)) = self.panel_resize.take() {
+            self.settings.dock_heights.insert(panel.id().into(), height);
+            self.persist_settings(cx);
+            cx.notify();
+        }
+    }
+
     pub(super) fn render_panel_dock(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let ui = Metrics::get(cx);
         let groups = self.settings.panel_layout.displayed(
@@ -323,13 +333,10 @@ impl Workspace {
                     .gap_1()
                     .overflow_y_scroll()
                     .track_scroll(&self.sidebar_details_scroll)
-                    .capture_any_mouse_up(cx.listener(|this, _, _, cx| {
-                        if let Some((panel, h)) = this.panel_resize.take() {
-                            this.settings.dock_heights.insert(panel.id().into(), h);
-                            this.persist_settings(cx);
-                            cx.notify();
-                        }
-                    }))
+                    // The resize handle occludes its parent. It counts as an
+                    // outside release even if the pointer is still in the dock.
+                    .capture_any_mouse_up(cx.listener(Self::finish_panel_resize))
+                    .on_mouse_up_out(MouseButton::Left, cx.listener(Self::finish_panel_resize))
                     .when(groups.is_empty(), |column| {
                         column.child(
                             Button::new("restore-inspector")
@@ -346,8 +353,6 @@ impl Workspace {
             )
     }
 }
-
-use crate::panel_layout::Row;
 
 impl Workspace {
     pub(super) fn arrange_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -415,7 +420,6 @@ impl Workspace {
                         this.settings.dock_heights.clear();
                         this.settings.panes = Default::default();
                         this.settings.inspector_open = true;
-                        this.layout_epoch = this.layout_epoch.wrapping_add(1);
                         this.apply_panel_layout(PanelLayout::default(), cx);
                     })),
             );
@@ -518,7 +522,38 @@ impl Workspace {
             h_flex()
                 .gap_2()
                 .items_center()
-                .child(div().flex_1().child(format!("{name} · {width:.0} px")))
+                .child(
+                    Button::new("arrange-visibility")
+                        .small()
+                        .ghost()
+                        .label(
+                            match (
+                                inspector,
+                                self.settings.inspector_open,
+                                self.settings.sidebar_collapsed,
+                            ) {
+                                (true, true, _) => self.tr("Hide inspector", "Skjul inspektør"),
+                                (true, false, _) => self.tr("Show inspector", "Vis inspektør"),
+                                (false, _, true) => self.tr("Show sidebar", "Vis sidepanel"),
+                                _ => self.tr("Hide sidebar", "Skjul sidepanel"),
+                            },
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if inspector {
+                                this.settings.inspector_open = !this.settings.inspector_open;
+                            } else {
+                                this.settings.sidebar_collapsed = !this.settings.sidebar_collapsed;
+                            }
+                            this.persist_settings(cx);
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .text_right()
+                        .child(format!("{name} · {width:.0} px")),
+                )
                 .children([-20., 20.].into_iter().enumerate().map(|(ix, step)| {
                     let (icon, label) = if ix == 0 {
                         (assets::IconName::Minus, self.tr("Narrower", "Smalere"))
@@ -657,7 +692,23 @@ impl Workspace {
                     ui.tool(key(action), icon, format!("{name} · {action}"))
                         .disabled(!visible)
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            let height = this.panel_height(panel).unwrap_or(160.);
+                            let height = this
+                                .panel_height(panel)
+                                .or_else(|| {
+                                    let index = this
+                                        .settings
+                                        .panel_layout
+                                        .displayed(
+                                            this.settings.inspector_open,
+                                            this.settings.toolbar_layout.show_developer_tools,
+                                        )
+                                        .iter()
+                                        .position(|g| g.active == panel)?;
+                                    this.sidebar_details_scroll
+                                        .bounds_for_item(index)
+                                        .map(|b| f32::from(b.size.height))
+                                })
+                                .unwrap_or(160.);
                             this.settings
                                 .dock_heights
                                 .insert(panel.id().into(), panel.clamp_height(height + step));

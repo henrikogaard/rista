@@ -14743,11 +14743,11 @@ impl Workspace {
                                                                         },
                                                                     )
                                                                     .size(px(11.))
-                                                                    .text_color(
-                                                                        theme
-                                                                            .muted_foreground
-                                                                            .opacity(0.65),
-                                                                    ),
+                                                                    .text_color(if this.settings.panel_layout.folder_icons {
+                                                                        theme.muted_foreground.opacity(0.65)
+                                                                    } else {
+                                                                        folder_icon_color
+                                                                    }),
                                                                 ),
                                                         )
                                                     })
@@ -14978,11 +14978,11 @@ impl Workspace {
                 .sections
                 .iter()
                 .filter(|&&s| layout.visible(s))
-                .map(|section| match section {
-                    Section::Navigation => navigation.take().unwrap().into_any_element(),
-                    Section::Pinned => self.render_starred(cx).into_any_element(),
-                    Section::Notes => notes.take().unwrap().into_any_element(),
-                    Section::Calendar => self.render_calendar_pane(cx).into_any_element(),
+                .filter_map(|section| match section {
+                    Section::Navigation => navigation.take().map(IntoElement::into_any_element),
+                    Section::Pinned => Some(self.render_starred(cx).into_any_element()),
+                    Section::Notes => notes.take().map(IntoElement::into_any_element),
+                    Section::Calendar => Some(self.render_calendar_pane(cx).into_any_element()),
                 }),
         )
     }
@@ -17333,7 +17333,10 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.panel_active(Panel::Graph) && self.graph_dock.is_none() {
+        if self.graph_dock.is_none()
+            && self.settings.graph_dock_open
+            && self.panel_active(Panel::Graph)
+        {
             self.ensure_graph_dock(window, cx);
         }
         for (index, tab) in self.terminals.iter().enumerate() {
@@ -17652,22 +17655,32 @@ impl Render for Workspace {
             } else {
                 let workspace_view = cx.entity();
                 let epoch = self.layout_epoch;
-                let panel_group_id = SharedString::from(format!(
-                    "workspace-{sidebar_visible}-{dock_visible}-{epoch}"
-                ));
                 let sidebar_width = self.effective_sidebar_width();
                 let dock_width = self
                     .settings
                     .dock_width
                     .filter(|width| crate::settings::valid_dock_width(*width))
                     .unwrap_or(320.);
+                let (left, right) = if sidebar_visible && dock_visible {
+                    crate::panel_layout::fit_widths(
+                        f32::from(window.viewport_size().width),
+                        sidebar_width,
+                        dock_width,
+                    )
+                } else {
+                    (sidebar_width, dock_width)
+                };
+                let constrained = (left, right) != (sidebar_width, dock_width);
+                let panel_group_id = SharedString::from(format!(
+                    "workspace-{sidebar_visible}-{dock_visible}-{constrained}-{epoch}"
+                ));
                 canvas_panels(panel_group_id, Axis::Horizontal)
                     .when(sidebar_visible, |this| {
                         this.child(
                             resizable_panel()
                                 .flex_none()
-                                .size(px(sidebar_width))
-                                .size_range(px(200.)..px(420.))
+                                .size(px(left))
+                                .size_range(px(200.)..px(if constrained { left } else { 420. }))
                                 .child(
                                     div().size_full().p(gutter).child(
                                         div()
@@ -17795,8 +17808,8 @@ impl Render for Workspace {
                         columns.child(
                             resizable_panel()
                                 .flex_none()
-                                .size(px(dock_width))
-                                .size_range(px(220.)..px(520.))
+                                .size(px(right))
+                                .size_range(px(220.)..px(if constrained { right } else { 520. }))
                                 .child(
                                     div()
                                         .size_full()
@@ -17830,7 +17843,9 @@ impl Render for Workspace {
                                         || workspace.settings.inspector_open);
                                 let mut resized = false;
                                 if let Some(width) = dock_width.filter(|width| {
-                                    dock_visible && crate::settings::valid_dock_width(*width)
+                                    dock_visible
+                                        && (!constrained || (*width - right).abs() > 1.)
+                                        && crate::settings::valid_dock_width(*width)
                                 }) {
                                     if workspace.settings.dock_width != Some(width) {
                                         workspace.settings.dock_width = Some(width);
@@ -17841,6 +17856,7 @@ impl Render for Workspace {
                                     && !workspace.settings.sidebar_collapsed
                                     && !workspace.zen;
                                 if visible
+                                    && (!constrained || (width - left).abs() > 1.)
                                     && crate::settings::valid_sidebar_width(width)
                                     && workspace.settings.sidebar_width != Some(width)
                                 {
