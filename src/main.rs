@@ -61,7 +61,6 @@ mod templater;
 mod terminal;
 mod terminal_session;
 mod theme;
-mod theme_studio;
 mod updater;
 mod vault;
 mod vault_settings_import;

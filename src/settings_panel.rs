@@ -1118,7 +1118,7 @@ impl Render for SettingsView {
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(crate::theme_studio::entry(cx.weak_entity(), settings.language))
+                            .child(theme::studio::entry(cx.weak_entity(), settings.language))
                             .child(
                                 Button::new("create-theme")
                                     .small()

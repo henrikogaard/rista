@@ -7,6 +7,8 @@
 use gpui_kit::component::theme::{Theme, ThemeConfig, ThemeMode, ThemeSet};
 use gpui_kit::*;
 
+pub(crate) mod studio;
+
 pub const NIGHT_THEME_NAME: &str = "Graphite Night";
 pub const DAY_THEME_NAME: &str = "Graphite Day";
 
