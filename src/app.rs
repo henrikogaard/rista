@@ -8,6 +8,7 @@ use crate::bookmarks::{BookmarkKind, DropTarget};
 use crate::daily_carryover::{self, CarryoverView, GoToDateView};
 use crate::document::{Document, DocumentEvent, ImageResolver};
 use crate::editor_layout::{Axis, EditorLayout, GroupId, Node, PaneMode, TabToken};
+use crate::panel_layout::{Panel, PanelLayout, Section};
 use crate::preview;
 use crate::properties;
 use crate::schedule_tasks;
@@ -61,6 +62,8 @@ mod folder_dashboard;
 mod history_view;
 #[path = "inbox_panel.rs"]
 mod inbox_panel;
+#[path = "panel_navigation.rs"]
+mod panel_navigation;
 #[path = "pdf_export_ui.rs"]
 mod pdf_export_ui;
 #[path = "replace.rs"]
@@ -2052,6 +2055,9 @@ impl Workspace {
         self.terminals.clear();
         self.active_terminal = None;
         self.terminal_visible = false;
+        if self.settings.last_vault.as_ref() != Some(&root) {
+            self.restore_vault_panels(&root, cx);
+        }
         self.settings.last_vault = Some(root.clone());
         self.remember_vault(&root);
         self.persist_settings(cx);
@@ -2188,8 +2194,7 @@ impl Workspace {
                             let path = path.clone();
                             window.on_next_frame(move |window, cx| {
                                 view.update(cx, |this, cx| {
-                                    this.settings.agent_open = true;
-                                    this.persist_settings(cx);
+                                    this.show_panel(Panel::Agent, cx);
                                     this.agent_panel.update(cx, |panel, cx| {
                                         panel.add_context(path, cx);
                                         panel.focus_composer(window, cx);
@@ -2868,7 +2873,7 @@ impl Workspace {
             pdf.update(cx, |pdf, cx| pdf.focus_search(window, cx));
             return;
         }
-        if self.settings.graph_dock_open {
+        if self.panel_active(Panel::Graph) {
             if let Some(graph) = self.graph_dock.clone() {
                 graph.update(cx, |g, cx| g.focus_filter(window, cx));
                 return;
@@ -3834,14 +3839,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.settings.graph_dock_open = !self.settings.graph_dock_open;
-        if self.settings.graph_dock_open {
+        if self.toggle_panel(Panel::Graph, cx) {
             self.ensure_graph_dock(window, cx);
         } else {
             self.refocus(window, cx);
         }
-        self.persist_settings(cx);
-        cx.notify();
     }
 
     fn on_toggle_agent_panel(
@@ -3850,9 +3852,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.settings.agent_open = !self.settings.agent_open;
-        self.persist_settings(cx);
-        if self.settings.agent_open {
+        if self.toggle_panel(Panel::Agent, cx) {
             self.agent_panel
                 .update(cx, |panel, cx| panel.focus_composer(window, cx));
         }
@@ -10141,8 +10141,7 @@ impl Workspace {
         if trimmed.is_empty() {
             return;
         }
-        self.settings.agent_open = true;
-        self.persist_settings(cx);
+        self.show_panel(Panel::Agent, cx);
         let prompt = format!(
             "{}\n\n> {}\n\n",
             self.tr(
@@ -14498,11 +14497,9 @@ impl Workspace {
                             .child(
                                 rail_tool("workspace-tasks", assets::IconName::ListTodo, self.tr("Tasks", "Oppgaver"))
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.settings.inspector_open = true;
                                         this.tasks_open = true;
                                         this.settings.panes.tasks = true;
-                                        this.persist_settings(cx);
-                                        cx.notify();
+                                        this.show_panel(Panel::Tasks, cx);
                                     })),
                             )
                             .child(
@@ -16455,11 +16452,9 @@ impl Workspace {
                         btn.label(mentions_count.to_string())
                     })
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.settings.inspector_open = true;
                         this.backlinks_open = true;
                         this.settings.panes.backlinks = true;
-                        this.persist_settings(cx);
-                        cx.notify();
+                        this.show_panel(Panel::Links, cx);
                     })),
                 )
                 .child(
@@ -17605,11 +17600,9 @@ impl Workspace {
                                         }
                                     ))
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.settings.inspector_open = true;
                                         this.outgoing_open = true;
                                         this.settings.panes.outgoing = true;
-                                        this.persist_settings(cx);
-                                        cx.notify();
+                                        this.show_panel(Panel::Links, cx);
                                     })),
                             )
                         },
@@ -17676,7 +17669,7 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.settings.graph_dock_open && self.graph_dock.is_none() {
+        if self.panel_active(Panel::Graph) && self.graph_dock.is_none() {
             self.ensure_graph_dock(window, cx);
         }
         for (index, tab) in self.terminals.iter().enumerate() {

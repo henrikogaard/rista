@@ -11,6 +11,9 @@ const MAX_RESTORED_WINDOWS: usize = 64;
 
 const LOCAL_FIELDS: &[&str] = &[
     "last_vault",
+    "panel_layout",
+    "vault_panels",
+    "properties_visibility",
     "active_folder",
     "open_tabs",
     "active_tab",
@@ -1182,6 +1185,9 @@ fn replace_session_snapshot(
     has_live_windows: bool,
 ) {
     if has_live_windows {
+        for session in &live_sessions {
+            remember_panels(settings, session);
+        }
         settings.window_sessions = live_sessions;
     }
 }
@@ -1264,6 +1270,9 @@ pub(crate) fn with_local_settings(mut settings: Settings, local: &Settings) -> S
     serde_json::from_value(settings_value).unwrap_or_else(|_| {
         settings.window_sessions = local.window_sessions.clone();
         settings.active_window_id = local.active_window_id;
+        settings.panel_layout = local.panel_layout.clone();
+        settings.vault_panels = local.vault_panels.clone();
+        settings.properties_visibility = local.properties_visibility;
         settings.last_vault = local.last_vault.clone();
         settings.active_folder = local.active_folder.clone();
         settings.open_tabs = local.open_tabs.clone();
@@ -1346,6 +1355,22 @@ fn merge_object(baseline: &Value, updated: &Value, target: &mut Value, top_level
 }
 
 pub(crate) fn apply_session(settings: &mut Settings, session: &WindowSession) {
+    settings.panel_layout = session.panel_layout.clone();
+    if let Some(visibility) = session.properties_visibility {
+        settings.properties_visibility = visibility;
+    } else {
+        // Legacy sessions stored these two panels outside the inspector.
+        if session.graph_dock_open {
+            settings
+                .panel_layout
+                .select(crate::panel_layout::Panel::Graph);
+        }
+        if session.agent_open {
+            settings
+                .panel_layout
+                .select(crate::panel_layout::Panel::Agent);
+        }
+    }
     settings.dock_width = session
         .dock_width
         .filter(|width| crate::settings::valid_dock_width(*width));
@@ -1369,7 +1394,17 @@ pub(crate) fn apply_session(settings: &mut Settings, session: &WindowSession) {
         .filter(|width| crate::settings::valid_sidebar_width(*width));
 }
 
+fn remember_panels(settings: &mut Settings, session: &WindowSession) {
+    if let Some(root) = &session.last_vault {
+        settings.vault_panels.insert(
+            root.clone(),
+            crate::panel_layout::VaultPanels::capture(session),
+        );
+    }
+}
+
 pub(crate) fn update_session(settings: &mut Settings, session: WindowSession) {
+    remember_panels(settings, &session);
     if let Some(existing) = settings
         .window_sessions
         .iter_mut()
