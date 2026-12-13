@@ -84,7 +84,6 @@ impl Workspace {
         self.apply_toolbar_layout(preset.toolbar, cx);
         self.restoring_session = restoring;
         preset.panels.apply(&mut self.settings);
-        self.layout_epoch = self.layout_epoch.wrapping_add(1);
         self.apply_panel_layout(self.settings.panel_layout.clone(), cx);
     }
 }
@@ -198,10 +197,31 @@ impl Picker {
             "{} · {} {}",
             self.draft.kind.label(l),
             pins,
-            l.text("visible controls", "synlige kontroller")
+            if pins == 1 {
+                l.text("pinned control", "festet kontroll")
+            } else {
+                l.text("pinned controls", "festede kontroller")
+            }
+        );
+        let description = format!(
+            "{} · {} · {}",
+            summary,
+            if panels.sidebar_collapsed {
+                l.text("Sidebar hidden", "Skjult sidefelt").into()
+            } else {
+                sections.join(", ")
+            },
+            if inspector.is_empty() {
+                l.text("Inspector hidden", "Skjult inspektør").into()
+            } else {
+                inspector.join(", ")
+            }
         );
         let source = matches!(self.draft.mode, ViewMode::Source | ViewMode::Split);
         h_flex()
+            .id("layout-preview")
+            .role(Role::Status)
+            .aria_label(description)
             .h(px(104.))
             .flex_none()
             .border_1()
@@ -441,11 +461,23 @@ impl Render for Picker {
                 "Vis Markdown-kilden. Verktøy starter først når du åpner dem.",
             ),
         };
+        let apply_label = if self.catalog.get(&self.selected).as_ref() == Some(&self.draft) {
+            l.text("Apply", "Bruk")
+        } else {
+            l.text("Save and apply", "Lagre og bruk")
+        };
         let caption = |text: &'static str| {
             div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
                 .child(text)
+        };
+        let row = |label, controls: Div| {
+            h_flex()
+                .w_full()
+                .gap_1()
+                .child(caption(label).w(px(98.)).flex_none().font_medium())
+                .child(controls.flex_1().min_w_0())
         };
         let content = v_flex()
             .flex_none()
@@ -453,11 +485,14 @@ impl Render for Picker {
             .child(choices)
             .child(self.preview(cx))
             .child(caption(hint))
-            .child(modes)
-            .child(tools)
-            .child(styles)
+            .child(row(l.text("Note view", "Notatvisning"), modes))
+            .child(row(l.text("Show", "Vis"), tools))
+            .child(row(l.text("Sidebar style", "Sidefeltstil"), styles))
             .child(
                 h_flex()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .pt_2()
                     .flex_wrap()
                     .gap_1()
                     .child(
@@ -569,8 +604,9 @@ impl Render for Picker {
                     .child(
                         Button::new("preset-apply")
                             .small()
+                            .min_h(ui.target)
                             .primary()
-                            .label(l.text("Apply", "Bruk"))
+                            .label(apply_label)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.commit(Commit::Apply, window, cx)
                             })),
