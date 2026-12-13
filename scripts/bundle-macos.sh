@@ -83,11 +83,13 @@ cargo build --locked --release --features sparkle
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks" "$APP/Contents/Resources"
 cp "target/release/${EXEC_NAME}" "$APP/Contents/MacOS/${EXEC_NAME}"
+scripts/build-capture.sh "$APP" "$VERSION" "$BUILD"
 ditto vendor/sparkle/Sparkle.framework "$APP/Contents/Frameworks/Sparkle.framework"
 sed "s/@VERSION@/${VERSION}/g; s/@BUILD@/${BUILD}/g" \
   macos/Info.plist >"$APP/Contents/Info.plist"
 
 cp LICENSE "$APP/Contents/Resources/LICENSE"
+cp docs/web-clipper.html "$APP/Contents/Resources/web-clipper.html"
 cp third_party/KaTeX-fonts-OFL.txt "$APP/Contents/Resources/KaTeX-fonts-OFL.txt"
 ICONSET="${WORK}/AppIcon.iconset"
 mkdir -p "$ICONSET"
@@ -140,6 +142,8 @@ sign_code "$DOWNLOADER" "$DOWNLOADER_ENTITLEMENTS"
 sign_code "$AUTOUPDATE"
 sign_code "$UPDATER"
 sign_code "$SPARKLE_FRAMEWORK"
+sign_code "$APP/Contents/Helpers/RistaCapture.app"
+sign_code "$APP/Contents/PlugIns/RistaShare.appex" macos/capture/Share.entitlements
 sign_code "$APP"
 codesign --verify --deep --strict --verbose=2 "$APP"
 

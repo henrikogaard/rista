@@ -1,54 +1,40 @@
 # Product roadmap
 
-This page consolidates open validation gaps and product decisions for the native application. It has no delivery dates and makes no feature commitments. The checked-in v0.1.0 baseline is described in [Architecture](ARCHITECTURE.md); the pre-GPUI plans are retained in the [archive](archive/pre-gpui/README.md), not carried forward as commitments.
+The six milestones group work by outcome. Open a milestone to see its issues
+and their current status. The sequence describes priorities, with no release
+dates attached.
 
-## Current native baseline
+| Milestone | What changes for a writer |
+| --- | --- |
+| [1 · Foundation and reliability](https://github.com/henrikogaard/rista/milestone/1) | Edit and search a whole note, reorganise files safely, use the keyboard and keep large vaults responsive. |
+| [2 · Visual identity and personalization](https://github.com/henrikogaard/rista/milestone/2) | Adjust type, colour, spacing and focus behaviour directly, with predictable app, vault and note preferences. |
+| [3 · Workspace and navigation](https://github.com/henrikogaard/rista/milestone/3) | Start a note quickly, navigate a long document, save a layout and recover hidden tools. |
+| [4 · Productivity and migration](https://github.com/henrikogaard/rista/milestone/4) | Bring notes across, capture material, manage tasks and export finished work with clear compatibility limits. |
+| [5 · Mobile and cross-platform](https://github.com/henrikogaard/rista/milestone/5) | Use the same files across devices and recover concurrent edits. Optional encrypted sync is still under evaluation. |
+| [6 · Ecosystem and publishing](https://github.com/henrikogaard/rista/milestone/6) | Extend the app, share reusable configurations and choose which writing to publish. |
 
-Rísta is a local-first Rust 2021 single GPUI binary using `gpui-kit` 0.7. The v0.1.0 baseline includes vault and standalone Markdown editing, native document opening, tabs, autosave and guarded external-change checks, Markdown preview, `.base` query/formula views, note/link graph, vault-local history/trash, and theme/source/split/preview settings.
+## Available in 0.4.0
 
-The package was tested on Apple Silicon macOS and declares macOS 13 as its minimum; not every OS version has been tested. Linux and Windows are intended targets, but builds, packages, and keyboard mappings are unverified. The v0.1.0 and v0.1.1 macOS packages are ad-hoc signed and not notarized. Release-pipeline changes target v0.1.2; their Apple acceptance and installed-artifact behavior remain unverified.
+[Live is the default](../README.md#start-writing). Source, Split and Preview
+remain available, along with pane groups and multiple windows. The native
+app includes vault search, local history, a graph, folder dashboards,
+`.base` views, Canvas, PDF export, a terminal and optional external tools.
+Editing local Markdown needs no account.
 
-The verified native baseline does not include WYSIWYG editing, PDF/DOCX export, a terminal, AI features, or cloud services.
+The [changelog](../CHANGELOG.md) records earlier releases. The
+[architecture guide](ARCHITECTURE.md) describes the native runtime.
+The [archive](archive/pre-gpui/README.md) preserves design and implementation
+notes from the previous renderer.
 
-## Shipped in v0.4.0
+## What still needs verification
 
-Released in v0.4.0 on 2026-11-28:
-
-- Native Live Preview (WYSIWYG) Markdown editor as the default view mode, with full document Undo/Redo and an elevated floating selection toolbar.
-- Nordic workspace UI refresh: flush tab strip, collapsible properties card, floating editor mode pill, and heading minimap.
-- Quick Switcher body-prose snippets and `>` command filtering.
-- Global Search mineral filter pills and widened Settings sheet.
-
-## Shipped in v0.3.0
-
-Released in v0.3.0 on 2026-11-22:
-
-- Quick Capture and an Inbox triage view.
-- Recent vaults in the command palette.
-- Typewriter mode.
-- A timeline view for `.base` files.
-- History preview before restoring a version.
-- A link health report for broken links and orphans.
-- Type-aware property controls.
-- A report of unused image attachments.
-- Project-wide replace from the find dialog.
-- Incremental vault indexing.
-- A readable local graph with optional coloured nodes.
-- A list of installed agents in the agent panel.
-- Daily note carry-over and Go to date.
-- Schedule tasks to a later daily or weekly note.
-- Agent change review, with accept all, reject all, and undo.
-- Faster drawing of large boards when zoomed out.
-
-## Open validation gaps
-
-These are areas to investigate or validate, not promised releases:
-
-- Cross-platform build, packaging, and keyboard-mapping verification for Linux and Windows.
-- Validate the v0.1.2 Developer ID signing, notarization, stapling, and Gatekeeper checks against the published app and DMG; no Apple acceptance is claimed until that run passes.
-- Large-vault indexing, watcher, search, and `.base` performance profiling.
-- Accessibility, keyboard navigation, text input, and assistive-technology validation.
+- The [rendered walkthrough](rendered-checks.md) covers a small synthetic
+  vault. Large-vault measurements and assistive-technology checks need
+  separate evidence for each tested build.
+- The 0.4.0 release candidate was tested on Apple Silicon with macOS 27.
+  macOS 13 is the declared minimum. Linux and Windows builds, packages
+  and keyboard mappings are unverified.
+- Check signing, installation and updates against the actual release
+  artifacts under [#330](https://github.com/henrikogaard/rista/issues/330).
+  Use the [release checklist](RELEASE-CHECKLIST.md) to record those results.
 - Cross-editor fidelity of [document exports](document-export.md), especially DOCX layout and font substitution.
-- Broader file-lifecycle and structured-note regression coverage from the [test cases](TEST-CASES.md).
-
-Use the [release checklist](RELEASE-CHECKLIST.md) to record candidate-specific validation. Do not infer completion from this roadmap.

@@ -2,7 +2,9 @@
 //! round-trips through the note's `--- YAML ---` block, plus a vault-wide
 //! tag index (`tags:` frontmatter + inline `#tags`).
 
+use crate::accessibility::DialogExt;
 use crate::document::Document;
+use crate::settings::Language;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::date_picker::{DatePicker, DatePickerEvent, DatePickerState, DateTime};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -36,7 +38,7 @@ pub fn frontmatter_span(text: &str) -> Option<Range<usize>> {
 }
 
 /// YAML body inside the frontmatter block (between the delimiters).
-fn frontmatter_yaml(text: &str) -> Option<String> {
+pub(crate) fn frontmatter_yaml(text: &str) -> Option<String> {
     let span = frontmatter_span(text)?;
     let mut body = String::new();
     let mut seen_open = false;
@@ -61,7 +63,7 @@ pub fn properties(text: &str) -> Vec<(String, Value)> {
         .and_then(|body| serde_yaml::from_str::<Mapping>(&body).ok())
         .map(|map| {
             map.into_iter()
-                .filter_map(|(key, value)| key.as_str().map(|k| (k.to_string(), value.clone())))
+                .filter_map(|(key, value)| key.as_str().map(|k| (k.to_string(), value)))
                 .collect()
         })
         .unwrap_or_default()
@@ -181,9 +183,9 @@ fn value_from_text(kind: PropKind, raw: &str) -> Value {
 
 /// All of one note's tags — `tags:` frontmatter plus inline `#tag`s,
 /// deduplicated, bare names (no `#`). Bases expose this as `file.tags`.
-pub fn note_tags(text: &str) -> Vec<String> {
+pub fn note_tags(text: &str, props: &[(String, Value)]) -> Vec<String> {
     let mut found = std::collections::BTreeSet::new();
-    for tag in frontmatter_tags(text) {
+    for tag in property_list(props, &["tags"]) {
         found.insert(tag);
     }
     for tag in inline_tags(text) {
@@ -195,21 +197,21 @@ pub fn note_tags(text: &str) -> Vec<String> {
 /// A note's first tag as written — the first `tags:` entry, else the
 /// first inline `#tag`. The graph groups tag colors by it.
 pub fn first_tag(text: &str) -> Option<String> {
-    frontmatter_tags(text)
+    property_list(&properties(text), &["tags"])
         .into_iter()
         .next()
         .or_else(|| inline_tags(text).into_iter().next())
 }
 
-/// `tags:` entries from frontmatter — sequence, `[a, b]`, or
-/// comma-separated scalar all count.
-fn frontmatter_tags(text: &str) -> Vec<String> {
-    properties(text)
-        .into_iter()
-        .find(|(key, _)| key == "tags")
+/// Tags and aliases both accept YAML sequences and comma-separated scalars.
+/// If several names match, the first key in document order wins.
+fn property_list(props: &[(String, Value)], names: &[&str]) -> Vec<String> {
+    props
+        .iter()
+        .find(|(key, _)| names.contains(&key.as_str()))
         .map(|(_, value)| match value {
             Value::Sequence(items) => items.iter().map(scalar_text).collect::<Vec<_>>(),
-            other => scalar_text(&other)
+            other => scalar_text(other)
                 .split(',')
                 .map(|s| s.trim().to_string())
                 .collect(),
@@ -228,6 +230,8 @@ pub struct VaultTask {
     pub line: usize,
     /// Task text after the marker.
     pub text: String,
+    /// Parsed once per note change, shared by the agenda and reminder clock.
+    pub plan: Option<crate::task_plan::Plan>,
 }
 
 /// Follows fenced code blocks line by line. A fence closes only on the same
@@ -271,7 +275,9 @@ pub fn open_task_lines(text: &str) -> Vec<(usize, String)> {
     let mut out = Vec::new();
     let mut fences = FenceTracker::default();
     let mut in_comment = false;
-    for (ix, line) in text.lines().enumerate() {
+    let start = frontmatter_span(text).map_or(0, |span| span.end);
+    let line_offset = text[..start].lines().count();
+    for (ix, line) in text[start..].lines().enumerate() {
         let trimmed = line.trim_start();
         if fences.in_fence(line) {
             continue;
@@ -284,7 +290,7 @@ pub fn open_task_lines(text: &str) -> Vec<(usize, String)> {
             continue;
         }
         if let Some(text) = task_line_text(trimmed) {
-            out.push((ix + 1, text));
+            out.push((line_offset + ix + 1, text));
         }
         // An odd number of `%%` on the line leaves a comment open.
         if trimmed.matches("%%").count() % 2 == 1 {
@@ -311,20 +317,11 @@ fn task_line_text(trimmed: &str) -> Option<String> {
 /// `aliases:` entries from frontmatter — sequence or comma-separated
 /// scalar, same shapes `vault_tags` accepts.
 pub fn frontmatter_aliases(text: &str) -> Vec<String> {
-    properties(text)
-        .into_iter()
-        .find(|(key, _)| key == "aliases" || key == "alias")
-        .map(|(_, value)| match value {
-            Value::Sequence(items) => items.iter().map(scalar_text).collect::<Vec<_>>(),
-            other => scalar_text(&other)
-                .split(',')
-                .map(|s| s.trim().to_string())
-                .collect(),
-        })
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|t| !t.is_empty())
-        .collect()
+    aliases_from_properties(&properties(text))
+}
+
+pub(crate) fn aliases_from_properties(props: &[(String, Value)]) -> Vec<String> {
+    property_list(props, &["aliases", "alias"])
 }
 
 /// `cssclasses:`/`cssclass:` frontmatter — the per-note styling
@@ -717,6 +714,7 @@ struct PropRow {
 }
 
 pub struct PropertiesPanel {
+    language: Language,
     doc: Entity<Document>,
     rows: Vec<PropRow>,
     schema: PropertySchema,
@@ -727,6 +725,7 @@ impl PropertiesPanel {
     fn new(
         doc: Entity<Document>,
         schema: PropertySchema,
+        language: Language,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -755,6 +754,7 @@ impl PropertiesPanel {
         Self {
             doc,
             rows,
+            language,
             schema,
             _subscriptions: subscriptions,
         }
@@ -879,6 +879,7 @@ impl PropertiesPanel {
             cx,
             &mut subscriptions,
         );
+        row.key.update(cx, |input, cx| input.focus(window, cx));
         self.rows.push(row);
         self._subscriptions.extend(subscriptions);
         cx.notify();
@@ -909,9 +910,20 @@ impl Render for PropertiesPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let this = cx.entity();
+        let language = self.language;
         let mut list = v_flex().w_full().gap_2();
         for (ix, row) in self.rows.iter().enumerate() {
             let key_text = row.key.read(cx).value().trim().to_string();
+            let key_label = format!(
+                "{} {}",
+                language.text("Property name", "Navn på egenskap"),
+                ix + 1
+            );
+            let property = if key_text.is_empty() {
+                key_label.clone()
+            } else {
+                key_text.clone()
+            };
             let key_suggestions = if key_text.is_empty() {
                 self.schema.keys.clone()
             } else {
@@ -935,13 +947,19 @@ impl Render for PropertiesPanel {
                     let target = row.value.clone();
                     value_cell = value_cell.child(
                         Button::new(("prop-bool", ix))
+                            .accessibility_label(property.clone())
+                            .toggled(on)
                             .small()
                             .icon(if on {
                                 assets::IconName::Check
                             } else {
                                 assets::IconName::X
                             })
-                            .label(if on { "true" } else { "false" })
+                            .label(if on {
+                                language.text("Yes", "Ja")
+                            } else {
+                                language.text("No", "Nei")
+                            })
                             .on_click({
                                 let this = this.clone();
                                 move |_, window, cx| {
@@ -957,11 +975,26 @@ impl Render for PropertiesPanel {
                 }
                 PropertyControl::Date => {
                     if let Some(state) = &row.date_state {
-                        value_cell = value_cell.child(div().w_full().child(DatePicker::new(state)));
+                        value_cell = value_cell.child(
+                            div()
+                                .id(("prop-date", ix))
+                                .role(Role::Group)
+                                .aria_label(property.clone())
+                                .aria_value(row.value.read(cx).value())
+                                .w_full()
+                                .child(DatePicker::new(state)),
+                        );
                     }
                 }
                 PropertyControl::Select | PropertyControl::Plain => {
-                    value_cell = value_cell.child(Input::new(&row.value).appearance(true));
+                    value_cell = value_cell.child(
+                        Input::new(&row.value)
+                            .aria_label(format!(
+                                "{} {property}",
+                                language.text("Value for", "Verdi for")
+                            ))
+                            .appearance(true),
+                    );
                 }
             }
             if !select_suggestions.is_empty() {
@@ -992,7 +1025,7 @@ impl Render for PropertiesPanel {
             let mut key_cell = v_flex()
                 .w(px(150.))
                 .gap_1()
-                .child(Input::new(&row.key).appearance(true));
+                .child(Input::new(&row.key).aria_label(key_label).appearance(true));
             if !key_suggestions.is_empty() {
                 let target = row.key.clone();
                 let panel = this.clone();
@@ -1033,18 +1066,26 @@ impl Render for PropertiesPanel {
                     .child(key_cell)
                     .child(div().flex_1().child(value_cell))
                     .child(
-                        div()
-                            .id(("prop-delete", ix))
-                            .flex_none()
-                            .cursor_pointer()
-                            .text_color(theme.muted_foreground)
-                            .hover(|s| s.text_color(theme.foreground))
-                            .child("×")
+                        Button::new(("prop-delete", ix))
+                            .ghost()
+                            .small()
+                            .icon(assets::IconName::Close)
+                            .accessibility_label(format!(
+                                "{} {property}",
+                                language.text("Remove", "Fjern")
+                            ))
                             .on_click({
                                 let this = this.clone();
-                                move |_, _window, cx| {
+                                move |_, window, cx| {
                                     this.update(cx, |panel, cx| {
                                         panel.rows.remove(ix);
+                                        if let Some(row) =
+                                            panel.rows.get(ix).or_else(|| panel.rows.last())
+                                        {
+                                            row.key.update(cx, |input, cx| input.focus(window, cx));
+                                        } else {
+                                            window.focus_next(cx);
+                                        }
                                         cx.notify();
                                     });
                                 }
@@ -1068,7 +1109,7 @@ impl Render for PropertiesPanel {
                         Button::new("add-property")
                             .ghost()
                             .icon(assets::IconName::Plus)
-                            .label("Add property")
+                            .label(language.text("Add property", "Legg til egenskap"))
                             .on_click({
                                 let this = this.clone();
                                 move |_, window, cx| {
@@ -1079,7 +1120,7 @@ impl Render for PropertiesPanel {
                     .child(
                         Button::new("apply-properties")
                             .primary()
-                            .label("Apply")
+                            .label(language.text("Apply", "Bruk"))
                             .on_click({
                                 let this = this.clone();
                                 move |_, window, cx| {
@@ -1092,7 +1133,10 @@ impl Render for PropertiesPanel {
                 div()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("Booleans toggle; dates use a picker; lists are comma-separated."),
+                    .child(language.text(
+                        "Toggle yes or no, pick dates and separate list items with commas.",
+                        "Velg ja eller nei, bruk datovelgeren og skill listeelementer med komma.",
+                    )),
             )
     }
 }
@@ -1101,13 +1145,14 @@ impl Render for PropertiesPanel {
 pub fn open_properties(
     doc: Entity<Document>,
     schema: PropertySchema,
+    language: Language,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let panel = cx.new(|cx| PropertiesPanel::new(doc, schema, window, cx));
+    let panel = cx.new(|cx| PropertiesPanel::new(doc, schema, language, window, cx));
     window.open_dialog(cx, move |dialog, _window, _cx| {
         dialog
-            .title("Properties")
+            .named_dialog(language.text("Properties", "Egenskaper"), language)
             .w(px(560.))
             .overlay_closable(true)
             .child(panel.clone())

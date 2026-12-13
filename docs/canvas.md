@@ -60,10 +60,11 @@ Parsed Canvas file/background references and text-node Markdown links
 participate in outgoing links, backlinks, and the graph. File references are
 vault-root-relative; text-node links follow the Canvas document's Markdown
 directory. File and directory rename/move, including move Undo, structurally
-retarget references. Conflicts are preflighted; if a concurrent writer changes
-a closed Canvas during the subsequent guarded write, its data is preserved and
-the operation reports an incomplete reference update rather than overwriting
-the external change.
+retarget references. The same move plan covers Markdown notes, file cards,
+group backgrounds and text cards. It checks affected open tabs and disk
+contents before writing. A failed reference write rolls back the edits and
+moves the entry back. Undo restores the original board bytes, including
+formatting and unknown fields, and stops if those bytes have since changed.
 
 Composer merge and extraction update recognized file-card paths and text-card
 Markdown links in boards. Merge may also retarget group-background paths.

@@ -36,6 +36,16 @@
 	<array>
 		<dict>
 			<key>CFBundleTypeName</key>
+			<string>Rísta web clip</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Owner</string>
+			<key>LSItemContentTypes</key>
+			<array><string>no.ogard.rista.web-clip</string></array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
 			<string>Markdown document</string>
 			<key>CFBundleTypeRole</key>
 			<string>Editor</string>
@@ -62,6 +72,22 @@
 			<string>no.ogard.rista</string>
 			<key>CFBundleURLSchemes</key>
 			<array><string>rista</string></array>
+		</dict>
+	</array>
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>no.ogard.rista.web-clip</string>
+			<key>UTTypeDescription</key>
+			<string>Rísta web clip</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.json</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>ristaclip</string></array>
+			</dict>
 		</dict>
 	</array>
 	<key>UTImportedTypeDeclarations</key>

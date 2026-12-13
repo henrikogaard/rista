@@ -97,44 +97,11 @@ pub(crate) struct Analysis {
 
 impl Analysis {
     pub(crate) fn new(text: String) -> Self {
-        let mut constructs = markdown::Constructs::gfm();
-        constructs.frontmatter = true;
-        constructs.math_flow = true;
-        constructs.math_text = true;
-        let options = markdown::ParseOptions {
-            constructs,
-            math_text_single_dollar: true,
-            ..markdown::ParseOptions::gfm()
-        };
-        let mut prose = Vec::new();
-        if let Ok(root) = markdown::to_mdast(&text, &options) {
-            prose_ranges(&root, &mut prose);
-        }
-        static EXCLUDED: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(
-                r"!?\[\[[^\]\r\n]*\]\]|(?:https?://|www\.|mailto:)[^\s<>()]+|(?:^|[\s(])#[\p{L}\p{N}_/-]+|(?s:\\\[.*?\\\]|\\\(.*?\\\))|&(?:#[0-9]+|#x[0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]+);",
-            )
-            .expect("spellcheck exclusion pattern")
-        });
-        let excluded = EXCLUDED
-            .find_iter(&text)
-            .map(|m| m.range())
-            .collect::<Vec<_>>();
         let mut words = Vec::new();
-        for range in prose {
-            let Some(raw) = text.get(range.clone()) else {
-                continue;
-            };
-            for (offset, word) in raw.unicode_word_indices() {
-                let range = range.start + offset..range.start + offset + word.len();
-                let first = excluded.partition_point(|item| item.end <= range.start);
-                if word.chars().any(char::is_alphabetic)
-                    && word.len() <= 512
-                    && !excluded
-                        .get(first)
-                        .is_some_and(|item| item.start < range.end)
-                {
-                    words.push(range);
+        for range in prose_spans(&text) {
+            for (offset, word) in text[range.clone()].unicode_word_indices() {
+                if word.len() <= 512 && word.chars().any(char::is_alphabetic) {
+                    words.push(range.start + offset..range.start + offset + word.len());
                 }
             }
         }
@@ -143,6 +110,76 @@ impl Analysis {
             words,
         }
     }
+}
+
+/// Source spans shared by spelling, grammar and typed substitutions. The
+/// Markdown tree handles complete constructs. Treat unfinished syntax and
+/// vault-specific targets conservatively while the writer is still typing.
+pub(crate) fn prose_spans(text: &str) -> Vec<Range<usize>> {
+    let mut constructs = markdown::Constructs::gfm();
+    constructs.frontmatter = true;
+    constructs.math_flow = true;
+    constructs.math_text = true;
+    let options = markdown::ParseOptions {
+        constructs,
+        math_text_single_dollar: true,
+        ..markdown::ParseOptions::gfm()
+    };
+    let mut prose = Vec::new();
+    let frontmatter_end = if text.lines().next().is_some_and(|l| l.trim_end() == "---") {
+        let Some(range) = crate::properties::frontmatter_span(text) else {
+            return prose;
+        };
+        range.end
+    } else {
+        0
+    };
+    if let Ok(root) = markdown::to_mdast(text, &options) {
+        prose_ranges(&root, &mut prose);
+    }
+    // Match targets against the original source. In GFM the tail of a URL
+    // (e.g. three periods) may belong to a separate Text node.
+    static EXCLUDED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"!?\[\[[^\]\r\n]*(?:\]\])?|",
+            r"(?i:[a-z][a-z0-9+.\-]*://|www\.|mailto:)[^\s<>]+|",
+            r"(?:^|[\s(])#[\p{L}\p{N}_/-]+|(?s:\\\[.*?\\\]|\\\(.*?\\\))|",
+            r"&(?:#[0-9]+|#x[0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]+);",
+        ))
+        .expect("prose exclusion pattern")
+    });
+    let mut excluded: Vec<_> = EXCLUDED.find_iter(text).map(|m| m.range()).collect();
+    // Complete link destinations and code are already outside Text nodes.
+    static UNFINISHED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?:\]\(|\x60)[^\r\n]*").expect("incomplete prose exclusion pattern")
+    });
+    for range in &prose {
+        excluded.extend(
+            UNFINISHED
+                .find_iter(&text[range.clone()])
+                .map(|m| range.start + m.start()..range.start + m.end()),
+        );
+    }
+    excluded.sort_unstable_by_key(|r| r.start);
+    let mut skip = excluded.into_iter().peekable();
+    let mut spans = Vec::new();
+    for range in prose {
+        let mut start = range.start.max(frontmatter_end);
+        while let Some(r) = skip.peek().filter(|r| r.start < range.end) {
+            if start < r.start {
+                spans.push(start..r.start);
+            }
+            start = start.max(r.end);
+            if r.end > range.end {
+                break;
+            }
+            skip.next();
+        }
+        if start < range.end {
+            spans.push(start..range.end);
+        }
+    }
+    spans
 }
 
 fn prose_ranges(node: &Node, out: &mut Vec<Range<usize>>) {
@@ -280,6 +317,28 @@ pub(crate) fn utf16_range_to_utf8(text: &str, range: Range<usize>) -> Option<Ran
 mod tests {
     use super::*;
     use gpui_kit::{point, px, size};
+
+    #[test]
+    fn spellcheck_skips_literal_targets_even_during_typing() {
+        for text in [
+            "See obsidian://open?vault=ignored&file=ignored",
+            "See https://example.org/a(b)/ignored",
+            "See [note](folder/ignored",
+            "See [[ignored",
+            "See `ignored",
+            "---\ntitle: ignored",
+            "See <!-- ignored -->",
+        ] {
+            let analysis = Analysis::new(text.into());
+            assert!(
+                !analysis
+                    .words
+                    .iter()
+                    .any(|r| analysis.text[r.clone()].contains("ignored")),
+                "{text}"
+            );
+        }
+    }
 
     #[test]
     fn spellcheck_only_checks_prose_not_markdown_targets_or_code() {

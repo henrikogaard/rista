@@ -5,11 +5,13 @@
 #[cfg(target_os = "macos")]
 mod about;
 
+mod accessibility;
 mod actions;
 mod agent;
 mod app;
 mod attachments;
 mod bases;
+pub use bases::{base_diagnostics, dataview_diagnostic};
 mod bookmarks;
 mod canvas;
 mod canvas_history;
@@ -19,6 +21,7 @@ mod cli;
 #[cfg(target_os = "macos")]
 mod cli_install;
 mod cli_ipc;
+mod collection_import;
 mod daily_carryover;
 mod date_phrase;
 mod decorations;
@@ -43,30 +46,42 @@ mod math;
 mod mermaid;
 mod note_composer;
 mod note_icons;
+mod panel_layout;
 mod pdf;
 mod pdf_backend;
 mod preview;
 mod properties;
+mod prose;
 mod query_embed;
 mod schedule_tasks;
+mod scoped_preferences;
 mod search;
 pub mod search_query;
 pub mod search_service;
+mod sentence_focus;
 mod settings;
 mod settings_panel;
 mod slash;
 mod spellcheck;
 mod style_snippets;
+mod task_plan;
 mod templater;
 mod terminal;
 mod terminal_session;
 mod theme;
+mod toolbar_layout;
 mod typography;
 mod updater;
 mod vault;
+mod vault_check;
+mod vault_move;
 mod vault_settings_import;
 mod vim;
+mod web_clip;
 mod windows;
+mod workspace_design;
+mod workspace_presets;
+mod writing;
 
 use crate::actions::*;
 use gpui_kit::component::input;
@@ -172,18 +187,24 @@ fn install_style_snippet_runtime(cx: &mut App) {
     .detach();
 }
 
-struct MenuLanguageSubscription {
+struct MenuSubscription {
     _subscription: Subscription,
 }
 
-impl Global for MenuLanguageSubscription {}
+impl Global for MenuSubscription {}
 
 fn open_paths(paths: Vec<std::path::PathBuf>, cx: &mut App) {
     windows::open_paths(paths, cx);
 }
 
 fn main() {
-    let startup = match cli::parse_argv(std::env::args_os().skip(1).collect()) {
+    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    let startup = if args == ["--desktop-capture"] {
+        cli::desktop::read_request(&mut std::io::stdin().lock())
+    } else {
+        cli::parse_argv(args)
+    };
+    let startup = match startup {
         Ok(startup) => startup,
         Err(error) => {
             let settings = settings::Settings::load();
@@ -304,6 +325,7 @@ fn main() {
     });
     app.on_reopen(|cx| open_paths(Vec::new(), cx));
     app.run(move |cx| {
+        theme::register_window_theme(cx);
         gpui_kit::init(cx);
         pdf::init(cx);
         theme::install_themes(cx);
@@ -312,21 +334,47 @@ fn main() {
         install_style_snippet_runtime(cx);
         windows::install(settings.clone(), cx);
         windows::observe_window_closed(cx);
-        let menu_language_subscription = cx.observe_global::<windows::SharedPreferences>(|cx| {
-            let language = cx.global::<windows::SharedPreferences>().settings.language;
-            cx.set_menus(menus(language));
+        // Menus and key equivalents belong to the active window. Rebuild only
+        // when switching between layouts with different availability or language.
+        let mut previous = (
+            settings.language,
+            settings.toolbar_layout.show_developer_tools,
+        );
+        let subscription = cx.observe_global::<windows::WindowManager>(move |cx| {
+            let settings = &cx.global::<windows::WindowManager>().settings;
+            let current = (
+                settings.language,
+                settings.toolbar_layout.show_developer_tools,
+            );
+            if current != previous {
+                previous = current;
+                hotkeys::refresh(cx);
+            }
         });
-        cx.set_global(MenuLanguageSubscription {
-            _subscription: menu_language_subscription,
+        cx.set_global(MenuSubscription {
+            _subscription: subscription,
         });
         theme::apply(&settings, cx);
         apply_ui_settings(&settings, cx);
 
         hotkeys::initialize(cx, internal_keymap());
-        cx.set_menus(menus(settings.language));
         #[cfg(target_os = "macos")]
         cx.on_action(|_: &About, _cx| {
             about::show();
+        });
+        #[cfg(target_os = "macos")]
+        cx.on_action(|_: &DesktopCapture, cx| {
+            if !cli::desktop::launch_helper() {
+                cx.defer(|cx| {
+                    windows::show_cli_error(
+                        &cli::CliError::new(
+                            "Open Desktop Capture from the packaged app, or use Quick Capture.",
+                            "Åpne skrivebordsnotat fra apppakken, eller bruk hurtignotat.",
+                        ),
+                        cx,
+                    )
+                });
+            }
         });
         // Global actions still hold the dispatching window. Release that borrow
         // before visiting every workspace through its window handle.
@@ -439,6 +487,7 @@ fn dispatch_cli_requests(requests: Vec<cli::CliRequest>, cx: &mut App) -> cli::C
                     windows::show_cli_results(vault.as_deref(), title, lines.clone(), cx)?;
                     Ok(lines)
                 }
+                cli::Command::DesktopCapture(_) => windows::execute_cli_write(request.clone(), cx),
                 cli::Command::New { .. }
                 | cli::Command::Daily { .. }
                 | cli::Command::Append { .. }
@@ -455,7 +504,9 @@ fn dispatch_cli_requests(requests: Vec<cli::CliRequest>, cx: &mut App) -> cli::C
         match result {
             Ok(lines) => output.extend(lines),
             Err(error) => {
-                windows::show_cli_error(&error, cx);
+                if !matches!(request.command, cli::Command::DesktopCapture(_)) {
+                    windows::show_cli_error(&error, cx);
+                }
                 return cli::CliResponse::failure(error);
             }
         }
@@ -480,6 +531,9 @@ pub(crate) fn internal_keymap() -> Vec<KeyBinding> {
         "ctrl-y"
     };
     let mut bindings = vec![
+        KeyBinding::new("f6", FocusFiles, Some("Rista")),
+        KeyBinding::new("enter", OpenTreeEntry, Some("Tree")),
+        KeyBinding::new("escape", FocusEditor, Some("Tree")),
         KeyBinding::new(undo_key, input::Undo, Some("RistaPreview")),
         KeyBinding::new(redo_key, input::Redo, Some("RistaPreview")),
         KeyBinding::new(undo_key, input::Undo, Some("RistaLivePreview")),
@@ -517,7 +571,7 @@ pub(crate) fn internal_keymap() -> Vec<KeyBinding> {
     bindings
 }
 
-fn menus(language: settings::Language) -> Vec<Menu> {
+fn menus(language: settings::Language, developer_tools: bool) -> Vec<Menu> {
     let mut app_items = vec![
         MenuItem::separator(),
         MenuItem::Action {
@@ -542,6 +596,16 @@ fn menus(language: settings::Language) -> Vec<Menu> {
     #[cfg(target_os = "macos")]
     app_items.push(MenuItem::Action {
         name: language
+            .text("Desktop Capture…", "Skrivebordsnotat…")
+            .into(),
+        action: Box::new(DesktopCapture),
+        os_action: None,
+        checked: false,
+        disabled: false,
+    });
+    #[cfg(target_os = "macos")]
+    app_items.push(MenuItem::Action {
+        name: language
             .text(
                 "Install Command-Line Tool",
                 "Installer kommandolinjeverktøy",
@@ -563,7 +627,7 @@ fn menus(language: settings::Language) -> Vec<Menu> {
             disabled: false,
         },
     ]);
-    vec![
+    let mut menus = vec![
         Menu::new("Rísta").items(app_items),
         Menu::new("File").items([
             MenuItem::Action {
@@ -718,15 +782,21 @@ fn menus(language: settings::Language) -> Vec<Menu> {
                 disabled: false,
             },
             MenuItem::separator(),
+            MenuItem::action(
+                language.text("Prose Assistance…", "Skrivehjelp…"),
+                ProseAssistance,
+            ),
             MenuItem::Action {
-                name: "Find…".into(),
+                name: language.text("Find in note…", "Finn i notat…").into(),
                 action: Box::new(input::Search),
                 os_action: None,
                 checked: false,
                 disabled: false,
             },
             MenuItem::Action {
-                name: "Find in Project…".into(),
+                name: language
+                    .text("Search vault contents…", "Søk i hvelvets innhold…")
+                    .into(),
                 action: Box::new(OpenProjectSearch),
                 os_action: None,
                 checked: false,
@@ -872,15 +942,39 @@ fn menus(language: settings::Language) -> Vec<Menu> {
                 disabled: false,
             },
             MenuItem::Action {
-                name: "Zen Mode".into(),
+                name: language.text("Zen Mode", "Zen-modus").into(),
                 action: Box::new(ToggleZen),
                 os_action: None,
                 checked: false,
                 disabled: false,
             },
+            MenuItem::action(
+                language.text("Sentence Focus", "Setningsfokus"),
+                ToggleSentenceFocus,
+            ),
+            MenuItem::action(
+                language.text("Typewriter Mode", "Skrivemaskinmodus"),
+                ToggleTypewriter,
+            ),
+            MenuItem::action(
+                language.text("Writing Focus…", "Skrivefokus…"),
+                WritingFocus,
+            ),
             MenuItem::separator(),
             MenuItem::Action {
-                name: "Command Palette…".into(),
+                name: language
+                    .text(
+                        "Quick switcher · Files and folders…",
+                        "Hurtigåpning · Filer og mapper…",
+                    )
+                    .into(),
+                action: Box::new(QuickOpen),
+                os_action: None,
+                checked: false,
+                disabled: false,
+            },
+            MenuItem::Action {
+                name: language.text("Command palette…", "Kommandopalett…").into(),
                 action: Box::new(OpenCommandPalette),
                 os_action: None,
                 checked: false,
@@ -895,5 +989,14 @@ fn menus(language: settings::Language) -> Vec<Menu> {
             },
         ]),
         Menu::new("Window"),
-    ]
+    ];
+    if !developer_tools {
+        for menu in &mut menus {
+            menu.items.retain(|item| {
+                !matches!(item, MenuItem::Action { action, .. }
+                if hotkeys::developer_action(action.as_ref()))
+            });
+        }
+    }
+    menus
 }
