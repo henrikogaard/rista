@@ -2,7 +2,23 @@
 
 The importer reads compatible preferences from the selected vault's `.obsidian` directory and shows a preview before applying them. It never writes to source configuration, notes, or templates, and does not run plugins, scripts, or network requests.
 
-Choose **Import vault settings…** in the command palette to retry at any time. On first opening a vault with supported configuration, the app offers the same preview once for that canonical vault. Cancel dismisses that offer; it does not import anything. Confirming **Import** applies the plan and completes the first offer; the command remains available for later retries.
+On first opening a vault with an `.obsidian` folder, Rísta offers a preview once for that canonical path. **Cancel** dismisses the offer. Reopen **Import vault settings…** from the command palette whenever you want to retry.
+
+## Check compatibility
+
+Choose **Check compatibility** in the preview or run **Check vault compatibility…** in the command palette. The optional check runs in the background against the files on disk. Save pending edits before checking them. Return to **Settings** to stop a running check or close the dialog to cancel. **Check again** rereads the notes. Reopen the preview to refresh preferences and enabled plugin IDs.
+
+The three totals count findings. One note can contribute to several groups. Each group includes up to five examples with relative paths.
+
+- **Unsupported** includes CSS snippets, scripted templates, unknown template expressions, unsupported queries and recognizable plugin blocks. Recreate styles with [JSON snippets](style-snippets.md) or replace a script with a declarative template. A plugin ID in the enabled list alone does not count as usage.
+- **Needs review** includes missing and ambiguous local targets, note classes, unsupported Canvas cards or geometry, Base problems and files skipped. A Base with both a table and an unsupported map contributes to two groups. Use a vault-relative path to disambiguate two notes with the same name.
+- **Supported** covers resolved links and embeds, recognized template syntax, native queries, compatible Base views and Canvas documents. The check inspects syntax without executing queries, expanding templates or validating every heading, property value or plugin behavior. Dataview and DataviewJS fences are identified separately from native queries. No JavaScript runs.
+
+The inventory skips hidden folders except for Obsidian snippets. It reports symbolic links, inaccessible documents, invalid UTF-8 and documents over 4 MiB as skipped. It reads saved Markdown, Base and Canvas files and indexes attachment names without opening attachment contents. Local link checks include Markdown destinations, wikilinks and aliases. Ordinary fenced code examples are ignored.
+
+## Choose what to import
+
+Use **Review settings** to return to the same choices. Clear any checkbox to keep the current value. Each compatible shortcut, folder rule and setting has its own row. Bookmarks are one group. If multiple rules target the same folder, only the final effective mapping appears. **Import** shows how many rows are selected. It is disabled when no rows are selected. Review the result for applied changes, skipped entries and warnings. Source plugins and markup stay in place.
 
 ## Scope
 

@@ -142,6 +142,24 @@ impl Index {
         }
     }
 
+    fn add_aliases(&mut self, path: &Path, aliases: Vec<String>) {
+        if aliases.is_empty() {
+            return;
+        }
+        // Count distinct destination files, even when a note repeats an alias
+        // or uses its own title as an alias with different capitalization.
+        let mut seen = HashSet::new();
+        for name in [path.file_name(), path.file_stem()].into_iter().flatten() {
+            seen.insert(name.to_string_lossy().to_lowercase());
+        }
+        for alias in aliases {
+            let key = alias.to_lowercase();
+            if seen.insert(key.clone()) {
+                *self.names.entry(key).or_default() += 1;
+            }
+        }
+    }
+
     fn resolve(&self, source: &Path, target: &str, wiki: bool) -> Kind {
         let plain = target.split(['#', '?']).next().unwrap_or_default().trim();
         let key = if wiki {
@@ -298,9 +316,7 @@ pub fn scan(root: &Path, enabled: Vec<String>, cancel: &AtomicBool) -> Option<Re
             }
             _ => {
                 if text.starts_with("---") {
-                    for alias in properties::frontmatter_aliases(&text) {
-                        *index.names.entry(alias.to_lowercase()).or_default() += 1;
-                    }
+                    index.add_aliases(path, properties::frontmatter_aliases(&text));
                     for class in properties::frontmatter_cssclasses(&text) {
                         report.record(Kind::Classes, path, &class);
                     }
@@ -346,7 +362,7 @@ mod tests {
         fs::create_dir_all(root.join(".obsidian/snippets")).unwrap();
         let files=[
             ("Index.md","---\ncssclasses: [wide]\n---\n[[Harbour]] [[Port]] ![[waves.png]] [missing](absent.md)\n\n~~~query\nhello\n~~~\n~~~dataviewjs\ndv.list()\n~~~\n~~~tasks\nnot done\n~~~\n~~~rust\n[[skip]]\n~~~\n"),
-            ("Harbour.md","---\naliases: [Port]\n---\n# Harbour\n"),
+            ("Harbour.md","---\naliases: [Port, PORT, Harbour, Harbour.md]\n---\n# Harbour\n"),
             ("Template.md","{{date:YYYY-MM-DD}} · <% tp.file.title %>"),
             ("Script.md","<%* tp.user.no() %>"),
             (".obsidian/snippets/column.css",".wide {}"),
