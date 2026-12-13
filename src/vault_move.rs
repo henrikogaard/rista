@@ -54,12 +54,6 @@ impl MovePlan {
         if destination.exists() || destination.is_symlink() {
             return Err(Error::DestinationExists);
         }
-        if unsaved
-            .iter()
-            .any(|doc| doc.path.starts_with(source) || doc.path.starts_with(destination))
-        {
-            return Err(Error::ExternalChange);
-        }
         let attachment_stamp = if source.is_file() && !crate::file_preview::is_document(source) {
             Some(crate::vault::content_stamp(source).ok_or(Error::ExternalChange)?)
         } else {
@@ -68,26 +62,57 @@ impl MovePlan {
         if undo.is_some_and(|plan| plan.attachment_stamp != attachment_stamp) {
             return Err(Error::ExternalChange);
         }
+        let edits = Self::plan_edits(root, source, destination, filters, unsaved, undo, false)?;
+        Ok(Self {
+            source: source.to_owned(),
+            destination: destination.to_owned(),
+            edits,
+            attachment_stamp,
+        })
+    }
+
+    fn plan_edits(
+        root: &Path,
+        source: &Path,
+        destination: &Path,
+        filters: &IgnoreFilters,
+        unsaved: &[Unsaved],
+        undo: Option<&Self>,
+        external: bool,
+    ) -> Result<Vec<Edit>, Error> {
+        if unsaved
+            .iter()
+            .any(|doc| doc.path.starts_with(source) || doc.path.starts_with(destination))
+        {
+            return Err(Error::ExternalChange);
+        }
         let mut paths = MovePaths::new(root, source, destination);
         let mut documents = Vec::new();
         let (files, incomplete) = crate::vault::move_files(root, filters);
-        if incomplete {
+        if incomplete || (external && !files.iter().any(|p| p == destination)) {
             return Err(Error::UnreadableNote);
         }
         paths.covers = cover_keys(&files)?;
         for path in files {
+            // For a move already performed by the provider, read the new file
+            // but resolve references as they were before the path changed.
+            let logical = if external && path == destination {
+                source.to_owned()
+            } else {
+                path.clone()
+            };
             let mut aliases = Vec::new();
             if reference_document(&path) {
-                let text = fs::read_to_string(&path).map_err(|_| Error::UnreadableNote)?;
+                let text = crate::external_file::read(&path).map_err(|_| Error::UnreadableNote)?;
                 if !crate::canvas::is_canvas(&path) {
                     aliases = crate::properties::frontmatter_aliases(&text);
                 }
                 if text.contains('[') || text.starts_with("---") || crate::canvas::is_canvas(&path)
                 {
-                    documents.push((path.clone(), text));
+                    documents.push((logical.clone(), text));
                 }
             }
-            paths.index(&path, &aliases);
+            paths.index(&logical, &aliases);
         }
 
         // A dirty editor can add a new reference or remove one still on disk.
@@ -132,12 +157,25 @@ impl MovePlan {
         if !originals.is_empty() {
             return Err(Error::ExternalChange);
         }
-        Ok(Self {
-            source: source.to_owned(),
-            destination: destination.to_owned(),
-            edits,
-            attachment_stamp,
-        })
+        Ok(edits)
+    }
+
+    /// Repair links only. The provider already owns the move, including on error.
+    pub fn repair_external(
+        root: &Path,
+        moved: &crate::vault::ExternalMove,
+        filters: &IgnoreFilters,
+        unsaved: &[Unsaved],
+    ) -> Result<Vec<PathBuf>, Error> {
+        if !moved.from.starts_with(root) || !moved.to.starts_with(root) || !moved.current() {
+            return Err(Error::ExternalChange);
+        }
+        let edits = Self::plan_edits(root, &moved.from, &moved.to, filters, unsaved, None, true)?;
+        if !moved.current() {
+            return Err(Error::ExternalChange);
+        }
+        Self::write_edits(root, &edits)?;
+        Ok(edits.into_iter().map(|edit| edit.next).collect())
     }
 
     pub fn changed_files(&self) -> impl Iterator<Item = &Path> {
@@ -162,11 +200,19 @@ impl MovePlan {
         )?;
         crate::explorer::move_entry(root, &self.source, &self.destination)
             .map_err(|_| Error::TransactionFailed)?;
-        if self.edits.is_empty() {
+        if let Err(error) = Self::write_edits(root, &self.edits) {
+            crate::explorer::move_entry(root, &self.destination, &self.source)
+                .map_err(|_| Error::RecoveryConflict)?;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn write_edits(root: &Path, edits: &[Edit]) -> Result<(), Error> {
+        if edits.is_empty() {
             return Ok(());
         }
-        let changes = self
-            .edits
+        let changes = edits
             .iter()
             .map(|edit| {
                 (
@@ -176,14 +222,8 @@ impl MovePlan {
                 )
             })
             .collect::<Vec<_>>();
-        // Composer stages the bytes, rechecks each baseline and rolls back
-        // partial writes, including history snapshots, on failure.
-        if let Err(error) = note_composer::edit_transaction(root, &changes) {
-            crate::explorer::move_entry(root, &self.destination, &self.source)
-                .map_err(|_| Error::RecoveryConflict)?;
-            return Err(error);
-        }
-        Ok(())
+        // Composer stages the bytes, checks each baseline and rolls back partial writes.
+        note_composer::edit_transaction(root, &changes)
     }
 }
 

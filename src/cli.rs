@@ -163,7 +163,18 @@ pub(crate) fn validate_gui_startup(requests: &[CliRequest]) -> Result<(), CliErr
     Ok(())
 }
 
+fn check_pending_download(path: &Path) -> Result<(), CliError> {
+    if crate::external_file::state(path) == Some(crate::external_file::State::Pending) {
+        return Err(CliError::new(
+            "Download pending. Make the file available offline first.",
+            "Venter på nedlasting. Gjør filen tilgjengelig uten nett først.",
+        ));
+    }
+    Ok(())
+}
+
 fn validate_readable_path(path: &Path) -> Result<(), CliError> {
+    check_pending_download(path)?;
     if path.is_dir() {
         let mut entries = fs::read_dir(path).map_err(io_error)?;
         if let Some(entry) = entries.next() {
@@ -1697,6 +1708,7 @@ pub(crate) fn validate_destination(
             ));
         };
         current.push(name);
+        check_pending_download(&current)?;
         let final_component = index + 1 == components.len();
         match fs::symlink_metadata(&current) {
             Ok(metadata) => {
@@ -1762,6 +1774,7 @@ pub(crate) fn create_parent_directories(root: &Path, destination: &Path) -> Resu
             ));
         };
         current.push(name);
+        check_pending_download(&current)?;
         match fs::symlink_metadata(&current) {
             Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
             Ok(_) => {
@@ -1954,10 +1967,19 @@ pub(crate) fn write_new_file(destination: &Path, bytes: &[u8]) -> io::Result<()>
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        fs::hard_link(&temporary, destination)
+        publish_new_file(&temporary, destination)
     })();
     let _ = fs::remove_file(temporary);
     result
+}
+
+fn publish_new_file(temporary: &Path, destination: &Path) -> io::Result<()> {
+    // A provider can reserve the logical name after validation, without
+    // creating a file at the destination that would stop the hard link.
+    if crate::external_file::reserved(destination) {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    fs::hard_link(temporary, destination)
 }
 
 fn append_atomically(
@@ -2050,7 +2072,7 @@ fn update_atomically(
             }
             fs::rename(&temporary, destination).map_err(io_error)?;
         } else {
-            fs::hard_link(&temporary, destination).map_err(io_error)?;
+            publish_new_file(&temporary, destination).map_err(io_error)?;
         }
         if baseline.is_none() {
             let _ = fs::remove_file(&temporary);
@@ -2064,6 +2086,7 @@ fn update_atomically(
 }
 
 pub(crate) fn read_bounded_bytes(path: &Path) -> Result<Vec<u8>, CliError> {
+    check_pending_download(path)?;
     let mut bytes = Vec::new();
     fs::File::open(path)
         .map_err(io_error)?
@@ -2100,6 +2123,7 @@ fn prepare_snapshot_directory(root: &Path, destination: &Path) -> Result<(), Cli
             ));
         };
         current.push(name);
+        check_pending_download(&current)?;
         match fs::symlink_metadata(&current) {
             Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
             Ok(_) => {
@@ -2745,6 +2769,72 @@ mod tests {
             &mut io::Cursor::new([]),
         )
         .is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn external_file_append_waits_for_a_pending_note() {
+        let root = temp_dir().canonicalize().unwrap();
+        let note = root.join("Report.md");
+        let marker = root.join(".Report.md.icloud");
+        fs::write(&marker, b"metadata").unwrap();
+        let command = Command::Append {
+            vault: root.clone(),
+            note: "Report.md".into(),
+            text: Some(" local".into()),
+        };
+        let append = || {
+            execute_write(
+                &command,
+                &Settings::default(),
+                chrono::Local::now().naive_local(),
+                &mut io::empty(),
+            )
+        };
+        let err = append().unwrap_err();
+        assert!(err.english.contains("Download pending"));
+        assert!(err.norwegian.contains("Venter på nedlasting"));
+        assert!(!note.exists());
+        assert_eq!(fs::read(&marker).unwrap(), b"metadata");
+
+        fs::remove_file(marker).unwrap();
+        fs::write(&note, b"peer").unwrap();
+        assert_eq!(append().unwrap(), note);
+        assert_eq!(fs::read(note).unwrap(), b"peer local");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn external_file_append_rechecks_a_pending_name_after_validation() {
+        let root = temp_dir().canonicalize().unwrap();
+        let note = root.join("Report.md");
+        validate_destination(&root, &note, true).unwrap();
+        let marker = root.join(".Report.md.icloud");
+        fs::write(&marker, b"metadata").unwrap();
+        assert!(append_atomically(&root, &note, b"local", false).is_err());
+        assert!(!note.exists());
+        assert_eq!(fs::read(&marker).unwrap(), b"metadata");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        fs::remove_file(marker).unwrap();
+        append_atomically(&root, &note, b"local", false).unwrap();
+        assert_eq!(fs::read(note).unwrap(), b"local");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn external_file_pending_folder_blocks_validation_and_creation() {
+        let root = temp_dir().canonicalize().unwrap();
+        let note = root.join("Inbox").join("Report.md");
+        validate_destination(&root, &note, false).unwrap();
+        let marker = root.join(".Inbox.icloud");
+        fs::write(&marker, b"metadata").unwrap();
+        assert!(create_parent_directories(&root, &note).is_err());
+        assert!(validate_destination(&root, &note, false).is_err());
+        assert!(!root.join("Inbox").exists());
+        assert_eq!(fs::read(&marker).unwrap(), b"metadata");
+        fs::remove_file(marker).unwrap();
+        create_parent_directories(&root, &note).unwrap();
+        assert!(root.join("Inbox").is_dir());
         fs::remove_dir_all(root).unwrap();
     }
 

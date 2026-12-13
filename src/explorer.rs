@@ -94,9 +94,31 @@ pub fn move_entry(root: &Path, source: &Path, destination: &Path) -> std::io::Re
     {
         return Err(Error::from(ErrorKind::InvalidInput));
     }
-    if std::fs::symlink_metadata(&destination).is_ok() {
+    if crate::external_file::state(&source) == Some(crate::external_file::State::Pending) {
+        return Err(Error::from(ErrorKind::WouldBlock));
+    }
+    if crate::external_file::reserved(&destination)
+        || std::fs::symlink_metadata(&destination).is_ok()
+    {
         return Err(Error::from(ErrorKind::AlreadyExists));
     }
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let source = CString::new(source.as_os_str().as_bytes())?;
+        let destination = CString::new(destination.as_os_str().as_bytes())?;
+        // SAFETY: both terminated paths live through this call. Refuse a
+        // destination that arrived after the existence check, including on restore.
+        if unsafe { libc::renamex_np(source.as_ptr(), destination.as_ptr(), libc::RENAME_EXCL) }
+            == 0
+        {
+            Ok(())
+        } else {
+            Err(Error::last_os_error())
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
     std::fs::rename(source, destination)
 }
 

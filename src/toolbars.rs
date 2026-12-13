@@ -384,6 +384,10 @@ impl Workspace {
                 row = row.child(div().max_w(px(180.)).truncate().child(status));
             }
             let state = match (doc.conflict, doc.dirty) {
+                (true, _) if doc.file_state != Some(crate::external_file::State::Conflict) => doc
+                    .file_state
+                    .map(|s| s.label(self.settings.language))
+                    .unwrap_or_default(),
                 (true, true) => self.tr("Conflict · Unsaved", "Konflikt · Ulagret"),
                 (true, false) => self.tr("Changed on disk", "Endret på disken"),
                 (false, true) => self.tr("Unsaved", "Ulagret"),

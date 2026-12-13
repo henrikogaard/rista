@@ -371,19 +371,21 @@ fn index_path(root: &Path) -> PathBuf {
     trash_dir(root).join(INDEX_NAME)
 }
 
-fn read_index(root: &Path) -> Vec<TrashEntry> {
-    std::fs::read_to_string(index_path(root))
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+fn read_index(root: &Path) -> io::Result<(Vec<TrashEntry>, Option<String>)> {
+    let path = index_path(root);
+    match crate::external_file::read(&path) {
+        Ok(text) => Ok((serde_json::from_str(&text)?, Some(text))),
+        Err(crate::external_file::State::Missing) => Ok((vec![], None)),
+        Err(state) => Err(state.error()),
+    }
 }
 
-fn write_index(root: &Path, entries: &[TrashEntry]) {
-    let Ok(dir) = checked_meta_dir(root, &trash_dir(root)) else {
-        return;
-    };
-    if let Ok(json) = serde_json::to_string_pretty(entries) {
-        let _ = std::fs::write(dir.join(INDEX_NAME), json);
+fn write_index(root: &Path, before: Option<String>, entries: &[TrashEntry]) -> io::Result<()> {
+    let path = index_path(root);
+    let json = serde_json::to_vec_pretty(entries)?;
+    match before {
+        Some(text) => crate::document::guarded_write(&path, text.as_bytes(), &json),
+        None => crate::cli::write_new_file(&path, &json),
     }
 }
 
@@ -461,19 +463,25 @@ pub fn move_to_trash(root: &Path, path: &Path) -> io::Result<String> {
         suffix += 1;
         trashed = format!("{}--{name}", stamp + suffix);
     }
-    std::fs::rename(path, trash.join(&trashed))?;
-    let mut index = read_index(root);
+    let (mut index, previous) = read_index(root)?;
+    let destination = trash.join(&trashed);
+    crate::explorer::move_entry(root, path, &destination)?;
     index.push(TrashEntry {
         trashed: trashed.clone(),
         original: crate::native_path::portable(rel),
     });
-    write_index(root, &index);
+    if let Err(err) = write_index(root, previous, &index) {
+        crate::explorer::move_entry(root, &destination, path)?;
+        return Err(err);
+    }
     Ok(trashed)
 }
 
 /// Trash contents in deletion order, oldest first.
 pub fn trash_entries(root: &Path) -> Vec<TrashEntry> {
     read_index(root)
+        .unwrap_or_default()
+        .0
         .into_iter()
         .filter(|e| trash_dir(root).join(&e.trashed).exists())
         .collect()
@@ -481,7 +489,7 @@ pub fn trash_entries(root: &Path) -> Vec<TrashEntry> {
 
 /// Restore a trashed entry to its original vault-relative path.
 pub fn restore(root: &Path, trashed_name: &str) -> io::Result<()> {
-    let mut index = read_index(root);
+    let (mut index, previous) = read_index(root)?;
     let Some(ix) = index.iter().position(|e| e.trashed == trashed_name) else {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
@@ -515,9 +523,8 @@ pub fn restore(root: &Path, trashed_name: &str) -> io::Result<()> {
             "trash index contains an unsafe path",
         ));
     }
-    std::fs::rename(source, &target)?;
-    write_index(root, &index);
-    Ok(())
+    crate::explorer::move_entry(root, &source, &target)?;
+    write_index(root, previous, &index)
 }
 
 /// `1728123456` → `"2026-10-04 17:30"`.
@@ -610,6 +617,28 @@ mod tests {
         assert!(trash_entries(&root).is_empty());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn external_file_reappearing_at_restore_does_not_lose_either_copy() {
+        let root = temp_vault();
+        let note = root.join("Plan.md");
+        std::fs::write(&note, "local").unwrap();
+        let name = move_to_trash(&root, &note).unwrap();
+        let marker = root.join(".Plan.md.icloud");
+        std::fs::write(&marker, "pending").unwrap();
+        assert!(restore(&root, &name).is_err());
+        assert!(!note.exists());
+        std::fs::remove_file(marker).unwrap();
+        std::fs::write(&note, "remote").unwrap();
+        assert!(restore(&root, &name).is_err());
+        assert_eq!(std::fs::read_to_string(note).unwrap(), "remote");
+        assert_eq!(
+            std::fs::read_to_string(trash_dir(&root).join(name)).unwrap(),
+            "local"
+        );
+        assert_eq!(trash_entries(&root).len(), 1);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

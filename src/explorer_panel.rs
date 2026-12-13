@@ -42,6 +42,35 @@ impl Workspace {
         }
     }
 
+    pub(super) fn unsaved_for_move(
+        &mut self,
+        root: &Path,
+        cx: &mut Context<Self>,
+    ) -> Option<Vec<Unsaved>> {
+        let peers = cx.global::<crate::windows::WindowManager>().records.clone();
+        let mut unsaved = Vec::new();
+        self.collect_unsaved(root, &mut unsaved, cx);
+        for peer in peers.iter().filter(|peer| peer.id != self.window_id) {
+            let result = peer.window.update(cx, |_, _, cx| {
+                peer.workspace.update(cx, |workspace, cx| {
+                    workspace.collect_unsaved(root, &mut unsaved, cx);
+                })
+            });
+            if !matches!(result, Ok(Ok(()))) {
+                self.note_status(
+                    self.tr(
+                        "Could not check another window.",
+                        "Kunne ikke kontrollere et annet vindu.",
+                    ),
+                    cx,
+                );
+                return None;
+            }
+        }
+
+        Some(unsaved)
+    }
+
     pub(super) fn move_with_links(
         &mut self,
         source: PathBuf,
@@ -128,26 +157,7 @@ impl Workspace {
         };
 
         let peers = cx.global::<crate::windows::WindowManager>().records.clone();
-        let mut unsaved = Vec::new();
-        self.collect_unsaved(&root, &mut unsaved, cx);
-        for peer in peers.iter().filter(|peer| peer.id != self.window_id) {
-            let result = peer.window.update(cx, |_, _, cx| {
-                peer.workspace.update(cx, |workspace, cx| {
-                    workspace.collect_unsaved(&root, &mut unsaved, cx);
-                })
-            });
-            if !matches!(result, Ok(Ok(()))) {
-                self.note_status(
-                    self.tr(
-                        "Could not check another window.",
-                        "Kunne ikke kontrollere et annet vindu.",
-                    ),
-                    cx,
-                );
-                return None;
-            }
-        }
-
+        let unsaved = self.unsaved_for_move(&root, cx)?;
         let result = MovePlan::prepare(
             &root,
             source,
@@ -336,6 +346,19 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.vault
+            .update(cx, |vault, cx| vault.refresh_after_move(changed, cx));
+        self.follow_moved_entry(source, destination, changed, window, cx);
+    }
+
+    pub(super) fn follow_moved_entry(
+        &mut self,
+        source: &Path,
+        destination: &Path,
+        changed: &[&Path],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let repoint = |path: &mut PathBuf| {
             crate::explorer::repoint_path(path, source, destination);
         };
@@ -384,8 +407,6 @@ impl Workspace {
         self.settings.bookmarks.repoint(source, destination);
         crate::writing::repoint_goals(&mut self.settings.writing_goals, source, destination);
         self.persist_bookmarks(cx);
-        self.vault
-            .update(cx, |vault, cx| vault.refresh_after_move(changed, cx));
         if let Some(page) = &self.folder {
             let mut path = page.path.clone();
             repoint(&mut path);

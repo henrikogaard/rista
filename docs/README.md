@@ -36,6 +36,7 @@ records what shipped in each release, including the four modes in 0.4.0.
 - [Transfer preferences](personal-profile.md) — review app and vault settings before applying or restoring a profile.
 - [Task agenda](task-agenda.md) — checkbox dates, priorities, repeats, reminders, moves and Undo.
 - [Folder pages](folder-pages.md) — personal views, shared introductions, pins, filters and the [attachment browser](folder-pages.md#browse-attachments).
+- [External file recovery](external-file-recovery.md) — compare edits, keep both versions and repair links after moves.
 - [Workspace design](workspace-design.md) — density, controls and the light and dark visual reference.
 - [Workspace presets](workspace-presets.md) — preview, customize and restore per-vault arrangements without replacing tabs.
 - [Import note collections / Importer notatsamlinger](collection-import.md) — local Markdown exports from Notion, Bear and Apple Notes.

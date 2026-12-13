@@ -9,17 +9,30 @@ pub struct HistoryView {
     path: PathBuf,
     snapshots: Vec<(u64, PathBuf)>,
     selected: Option<usize>,
+    local_count: usize,
+    failed: bool,
     language: Language,
 }
 
 impl HistoryView {
-    pub fn new(doc: Entity<Document>, root: PathBuf, path: PathBuf, language: Language) -> Self {
-        let snapshots = crate::history::snapshots(&root, &path);
+    pub fn new(
+        doc: Entity<Document>,
+        root: Option<PathBuf>,
+        path: PathBuf,
+        language: Language,
+    ) -> Self {
+        let mut snapshots = crate::external_file::drafts(&path);
+        let local_count = snapshots.len();
+        if let Some(root) = root {
+            snapshots.extend(crate::history::snapshots(&root, &path));
+        }
         Self {
             doc,
             path,
             selected: (!snapshots.is_empty()).then_some(0),
             snapshots,
+            local_count,
+            failed: false,
             language,
         }
     }
@@ -39,7 +52,7 @@ impl Render for HistoryView {
             .unwrap_or_default();
         let preview = selected
             .and_then(|index| self.snapshots.get(index))
-            .and_then(|(_, file)| std::fs::read_to_string(file).ok())
+            .and_then(|(_, file)| crate::external_file::read(file).ok())
             .map(|snapshot| {
                 // `simple_diff` compares lines, so it cannot tell a
                 // newline-only change from no change; compare the text.
@@ -63,9 +76,21 @@ impl Render for HistoryView {
             );
         }
         for (index, (timestamp, _)) in self.snapshots.iter().enumerate() {
+            let kind = if index < self.local_count {
+                language.text("Local recovery", "Lokal gjenoppretting")
+            } else {
+                language.text("Page history", "Sidehistorikk")
+            };
+            let label = format!(
+                "{} · {} · {}",
+                kind,
+                crate::history::format_epoch(*timestamp),
+                index + 1
+            );
             list = list.child(
                 div()
                     .id(("history-row", index))
+                    .named_action(label.clone(), cx.theme().ring)
                     .w_full()
                     .px_3()
                     .py_1p5()
@@ -77,10 +102,11 @@ impl Render for HistoryView {
                         div()
                             .text_sm()
                             .text_color(cx.theme().foreground)
-                            .child(crate::history::format_epoch(*timestamp)),
+                            .child(label),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.selected = Some(index);
+                        this.failed = false;
                         cx.notify();
                     })),
             );
@@ -96,8 +122,13 @@ impl Render for HistoryView {
                     .overflow_y_scroll()
                     .child(list),
             )
+            .when(self.failed || (selected.is_some() && preview.is_none()), |this| this.child(
+                div().text_sm().text_color(cx.theme().danger).child(language.text(
+                    "Could not restore safely. Check the file and reopen history.",
+                    "Kunne ikke gjenopprette trygt. Kontroller filen og åpne historikken på nytt."))))
             .when_some(preview, |this, (snapshot, diff, identical)| {
                 let newline_only = !identical && diff.is_empty();
+                let path = self.path.clone();
                 this.child(
                     v_flex()
                         .gap_2()
@@ -141,11 +172,16 @@ impl Render for HistoryView {
                                     "Restore this version"
                                 })
                                 .disabled(identical)
-                                .on_click(move |_, window, cx| {
-                                    let text = snapshot.clone();
-                                    doc.update(cx, |doc, cx| doc.restore_text(text, window, cx));
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if doc.read(cx).path != path || doc.read(cx).composer_source(cx) != current
+                                        || doc.update(cx, |doc, cx| doc.preserve_draft(cx)).is_err() {
+                                        this.failed = true;
+                                        cx.notify();
+                                        return;
+                                    }
+                                    doc.update(cx, |doc, cx| doc.restore_text(snapshot.clone(), window, cx));
                                     window.close_dialog(cx);
-                                }),
+                                })),
                         ),
                 )
             })
@@ -159,7 +195,7 @@ fn patch_body(diff: &str) -> impl Iterator<Item = &str> {
     diff.lines().skip(3)
 }
 
-fn render_patch(diff: &str, cx: &Context<HistoryView>) -> impl IntoElement {
+pub(super) fn render_patch(diff: &str, cx: &App) -> impl IntoElement {
     v_flex()
         .w_full()
         .font_family("monospace")

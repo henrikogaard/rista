@@ -239,11 +239,18 @@ fn read_bounded(path: &Path, total: &mut usize) -> Result<Vec<u8>, ComposeError>
     Ok(bytes)
 }
 
-fn guarded_write(path: &Path, before: Option<&[u8]>, after: &[u8]) -> Result<(), ComposeError> {
+pub(crate) fn guarded_write(
+    path: &Path,
+    before: Option<&[u8]>,
+    after: &[u8],
+) -> Result<(), ComposeError> {
     match before {
         Some(before) => {
             let metadata = fs::symlink_metadata(path).map_err(|_| ComposeError::ExternalChange)?;
-            if !metadata.is_file() || metadata.len() != before.len() as u64 {
+            if !metadata.is_file()
+                || crate::external_file::dataless(&metadata)
+                || metadata.len() != before.len() as u64
+            {
                 return Err(ComposeError::ExternalChange);
             }
             if metadata.permissions().readonly() {
@@ -252,7 +259,9 @@ fn guarded_write(path: &Path, before: Option<&[u8]>, after: &[u8]) -> Result<(),
             let temp = write_temporary(path, after)?;
             // Staging may take time. Verify the original immediately before
             // replacing it and keep the file's permissions on the new inode.
-            if fs::read(path).ok().as_deref() != Some(before) {
+            if crate::external_file::state(path).is_some()
+                || fs::read(path).ok().as_deref() != Some(before)
+            {
                 let _ = fs::remove_file(temp);
                 return Err(ComposeError::ExternalChange);
             }
@@ -264,10 +273,7 @@ fn guarded_write(path: &Path, before: Option<&[u8]>, after: &[u8]) -> Result<(),
             }
         }
         None => {
-            let temp = write_temporary(path, after)?;
-            let install = fs::hard_link(&temp, path);
-            let _ = fs::remove_file(&temp);
-            install.map_err(|error| {
+            crate::cli::write_new_file(path, after).map_err(|error| {
                 if error.kind() == io::ErrorKind::AlreadyExists {
                     ComposeError::DestinationExists
                 } else {
