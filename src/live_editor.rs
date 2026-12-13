@@ -2419,6 +2419,7 @@ impl Render for LiveView {
             &self.folded_headings,
         );
         let show_inline_title = !inline_title_duplicated(&doc_title, &parsed.blocks);
+        let dimming = self.dimming(cx);
 
         let image_resolver = {
             let vault_ref = vault.read(cx);
@@ -2582,7 +2583,6 @@ impl Render for LiveView {
         }
 
         // ── Live Blocks (matched strictly by byte span; never duplicated) ──
-        let dimming = self.dimming(cx);
         let empty_line_h = (body_font_size * 1.5).ceil();
         for (slot_ix, slot) in slots.iter().enumerate() {
             let (block_ix, collapsed_count) = match slot {

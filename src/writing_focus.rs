@@ -62,20 +62,13 @@ impl Workspace {
         }
     }
 
-    pub(super) fn on_toggle_zen(
-        &mut self,
-        _: &ToggleZen,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.zen = !self.zen;
+    pub(super) fn zen_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.zen {
             self.zen_origin = Some(self.writing_origin(window, cx));
             self.refocus(window, cx);
         } else if let Some(origin) = self.zen_origin.take() {
             self.restore_writing_origin(origin, window, cx);
         }
-        cx.notify();
     }
 
     pub(super) fn apply_writing_modes(&self, window: &mut Window, cx: &mut Context<Self>) {

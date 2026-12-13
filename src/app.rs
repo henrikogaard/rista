@@ -7886,6 +7886,13 @@ impl Workspace {
         cx.notify();
     }
 
+    fn on_toggle_zen(&mut self, _: &ToggleZen, _w: &mut Window, cx: &mut Context<Self>) {
+        self.peek = None;
+        self.zen = !self.zen;
+        self.zen_changed(_w, cx);
+        cx.notify();
+    }
+
     /// Star/unstar a note — pinned group at the top of the sidebar,
     /// persisted in settings (absolute paths).
     fn toggle_star(&mut self, path: PathBuf, cx: &mut Context<Self>) {

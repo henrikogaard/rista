@@ -21,7 +21,8 @@ impl Dimming {
         match self {
             Self::Gentle => 0.18,
             Self::Balanced => 0.30,
-            Self::Strong => 0.42,
+            // Keep Graphite Day prose above 4.5:1 even at the strongest setting.
+            Self::Strong => 0.38,
         }
     }
 }
