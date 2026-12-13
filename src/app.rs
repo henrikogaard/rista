@@ -9181,6 +9181,8 @@ impl Workspace {
         }
     }
 
+    const SETTINGS_SHEET_WIDTH: f32 = 420.;
+
     // The component sheet hardcodes an unnamed close button. Use the same
     // base sheet and focus trap with a localized header and close action.
     fn render_settings_sheet(
@@ -9198,7 +9200,7 @@ impl Workspace {
             .top(cx.theme().sheet.margin_top)
             .right_0()
             .bottom_0()
-            .w(px(420.))
+            .w(px(Self::SETTINGS_SHEET_WIDTH))
             .bg(cx.theme().background)
             .border_l_1()
             .border_color(cx.theme().border)
@@ -17396,7 +17398,7 @@ impl Workspace {
             )
     }
 
-    fn render_status_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_status_bar(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
         let ui = Metrics::get(cx);
         let doc = self.active_doc();
         // Boards, images and folder pages have no caret, words or view mode.
@@ -17429,8 +17431,7 @@ impl Workspace {
                 )
             })
             .unwrap_or_default();
-        let compact =
-            window.viewport_size().width < px(960.) || self.status_note.is_some() || conflict;
+        let compact = width < px(960.) || self.status_note.is_some() || conflict;
 
         let mode_label = match self.settings.view_mode {
             ViewMode::Live => self.tr("Live", "Direkte"),
@@ -17816,6 +17817,11 @@ impl Render for Workspace {
         let has_workspace = vault_open || !self.docs.is_empty();
         let gutter = Metrics::get(cx).gap / 2.;
         let previewing = self.settings_sheet.is_some() && self.active_doc().is_some();
+        let sheet_width = px(if previewing {
+            Self::SETTINGS_SHEET_WIDTH
+        } else {
+            0.
+        });
         let sidebar_visible = vault_open
             && !self.settings.sidebar_collapsed
             && !self.zen
@@ -17829,7 +17835,7 @@ impl Render for Workspace {
 
         let root = v_flex()
             .size_full()
-            .when(previewing, |root| root.pr(px(420.)))
+            .pr(sheet_width)
             .relative()
             // Editor history is action-only. Mount its normal handlers for one
             // frame in Preview, without moving focus or showing a source pane.
@@ -18298,7 +18304,7 @@ impl Render for Workspace {
                     .into_any_element()
             }))
             .when(!self.zen && has_workspace, |this| {
-                this.child(self.render_status_bar(window, cx))
+                this.child(self.render_status_bar(window.viewport_size().width - sheet_width, cx))
             })
             .when_some(self.peek.clone(), |this, (kind, pos)| {
                 this.child(self.render_peek_card(&kind, pos, window, cx))
