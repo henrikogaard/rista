@@ -12806,13 +12806,19 @@ impl Workspace {
             .when(has_workspace, |row| row.child(nav_buttons));
 
         let center_tabs = if has_workspace && self.single_editor_group() {
+            // Keep the tabs' intrinsic width out of the native title bar's
+            // minimum width. Only the strip should scroll when tabs overflow.
             div()
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .flex()
-                .items_center()
-                .child(self.render_pill_tab_strip(self.layout.focused(), true, cx))
+                .relative()
+                .overflow_hidden()
+                .child(div().absolute().inset_0().child(self.render_pill_tab_strip(
+                    self.layout.focused(),
+                    true,
+                    cx,
+                )))
                 .into_any_element()
         } else {
             div().flex_1().min_w_0().into_any_element()
@@ -12830,91 +12836,94 @@ impl Workspace {
             .pr_3()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
-                Button::new("title-local-graph")
-                    .ghost()
-                    .xsmall()
-                    .selected(self.settings.graph_dock_open)
-                    .toggled(self.settings.graph_dock_open)
-                    .named_icon(self.tr("Toggle local graph", "Vis/skjul lokal graf"))
-                    .icon(assets::IconName::Waypoints)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.on_toggle_local_graph_panel(&ToggleLocalGraphPanel, window, cx);
-                    })),
+                ui.choice(
+                    ui.tool(
+                        "title-local-graph",
+                        assets::IconName::Waypoints,
+                        self.tr("Toggle local graph", "Vis/skjul lokal graf"),
+                    ),
+                    self.settings.graph_dock_open,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.on_toggle_local_graph_panel(&ToggleLocalGraphPanel, window, cx);
+                })),
             )
             .child(
-                Button::new("title-agent-panel")
-                    .ghost()
-                    .xsmall()
-                    .selected(self.settings.agent_open)
-                    .toggled(self.settings.agent_open)
-                    .named_icon(self.tr("Toggle agent panel", "Vis/skjul agentpanel"))
-                    .icon(assets::IconName::MessageSquareQuote)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.on_toggle_agent_panel(&ToggleAgentPanel, window, cx);
-                    })),
+                ui.choice(
+                    ui.tool(
+                        "title-agent-panel",
+                        assets::IconName::MessageSquareQuote,
+                        self.tr("Toggle agent panel", "Vis/skjul agentpanel"),
+                    ),
+                    self.settings.agent_open,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.on_toggle_agent_panel(&ToggleAgentPanel, window, cx);
+                })),
             )
             .child(
-                Button::new("toggle-inspector")
-                    .ghost()
-                    .xsmall()
-                    .selected(self.settings.inspector_open)
-                    .toggled(self.settings.inspector_open)
-                    .named_icon(self.tr("Toggle inspector", "Vis/skjul inspektør"))
-                    .icon(assets::IconName::TableProperties)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.settings.inspector_open = !this.settings.inspector_open;
-                        this.persist_settings(cx);
-                        cx.notify();
-                    })),
+                ui.choice(
+                    ui.tool(
+                        "toggle-inspector",
+                        assets::IconName::TableProperties,
+                        self.tr("Toggle inspector", "Vis/skjul inspektør"),
+                    ),
+                    self.settings.inspector_open,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.settings.inspector_open = !this.settings.inspector_open;
+                    this.persist_settings(cx);
+                    cx.notify();
+                })),
             )
             .child(
-                Button::new("palette")
-                    .ghost()
-                    .xsmall()
-                    .named_icon(search_tip)
-                    .icon(assets::IconName::Search)
+                ui.tool("palette", assets::IconName::Search, search_tip)
                     .label(PALETTE_SHORTCUT)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open_palette(window, cx);
                     })),
             )
             .child(
-                Button::new("workspace-layouts")
-                    .ghost()
-                    .xsmall()
-                    .named_icon(self.tr("Workspace layouts", "Arbeidsområdeoppsett"))
-                    .icon(assets::IconName::LayoutDashboard)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.show_workspace_picker(PaletteCmd::LoadWorkspace, window, cx);
-                    })),
+                ui.tool(
+                    "workspace-layouts",
+                    assets::IconName::LayoutDashboard,
+                    self.tr("Workspace layouts", "Arbeidsområdeoppsett"),
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.show_workspace_picker(PaletteCmd::LoadWorkspace, window, cx);
+                })),
             )
             .child(
-                Button::new("theme")
-                    .ghost()
-                    .xsmall()
-                    .named_icon(self.tr("Toggle appearance", "Bytt utseende"))
-                    .icon(if dark {
+                ui.tool(
+                    "theme",
+                    if dark {
                         assets::IconName::Sun
                     } else {
                         assets::IconName::Moon
-                    })
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.on_toggle_theme(&ToggleTheme, window, cx);
-                    })),
+                    },
+                    self.tr("Toggle appearance", "Bytt utseende"),
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.on_toggle_theme(&ToggleTheme, window, cx);
+                })),
             )
             .child(
-                Button::new("settings")
-                    .ghost()
-                    .xsmall()
-                    .named_icon(self.tr("Settings", "Innstillinger"))
-                    .icon(assets::IconName::Settings)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.on_open_settings(&OpenSettings, window, cx);
-                    })),
+                ui.tool(
+                    "settings",
+                    assets::IconName::Settings,
+                    self.tr("Settings", "Innstillinger"),
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.on_open_settings(&OpenSettings, window, cx);
+                })),
             );
 
         let workspace = cx.entity();
         TitleBar::new()
+            .bg(theme.title_bar)
             .h(ui.header - px(2.))
             .border_0()
             // Linux client-side decorations: the title bar's close button would
@@ -14266,6 +14275,10 @@ impl Workspace {
             .unwrap_or_else(|| "Rísta".to_string());
         let monogram = vault_monogram(&vault_name);
         let inbox_count = self.inbox_count(cx);
+        // Six fixed actions share the rail, even at the minimum sidebar width.
+        let rail_tool = |id: &'static str, icon, label: &'static str| {
+            ui.tool(id, icon, label).min_w(px(24.)).flex_1()
+        };
         let home_active = self
             .folder
             .as_ref()
@@ -14399,17 +14412,11 @@ impl Workspace {
                         h_flex()
                             .w_full()
                             .px(ui.gap)
-                            .flex_wrap()
                             .pb_1()
-                            .gap_1()
+                            .justify_between()
                             .items_center()
                             .child(
-                                Button::new("vault-home")
-                                    .ghost()
-                                    .xsmall()
-                                    .selected(home_active).toggled(home_active)
-                                    .icon(assets::IconName::House)
-                                    .named_icon(self.tr("Home dashboard", "Hjem-oversikt"))
+                                ui.choice(rail_tool("vault-home", assets::IconName::House, self.tr("Home dashboard", "Hjem-oversikt")), home_active, cx)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         if let Some(root) = this.vault.read(cx).root.clone() {
                                             this.open_folder_page(root, window, cx);
@@ -14417,24 +14424,19 @@ impl Workspace {
                                     })),
                             )
                             .child(
-                                ui.tool("workspace-daily-note", assets::IconName::CalendarDays, self.tr("Today's daily note", "Dagens notat"))
+                                rail_tool("workspace-daily-note", assets::IconName::CalendarDays, self.tr("Today's daily note", "Dagens notat"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.on_open_daily(&OpenDailyNote, window, cx);
                                     })),
                             )
                             .child(
-                                Button::new("workspace-inbox")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(assets::IconName::Inbox)
-                                    .when(inbox_count > 0, |btn| btn.label(inbox_count.to_string()))
-                                    .named_icon(self.tr("Inbox", "Innboks"))
+                                rail_tool("workspace-inbox", assets::IconName::Inbox, self.tr("Inbox", "Innboks")).when(inbox_count > 0, |btn| btn.label(inbox_count.to_string()))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.on_open_inbox(&OpenInbox, window, cx);
                                     })),
                             )
                             .child(
-                                ui.tool("workspace-tasks", assets::IconName::ListTodo, self.tr("Tasks", "Oppgaver"))
+                                rail_tool("workspace-tasks", assets::IconName::ListTodo, self.tr("Tasks", "Oppgaver"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.settings.inspector_open = true;
                                         this.tasks_open = true;
@@ -14444,18 +14446,13 @@ impl Workspace {
                                     })),
                             )
                             .child(
-                                Button::new("workspace-graph")
-                                    .ghost()
-                                    .xsmall()
-                                    .selected(self.graph.is_some()).toggled(self.graph.is_some())
-                                    .icon(assets::IconName::Waypoints)
-                                    .named_icon(self.tr("Graph view", "Grafvisning"))
+                                ui.choice(rail_tool("workspace-graph", assets::IconName::Waypoints, self.tr("Graph view", "Grafvisning")), self.graph.is_some(), cx)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.on_open_graph(&OpenGraph, window, cx);
                                     })),
                             )
                             .child(
-                                ui.tool("workspace-capture", assets::IconName::SquarePen, self.tr("Quick capture", "Hurtignotat"))
+                                rail_tool("workspace-capture", assets::IconName::SquarePen, self.tr("Quick capture", "Hurtignotat"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.on_quick_capture(&QuickCapture, window, cx);
                                     })),
@@ -14479,12 +14476,7 @@ impl Workspace {
                             .gap_0p5()
                             .items_center()
                             .child(
-                                Button::new("notes-filter-toggle")
-                                    .ghost()
-                                    .xsmall()
-                                    .selected(show_controls).toggled(show_controls)
-                                    .icon(assets::IconName::Search)
-                                    .named_icon(self.tr("Filter files", "Filtrer filer"))
+                                ui.choice(ui.tool("notes-filter-toggle", assets::IconName::Search, self.tr("Filter files", "Filtrer filer")), show_controls, cx)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.explorer_search_open = !this.explorer_search_open;
                                         if this.explorer_search_open {
@@ -14562,7 +14554,7 @@ impl Workspace {
                                         let folder_icon_color = if depth == 0 {
                                             folder_accent_color(item.label.as_ref(), theme)
                                         } else {
-                                            theme.muted_foreground.opacity(0.8)
+                                            theme.muted_foreground
                                         };
                                         let file_icon: Option<(assets::IconName, Hsla)> = if is_folder
                                         {
@@ -14626,10 +14618,8 @@ impl Workspace {
                                             .py_0()
                                             .px_2()
                                             .text_size(ui.label)
-                                            .text_color(if is_active {
+                                            .text_color(if is_active || is_folder {
                                                 theme.foreground
-                                            } else if is_folder {
-                                                theme.foreground.opacity(0.88)
                                             } else {
                                                 theme.sidebar_foreground
                                             })
@@ -14690,7 +14680,7 @@ impl Workspace {
                                                                 .items_center()
                                                                 .child(
                                                                     Icon::new(icon)
-                                                                        .size_3p5()
+                                                                        .with_size(ui.icon)
                                                                         .text_color(tint),
                                                                 ),
                                                         )
@@ -15119,55 +15109,9 @@ impl Workspace {
                             .py(ui.inset),
                     )
                     .when(show_toc_rail, |container| {
-                        let ticks =
-                            headings
-                                .iter()
-                                .take(24)
-                                .enumerate()
-                                .map(|(ix, (line, level, _))| {
-                                    let line = *line;
-                                    let tick_w = match *level {
-                                        1 => px(14.),
-                                        2 => px(10.),
-                                        _ => px(6.),
-                                    };
-                                    let tick_color = if ix == 0 {
-                                        theme.red.opacity(0.75)
-                                    } else {
-                                        theme.muted_foreground.opacity(0.32)
-                                    };
-                                    let doc = toc_doc.clone();
-                                    div()
-                                        .id(("preview-toc-tick", ix))
-                                        .w(px(18.))
-                                        .h(px(8.))
-                                        .flex()
-                                        .items_center()
-                                        .justify_end()
-                                        .cursor_pointer()
-                                        .on_click(move |_, window, cx| {
-                                            doc.update(cx, |doc, cx| {
-                                                doc.jump_to_line(line, window, cx)
-                                            });
-                                        })
-                                        .child(
-                                            div()
-                                                .w(tick_w)
-                                                .h(px(1.5))
-                                                .rounded_full()
-                                                .bg(tick_color)
-                                                .hover(|s| s.bg(theme.foreground)),
-                                        )
-                                });
-                        container.child(
-                            v_flex()
-                                .absolute()
-                                .right_3()
-                                .top(px(72.))
-                                .gap(px(1.))
-                                .items_end()
-                                .children(ticks),
-                        )
+                        container.child(ui.outline_rail(&headings, cx, move |line, window, cx| {
+                            toc_doc.update(cx, |doc, cx| doc.jump_to_line(line, window, cx));
+                        }))
                     }),
             )
             .when(!mentions.is_empty(), |this| {
@@ -15747,10 +15691,15 @@ impl Workspace {
             .role(Role::Group)
             .aria_label(self.tr("Editor pane", "Redigeringsfelt"))
             .aria_selected(group == self.layout.focused())
-            .when(
-                !self.single_editor_group() && group == self.layout.focused(),
-                |pane| pane.border_t_2().border_color(cx.theme().ring),
-            )
+            .when(!self.single_editor_group(), |pane| {
+                // Reserve the rule in both panes so switching focus never moves the page.
+                pane.border_t_2()
+                    .border_color(if group == self.layout.focused() {
+                        cx.theme().ring
+                    } else {
+                        cx.theme().group_box
+                    })
+            })
             .overflow_hidden()
             .capture_any_mouse_down({
                 let group_view = group_view.clone();
@@ -16297,11 +16246,12 @@ impl Workspace {
         let view = cx.entity();
 
         let mut crumbs = h_flex()
+            .id("document-path")
             .flex_1()
-            .min_w_0()
+            .min_w(px(140.))
             .gap_1()
             .items_center()
-            .overflow_hidden()
+            .overflow_x_scroll()
             .text_size(ui.label)
             .text_color(theme.muted_foreground);
 
@@ -16315,23 +16265,8 @@ impl Workspace {
                         .map(|s| s.to_string_lossy().to_string())
                         .unwrap_or_else(|| name.to_string());
                     if segs.is_empty() {
-                        let root_target = root.clone();
                         crumbs = crumbs
-                            .child(
-                                div()
-                                    .id("crumb-vault")
-                                    .cursor_pointer()
-                                    .hover(|s| s.text_color(theme.foreground))
-                                    .child(
-                                        root.file_name()
-                                            .unwrap_or_default()
-                                            .to_string_lossy()
-                                            .to_string(),
-                                    )
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.open_folder_page(root_target.clone(), window, cx);
-                                    })),
-                            )
+                            .child(self.folder_crumb(0, root, cx))
                             .child(div().text_color(theme.muted_foreground).child("›"));
                     } else {
                         let mut acc = String::new();
@@ -16341,42 +16276,27 @@ impl Workspace {
                             }
                             acc.push_str(seg);
                             let target = root.join(&acc);
-                            let siblings = target.clone();
-                            let is_last_folder = ix + 1 == segs.len();
                             crumbs = crumbs
-                                .child(
-                                    div()
-                                        .id(SharedString::from(format!("crumb-{ix}")))
-                                        .cursor_pointer()
-                                        .hover(|s| s.text_color(theme.foreground))
-                                        .child(seg.to_string())
-                                        .on_click({
-                                            let view = view.clone();
-                                            move |_, window, cx| {
-                                                view.update(cx, |this, cx| {
-                                                    this.open_folder_page(
-                                                        target.clone(),
-                                                        window,
-                                                        cx,
-                                                    )
-                                                });
-                                            }
-                                        }),
-                                )
-                                .when(is_last_folder, |row| {
-                                    row.child(self.sibling_button(ix + 1, siblings, cx))
-                                })
+                                .child(self.folder_crumb(ix + 1, target, cx))
                                 .child(div().text_color(theme.muted_foreground).child("›"));
                         }
                     }
                     crumbs = crumbs.child(
                         div()
                             .id("crumb-name")
+                            .named_action(
+                                format!("{} {stem}", self.tr("Rename", "Gi nytt navn til")),
+                                theme.ring,
+                            )
+                            .min_w(ui.target)
+                            .min_h(ui.target)
+                            .flex()
+                            .items_center()
                             .truncate()
                             .cursor_pointer()
                             .text_color(theme.foreground)
-                            .hover(|s| s.text_color(theme.info))
-                            .child(stem)
+                            .hover(|s| s.underline())
+                            .child(div().truncate().child(stem))
                             .on_click({
                                 let view = view.clone();
                                 move |_, window, cx| {
@@ -16403,30 +16323,19 @@ impl Workspace {
                             active: bool,
                             icon: assets::IconName,
                             tip: &'static str| {
-                Button::new((id, group.value()))
-                    .ghost()
-                    .xsmall()
-                    .min_w(ui.target)
-                    .min_h(ui.target)
-                    .selected(active)
-                    .toggled(active)
-                    .when(active, |button| {
-                        button.border_b_2().border_color(theme.ring)
-                    })
-                    .icon(icon)
-                    .named_icon(tip)
+                ui.choice(ui.tool((id, group.value()), icon, tip), active, cx)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.set_pane_view_mode(group, target, window, cx);
                     }))
             };
             h_flex()
-                .flex_shrink_0()
-                .h(ui.row)
+                .flex_wrap()
+                .min_h(ui.row)
                 .px_1()
                 .gap_0p5()
                 .items_center()
                 .rounded(cx.theme().radius)
-                .bg(theme.background)
+                .bg(theme.group_box)
                 .border_1()
                 .border_color(theme.border)
                 .child(mode_btn(
@@ -16465,58 +16374,54 @@ impl Workspace {
                         .bg(theme.border.opacity(0.55)),
                 )
                 .child(
-                    Button::new(("doc-backlinks", group.value()))
-                        .ghost()
-                        .xsmall()
-                        .min_w(ui.target)
-                        .min_h(ui.target)
-                        .icon(assets::IconName::Link2)
-                        .when(mentions_count > 0, |btn| {
-                            btn.label(mentions_count.to_string())
-                        })
-                        .named_icon(format!(
+                    ui.tool(
+                        ("doc-backlinks", group.value()),
+                        assets::IconName::Link2,
+                        format!(
                             "{} ({mentions_count})",
                             self.tr("Linked mentions", "Tilkoblede omtaler")
-                        ))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.settings.inspector_open = true;
-                            this.backlinks_open = true;
-                            this.settings.panes.backlinks = true;
-                            this.persist_settings(cx);
-                            cx.notify();
-                        })),
+                        ),
+                    )
+                    .when(mentions_count > 0, |btn| {
+                        btn.label(mentions_count.to_string())
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.settings.inspector_open = true;
+                        this.backlinks_open = true;
+                        this.settings.panes.backlinks = true;
+                        this.persist_settings(cx);
+                        cx.notify();
+                    })),
                 )
                 .child(
-                    Button::new(("doc-width", group.value()))
-                        .ghost()
-                        .xsmall()
-                        .min_w(ui.target)
-                        .min_h(ui.target)
-                        .selected(!self.settings.readable_width)
-                        .toggled(!self.settings.readable_width)
-                        .icon(if self.settings.readable_width {
-                            assets::IconName::Maximize2
-                        } else {
-                            assets::IconName::Minimize2
-                        })
-                        .named_icon(self.tr("Toggle readable width", "Bytt lesebredde"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.settings.readable_width = !this.settings.readable_width;
-                            this.persist_settings(cx);
-                            cx.notify();
-                        })),
+                    ui.choice(
+                        ui.tool(
+                            ("doc-width", group.value()),
+                            if self.settings.readable_width {
+                                assets::IconName::Maximize2
+                            } else {
+                                assets::IconName::Minimize2
+                            },
+                            self.tr("Toggle readable width", "Bytt lesebredde"),
+                        ),
+                        !self.settings.readable_width,
+                        cx,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.settings.readable_width = !this.settings.readable_width;
+                        this.persist_settings(cx);
+                        cx.notify();
+                    })),
                 )
                 .child(
-                    Button::new(("doc-properties", group.value()))
-                        .ghost()
-                        .xsmall()
-                        .min_w(ui.target)
-                        .min_h(ui.target)
-                        .icon(assets::IconName::SlidersHorizontal)
-                        .named_icon(self.tr("Edit properties", "Rediger egenskaper"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.show_properties(window, cx);
-                        })),
+                    ui.tool(
+                        ("doc-properties", group.value()),
+                        assets::IconName::SlidersHorizontal,
+                        self.tr("Edit properties", "Rediger egenskaper"),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.show_properties(window, cx);
+                    })),
                 )
         });
 
@@ -16524,13 +16429,15 @@ impl Workspace {
             h_flex()
                 .w_full()
                 .flex_shrink_0()
-                .h(ui.header)
+                .min_h(ui.header)
+                .flex_wrap()
                 .when(readable && !split, |this| {
                     this.max_w(px(readable_width)).mx_auto()
                 })
                 .px(ui.margin)
                 .pt_1()
-                .gap(ui.gap)
+                .gap_x(ui.gap)
+                .gap_y(px(4.))
                 .items_center()
                 .justify_between()
                 .child(crumbs)
@@ -17691,7 +17598,6 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let gutter = Metrics::get(cx).gap / 2.;
         if self.settings.graph_dock_open && self.graph_dock.is_none() {
             self.ensure_graph_dock(window, cx);
         }
@@ -17835,6 +17741,7 @@ impl Render for Workspace {
         }
         let has_workspace = vault_open || !self.docs.is_empty();
         let sidebar_visible = vault_open && !self.settings.sidebar_collapsed && !self.zen;
+        let gutter = Metrics::get(cx).gap / 2.;
         let dock_visible = !self.zen
             && (self.settings.graph_dock_open
                 || self.settings.agent_open

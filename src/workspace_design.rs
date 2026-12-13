@@ -4,7 +4,7 @@ use crate::accessibility::{ActionExt, IconButtonExt};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{h_flex, ActiveTheme, Icon, Sizable};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, Sizable};
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 
@@ -44,7 +44,7 @@ impl Density {
             header: px(40. + step),
             gap: px(8. + step / 2.),
             inset: px(12. + step),
-            margin: px(20. + 2. * step),
+            margin: px(24. + step),
             caption: px((font - 2.).max(11.)),
             label: px((font - 1.).max(12.)),
             icon: px(14. + step / 2.),
@@ -54,7 +54,7 @@ impl Density {
 
 impl Metrics {
     pub fn get(cx: &App) -> Self {
-        let settings = &cx.global::<crate::windows::WindowManager>().settings;
+        let settings = &cx.global::<crate::windows::SharedPreferences>().settings;
         settings.density.metrics(settings.ui_font_size)
     }
 
@@ -87,11 +87,76 @@ impl Metrics {
     ) -> Button {
         Button::new(id)
             .ghost()
-            .xsmall()
+            // GPUI sizes a custom button's icon at three quarters of its side.
+            .with_size(self.icon / 0.75)
             .icon(icon)
             .named_icon(label)
             .min_w(self.target)
             .min_h(self.target)
+    }
+
+    pub fn choice(self, button: Button, active: bool, cx: &App) -> Button {
+        use gpui_kit::base::Selectable;
+        use gpui_kit::prelude::FluentBuilder;
+        button
+            .min_h(self.target)
+            .selected(active)
+            .toggled(active)
+            .when(active, |button| {
+                button
+                    .bg(cx.theme().muted)
+                    .text_color(cx.theme().foreground)
+                    .border_b_2()
+                    .border_color(cx.theme().ring)
+            })
+    }
+
+    /// Each navigation mark fits inside the page margin. Keep the same
+    /// destination and accessible name in Live and Preview.
+    pub fn outline_rail(
+        self,
+        headings: &[(usize, usize, String)],
+        cx: &App,
+        jump: impl Fn(usize, &mut Window, &mut App) + Clone + 'static,
+    ) -> Stateful<Div> {
+        let theme = cx.theme().colors;
+        v_flex()
+            .id("outline-rail")
+            .absolute()
+            .right_0()
+            .top(self.inset)
+            .max_h(relative(0.85))
+            .overflow_y_scroll()
+            .children(headings.iter().take(24).map(|(line, level, label)| {
+                let line = *line;
+                let jump = jump.clone();
+                let width = match level {
+                    1 => px(14.),
+                    2 => px(10.),
+                    _ => px(6.),
+                };
+                h_flex()
+                    .id(("heading", line))
+                    .named_action(label.clone(), theme.ring)
+                    .size(self.target)
+                    .flex_none()
+                    .justify_center()
+                    .items_center()
+                    .cursor_pointer()
+                    .rounded(cx.theme().radius)
+                    .hover(move |style| style.bg(theme.muted))
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        jump(line, window, cx)
+                    })
+                    .child(
+                        div()
+                            .w(width)
+                            .h(px(2.))
+                            .rounded_full()
+                            .bg(theme.muted_foreground),
+                    )
+            }))
     }
 
     pub fn disclosure(

@@ -681,27 +681,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn workspace_density_preserves_older_profiles_and_custom_palettes() {
-        for (value, expected) in [
-            (None, "compact"),
-            (Some("compact"), "compact"),
-            (Some("comfortable"), "comfortable"),
-            (Some("spacious"), "spacious"),
-            (Some("future"), "compact"),
-        ] {
-            let mut profile = serde_json::json!({"dark_theme":"Ink", "ui_font_size": 15.});
-            if let Some(value) = value {
-                profile["density"] = value.into();
-            }
-            let settings: Settings = serde_json::from_value(profile).unwrap();
-            let saved = serde_json::to_value(settings).unwrap();
-            assert_eq!(saved["density"], expected);
-            assert_eq!(saved["dark_theme"], "Ink");
-            assert_eq!(saved["ui_font_size"], 15.);
-        }
-    }
-
-    #[test]
     fn editor_font_falls_back_to_an_installed_monospace_family() {
         let installed = ["Helvetica".to_string(), "Menlo".to_string()];
         assert_eq!(resolve_editor_font("SF Mono", &installed), "Menlo");
@@ -800,6 +779,27 @@ mod tests {
                 .unwrap();
         assert_eq!(graphite.dark_theme, "Graphite Night");
         assert_eq!(graphite.light_theme, "Graphite Day");
+    }
+
+    #[test]
+    fn workspace_density_preserves_older_profiles_and_custom_palettes() {
+        for (value, expected) in [
+            (None, "compact"),
+            (Some("compact"), "compact"),
+            (Some("comfortable"), "comfortable"),
+            (Some("spacious"), "spacious"),
+            (Some("future"), "compact"),
+        ] {
+            let mut profile = serde_json::json!({"dark_theme":"Ink", "ui_font_size": 15.});
+            if let Some(value) = value {
+                profile["density"] = value.into();
+            }
+            let settings: Settings = serde_json::from_value(profile).unwrap();
+            let saved = serde_json::to_value(settings).unwrap();
+            assert_eq!(saved["density"], expected);
+            assert_eq!(saved["dark_theme"], "Ink");
+            assert_eq!(saved["ui_font_size"], 15.);
+        }
     }
 
     #[test]
