@@ -408,7 +408,13 @@ impl<'a> MovePaths<'a> {
             let resolves = |value: &str| {
                 self.after.resolve(self.root, next, value, wiki) == std::slice::from_ref(&mapped)
             };
-            if resolves(&path) {
+            // A PDF's basename fallback can still find a moved file through
+            // a stale qualified path. Keep the explicit folder accurate.
+            let moved_pdf = wiki
+                && path.contains('/')
+                && mapped != *target
+                && crate::file_preview::extension(target) == "pdf";
+            if !moved_pdf && resolves(&path) {
                 continue;
             }
             // A bare wiki name may need qualification if this move introduces
@@ -873,6 +879,23 @@ mod tests {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.0).unwrap();
         }
+    }
+
+    #[test]
+    fn attachment_pdf_moves_keep_explicit_paths_even_when_basename_would_resolve() {
+        let f = Fixture::new();
+        f.write("docs/guide.pdf", "pdf");
+        let note = "![[docs/guide.pdf#page=5]] [PDF](../docs/guide.pdf)";
+        let board = r##"{"nodes":[{"id":"pdf","type":"file","file":"./docs/guide.pdf#page=2","x":0,"y":0,"width":20,"height":20}]}"##;
+        f.write("notes/view.md", note);
+        f.write("map.canvas", board);
+        let plan = f.plan("docs/guide.pdf", "papers/guide.pdf", &[]).unwrap();
+        plan.apply(&f.0).unwrap();
+        assert_eq!(f.read("notes/view.md"), note.replace("docs/", "papers/"));
+        assert!(f.read("map.canvas").contains("papers/guide.pdf#page=2"));
+        f.undo(&plan).unwrap();
+        assert_eq!(f.read("map.canvas"), board);
+        assert_eq!(f.read("notes/view.md"), note);
     }
 
     #[test]

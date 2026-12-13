@@ -1273,7 +1273,12 @@ fn fully_inside(inner: Geometry, outer: Geometry) -> bool {
 fn retarget_reference(path: &str, source: &str, destination: &str) -> Option<String> {
     let split = path.find(['#', '^']).unwrap_or(path.len());
     let (file, suffix) = path.split_at(split);
-    let normalized = file.replace('\\', "/");
+    let file = file.replace('\\', "/");
+    let normalized = file
+        .split('/')
+        .filter(|part| *part != ".")
+        .collect::<Vec<_>>()
+        .join("/");
     let next = if normalized == source {
         destination.to_string()
     } else {
