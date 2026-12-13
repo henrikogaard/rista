@@ -757,7 +757,11 @@ fn create_workspace(
     let initial_geometry = session
         .as_ref()
         .and_then(|session| session.geometry.clone());
-    let mut settings = cx.global::<WindowManager>().settings.clone();
+    let mut settings = cx
+        .global::<WindowManager>()
+        .settings
+        .clone()
+        .for_vault(None);
     if let Some(session) = &session {
         apply_session(&mut settings, session);
     } else if !restore_session {
@@ -1081,6 +1085,7 @@ pub(crate) fn quit(cx: &mut App) {
 
 pub(crate) fn publish(
     id: u64,
+    root: Option<&Path>,
     baseline: &Settings,
     current: &Settings,
     cx: &mut Context<Workspace>,
@@ -1091,7 +1096,12 @@ pub(crate) fn publish(
     }
     let (settings, shared_settings, changed) = {
         let manager = cx.global::<WindowManager>();
-        let (mut merged, changed) = merge_shared_settings(baseline, current, &manager.settings);
+        let (mut merged, changed) = merge_preferences(
+            baseline,
+            current,
+            &manager.settings,
+            root.map(crate::scoped_preferences::Change::Edit),
+        );
         let mut session = WindowSession::from_settings(id, current);
         session.geometry = manager.session(id).and_then(|session| session.geometry);
         update_session(&mut merged, session);
@@ -1110,12 +1120,9 @@ pub(crate) fn publish(
     settings
 }
 
-pub(crate) fn publish_checked(
-    id: u64,
-    baseline: &Settings,
-    current: &Settings,
-    cx: &mut Context<Workspace>,
-) -> std::io::Result<Settings> {
+/// Commit a change prepared against the current app snapshot, without
+/// replacing any window session with this caller's projected preferences.
+pub(crate) fn save_preferences(settings: Settings, cx: &mut App) -> std::io::Result<()> {
     let manager = cx.global::<WindowManager>();
     if manager.restoring || manager.quitting {
         return Err(std::io::Error::new(
@@ -1123,29 +1130,13 @@ pub(crate) fn publish_checked(
             "workspace lifecycle transition in progress",
         ));
     }
-    let (settings, shared_settings, changed) = {
-        let manager = cx.global::<WindowManager>();
-        let (merged, changed) = merge_shared_settings(baseline, current, &manager.settings);
-        let mut merged = merged;
-        let mut session = WindowSession::from_settings(id, current);
-        session.geometry = manager.session(id).and_then(|session| session.geometry);
-        update_session(&mut merged, session);
-        sync_compatibility_facade(&mut merged);
-        (merged.clone(), merged, changed)
-    };
     settings.save_checked()?;
-    cx.update_global::<WindowManager, _>(|manager, _cx| {
-        manager.settings = settings.clone();
-    });
-    if changed {
-        cx.update_global::<SharedPreferences, _>(|shared, _cx| {
-            shared.settings = shared_settings;
-        });
-    }
-    Ok(with_caller_facade(settings, current))
+    cx.global_mut::<WindowManager>().settings = settings.clone();
+    cx.global_mut::<SharedPreferences>().settings = settings;
+    Ok(())
 }
 
-fn with_caller_facade(settings: Settings, current: &Settings) -> Settings {
+pub(crate) fn with_caller_facade(settings: Settings, current: &Settings) -> Settings {
     let sessions = settings.window_sessions.clone();
     let active_window_id = settings.active_window_id;
     let mut local = with_local_settings(settings, current);
@@ -1232,16 +1223,33 @@ pub(crate) fn merge_shared_settings(
     updated: &Settings,
     authoritative: &Settings,
 ) -> (Settings, bool) {
+    merge_preferences(baseline, updated, authoritative, None)
+}
+
+pub(crate) fn merge_preferences(
+    baseline: &Settings,
+    updated: &Settings,
+    authoritative: &Settings,
+    change: Option<crate::scoped_preferences::Change<'_>>,
+) -> (Settings, bool) {
     let Ok(baseline) = serde_json::to_value(baseline) else {
         return (authoritative.clone(), false);
     };
-    let Ok(updated) = serde_json::to_value(updated) else {
+    let Ok(mut updated) = serde_json::to_value(updated) else {
         return (authoritative.clone(), false);
     };
     let Ok(mut authoritative_value) = serde_json::to_value(authoritative) else {
         return (authoritative.clone(), false);
     };
-    let changed = merge_object(&baseline, &updated, &mut authoritative_value, true);
+    let mut changed = change.is_some_and(|change| {
+        crate::scoped_preferences::capture(
+            change,
+            &baseline,
+            &mut updated,
+            &mut authoritative_value,
+        )
+    });
+    changed |= merge_object(&baseline, &updated, &mut authoritative_value, true);
     if !changed {
         return (authoritative.clone(), false);
     }

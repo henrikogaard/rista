@@ -4,8 +4,6 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-type CanvasPathResolver<'a> = dyn Fn(&str, bool) -> Option<PathBuf> + 'a;
-
 const MAX_SAFE_WORLD: i64 = 1_000_000_000;
 const MIN_NODE_SIZE: i64 = 40;
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -1037,14 +1035,10 @@ impl CanvasDocument {
         &mut self,
         source: &Path,
         destination: &Path,
-        canvas_source: &Path,
-        canvas_destination: &Path,
-        resolve: Option<&CanvasPathResolver<'_>>,
-    ) -> bool {
+        rewrite: impl Fn(&str) -> Result<Option<String>, crate::note_composer::ComposeError>,
+    ) -> Result<bool, crate::note_composer::ComposeError> {
         let source = source.to_string_lossy().replace('\\', "/");
         let destination = destination.to_string_lossy().replace('\\', "/");
-        let old_directory = canvas_source.parent().unwrap_or_else(|| Path::new(""));
-        let new_directory = canvas_destination.parent().unwrap_or_else(|| Path::new(""));
         let mut did_change = false;
         for node in self.array_mut("nodes") {
             let Some(object) = node.as_object_mut() else {
@@ -1067,15 +1061,7 @@ impl CanvasDocument {
             }
             if object.get("type").and_then(Value::as_str) == Some("text") {
                 if let Some(text) = object.get("text").and_then(Value::as_str) {
-                    let next = retarget_markdown_targets(
-                        text,
-                        &source,
-                        &destination,
-                        old_directory,
-                        new_directory,
-                        resolve,
-                    );
-                    if next != text {
+                    if let Some(next) = rewrite(text)? {
                         object.insert("text".into(), Value::String(next));
                         did_change = true;
                     }
@@ -1083,7 +1069,7 @@ impl CanvasDocument {
             }
         }
         self.changed |= did_change;
-        did_change
+        Ok(did_change)
     }
 
     pub(crate) fn has_id(&self, id: &str) -> bool {
@@ -1300,200 +1286,23 @@ fn retarget_reference(path: &str, source: &str, destination: &str) -> Option<Str
     Some(format!("{next}{suffix}"))
 }
 
-fn normalize_vault_relative(path: &Path) -> Option<String> {
-    let mut components = Vec::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::Normal(component) => {
-                components.push(component.to_string_lossy().to_string());
-            }
-            Component::ParentDir => {
-                components.pop()?;
-            }
-            Component::RootDir | Component::Prefix(_) => return None,
-        }
-    }
-    Some(components.join("/"))
-}
-
-fn relative_vault_path(from_directory: &Path, target: &str) -> Option<String> {
-    let from = normalize_vault_relative(from_directory)?;
-    let from_components = from
-        .split('/')
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>();
-    let target_components = target
-        .split('/')
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>();
-    let common = from_components
-        .iter()
-        .zip(&target_components)
-        .take_while(|(left, right)| left == right)
-        .count();
-    let mut relative = vec![".."; from_components.len().saturating_sub(common)];
-    relative.extend(target_components[common..].iter().copied());
-    Some(if relative.is_empty() {
-        ".".into()
-    } else {
-        relative.join("/")
-    })
-}
-
-fn retarget_markdown_targets(
-    text: &str,
-    source: &str,
-    destination: &str,
-    old_directory: &Path,
-    new_directory: &Path,
-    resolve: Option<&CanvasPathResolver<'_>>,
-) -> String {
-    let mut options = markdown::ParseOptions::gfm();
-    options.constructs.frontmatter = true;
-    let Ok(ast) = markdown::to_mdast(text, &options) else {
-        return text.to_string();
-    };
-    let mut spans = Vec::new();
-    canvas_link_spans(&ast, text, &mut spans);
-    let mut edits = Vec::new();
-    for (range, wiki) in spans {
-        let raw = &text[range.clone()];
-        let target = raw.trim().trim_start_matches('<').trim_end_matches('>');
-        if target.is_empty()
-            || target.starts_with('#')
-            || target.starts_with("//")
-            || target.contains(':')
-        {
-            continue;
-        }
-        let bare = target.split(['#', '?', '^', '|']).next().unwrap_or(target);
-        let resolved = match resolve {
-            Some(resolve) => resolve(target, wiki).and_then(|path| normalize_vault_relative(&path)),
-            None => {
-                let decoded = crate::vault::percent_decode(bare);
-                normalize_vault_relative(&if wiki {
-                    PathBuf::from(decoded)
-                } else {
-                    old_directory.join(decoded)
-                })
-            }
-        };
-        let Some(old_target) = resolved else { continue };
-        let moved = retarget_reference(&old_target, source, destination);
-        if moved.is_none() && (wiki || old_directory == new_directory) {
-            continue;
-        }
-        let mapped = moved.as_deref().unwrap_or(&old_target);
-        let replacement = if wiki {
-            let mapped = if !bare.ends_with(".md") {
-                mapped.trim_end_matches(".md")
-            } else {
-                mapped
-            };
-            crate::vault::retarget_link_full(raw, mapped)
-        } else {
-            let Some(relative) = relative_vault_path(new_directory, mapped) else {
-                continue;
-            };
-            crate::vault::retarget_md_link_full(raw, &relative)
-        };
-        if replacement != raw {
-            edits.push((range, replacement));
-        }
-    }
-    let mut output = text.to_string();
-    edits.sort_by_key(|(range, _)| range.start);
-    for (range, replacement) in edits.into_iter().rev() {
-        output.replace_range(range, &replacement);
-    }
-    output
-}
-
-fn canvas_link_spans(
-    node: &markdown::mdast::Node,
-    source: &str,
-    spans: &mut Vec<(std::ops::Range<usize>, bool)>,
-) {
-    use markdown::mdast::Node;
-    if let Some(position) = node.position() {
-        let start = position.start.offset;
-        let raw = &source[start..position.end.offset];
-        match node {
-            Node::Link(_) | Node::Image(_) | Node::Definition(_) => {
-                let marker = if matches!(node, Node::Definition(_)) {
-                    "]:"
-                } else {
-                    "]("
-                };
-                let url = match node {
-                    Node::Link(link) => &link.url,
-                    Node::Image(image) => &image.url,
-                    Node::Definition(definition) => &definition.url,
-                    _ => unreachable!(),
-                };
-                for (at, _) in raw.match_indices(marker) {
-                    if let Some(range) = canvas_destination_span(raw, at + 2) {
-                        if raw[range.clone()]
-                            .trim_start_matches('<')
-                            .trim_end_matches('>')
-                            == url
-                        {
-                            spans.push((start + range.start..start + range.end, false));
-                            break;
-                        }
-                    }
-                }
-                return;
-            }
-            Node::Text(_) => {
-                let mut cursor = 0;
-                while let Some(at) = raw[cursor..].find("[[").map(|at| at + cursor) {
-                    let Some(end) = raw[at + 2..].find("]]").map(|end| end + at + 2) else {
-                        break;
-                    };
-                    if !raw[..at].ends_with('\\') {
-                        spans.push((start + at + 2..start + end, true));
-                    }
-                    cursor = end + 2;
-                }
-            }
-            _ => {}
-        }
-    }
-    for child in node.children().into_iter().flatten() {
-        canvas_link_spans(child, source, spans);
-    }
-}
-
-fn canvas_destination_span(raw: &str, from: usize) -> Option<std::ops::Range<usize>> {
-    let start = from + raw[from..].len() - raw[from..].trim_start().len();
-    if raw[start..].starts_with('<') {
-        let end = raw[start + 1..].find('>')? + start + 2;
-        return Some(start..end);
-    }
-    let mut depth = 0;
-    let mut escaped = false;
-    for (offset, character) in raw[start..].char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match character {
-            '\\' => escaped = true,
-            '(' => depth += 1,
-            ')' if depth > 0 => depth -= 1,
-            ')' => return Some(start..start + offset),
-            value if value.is_whitespace() => return Some(start..start + offset),
-            _ => {}
-        }
-    }
-    Some(start..raw.len())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn retarget(
+        board: &mut CanvasDocument,
+        source: &Path,
+        destination: &Path,
+        from: &Path,
+        to: &Path,
+    ) -> bool {
+        board
+            .retarget_paths(source, destination, |text| {
+                crate::vault_move::rewrite_fixture(text, source, destination, from, to)
+            })
+            .unwrap()
+    }
 
     #[test]
     fn canvas_groups_paint_behind_cards_listed_before_them() {
@@ -1510,12 +1319,12 @@ mod tests {
         let mut canvas = CanvasDocument::parse(r#"{"nodes":[{"id":"future","type":"future","x":0,"y":0,"width":100,"height":100,"file":"folder/note.md","background":"folder/image.png","text":"private metadata"},{"id":"text","type":"text","x":0,"y":0,"width":100,"height":100,"text":"searchable","file":"folder/metadata.md"}]}"#).unwrap();
         assert_eq!(canvas.search_projection(), "searchable");
         assert!(canvas.vault_file_references().is_empty());
-        assert!(!canvas.retarget_paths(
+        assert!(!retarget(
+            &mut canvas,
             Path::new("folder"),
             Path::new("moved"),
             Path::new("board.canvas"),
-            Path::new("board.canvas"),
-            None
+            Path::new("board.canvas")
         ));
         assert_eq!(canvas.node("future").unwrap()["file"], "folder/note.md");
         assert_eq!(canvas.node("text").unwrap()["file"], "folder/metadata.md");
@@ -1558,8 +1367,15 @@ mod tests {
     #[test]
     fn canvas_retarget_preserves_markup_titles_code_and_unrelated_destinations() {
         let text = "[local](<folder/a b.md#H> \"title\") [escaped](folder/a%20b.md) [[folder/a b#H|Alias]]\n\n`[code](folder/a b.md)`\n\n~~~\n[[folder/a b]]\n~~~\n\n[untouched](./other.md)";
-        let actual =
-            retarget_markdown_targets(text, "folder", "moved", Path::new(""), Path::new(""), None);
+        let actual = crate::vault_move::rewrite_fixture(
+            text,
+            Path::new("folder"),
+            Path::new("moved"),
+            Path::new("board.canvas"),
+            Path::new("board.canvas"),
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(actual, "[local](<moved/a b.md#H> \"title\") [escaped](moved/a%20b.md) [[moved/a b#H|Alias]]\n\n`[code](folder/a b.md)`\n\n~~~\n[[folder/a b]]\n~~~\n\n[untouched](./other.md)");
     }
 
@@ -1703,12 +1519,12 @@ mod tests {
             r##"{"nodes":[{"id":"f","type":"file","x":0,"y":0,"width":100,"height":100,"file":"folder/note.md#Heading"},{"id":"t","type":"text","x":120,"y":0,"width":100,"height":100,"text":"[Local](folder/note.md)"}],"edges":[]}"##,
         )
         .unwrap();
-        assert!(canvas.retarget_paths(
+        assert!(retarget(
+            &mut canvas,
             Path::new("folder/note.md"),
             Path::new("new/note.md"),
             Path::new("board.canvas"),
             Path::new("board.canvas"),
-            None,
         ));
         assert_eq!(canvas.node("f").unwrap()["file"], "new/note.md#Heading");
         assert_eq!(canvas.node("t").unwrap()["text"], "[Local](new/note.md)");
@@ -1722,12 +1538,12 @@ mod tests {
             r##"{"nodes":[{"id":"text","type":"text","x":0,"y":0,"width":200,"height":100,"text":"[Local](folder/sub/note.md#Part)"}],"edges":[]}"##,
         )
         .unwrap();
-        assert!(canvas.retarget_paths(
+        assert!(retarget(
+            &mut canvas,
             Path::new("folder"),
             Path::new("moved"),
             Path::new("board.canvas"),
             Path::new("board.canvas"),
-            None,
         ));
         assert_eq!(
             canvas.node("text").unwrap()["text"],
@@ -1738,12 +1554,12 @@ mod tests {
             r##"{"nodes":[{"id":"text","type":"text","x":0,"y":0,"width":200,"height":100,"text":"[Local](note.md)"}],"edges":[]}"##,
         )
         .unwrap();
-        assert!(canvas.retarget_paths(
+        assert!(retarget(
+            &mut canvas,
             Path::new("unrelated"),
             Path::new("also-unrelated"),
             Path::new("folder/board.canvas"),
             Path::new("other/board.canvas"),
-            None,
         ));
         assert_eq!(
             canvas.node("text").unwrap()["text"],
@@ -1757,12 +1573,12 @@ mod tests {
             r##"{"nodes":[{"id":"f","type":"file","x":0,"y":0,"width":120,"height":90,"file":"moved/sub/note.md#^anchor","future":{"n":123456789012345678901234567890}},{"id":"g","type":"group","x":0,"y":0,"width":200,"height":120,"background":"moved/image.png","futureGroup":true},{"id":"t","type":"text","x":0,"y":0,"width":200,"height":100,"text":"[Local](sub/note.md#Part)"}],"edges":[],"futureRoot":987654321098765432109876543210}"##,
         )
         .unwrap();
-        assert!(canvas.retarget_paths(
+        assert!(retarget(
+            &mut canvas,
             Path::new("moved"),
             Path::new("folder"),
             Path::new("moved/board.canvas"),
             Path::new("folder/board.canvas"),
-            None,
         ));
         assert_eq!(
             canvas.node("f").unwrap()["file"],
@@ -1782,12 +1598,12 @@ mod tests {
             "987654321098765432109876543210"
         );
 
-        assert!(canvas.retarget_paths(
+        assert!(retarget(
+            &mut canvas,
             Path::new("folder"),
             Path::new("moved"),
             Path::new("folder/board.canvas"),
             Path::new("moved/board.canvas"),
-            None,
         ));
         assert_eq!(
             canvas.node("f").unwrap()["file"],
