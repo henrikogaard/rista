@@ -4,6 +4,8 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+pub mod v2;
+
 const API_VERSION: u32 = 1;
 const MAX_MANIFESTS_PER_DIRECTORY: usize = 128;
 const MAX_MANIFESTS_TOTAL: usize = 256;
@@ -243,6 +245,7 @@ pub enum WorkingDirectory {
 #[derive(Debug, Default)]
 pub struct Registry {
     pub plugins: Vec<Manifest>,
+    pub native: Vec<v2::Installed>,
     pub errors: Vec<RegistryError>,
 }
 
@@ -266,7 +269,14 @@ impl RegistryError {
 
 impl Registry {
     pub fn load(user_dir: &Path, vault_root: Option<&Path>) -> Self {
+        Self::load_with_mode(user_dir, vault_root, v2::safe_mode())
+    }
+
+    fn load_with_mode(user_dir: &Path, vault_root: Option<&Path>, safe_mode: bool) -> Self {
         let mut registry = Self::default();
+        if safe_mode {
+            return registry;
+        }
         let mut seen = HashMap::new();
         let mut total = 0;
 
@@ -337,6 +347,31 @@ pub fn bundled_launchers() -> Vec<Launcher> {
             working_directory: WorkingDirectory::Vault,
         })
         .collect()
+}
+
+enum Package {
+    Legacy(Manifest),
+    Native(v2::Plugin),
+}
+
+fn parse_package(bytes: &[u8]) -> Result<Package, String> {
+    #[derive(Deserialize)]
+    struct Header {
+        api_version: u32,
+    }
+    let invalid = |e| format!("invalid manifest JSON: {e}");
+    let header: Header = serde_json::from_slice(bytes).map_err(invalid)?;
+    match header.api_version {
+        API_VERSION => {
+            let manifest = serde_json::from_slice(bytes).map_err(invalid)?;
+            validate_manifest(&manifest)?;
+            Ok(Package::Legacy(manifest))
+        }
+        v2::API_VERSION => v2::parse(bytes)
+            .map(Package::Native)
+            .map_err(|detail| format!("invalid v2 plugin: {detail}")),
+        version => Err(format!("unsupported api_version {version}")),
+    }
 }
 
 fn load_directory(
@@ -475,34 +510,34 @@ fn load_directory(
             continue;
         }
 
-        let manifest: Manifest = match serde_json::from_slice(&bytes) {
-            Ok(manifest) => manifest,
+        let package = match parse_package(&bytes) {
+            Ok(package) => package,
             Err(error) => {
-                push_error(
-                    registry,
-                    format!("{}: invalid manifest JSON: {error}", path.display()),
-                );
+                push_error(registry, format!("{}: {error}", path.display()));
                 continue;
             }
         };
-        if let Err(error) = validate_manifest(&manifest) {
-            push_error(registry, format!("{}: {error}", path.display()));
-            continue;
-        }
-        if let Some(previous) = seen.get(&manifest.id) {
+        let id = match &package {
+            Package::Legacy(manifest) => &manifest.id,
+            Package::Native(plugin) => &plugin.id,
+        };
+        if let Some(previous) = seen.get(id) {
             push_error(
                 registry,
                 format!(
                     "{}: duplicate manifest id {:?}; first loaded from {}",
                     path.display(),
-                    manifest.id,
+                    id,
                     previous.display()
                 ),
             );
             continue;
         }
-        seen.insert(manifest.id.clone(), path);
-        registry.plugins.push(manifest);
+        seen.insert(id.clone(), path.clone());
+        match package {
+            Package::Legacy(manifest) => registry.plugins.push(manifest),
+            Package::Native(plugin) => registry.native.push(v2::Installed { path, plugin }),
+        }
     }
 }
 
@@ -711,11 +746,17 @@ fn localize_diagnostic(detail: &str) -> (Localized, Option<String>) {
             "Utvidelsesmanifestet inneholder ugyldig JSON",
             detail.strip_prefix("invalid manifest JSON: "),
         )
+    } else if detail.starts_with("invalid v2 plugin") {
+        (
+            "Invalid API v2 plugin",
+            "Ugyldig utvidelse for API v2",
+            detail.strip_prefix("invalid v2 plugin: "),
+        )
     } else if detail.starts_with("unsupported api_version") {
         (
             "The extension API version is unsupported",
             "API-versjonen for utvidelsen støttes ikke",
-            None,
+            Some(detail),
         )
     } else if detail.starts_with("duplicate manifest id") {
         (
@@ -1006,12 +1047,39 @@ mod tests {
     }
 
     #[test]
+    fn v2_coexists_with_v1_and_safe_mode_skips_both_scopes() {
+        let temp = TempDir::new();
+        let vault = temp.path().join("vault");
+        let plugins = vault.join(".rista/plugins");
+        fs::create_dir_all(&plugins).unwrap();
+        write_manifest(
+            &temp.path().join("legacy.json"),
+            &valid_manifest("tool", "Tool"),
+        );
+        let sample = plugins.join("kit.json");
+        fs::write(&sample, include_bytes!("../docs/fixtures/writing-kit.json")).unwrap();
+        let load = |safe| Registry::load_with_mode(temp.path(), Some(&vault), safe);
+        let registry = load(false);
+        assert!(registry.errors.is_empty());
+        assert_eq!(registry.plugins[0].id, "tool");
+        assert_eq!(registry.native[0].path, sample);
+        write_manifest(
+            &temp.path().join("user.json"),
+            &valid_manifest("writing-kit", "Legacy"),
+        );
+        assert!(load(false).native.is_empty());
+        assert_eq!(load(false).errors.len(), 1);
+        let clean = load(true);
+        assert!(clean.plugins.is_empty() && clean.native.is_empty() && clean.errors.is_empty());
+    }
+
+    #[test]
     fn rejects_unsupported_versions_and_unknown_fields() {
         let temp = TempDir::new();
         fs::create_dir_all(temp.path()).expect("create plugin directory");
         fs::write(
             temp.path().join("a-version.json"),
-            r#"{"api_version":2,"id":"sample","name":{"en":"Sample","nb":"Eksempel"},"commands":[]}"#,
+            r#"{"api_version":3,"id":"sample","name":{"en":"Sample","nb":"Eksempel"},"commands":[]}"#,
         )
         .expect("write unsupported version fixture");
         fs::write(
@@ -1085,7 +1153,7 @@ mod tests {
         fs::create_dir_all(temp.path()).expect("create plugin directory");
         fs::write(
             temp.path().join("invalid.json"),
-            r#"{"api_version":2,"id":"sample","name":{"en":"Sample","nb":"Eksempel"},"commands":[]}"#,
+            r#"{"api_version":3,"id":"sample","name":{"en":"Sample","nb":"Eksempel"},"commands":[]}"#,
         )
         .expect("write invalid fixture");
 

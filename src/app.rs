@@ -79,6 +79,8 @@ mod panel_navigation;
 #[cfg(feature = "perf-probe")]
 #[path = "performance.rs"]
 mod performance;
+#[path = "plugin_panel.rs"]
+mod plugin_panel;
 #[path = "preset_picker.rs"]
 mod preset_picker;
 #[path = "profile_transfer/mod.rs"]
@@ -479,6 +481,7 @@ enum PaletteEntry {
     Heading(usize),
     Command(PaletteCmd),
     Tool(crate::extensions::Launcher),
+    Plugin(plugin_panel::Invocation),
     Setting(crate::settings_panel::Target),
 }
 
@@ -8818,10 +8821,15 @@ impl Workspace {
                     })
             })
             .collect();
-        let tools = if developer_tools {
-            self.tool_launchers(cx).0
+        let (tools, plugin_items) = if developer_tools {
+            let registry = self.extension_registry(cx);
+            let (entries, items) = self.plugin_commands(registry.native, cx);
+            if !entries.is_empty() {
+                self.palette_sections.push(entries);
+            }
+            (self.tool_launchers(registry.plugins), items)
         } else {
-            vec![]
+            (vec![], vec![])
         };
         let tool_items: Vec<_> = tools
             .iter()
@@ -8897,6 +8905,13 @@ impl Workspace {
                         .label(notes_label)
                         .items(note_items.clone()),
                 )
+                .when(!plugin_items.is_empty(), |palette| {
+                    palette.group(
+                        CommandGroup::new()
+                            .label(language.text("Plugins", "Utvidelser"))
+                            .items(plugin_items.clone()),
+                    )
+                })
                 .when(developer_tools, |palette| {
                     palette.group(
                         CommandGroup::new()
@@ -8974,6 +8989,7 @@ impl Workspace {
             Some(PaletteEntry::Heading(line)) => self.jump_section(line, window, cx),
             Some(PaletteEntry::Command(cmd)) => self.run_command(cmd, window, cx),
             Some(PaletteEntry::Tool(tool)) => self.confirm_tool(tool, window, cx),
+            Some(PaletteEntry::Plugin(invocation)) => self.run_plugin(invocation, window, cx),
             Some(PaletteEntry::Setting(target)) => {
                 let workspace = cx.entity();
                 window.defer(cx, move |window, cx| {

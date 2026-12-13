@@ -1,0 +1,43 @@
+{
+  "api_version": 2,
+  "id": "writing-kit",
+  "version": "1.0.0",
+  "name": { "en": "Writing kit", "nb": "Skriveverktøy" },
+  "permissions": ["message", "insert", "panel", "settings"],
+  "commands": [
+    {
+      "id": "prompt",
+      "name": { "en": "Show writing prompt", "nb": "Vis skriveoppgave" },
+      "action": { "message": { "en": "Describe a sound from the harbour.", "nb": "Beskriv en lyd fra havna." } }
+    },
+    {
+      "id": "task",
+      "name": { "en": "Insert review task", "nb": "Sett inn gjennomgangsoppgave" },
+      "when": "show-task",
+      "action": { "insert": { "en": "- [ ] Review draft", "nb": "- [ ] Gå gjennom utkastet" } }
+    },
+    {
+      "id": "review",
+      "name": { "en": "Open revision panel", "nb": "Åpne revisjonspanelet" },
+      "action": { "panel": "revision" }
+    }
+  ],
+  "settings": [
+    {
+      "id": "show-task",
+      "name": { "en": "Show the review task command", "nb": "Vis gjennomgangskommandoen" },
+      "default": true
+    }
+  ],
+  "views": [
+    {
+      "id": "revision",
+      "name": { "en": "Revision", "nb": "Revisjon" },
+      "body": {
+        "en": "Read the draft aloud.\nWhich sentence could you shorten?",
+        "nb": "Les utkastet høyt.\nHvilken setning kan du forkorte?"
+      },
+      "settings": ["show-task"]
+    }
+  ]
+}
