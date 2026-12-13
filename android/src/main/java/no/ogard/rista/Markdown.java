@@ -90,16 +90,25 @@ final class Markdown {
             String target = path.startsWith("/") ? path.substring(1) : path;
             Path relative = Paths.get(from).resolveSibling(target).normalize();
             if (relative.isAbsolute() || relative.startsWith("..")) return null;
+            if (wiki && !path.contains("/")) return uniqueBasename(files);
             String local = relative.toString();
             for (String name : wiki || path.startsWith("/") ? new String[]{target, local} : new String[]{local, target}) {
                 if (files.contains(name)) return name;
-                if (files.contains(name + ".md")) return name + ".md";
+                boolean shortName = files.contains(name + ".md");
+                boolean longName = wiki && files.contains(name + ".markdown");
+                if (shortName && longName) return null;
+                if (shortName) return name + ".md";
+                if (longName) return name + ".markdown";
             }
-            if (!wiki || path.contains("/")) return null;
+            return null;
+        }
+
+        private String uniqueBasename(Collection<String> files) {
             String unique = null;
+            String md = path + ".md", markdown = path + ".markdown";
             for (String file : files) {
                 String name = file.substring(file.lastIndexOf('/') + 1);
-                if (name.equalsIgnoreCase(path) || name.equalsIgnoreCase(path + ".md")) {
+                if (name.equalsIgnoreCase(path) || name.equalsIgnoreCase(md) || name.equalsIgnoreCase(markdown)) {
                     if (unique != null) return null;
                     unique = file;
                 }

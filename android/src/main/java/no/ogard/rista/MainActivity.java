@@ -411,7 +411,8 @@ public final class MainActivity extends Activity {
                     }
                     hits.add(path);
                 }
-                String summary = hits.size() + " notes" + (skipped > 0 ? " · " + skipped + " unavailable" : "");
+                String summary = (hits.size() == 1 ? "1 note" : hits.size() + " notes")
+                        + (skipped > 0 ? " · " + skipped + " unavailable" : "");
                 runOnUiThread(() -> {
                     if (version != generation) return;
                     paths = index;

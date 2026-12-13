@@ -45,7 +45,14 @@ java -cp "$classes:$JUNIT:$HAMCREST" org.junit.runner.JUnitCore \
 Record the commit, SDK, model, API, provider and results separately for an emulator and a physical device. Use a disposable copy of [Coast Journal](../docs/fixtures/Coast%20Journal) for each provider.
 
 - [ ] Check light and dark, phone and tablet, rotation, Back gestures, large type, keyboard focus and TalkBack reading order. Verify the focused line stays above the keyboard.
+- [ ] Search for a unique note and check for **1 note**. With both `Logbook/Herføl.md` and `Places/Herføl.markdown` present, open `Logbook/Start.md`. Confirm `[[Herføl]]` stays unresolved, `[[./Herføl.md]]` opens the sibling and `[[Places/Herføl]]` opens the other note.
 - [ ] Search for `halyards`, open **The last ferry**, follow **Skjærhalden**, return, toggle one task and attach a photo. Reopen on desktop. Compare YAML and untouched bytes, Unicode paths and image checksums. Edit on desktop and reload on Android.
 - [ ] In airplane mode start a widget capture, background it after the draft confirmation, stop the test process and reopen. Save once. Repeat with two identical shares and with a provider that interrupts a write.
 - [ ] Change a file externally without changing its length. Confirm the draft survives and Save refuses to replace the file. Save a copy and restore History. Repeat after deleting a test file externally and revoking provider access.
 - [ ] Compare cold open, repeated search and typing latency for the fixture and a larger copy on the same device. Record counts, timings and skipped files.
+
+### Earlier verification and limits
+
+On 13 December 2026, revision `2a542d9` built the debug and test APKs with JDK 21, Gradle 8.14.3 and SDK 36. Eight JVM tests passed. An Android 15 arm64 emulator (API 35) passed three instrumentation tests covering preferences, draft recovery and share delivery. Separate checks covered Find, keyboard input, process recreation and light and dark layouts at phone and tablet widths.
+
+Those checks predate the wikilink and search count changes. Physical device testing, TalkBack, real document provider failures and a full desktop round trip remain open.
