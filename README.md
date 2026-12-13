@@ -85,8 +85,11 @@ the look and feel of the Mac.
   filter by tag or status, and sort by name or recent edits.
 - Prefer a plain view? **Files** shows a compact Name / Type / Modified / Size table.
 - Turn on **Show non-Markdown files** to browse images, PDFs, and other files
-  alongside your notes, with previews and *Open in default app*. **Unused
-  attachments…** lists images no note references, largest first.
+  alongside your notes, with previews and *Open in default app*.
+- Choose [**Browse attachments…**](docs/folder-pages.md#browse-attachments)
+  in the command palette to filter files, jump to referring notes and review
+  link updates before moving or renaming a file. **Unused attachments…**
+  opens the same browser filtered to unreferenced images.
 - Layout and pins are stored in the folder's own Markdown frontmatter, so they
   travel with your vault.
 

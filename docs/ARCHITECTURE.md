@@ -11,6 +11,8 @@ Rísta v0.1.0 is a Rust 2021 single-binary desktop application built with GPUI t
 | `src/document.rs` | Editor state, dirty baseline, save/conflict handling, autosave, and preview synchronization. |
 | `src/canvas.rs`, `src/canvas_view.rs`, `src/canvas_history.rs` | Loss-preserving JSON Canvas model, native board interaction, and per-document Canvas history. |
 | `src/vault.rs` | Vault indexing and the 250 ms filesystem watcher; note and image indexes include cached wikilink aliases. |
+| `src/attachments.rs`, `src/attachment_browser.rs` | Background inventory of saved files, filters, preview and reference navigation. The browser coalesces watcher refreshes and renders visible file rows. |
+| `src/vault_move.rs` | Shared reference resolution and move planning. Reviewed attachment moves recheck the plan, source stamp and open editors before applying the explorer transaction and recording undo. |
 | `src/folder.rs`, `src/folder_dashboard.rs` | Direct-child filesystem snapshots, folder introductions, dashboard rendering, breadcrumbs, and right inspector. |
 | `src/extensions.rs`, `src/tools_panel.rs` | Bounded declarative JSON manifests, command registration, and per-launch process confirmation. |
 | `src/terminal_session.rs`, `src/terminal.rs` | Portable PTY lifecycle, bounded VT screen/scrollback, and native terminal input/rendering. |
