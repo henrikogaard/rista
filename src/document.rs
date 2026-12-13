@@ -5104,6 +5104,52 @@ mod tests {
     }
 
     #[test]
+    fn first_save_preserves_bytes_and_allows_retry_without_replacing_a_file() {
+        let dir = test_path();
+        std::fs::create_dir(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let existing = dir.join("Existing.md");
+        let original = b"---\nstatus: done\n---\n\n# Keep\n";
+        std::fs::write(&existing, original).unwrap();
+        let draft = "---\ntitle: Æøå\n---\n\n[[Existing]]".as_bytes();
+        let save = |name: &str| super::save_new_note(dir.join(name), draft);
+        assert_eq!(
+            save("Existing").unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert!(save("Existing.md/Child.md").is_err());
+        assert!(save("Missing/Note.md").is_err());
+        assert!(save("Not a note.base").is_err());
+        assert!(super::save_new_note("relative.md".into(), draft).is_err());
+        assert_eq!(std::fs::read(&existing).unwrap(), original);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let path = save("Draft").unwrap();
+        assert_eq!(path, dir.join("Draft.md"));
+        let reopened = super::Document::load_initial(&path).unwrap();
+        assert_eq!(reopened.content.as_bytes(), draft);
+        assert_eq!(reopened.disk_bytes.as_deref(), Some(draft));
+        assert_eq!(save("Other.MARKDOWN").unwrap(), dir.join("Other.MARKDOWN"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn first_save_never_follows_an_existing_or_dangling_file_symlink() {
+        let dir = test_path();
+        std::fs::create_dir(&dir).unwrap();
+        let link = dir.join("Draft.md");
+        let target = dir.join("Original.md");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(super::save_new_note(link.clone(), b"draft").is_err());
+        assert!(!target.exists());
+        std::fs::write(&target, b"original").unwrap();
+        assert!(super::save_new_note(link.clone(), b"draft").is_err());
+        assert!(link.is_symlink());
+        assert_eq!(std::fs::read(&target).unwrap(), b"original");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn disk_stamp_changes_when_the_file_changes() {
         let path = test_path();
         std::fs::write(&path, "first").unwrap();

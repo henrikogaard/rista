@@ -957,6 +957,20 @@ pub(crate) fn initialize(cx: &mut App, internal: Vec<KeyBinding>) {
     cx.set_global(runtime);
 }
 
+pub(crate) fn shortcut_label(cx: &App, id: &str) -> Option<String> {
+    Some(
+        shortcut(cx, id)?
+            .split_whitespace()
+            .map(|stroke| {
+                Keystroke::parse(stroke)
+                    .ok()
+                    .map(|key| gpui_kit::component::kbd::Kbd::format(&key))
+            })
+            .collect::<Option<Vec<_>>>()?
+            .join(" "),
+    )
+}
+
 pub(crate) fn effective_shortcut(config: &KeymapConfig, id: &str) -> Option<String> {
     match config.bindings.get(id) {
         Some(Some(shortcut)) => Some(shortcut.clone()),
@@ -970,20 +984,6 @@ pub(crate) fn shortcut(cx: &App, id: &str) -> Option<String> {
         Some(runtime) => effective_shortcut(&runtime.config, id),
         None => command(id).and_then(|spec| spec.default.map(str::to_string)),
     }
-}
-
-pub(crate) fn shortcut_label(cx: &App, id: &str) -> Option<String> {
-    Some(
-        shortcut(cx, id)?
-            .split_whitespace()
-            .map(|stroke| {
-                Keystroke::parse(stroke)
-                    .ok()
-                    .map(|key| gpui_kit::component::kbd::Kbd::format(&key))
-            })
-            .collect::<Option<Vec<_>>>()?
-            .join(" "),
-    )
 }
 
 pub(crate) fn warning(cx: &App) -> Option<HotkeyNotice> {

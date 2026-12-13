@@ -2510,8 +2510,7 @@ impl Render for LiveView {
             self.active_kind.as_ref(),
             &self.folded_headings,
         );
-        let show_inline_title = !self.doc.read(cx).is_untitled()
-            && !inline_title_duplicated(&doc_title, &parsed.blocks);
+        let show_inline_title = !inline_title_duplicated(&doc_title, &parsed.blocks);
 
         let image_resolver = {
             let vault_ref = vault.read(cx);
@@ -2565,7 +2564,7 @@ impl Render for LiveView {
             .pb_8();
 
         // ── Inline Editable Title (when the note doesn't already start with a matching H1) ──
-        if show_inline_title {
+        if show_inline_title && !self.doc.read(cx).is_untitled() {
             if self.editing_title {
                 column = column.child(
                     div()

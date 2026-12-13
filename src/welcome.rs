@@ -215,3 +215,37 @@ impl Workspace {
             .into_any_element()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{create_vault, fs, EXAMPLE};
+
+    #[test]
+    fn blank_and_example_vaults_require_separate_new_folders() {
+        let root = std::env::temp_dir().join(format!("rista-welcome-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let blank = root.join("Blank");
+        create_vault(&blank, false).unwrap();
+        assert!(create_vault(&blank, true).is_err());
+        assert_eq!(fs::read_dir(&blank).unwrap().count(), 0);
+        fs::write(blank.join("Start here.md"), b"My note").unwrap();
+        assert!(create_vault(&blank, true).is_err());
+        assert_eq!(fs::read(blank.join("Start here.md")).unwrap(), b"My note");
+        assert_eq!(fs::read_dir(&blank).unwrap().count(), 1);
+
+        let example = root.join("Coast Journal");
+        create_vault(&example, true).unwrap();
+        for (name, bytes) in EXAMPLE {
+            assert_eq!(fs::read(example.join(name)).unwrap(), *bytes);
+        }
+        let read = |name: &str| fs::read_to_string(example.join(name)).unwrap();
+        assert!(read("Start here.md").contains("[[2026-06-12]]"));
+        assert!(read("2026-06-12.md").contains("[[Sound map]]"));
+        assert!(read("Logbook/Logbook.md").contains("dashboard:"));
+        assert!(read("Logbook/The last ferry.md").contains("status: Draft"));
+        fs::write(example.join("Start here.md"), b"My edits").unwrap();
+        assert!(create_vault(&example, true).is_err());
+        assert_eq!(read("Start here.md"), "My edits");
+        fs::remove_dir_all(root).unwrap();
+    }
+}
