@@ -119,10 +119,14 @@ locale, text size, appearance, window size, input method and result bundle.
 
 ### Evidence and limits
 
-At `268f847` Swift 6.4.2 parsed the sources and tests on arm64 macOS 27.2.1.
-The property lists, project file, localization tables and diff passed static
-checks. No local build, XCTest execution or rendering was performed.
-Simulator, performance and desktop round-trip results are pending. A physical
-iPad with a hardware keyboard, touch, pointer and VoiceOver is still required
-for device verification. Signed Share, widget and Shortcuts checks require
-provisioning and a compatible device.
+On 13 December 2026, Xcode 27.2 on Apple Silicon macOS 27.0.1 built
+`2462851` and ran 18 tests on an iPad Pro 11-inch (M5) simulator.
+All 11 vault tests and seven tablet tests passed. The tablet tests cover
+pane and selection restoration, drops, links, outline navigation, inspector
+scaling and conflicting edits in separate windows. A separate test harness
+opened two sample notes side by side in light and dark appearances.
+
+The physical research session above still requires an iPad with a hardware
+keyboard, touch, pointer and VoiceOver. Check compact multitasking, interaction
+latency and the desktop round trip there. Signed Share, widget and Shortcuts
+checks require provisioning and a compatible device.
