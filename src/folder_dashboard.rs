@@ -908,7 +908,7 @@ impl Workspace {
                         cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                             this.open_explorer_path(
                                 path.clone(),
-                                event.click_count() == 2 || event.modifiers().platform,
+                                event.click_count() == 2 || event.modifiers().secondary(),
                                 window,
                                 cx,
                             );
@@ -1394,7 +1394,7 @@ impl Workspace {
                 }
                 if kind == Kind::Folder {
                     this.open_folder_page(target.clone(), window, cx);
-                } else if ev.modifiers().platform {
+                } else if ev.modifiers().secondary() {
                     this.open_document_new_tab(target.clone(), window, cx);
                 } else if ev.click_count() == 2 {
                     this.open_document(target.clone(), window, cx);

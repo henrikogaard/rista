@@ -44,6 +44,7 @@ mod link_health;
 mod live_editor;
 mod math;
 mod mermaid;
+mod native_path;
 mod note_composer;
 mod note_icons;
 mod panel_layout;
@@ -265,6 +266,14 @@ fn main() {
             requests
         }
     };
+    // Hold the profile through the event loop. Until Windows has forwarding,
+    // a second process cannot safely update the session or an open buffer.
+    #[cfg(windows)]
+    let _profile_lock = cli_ipc::lock_profile(&settings::config_path()).unwrap_or_else(|error| {
+        let settings = settings::Settings::load();
+        eprintln!("{}", error.message(cli::settings_language(&settings)));
+        std::process::exit(1);
+    });
     #[cfg(unix)]
     let (ipc_paths, ipc_lock, ipc_listener) = {
         let (paths, attempt) = match cli_ipc::try_lock(&settings::config_path()) {
@@ -331,6 +340,10 @@ fn main() {
         let _ = open_url_tx.try_send(urls);
     });
     app.on_reopen(|cx| open_paths(Vec::new(), cx));
+    #[cfg(any(target_os = "linux", windows))]
+    let failed = std::rc::Rc::new(std::cell::Cell::new(false));
+    #[cfg(any(target_os = "linux", windows))]
+    let startup_failed = failed.clone();
     app.run(move |cx| {
         theme::register_window_theme(cx);
         gpui_kit::init(cx);
@@ -407,6 +420,15 @@ fn main() {
         updater::start();
 
         dispatch_cli_requests(startup, cx);
+        #[cfg(any(target_os = "linux", windows))]
+        if cx.global::<windows::WindowManager>().records.is_empty() {
+            startup_failed.set(true);
+            #[cfg(target_os = "linux")]
+            eprintln!("Check your graphical session and Vulkan driver (vulkaninfo --summary).");
+            // The Linux event loop resets its stop flag as it starts.
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+            return;
+        }
         cx.spawn(async move |cx| {
             while let Ok(urls) = open_url_rx.recv().await {
                 for url in urls {
@@ -451,6 +473,10 @@ fn main() {
         let _ = ipc_thread.join();
         let _ = cli_ipc::remove_owned_socket(&ipc_paths);
         drop(ipc_lock);
+    }
+    #[cfg(any(target_os = "linux", windows))]
+    if failed.get() {
+        std::process::exit(1);
     }
 }
 

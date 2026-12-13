@@ -247,6 +247,11 @@ pub(crate) fn parse_argv(args: Vec<OsString>) -> Result<Startup, CliError> {
     if first == "--version" || first == "-V" {
         return Ok(Startup::Version);
     }
+    // Desktop handlers accept only absolute local paths and URL actions.
+    // Never reinterpret a handler argument as a terminal write command.
+    if first == "--desktop-open" {
+        return parse_open_args(args.into_iter().skip(1), true);
+    }
     if first == "--" {
         return Ok(Startup::Gui(vec![CliRequest {
             command: Command::OpenPaths {
@@ -273,6 +278,13 @@ pub(crate) fn parse_argv(args: Vec<OsString>) -> Result<Startup, CliError> {
         _ => {}
     }
 
+    parse_open_args(args, false)
+}
+
+fn parse_open_args(
+    args: impl IntoIterator<Item = OsString>,
+    desktop: bool,
+) -> Result<Startup, CliError> {
     let mut requests = Vec::new();
     let mut paths = Vec::new();
     for arg in args {
@@ -281,6 +293,11 @@ pub(crate) fn parse_argv(args: Vec<OsString>) -> Result<Startup, CliError> {
             requests.push(parse_url(value)?);
         } else if let Some(value) = value.filter(|value| value.starts_with("file:")) {
             paths.push(parse_file_url(value)?);
+        } else if desktop && !crate::native_path::local_absolute(Path::new(&arg)) {
+            return Err(CliError::new(
+                "Open a local file or a Rísta URL",
+                "Åpne en lokal fil eller en Rísta-URL",
+            ));
         } else {
             paths.push(PathBuf::from(arg));
         }
@@ -534,6 +551,19 @@ pub(crate) fn parse_url(value: &str) -> Result<CliRequest, CliError> {
             )
         })
     };
+    #[cfg(windows)]
+    for name in ["file", "name"] {
+        if let Some(path) = fields.get(name).map(Path::new) {
+            if (path.has_root() || matches!(path.components().next(), Some(Component::Prefix(_))))
+                && !crate::native_path::local_absolute(path)
+            {
+                return Err(CliError::new(
+                    "Expected a local note path",
+                    "Forventet en lokal notatsti",
+                ));
+            }
+        }
+    }
     let path_field = |name: &str| required(name).map(PathBuf::from);
     let parsed = match command {
         "open" => Command::Open {
@@ -606,7 +636,7 @@ pub(crate) fn parse_url(value: &str) -> Result<CliRequest, CliError> {
         Command::Links { vault, .. } | Command::Backlinks { vault, .. } => vault.as_ref(),
         Command::OpenPaths { .. } | Command::DesktopCapture(_) => None,
     };
-    if vault.is_some_and(|vault| vault.as_os_str().is_empty() || !vault.is_absolute()) {
+    if vault.is_some_and(|vault| !crate::native_path::local_absolute(vault)) {
         return Err(CliError::new(
             "The URL vault must be an absolute local path",
             "Hvelvstien i URL-en må være en absolutt lokal sti",
@@ -633,8 +663,8 @@ pub(crate) fn parse_file_url(value: &str) -> Result<PathBuf, CliError> {
             "Fil-URL-en støttes ikke",
         ));
     }
-    url.to_file_path()
-        .map_err(|_| CliError::new("Invalid local file URL", "Ugyldig lokal fil-URL"))
+    crate::native_path::local_file(&url)
+        .ok_or_else(|| CliError::new("Invalid local file URL", "Ugyldig lokal fil-URL"))
 }
 
 fn decode_query_component(value: &str) -> Result<String, CliError> {
@@ -935,9 +965,10 @@ fn note_path(root: &Path, note: &Path, add_extension: bool) -> Result<PathBuf, C
         ));
     }
     let mut note = if note.is_absolute() {
-        if note
-            .components()
-            .any(|part| matches!(part, Component::ParentDir | Component::Prefix(_)))
+        if !crate::native_path::local_absolute(note)
+            || note
+                .components()
+                .any(|part| matches!(part, Component::ParentDir))
         {
             return Err(CliError::new(
                 "Note path must not traverse outside the vault",
@@ -1105,7 +1136,9 @@ fn relative_key(root: &Path, path: &Path) -> String {
 }
 
 fn display_path(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
+    crate::native_path::desktop(path)
+        .to_string_lossy()
+        .into_owned()
 }
 
 fn sort_dedup_paths(paths: &mut Vec<PathBuf>) {
@@ -1274,7 +1307,7 @@ impl NoteIndex {
             if parsed.scheme() != "file" {
                 return Ok(None);
             }
-            let Ok(path) = parsed.to_file_path() else {
+            let Some(path) = crate::native_path::vault_file(&parsed, &self.root) else {
                 return Ok(None);
             };
             return self.resolve_markdown_path(path);
@@ -1318,7 +1351,7 @@ impl NoteIndex {
                 "Bare lokale fillenker støttes",
             ));
         }
-        url.to_file_path().map_err(|_| {
+        crate::native_path::vault_file(&url, &self.root).ok_or_else(|| {
             CliError::new(
                 "Could not decode a local link path",
                 "Kunne ikke dekode en lokal lenkesti",
@@ -1594,8 +1627,7 @@ pub(crate) fn execute_write_coordinated(
     *request = normalize_request_paths(request);
     resolve_stdin(request, stdin)?;
     crate::cli_ipc::coordinate_write(&crate::settings::config_path(), request, || {
-        execute_write(&request.command, settings, now, stdin)
-            .map(|path| vec![path.display().to_string()])
+        execute_write(&request.command, settings, now, stdin).map(|path| vec![display_path(&path)])
     })
 }
 
@@ -2125,6 +2157,122 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_editor_lock_prevents_a_second_editor_or_direct_cli_write() {
+        use crate::cli_ipc::{coordinate_write, lock_profile};
+        let dir = temp_dir();
+        let profile = dir.join("Blå øy").join("settings.json");
+        let request = CliRequest {
+            command: Command::Daily { vault: dir.clone() },
+            origin: RequestOrigin::Terminal,
+        };
+        let lock = lock_profile(&profile).unwrap();
+        assert!(lock_profile(&profile).is_err());
+        assert!(
+            coordinate_write(&profile, &request, || panic!("editor owns the profile")).is_err()
+        );
+        drop(lock);
+        coordinate_write(&profile, &request, || {
+            assert!(lock_profile(&profile).is_err());
+            Ok(Vec::new())
+        })
+        .unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn vault_url(action: &str, vault: &Path, fields: &str) -> String {
+        let mut url = url::Url::parse(&format!("rista://{action}")).unwrap();
+        url.query_pairs_mut()
+            .append_pair("vault", vault.to_str().unwrap());
+        format!("{url}{fields}")
+    }
+
+    #[test]
+    fn native_desktop_open_preserves_unicode_and_write_confirmation() {
+        let dir = temp_dir();
+        let vault = dir.join("Blå øy #1");
+        let note = vault.join("深い").join("Ære + 100%.md");
+        fs::create_dir_all(note.parent().unwrap()).unwrap();
+        fs::write(&note, "før").unwrap();
+        let file = url::Url::from_file_path(&note).unwrap();
+        let parsed = parse_argv(vec!["--desktop-open".into(), file.as_str().into()]).unwrap();
+        let Startup::Gui(requests) = parsed else {
+            panic!("expected a GUI request")
+        };
+        let Command::OpenPaths { paths } = &requests[0].command else {
+            panic!("expected a file")
+        };
+        assert_eq!(
+            validate_open_path(&paths[0]).unwrap(),
+            note.canonicalize().unwrap()
+        );
+
+        let append = vault_url(
+            "append",
+            &vault,
+            "&file=%E6%B7%B1%E3%81%84%2F%C3%86re%20%2B%20100%25.md&text=etter",
+        );
+        let Startup::Gui(requests) =
+            parse_argv(vec!["--desktop-open".into(), append.into()]).unwrap()
+        else {
+            panic!("expected a GUI request")
+        };
+        assert_eq!(requests[0].origin, RequestOrigin::Url);
+        let Command::Append {
+            vault: target,
+            note: relative,
+            ..
+        } = &requests[0].command
+        else {
+            panic!("expected append")
+        };
+        assert_eq!(
+            resolve_open_target(target, Some(relative))
+                .unwrap()
+                .1
+                .unwrap(),
+            note.canonicalize().unwrap()
+        );
+        assert_eq!(fs::read_to_string(&note).unwrap(), "før");
+        for arg in [
+            "append",
+            "--help",
+            "file://server/share/a.md",
+            "https://example.invalid/",
+        ] {
+            assert!(
+                parse_argv(vec!["--desktop-open".into(), arg.into()]).is_err(),
+                "{arg}"
+            );
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_urls_require_a_local_drive_and_keep_absolute_note_paths() {
+        assert!(
+            parse_url("rista://open?vault=C%3A%5CNotes&file=%5C%5Cserver%5Cshare%5Cn.md").is_err()
+        );
+        for path in [
+            r"\\server\share\vault",
+            r"\\?\UNC\server\share",
+            r"\\.\device",
+            r"C:notes",
+            r"\notes",
+        ] {
+            assert!(
+                parse_url(&vault_url("open", Path::new(path), "")).is_err(),
+                "{path}"
+            );
+        }
+        let root = canonical_vault(&temp_dir()).unwrap();
+        let note = root.join("Æble.md");
+        assert_eq!(note_path(&root, &note, false).unwrap(), note);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn desktop_capture_accepts_the_wire_format_and_preserves_an_existing_note() {
         let vault = temp_dir().canonicalize().unwrap();
@@ -2209,12 +2357,13 @@ mod tests {
         }
         assert!(parse_argv(vec!["inbox".into()]).is_err());
         assert!(parse_argv(vec!["inbox".into(), "/v".into(), "a".into(), "b".into()]).is_err());
+        let vault = std::env::temp_dir().join("Notes");
         assert_eq!(
-            parse_url("rista://inbox?vault=%2Ftmp%2FNotes&text=hei%20verden")
+            parse_url(&vault_url("inbox", &vault, "&text=hei%20verden"))
                 .unwrap()
                 .command,
             Command::Inbox {
-                vault: "/tmp/Notes".into(),
+                vault,
                 text: Some("hei verden".into()),
             }
         );
@@ -2310,14 +2459,17 @@ mod tests {
 
     #[test]
     fn parses_urls_strictly_and_decodes_unicode_and_spaces() {
-        let parsed = parse_url(
-            "rista://append?vault=%2Ftmp%2FNotes&file=R%C3%ADo%20de%20Janeiro.md&text=hei%20verden",
-        )
+        let vault = std::env::temp_dir().join("Notes");
+        let parsed = parse_url(&vault_url(
+            "append",
+            &vault,
+            "&file=R%C3%ADo%20de%20Janeiro.md&text=hei%20verden",
+        ))
         .unwrap();
         assert_eq!(
             parsed.command,
             Command::Append {
-                vault: "/tmp/Notes".into(),
+                vault,
                 note: "Río de Janeiro.md".into(),
                 text: Some("hei verden".into()),
             }

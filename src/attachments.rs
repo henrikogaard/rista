@@ -39,12 +39,8 @@ impl Attachment {
     }
 
     pub fn matches(&self, root: &Path, query: &str) -> bool {
-        let path = self
-            .path
-            .strip_prefix(root)
-            .unwrap()
-            .to_string_lossy()
-            .to_lowercase();
+        let path =
+            crate::native_path::portable(self.path.strip_prefix(root).unwrap()).to_lowercase();
         query.split_whitespace().all(|word| {
             if let Some(kind) = word.strip_prefix("type:") {
                 return match kind {

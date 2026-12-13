@@ -307,9 +307,16 @@ impl Render for ClipForm {
                         .child(error),
                 )
             })
-            .child(label(lang.text(
-                "⌘↩ to save · Esc to cancel",
-                "⌘↩ for å lagre · Esc for å avbryte",
-            )))
+            .child(label(if cfg!(target_os = "macos") {
+                lang.text(
+                    "⌘↩ to save · Esc to cancel",
+                    "⌘↩ for å lagre · Esc for å avbryte",
+                )
+            } else {
+                lang.text(
+                    "Ctrl+Enter to save · Esc to cancel",
+                    "Ctrl+Enter for å lagre · Esc for å avbryte",
+                )
+            }))
     }
 }

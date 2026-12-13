@@ -131,7 +131,7 @@ impl Terminal {
 
     fn key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let key = &ev.keystroke;
-        if key.modifiers.platform {
+        if clipboard_shortcut(key) {
             match key.key.as_str() {
                 "v" => {
                     if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
@@ -144,12 +144,22 @@ impl Terminal {
             cx.stop_propagation();
             return;
         }
+        if key.modifiers.platform {
+            return;
+        }
         if let Some(bytes) = key_bytes(key, self.session.input_modes().0) {
             self.marked.clear();
             self.send(bytes, cx);
             cx.stop_propagation();
         }
     }
+}
+
+fn clipboard_shortcut(key: &Keystroke) -> bool {
+    // Plain Ctrl+C belongs to the foreground process.
+    key.modifiers.secondary()
+        && (cfg!(target_os = "macos") || (key.modifiers.shift && !key.modifiers.alt))
+        && matches!(key.key.as_str(), "c" | "v")
 }
 
 fn key_bytes(key: &Keystroke, application_cursor: bool) -> Option<Vec<u8>> {
@@ -330,6 +340,23 @@ fn terminal_color(color: vt100::Color, default: Hsla, palette: &[Hsla; 16]) -> H
 mod tests {
     use super::key_bytes;
     use gpui_kit::Keystroke;
+    #[test]
+    fn native_clipboard_shortcuts_leave_interrupt_to_the_terminal() {
+        let prefix = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl-shift"
+        };
+        for key in ["c", "v"] {
+            assert!(super::clipboard_shortcut(
+                &Keystroke::parse(&format!("{prefix}-{key}")).unwrap()
+            ));
+        }
+        assert!(!super::clipboard_shortcut(
+            &Keystroke::parse("ctrl-c").unwrap()
+        ));
+    }
+
     #[test]
     fn keys_follow_terminal_modes_and_control_sequences() {
         assert_eq!(

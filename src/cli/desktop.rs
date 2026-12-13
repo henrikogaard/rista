@@ -169,7 +169,12 @@ fn attachment_directory(root: &Path, note: &Path, configured: &str) -> Result<Pa
     let path = base.join(relative);
     let relative = path.strip_prefix(root).ok().and_then(Path::to_str);
     relative
-        .and_then(|value| crate::vault_settings_import::checked_vault_path(root, value))
+        .and_then(|value| {
+            crate::vault_settings_import::checked_vault_path(
+                root,
+                &value.replace(std::path::MAIN_SEPARATOR, "/"),
+            )
+        })
         .ok_or_else(|| {
             CliError::new(
                 "Check the attachment folder in Rísta settings.",

@@ -196,7 +196,14 @@ fn shortcut_terms(spec: CommandSpec, shortcut: Option<String>) -> String {
     // Record writes e.g. "alt-cmd-9". Retain that spelling and include
     // Command-first notation, including for each stroke in a chord.
     let keys = shortcut
-        .replace("secondary-", "cmd-")
+        .replace(
+            "secondary-",
+            if cfg!(target_os = "macos") {
+                "cmd-"
+            } else {
+                "ctrl-"
+            },
+        )
         .split_whitespace()
         .map(|stroke| match stroke.split_once("cmd-") {
             Some((modifiers, key)) => format!("cmd-{modifiers}{key}"),
@@ -399,6 +406,22 @@ mod tests {
             "cmd+alt+9",
         ] {
             assert!(item.matches(term), "{}", term);
+        }
+    }
+
+    #[test]
+    fn native_shortcut_search_uses_the_active_platform_modifier() {
+        let spec = hotkeys::command("open_project_search").unwrap();
+        let modifier = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        for key in [format!("{modifier}-shift-f"), format!("{modifier}+shift+f")] {
+            assert!(
+                shortcut_matches(spec, &key, spec.default.map(str::to_owned)),
+                "{key}"
+            );
         }
     }
 

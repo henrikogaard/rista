@@ -278,8 +278,11 @@ impl Vault {
         self.stem_counts.clear();
         for note in &notes {
             if let Some(rel) = note.strip_prefix(&root).ok().and_then(|rel| rel.to_str()) {
-                self.by_rel
-                    .insert(rel.trim_end_matches(".md").to_lowercase(), note.clone());
+                let key = rel
+                    .trim_end_matches(".md")
+                    .replace(std::path::MAIN_SEPARATOR, "/")
+                    .to_lowercase();
+                self.by_rel.insert(key, note.clone());
             }
             if let Some(stem) = note.file_stem().and_then(|s| s.to_str()) {
                 let stem = stem.to_lowercase();

@@ -44,7 +44,7 @@ impl Report {
         let group = self.groups.entry(kind).or_default();
         group.count += 1;
         if group.paths.len() < 5 {
-            let mut example = path.display().to_string();
+            let mut example = crate::native_path::portable(path);
             if !detail.is_empty() {
                 example.push_str(" · ");
                 example.extend(detail.lines().next().unwrap_or("").chars().take(120));
@@ -125,7 +125,7 @@ struct Index {
 
 impl Index {
     fn add(&mut self, path: &Path) {
-        let key = path.to_string_lossy().to_lowercase();
+        let key = crate::native_path::portable(path).to_lowercase();
         self.paths.insert(key);
         if let Some(name) = path.file_name() {
             *self
@@ -135,7 +135,7 @@ impl Index {
         }
         if matches!(file_preview::extension(path).as_str(), "md" | "markdown") {
             self.wiki_paths
-                .insert(path.with_extension("").to_string_lossy().to_lowercase());
+                .insert(crate::native_path::portable(&path.with_extension("")).to_lowercase());
             if let Some(name) = path.file_stem() {
                 *self
                     .names
@@ -180,7 +180,7 @@ impl Index {
                     _ => return false,
                 }
             }
-            let key = rel.to_string_lossy().to_lowercase();
+            let key = crate::native_path::portable(&rel).to_lowercase();
             self.paths.contains(&key) || (wiki && self.wiki_paths.contains(&key))
         };
         if !wiki || key.starts_with("./") || key.starts_with("../") {

@@ -1391,6 +1391,47 @@ mod tests {
     }
 
     #[test]
+    fn native_vault_shortcuts_follow_the_editor_modifier_and_focus_bindings() {
+        let modifier = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        for (id, key) in [
+            ("open_folder", "shift-o"),
+            ("open_file", "o"),
+            ("new_file", "n"),
+            ("save", "s"),
+            ("save_as", "shift-s"),
+            ("find_in_note", "f"),
+            ("open_project_search", "shift-f"),
+            ("open_command_palette", "k"),
+            ("view_live", "1"),
+            ("view_source", "2"),
+            ("view_split", "3"),
+            ("view_preview", "4"),
+        ] {
+            let shortcut = command(id).unwrap().default.unwrap();
+            assert_eq!(
+                parse_keystrokes(shortcut).unwrap(),
+                parse_keystrokes(&format!("{modifier}-{key}")).unwrap(),
+                "{id}"
+            );
+        }
+        let internal = crate::internal_keymap();
+        for (key, action) in [
+            ("f6", &crate::actions::FocusFiles as &dyn gpui_kit::Action),
+            ("escape", &crate::actions::FocusEditor),
+        ] {
+            assert!(internal
+                .iter()
+                .any(|binding| binding.action().partial_eq(action)
+                    && binding.predicate().is_some()
+                    && binding_sequence(binding) == parse_keystrokes(key).unwrap()));
+        }
+    }
+
+    #[test]
     fn note_zoom_shortcuts_match_the_printed_keys() {
         for (id, key) in [("zoom_in", "="), ("zoom_out", "-"), ("zoom_reset", "0")] {
             let binding = command(id).unwrap().default.unwrap();

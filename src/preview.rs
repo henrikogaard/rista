@@ -561,6 +561,26 @@ mod navigation_tests {
     }
 
     #[test]
+    fn native_nested_image_embeds_round_trip_through_markdown() {
+        let root = std::env::temp_dir().canonicalize().unwrap();
+        let image = root.join("Vault #1").join("Bilder").join("Øya (1) 50%.png");
+        let output = super::render_embed("Bilder/Øya (1) 50%.png|60", &root, &|_| {
+            Some(image.clone())
+        });
+        let ast = markdown::to_mdast(&output, &markdown::ParseOptions::default()).unwrap();
+        let markdown::mdast::Node::Image(node) = &ast.children().unwrap()[0].children().unwrap()[0]
+        else {
+            panic!("missing image in {output}");
+        };
+        assert_eq!(node.title.as_deref(), Some("rista:60"));
+        assert_eq!(
+            crate::cli::parse_file_url(&node.url).unwrap(),
+            crate::native_path::desktop(&image)
+        );
+        assert!(!node.url.contains(['(', ')', '#', ' ', '\\']));
+    }
+
+    #[test]
     fn image_resize_source_map_tracks_duplicate_images_after_rewrites() {
         let source = "---\nbanner: '![[skip.png]]'\n---\n#tag ø ![[pic.png|60]] ![[pic.png|60]] ![alt|50](https://example.invalid/pic(1).png \"a ) title\")\n`![[code.png]]` \\![[escaped.png]] %% ![[hidden.png]] %%\n```\n![[fenced.png]]\n```\n";
         let marks = super::MarkColors {
@@ -1155,6 +1175,12 @@ fn parse_size_suffix(s: &str) -> Option<(f32, Option<f32>)> {
 
 /// Percent-encode just enough of a path for a well-formed `file://` URI.
 fn file_url(path: &Path) -> String {
+    // A canonical Windows drive path begins with a verbatim prefix. Only
+    // the URL conversion knows which colon and separators are structural.
+    #[cfg(windows)]
+    if let Ok(url) = url::Url::from_file_path(path) {
+        return url.as_str().replace('(', "%28").replace(')', "%29");
+    }
     let mut out = String::from("file://");
     for byte in path.to_string_lossy().as_bytes() {
         match byte {
@@ -1449,8 +1475,12 @@ impl MarkdownPlugin for LocalImagePlugin {
 }
 
 pub(crate) fn image_source(url: &str) -> ImageSource {
-    if let Some(path) = url.strip_prefix("file://") {
-        return PathBuf::from(percent_decode(path)).into();
+    if url.starts_with("file://") {
+        return url::Url::parse(url)
+            .ok()
+            .and_then(|url| crate::native_path::local_file(&url))
+            .unwrap_or_default()
+            .into();
     }
     if url.starts_with("http://") || url.starts_with("https://") {
         return url.to_string().into();
@@ -1767,7 +1797,7 @@ impl MarkdownPlugin for PropertiesPlugin {
                                                 return;
                                             };
                                             workspace.update(cx, |workspace, cx| {
-                                                if ev.modifiers().platform {
+                                                if ev.modifiers().secondary() {
                                                     workspace
                                                         .open_wikilink_new_tab(&target, window, cx);
                                                 } else {
@@ -3644,7 +3674,7 @@ impl MarkdownPlugin for TranscludePlugin {
                     .on_click(move |ev, window, cx| {
                         let target = target.clone();
                         let _ = workspace.update(cx, |ws, cx| {
-                            if ev.modifiers().platform {
+                            if ev.modifiers().secondary() {
                                 ws.open_wikilink_new_tab(&target, window, cx)
                             } else {
                                 ws.open_wikilink(&target, window, cx)
@@ -3843,7 +3873,7 @@ impl MarkdownPlugin for WikiLinkPlugin {
                     ws.open_wikilink_from(
                         &target,
                         source_path.as_deref(),
-                        ev.modifiers().platform,
+                        ev.modifiers().secondary(),
                         window,
                         cx,
                     );

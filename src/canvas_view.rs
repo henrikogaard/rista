@@ -1849,7 +1849,7 @@ impl CanvasView {
             cx.notify();
             return;
         }
-        if self.editing.is_some() && modifiers.platform && matches!(key, "enter" | "return") {
+        if self.editing.is_some() && modifiers.secondary() && matches!(key, "enter" | "return") {
             self.finish_inline_edit(window, cx);
             cx.stop_propagation();
             return;
@@ -1866,7 +1866,7 @@ impl CanvasView {
         {
             return;
         }
-        if !modifiers.platform && !self.selected.is_empty() {
+        if !modifiers.secondary() && !self.selected.is_empty() {
             let distance = if modifiers.shift { 10 } else { 1 };
             let (dx, dy) = match key {
                 "left" => (-distance, 0),
@@ -1890,45 +1890,45 @@ impl CanvasView {
             self.space_down = true;
             return;
         }
-        if modifiers.platform && (key == "+" || key == "=") {
+        if modifiers.secondary() && (key == "+" || key == "=") {
             self.zoom = (self.zoom * 1.2).clamp(0.05, 4.);
             cx.stop_propagation();
             cx.notify();
             return;
         }
-        if modifiers.platform && key == "-" {
+        if modifiers.secondary() && key == "-" {
             self.zoom = (self.zoom / 1.2).clamp(0.05, 4.);
             cx.stop_propagation();
             cx.notify();
             return;
         }
-        if modifiers.platform && key == "0" {
+        if modifiers.secondary() && key == "0" {
             self.fit_selection(false, window, cx);
             cx.stop_propagation();
             return;
         }
-        if modifiers.platform && key.eq_ignore_ascii_case("d") && !self.selected.is_empty() {
+        if modifiers.secondary() && key.eq_ignore_ascii_case("d") && !self.selected.is_empty() {
             self.duplicate_selected(window, cx);
             cx.stop_propagation();
             return;
         }
-        if modifiers.platform && key.eq_ignore_ascii_case("c") {
+        if modifiers.secondary() && key.eq_ignore_ascii_case("c") {
             self.copy_selected(cx);
             cx.stop_propagation();
             return;
         }
-        if modifiers.platform && key.eq_ignore_ascii_case("x") {
+        if modifiers.secondary() && key.eq_ignore_ascii_case("x") {
             self.copy_selected(cx);
             self.delete_selected(window, cx);
             cx.stop_propagation();
             return;
         }
-        if modifiers.platform && key.eq_ignore_ascii_case("v") {
+        if modifiers.secondary() && key.eq_ignore_ascii_case("v") {
             self.paste(window, cx);
             cx.stop_propagation();
             return;
         }
-        if modifiers.platform && key.eq_ignore_ascii_case("a") {
+        if modifiers.secondary() && key.eq_ignore_ascii_case("a") {
             if let Some(model) = &self.model {
                 self.selected = model
                     .nodes()
@@ -1969,7 +1969,7 @@ impl CanvasView {
                 }
                 cx.stop_propagation();
             }
-        } else if modifiers.platform && key.eq_ignore_ascii_case("z") {
+        } else if modifiers.secondary() && key.eq_ignore_ascii_case("z") {
             if let Some(document) = self.document.upgrade() {
                 let redo = modifiers.shift;
                 document.update(cx, |document, cx| {
@@ -2281,7 +2281,7 @@ impl CanvasView {
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape"
                     || (this.editing.is_some()
-                        && event.keystroke.modifiers.platform
+                        && event.keystroke.modifiers.secondary()
                         && matches!(event.keystroke.key.as_str(), "enter" | "return"))
                 {
                     this.on_key_down(event, window, cx);

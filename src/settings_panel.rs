@@ -1921,9 +1921,13 @@ impl SettingsView {
                 .child(Self::row(cx, settings.language.text("Font size", "Skriftstørrelse"), Input::new(&self.terminal_size_input).aria_label(settings.language.text("Font size", "Skriftstørrelse")).w(px(90.)))),
                 Setting::Shell => v_flex().gap_2()
                 .child(Self::row(cx, settings.language.text("Shell", "Kommandotolk"), Input::new(&self.terminal_shell_input).aria_label(settings.language.text("Shell", "Kommandotolk")).w(px(180.))))
-                .child(div().text_xs().text_color(cx.theme().muted_foreground).child(settings.language.text(
+                .child(div().text_xs().text_color(cx.theme().muted_foreground).child(if cfg!(windows) {
+                    settings.language.text(
+                        "Leave the shell blank for Windows PowerShell. Changes apply to new tabs.",
+                        "La kommandotolk stå tom for å bruke Windows PowerShell. Endringen gjelder nye faner.")
+                } else { settings.language.text(
                     "Use an installed monospace or Nerd Font. Leave shell blank to use $SHELL. Shell changes apply to new tabs; existing zsh/Oh My Zsh configuration is preserved.",
-                    "Bruk en installert monospace- eller Nerd Font. La kommandotolk stå tom for å bruke $SHELL. Endringen gjelder nye faner; eksisterende zsh-/Oh My Zsh-oppsett beholdes."))),
+                    "Bruk en installert monospace- eller Nerd Font. La kommandotolk stå tom for å bruke $SHELL. Endringen gjelder nye faner; eksisterende zsh-/Oh My Zsh-oppsett beholdes.") })),
                 Setting::Attachments => v_flex().gap_2()
                     .child(Self::row(
                         cx,

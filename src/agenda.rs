@@ -702,10 +702,17 @@ impl Render for Agenda {
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child(lang.text(
-                        "Select a date to edit it. Changes open the source note for Undo (⌘Z).",
-                        "Velg en dato for å endre den. Angre endringer i kilden med ⌘Z.",
-                    )),
+                    .child(if cfg!(target_os = "macos") {
+                        lang.text(
+                            "Select a date to edit it. Changes open the source note for Undo (⌘Z).",
+                            "Velg en dato for å endre den. Angre endringer i kilden med ⌘Z.",
+                        )
+                    } else {
+                        lang.text(
+                        "Select a date to edit it. Changes open the source note for Undo (Ctrl+Z).",
+                        "Velg en dato for å endre den. Angre endringer i kilden med Ctrl+Z.",
+                    )
+                    }),
             )
     }
 }

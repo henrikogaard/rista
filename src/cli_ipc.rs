@@ -1,13 +1,21 @@
-use crate::cli::{CliError, CliRequest, CliResponse, MAX_FRAME_BYTES};
+#[cfg(unix)]
+use crate::cli::CliResponse;
+use crate::cli::{CliError, CliRequest, MAX_FRAME_BYTES};
+#[cfg(unix)]
 use serde::de::DeserializeOwned;
 use serde::Serialize;
-use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::io::Read;
+use std::io::Write;
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
+#[cfg(unix)]
 use std::time::Duration;
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 const IO_TIMEOUT: Duration = Duration::from_millis(250);
-#[cfg(not(test))]
+#[cfg(all(unix, not(test)))]
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const FRAME_HEADER_BYTES: usize = 4;
 
@@ -336,6 +344,7 @@ pub(crate) fn write_frame<T: Serialize>(
     writer.write_all(&payload).map_err(io_error)
 }
 
+#[cfg(unix)]
 pub(crate) fn read_frame<T: DeserializeOwned>(reader: &mut impl Read) -> Result<T, CliError> {
     let mut header = [0u8; 4];
     reader.read_exact(&mut header).map_err(io_error)?;
@@ -366,7 +375,39 @@ pub(crate) fn coordinate_write(
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub(crate) fn lock_profile(profile: &Path) -> Result<std::fs::File, CliError> {
+    use std::fs::{self, OpenOptions, TryLockError};
+    if let Some(parent) = profile.parent() {
+        fs::create_dir_all(parent).map_err(io_error)?;
+    }
+    let lock = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(profile.with_extension("lock"))
+        .map_err(io_error)?;
+    match lock.try_lock() {
+        Ok(()) => Ok(lock),
+        Err(TryLockError::WouldBlock) => Err(CliError::new(
+            "Rísta is busy. Open files from the running app or quit it before retrying.",
+            "Rísta er opptatt. Åpne filer i appen som kjører, eller avslutt den og prøv igjen.",
+        )),
+        Err(TryLockError::Error(error)) => Err(io_error(error)),
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn coordinate_write(
+    profile: &Path,
+    _request: &CliRequest,
+    direct: impl FnOnce() -> Result<Vec<String>, CliError>,
+) -> Result<Vec<String>, CliError> {
+    let _lock = lock_profile(profile)?;
+    direct()
+}
+
+#[cfg(not(any(unix, windows)))]
 pub(crate) fn coordinate_write(
     _profile: &Path,
     _request: &CliRequest,
@@ -420,13 +461,10 @@ pub(crate) fn serve(
 #[cfg(unix)]
 pub(crate) use unix::{bind_locked, forward, remove_owned_socket, try_lock, LockAttempt};
 
-#[cfg(test)]
-use unix::runtime_paths;
-
 #[cfg(unix)]
 pub(crate) type PendingRequest = (CliRequest, std::sync::mpsc::SyncSender<CliResponse>);
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub(crate) fn unsupported() -> CliError {
     CliError::new(
         "CLI write coordination is unavailable on this platform",
@@ -441,6 +479,7 @@ fn frame_size_error() -> CliError {
     )
 }
 
+#[cfg(unix)]
 fn timeout_error() -> CliError {
     CliError::new(
         "Timed out connecting to the running Rísta instance",
@@ -457,6 +496,7 @@ fn io_error(error: std::io::Error) -> CliError {
 
 #[cfg(all(test, unix))]
 mod tests {
+    use super::unix::runtime_paths;
     use super::*;
     use crate::cli::{Command, RequestOrigin};
     use std::fs;

@@ -392,7 +392,7 @@ impl LiveView {
                                 ws.open_wikilink_from(
                                     target,
                                     Some(&source),
-                                    ev.modifiers.platform,
+                                    ev.modifiers.secondary(),
                                     window,
                                     cx,
                                 );

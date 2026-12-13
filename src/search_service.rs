@@ -155,11 +155,8 @@ impl SearchService {
             if is_cancelled(&cancellation) {
                 return Ok(SearchResponse::default());
             }
-            let relative_path = path
-                .strip_prefix(root)
-                .unwrap_or(path)
-                .to_string_lossy()
-                .into_owned();
+            let relative_path =
+                crate::native_path::portable(path.strip_prefix(root).unwrap_or(path));
             let Ok(metadata) = fs::metadata(path) else {
                 continue;
             };
@@ -607,6 +604,27 @@ mod tests {
         ));
         fs::create_dir(&root).unwrap();
         root
+    }
+
+    #[test]
+    fn native_path_search_uses_vault_separators_and_returns_the_real_file() {
+        let root = test_root();
+        let folder = root.join("Ægir").join("東京");
+        fs::create_dir_all(&folder).unwrap();
+        let note = folder.join("Blå øy.md");
+        fs::write(&note, "fjord").unwrap();
+        let results = SearchService::new()
+            .search(
+                &root,
+                std::slice::from_ref(&note),
+                "path:Ægir/東京 fjord",
+                SearchOptions::default(),
+            )
+            .unwrap();
+        assert_eq!(results.total, 1);
+        assert_eq!(results.results[0].relative_path, "Ægir/東京/Blå øy.md");
+        assert_eq!(results.results[0].path, note);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
