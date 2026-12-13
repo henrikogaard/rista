@@ -137,13 +137,18 @@ pub(crate) fn validate_gui_startup(requests: &[CliRequest]) -> Result<(), CliErr
     Ok(())
 }
 
-fn validate_readable_path(path: &Path) -> Result<(), CliError> {
+fn check_pending_download(path: &Path) -> Result<(), CliError> {
     if crate::external_file::state(path) == Some(crate::external_file::State::Pending) {
         return Err(CliError::new(
             "Download pending. Make the file available offline first.",
             "Venter på nedlasting. Gjør filen tilgjengelig uten nett først.",
         ));
     }
+    Ok(())
+}
+
+fn validate_readable_path(path: &Path) -> Result<(), CliError> {
+    check_pending_download(path)?;
     if path.is_dir() {
         let mut entries = fs::read_dir(path).map_err(io_error)?;
         if let Some(entry) = entries.next() {
@@ -1542,6 +1547,7 @@ pub(crate) fn validate_destination(
             ));
         };
         current.push(name);
+        check_pending_download(&current)?;
         let final_component = index + 1 == components.len();
         match fs::symlink_metadata(&current) {
             Ok(metadata) => {
@@ -1607,6 +1613,7 @@ pub(crate) fn create_parent_directories(root: &Path, destination: &Path) -> Resu
             ));
         };
         current.push(name);
+        check_pending_download(&current)?;
         match fs::symlink_metadata(&current) {
             Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
             Ok(_) => {
@@ -1792,13 +1799,19 @@ pub(crate) fn write_new_file(destination: &Path, bytes: &[u8]) -> io::Result<()>
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        if crate::external_file::reserved(destination) {
-            return Err(io::ErrorKind::AlreadyExists.into());
-        }
-        fs::hard_link(&temporary, destination)
+        publish_new_file(&temporary, destination)
     })();
     let _ = fs::remove_file(temporary);
     result
+}
+
+fn publish_new_file(temporary: &Path, destination: &Path) -> io::Result<()> {
+    // A provider can reserve the logical name after validation, without
+    // creating a file at the destination that would stop the hard link.
+    if crate::external_file::reserved(destination) {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    fs::hard_link(temporary, destination)
 }
 
 fn append_atomically(
@@ -1873,7 +1886,7 @@ fn append_atomically(
             }
             fs::rename(&temporary, destination).map_err(io_error)?;
         } else {
-            fs::hard_link(&temporary, destination).map_err(io_error)?;
+            publish_new_file(&temporary, destination).map_err(io_error)?;
         }
         if baseline.is_none() {
             let _ = fs::remove_file(&temporary);
@@ -1887,6 +1900,7 @@ fn append_atomically(
 }
 
 pub(crate) fn read_bounded_bytes(path: &Path) -> Result<Vec<u8>, CliError> {
+    check_pending_download(path)?;
     let mut bytes = Vec::new();
     fs::File::open(path)
         .map_err(io_error)?
@@ -1923,6 +1937,7 @@ fn prepare_snapshot_directory(root: &Path, destination: &Path) -> Result<(), Cli
             ));
         };
         current.push(name);
+        check_pending_download(&current)?;
         match fs::symlink_metadata(&current) {
             Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
             Ok(_) => {
