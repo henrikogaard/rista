@@ -447,6 +447,10 @@ pub(crate) fn prepare_composer_snapshots(
 /// Move `path` into `.rista/trash/` and record its original location.
 /// Returns the trashed name that [`restore`] takes.
 pub fn move_to_trash(root: &Path, path: &Path) -> io::Result<String> {
+    move_to_trash_at(root, path, epoch())
+}
+
+fn move_to_trash_at(root: &Path, path: &Path, stamp: u64) -> io::Result<String> {
     let rel = path
         .strip_prefix(root)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
@@ -455,7 +459,6 @@ pub fn move_to_trash(root: &Path, path: &Path) -> io::Result<String> {
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| "untitled".into());
-    let stamp = epoch();
     let mut trashed = format!("{stamp}--{name}");
     // Same name in the same second (a batch undo can do this): bump a counter.
     let mut suffix = 0u64;
@@ -644,15 +647,19 @@ mod tests {
     #[test]
     fn trashing_same_name_repeatedly_does_not_wait_for_the_clock() {
         let root = temp_vault();
-        let started = std::time::Instant::now();
-        let mut names = std::collections::HashSet::new();
-        for dir in ["a", "b", "c", "d"] {
+        // Force a collision on every move after the first, even on a slow volume.
+        let stamp = 1_700_000_000;
+        for (i, dir) in ["a", "b", "c", "d"].into_iter().enumerate() {
             std::fs::create_dir(root.join(dir)).unwrap();
             let note = root.join(dir).join("README.md");
             std::fs::write(&note, dir).unwrap();
-            assert!(names.insert(move_to_trash(&root, &note).unwrap()));
+            let name = move_to_trash_at(&root, &note, stamp).unwrap();
+            assert_eq!(name, format!("{}--README.md", stamp + i as u64));
+            assert_eq!(
+                std::fs::read_to_string(trash_dir(&root).join(name)).unwrap(),
+                dir
+            );
         }
-        assert!(started.elapsed() < std::time::Duration::from_secs(1));
         assert_eq!(trash_entries(&root).len(), 4);
         let _ = std::fs::remove_dir_all(&root);
     }

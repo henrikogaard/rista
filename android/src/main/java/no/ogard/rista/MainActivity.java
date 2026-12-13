@@ -168,10 +168,11 @@ public final class MainActivity extends Activity {
     }
 
     private void prompt(String title, String hint, Consumer<String> submit) {
-        EditText input = new EditText(this);
-        input.setSingleLine();
-        input.setHint(hint);
-        new AlertDialog.Builder(this).setTitle(title).setView(input).setNegativeButton("Cancel", null)
+        EditText input = ui.field(hint);
+        FrameLayout fields = new FrameLayout(this);
+        fields.setPadding(ui.dp(24), ui.dp(12), ui.dp(24), ui.dp(8));
+        fields.addView(input, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        new AlertDialog.Builder(this).setTitle(title).setView(fields).setNegativeButton("Cancel", null)
                 .setPositiveButton("Continue", (d, i) -> {
                     String value = input.getText().toString();
                     if (!value.trim().isEmpty()) submit.accept(value);
@@ -254,13 +255,12 @@ public final class MainActivity extends Activity {
     private void display(Note next, int cursor) {
         note = next;
         loading = true;
-        ui.show(true);
-        ui.path.setText((ui.wide ? "" : "‹ ") + next.path());
-        ui.path.setContentDescription((ui.wide ? "" : "Back to notes, ") + next.path());
+        ui.show(next, tree);
         ui.editor.setTextSize(Integer.parseInt(Portable.read(prefs, next.tree(), Portable.SIZE)));
         ui.editor.setText(next.text());
-        ui.editor.setSelection(Math.min(next.text().length(), Math.max(cursor, 0)));
         ui.editor.requestFocus();
+        // Gaining focus may move the insertion point to the end of the buffer.
+        ui.editor.setSelection(Math.min(next.text().length(), Math.max(cursor, 0)));
         loading = false;
         prefs.edit().putBoolean("editing", true).apply();
         checkpoint(next);
@@ -330,9 +330,7 @@ public final class MainActivity extends Activity {
         note = null;
         trail.clear();
         prefs.edit().putBoolean("editing", false).apply();
-        ui.show(false);
-        ui.path.setText("Choose a note");
-        ui.path.setContentDescription(null);
+        ui.show(null, tree);
         ui.editor.setText("");
         ui.status.setText("");
     }

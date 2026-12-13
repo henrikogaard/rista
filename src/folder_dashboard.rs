@@ -1273,26 +1273,27 @@ impl Workspace {
                 self.tr("Pin shared page", "Fest felles side")
             };
             header = header.child(
-                Button::new(SharedString::from(format!("pin-{}", card.path.display())))
-                    .ghost()
-                    .xsmall()
-                    .icon(assets::IconName::Pin)
-                    .selected(pinned)
-                    .toggled(pinned)
-                    .accessibility_label(format!("{action} {}", card.metadata.title))
-                    .tooltip(action)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        if let Some(page) = &this.folder {
-                            let mut config = page.config.clone();
-                            if pinned {
-                                config.pinned.retain(|p| p != &relative);
-                            } else {
-                                config.pinned.push(relative.clone());
-                            }
-                            this.save_folder_view(config, window, cx);
+                ui.choice(
+                    ui.tool(
+                        SharedString::from(format!("pin-{}", card.path.display())),
+                        assets::IconName::Pin,
+                        format!("{action} {}", card.metadata.title),
+                    ),
+                    pinned,
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    if let Some(page) = &this.folder {
+                        let mut config = page.config.clone();
+                        if pinned {
+                            config.pinned.retain(|p| p != &relative);
+                        } else {
+                            config.pinned.push(relative.clone());
                         }
-                    })),
+                        this.save_folder_view(config, window, cx);
+                    }
+                })),
             );
         }
         let mut body = v_flex()
@@ -1347,18 +1348,19 @@ impl Workspace {
                 target.display()
             )))
             .named_action(card.metadata.title.clone(), cx.theme().ring)
-            .when(list, |d| d.w_full())
-            .when(!list, |d| d.w(px(228.)).flex_grow(1.).max_w(px(320.)))
-            .border_1()
-            .border_color(cx.theme().border.opacity(0.65))
-            .rounded(cx.theme().radius_lg)
-            .overflow_hidden()
-            .bg(cx.theme().background.opacity(0.55))
-            .cursor_pointer()
-            .hover(|s| {
-                s.bg(cx.theme().muted.opacity(0.45))
-                    .border_color(cx.theme().border)
+            .when(list, |d| d.w_full().rounded(cx.theme().radius))
+            .when(!list, |d| {
+                d.w(px(228.))
+                    .flex_grow(1.)
+                    .max_w(px(320.))
+                    .border_1()
+                    .border_color(cx.theme().border.opacity(0.65))
+                    .rounded(cx.theme().radius_lg)
+                    .bg(cx.theme().background.opacity(0.4))
             })
+            .overflow_hidden()
+            .cursor_pointer()
+            .hover(|s| s.bg(cx.theme().muted.opacity(0.45)))
             .when(
                 layout == folder::Layout::Gallery && card.banner.is_some(),
                 |d| {

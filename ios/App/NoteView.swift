@@ -112,18 +112,25 @@ struct NoteView: View {
                 setCaret(draft.text.utf16.count + newline.utf16.count + 6)
                 mode = .write
             }
+            .listRowBackground(Color.clear)
             ForEach(tasks) { item in
                 Button { edit(item.toggling(in: draft.text)) } label: {
                     Label(item.title, systemImage: item.done ? "checkmark.square" : "square")
-                }.accessibilityValue(item.done ? "Completed" : "Open")
+                        .foregroundStyle(item.done ? Color.secondary : Color("Ink"))
+                        .strikethrough(item.done)
+                }
+                .accessibilityValue(item.done ? "Completed" : "Open")
+                .listRowBackground(Color.clear)
             }
         }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
     }
 
     private func links(_ draft: Draft) -> some View {
         let links = Markdown.links(draft.text)
         return List {
-            if links.isEmpty { Text("No links in this note.") }
+            if links.isEmpty { Text("No links in this note.").listRowBackground(Color.clear) }
             ForEach(links, id: \.self) { link in
                 if let target = link.resolve(from: path, paths: workspace.listing.paths) {
                     Button(workspace.session.isTablet ? link.path : target, systemImage: Markdown.isNote(target) ? "doc.text" : "paperclip") {
@@ -133,7 +140,10 @@ struct NoteView: View {
                     LabeledContent(link.path, value: String(localized: "Unresolved or external"))
                 }
             }
+            .listRowBackground(Color.clear)
         }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
     }
 
     private func setCaret(_ offset: Int) {

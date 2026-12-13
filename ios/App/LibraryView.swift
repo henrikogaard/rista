@@ -1,6 +1,12 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+extension Markdown {
+    static func noteTitle(_ path: String) -> String {
+        ((path as NSString).lastPathComponent as NSString).deletingPathExtension
+    }
+}
+
 struct LibraryView: View {
     @Bindable var workspace: Workspace
     @State private var picker = UTType.folder
@@ -46,6 +52,7 @@ struct LibraryView: View {
             }
             if workspace.files != nil { notes }
         }
+        .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(Color("Paper"))
         .navigationTitle(workspace.session.vault?.name ?? "Rísta")
@@ -140,6 +147,30 @@ struct LibraryView: View {
         } catch is CancellationError {} catch { workspace.error = error.localizedDescription }
     }
 
+    @ViewBuilder private func noteLabel(_ path: String, active: Bool) -> some View {
+        let title = Text(Markdown.noteTitle(path))
+            .fontWeight(active ? .medium : .regular)
+            .foregroundStyle(Color("Ink"))
+        let detail = path.hasSuffix(".md") ? (path as NSString).deletingLastPathComponent : path
+        if detail.isEmpty {
+            title
+        } else {
+            let folder = Text(detail)
+                .font(.caption).foregroundStyle(Color("Ink").opacity(0.68))
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline) {
+                    title
+                    Spacer(minLength: 12)
+                    folder
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    title
+                    folder.lineLimit(1).truncationMode(.middle)
+                }
+            }
+        }
+    }
+
     @ViewBuilder private var notes: some View {
         let listing = search.query.isEmpty ? workspace.listing : matches
         let inbox = workspace.session.inbox
@@ -154,14 +185,14 @@ struct LibraryView: View {
             if !listing.unavailable.isEmpty { Text("Unavailable items: \(listing.unavailable.count)").foregroundStyle(.secondary) }
             if paths.isEmpty { Text("No matching notes").foregroundStyle(.secondary) }
             ForEach(paths, id: \.self) { path in
+                let active = workspace.session.isTablet && workspace.session.layout.selected == path
                 HStack {
                     Button { workspace.open(path) } label: {
-                        VStack(alignment: .leading) {
-                            Text(((path as NSString).lastPathComponent as NSString).deletingPathExtension)
-                                .foregroundStyle(Color("Ink"))
-                            Text(path).font(.caption).foregroundStyle(.secondary)
-                        }.frame(maxWidth: .infinity, alignment: .leading)
+                        noteLabel(path, active: active)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
+                    .accessibilityLabel(path)
                     if inbox {
                         let reviewed = workspace.session.reviewed.contains(path)
                         Button(reviewed ? "Reopen" : "Reviewed", systemImage: reviewed ? "arrow.uturn.backward" : "checkmark") {
@@ -170,8 +201,12 @@ struct LibraryView: View {
                             workspace.remember()
                         }.labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
                     }
-                }.buttonStyle(.borderless)
-                    .modifier(TabletRow(workspace: workspace, path: path))
+                }
+                .buttonStyle(.borderless)
+                .modifier(TabletRow(workspace: workspace, path: path))
+                .listRowInsets(EdgeInsets(top: 3, leading: 18, bottom: 3, trailing: 18))
+                .listRowBackground(Color("Ink").opacity(active ? 0.09 : 0))
+                .listRowSeparator(.hidden)
             }
         }
     }

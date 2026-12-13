@@ -27,7 +27,8 @@ struct WorkspaceView: View {
         @Bindable var workspace = workspace
         Group {
             if workspace.session.isTablet {
-                TabletWorkspace(workspace: workspace)
+                if workspace.ready { TabletWorkspace(workspace: workspace) }
+                else { ProgressView() }
             } else {
                 NavigationStack(path: $workspace.session.paths) {
                     LibraryView(workspace: workspace)

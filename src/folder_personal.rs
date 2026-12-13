@@ -61,6 +61,7 @@ impl Workspace {
         prefs: &Preferences,
         cx: &mut Context<Self>,
     ) -> Div {
+        let ui = Metrics::get(cx);
         let files = prefs.files.unwrap_or(self.settings.folder_file_list);
         let current = (!files).then_some(prefs.layout.unwrap_or(page.config.layout));
         let mut picker = h_flex().px_4().py_1().gap_1().flex_wrap().child(
@@ -80,42 +81,46 @@ impl Workspace {
         .enumerate()
         {
             picker = picker.child(
-                Button::new(("folder-view", ix))
-                    .ghost()
-                    .small()
-                    .label(self.tr(en, nb))
-                    .selected(current == layout)
-                    .toggled(current == layout)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.update_folder_preferences(
-                            |p| {
-                                p.files = Some(layout.is_none());
-                                if layout.is_some() {
-                                    p.layout = layout;
-                                }
-                            },
-                            cx,
-                        );
-                    })),
+                ui.choice(
+                    Button::new(("folder-view", ix))
+                        .ghost()
+                        .small()
+                        .label(self.tr(en, nb)),
+                    current == layout,
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.update_folder_preferences(
+                        |p| {
+                            p.files = Some(layout.is_none());
+                            if layout.is_some() {
+                                p.layout = layout;
+                            }
+                        },
+                        cx,
+                    );
+                })),
             );
         }
         picker
             .when(!files, |picker| {
                 picker.child(
-                    Button::new("folder-sections")
-                        .ghost()
-                        .small()
-                        .icon(assets::IconName::SlidersHorizontal)
-                        .label(self.tr("Sections", "Seksjoner"))
-                        .selected(page.customizing)
-                        .toggled(page.customizing)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(page) = &mut this.folder {
-                                page.customizing = !page.customizing;
-                                page.scroll.set_offset(point(px(0.), px(0.)));
-                                cx.notify();
-                            }
-                        })),
+                    ui.choice(
+                        Button::new("folder-sections")
+                            .ghost()
+                            .small()
+                            .icon(assets::IconName::SlidersHorizontal)
+                            .label(self.tr("Sections", "Seksjoner")),
+                        page.customizing,
+                        cx,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(page) = &mut this.folder {
+                            page.customizing = !page.customizing;
+                            page.scroll.set_offset(point(px(0.), px(0.)));
+                            cx.notify();
+                        }
+                    })),
                 )
             })
             .when(*prefs != Preferences::default(), |picker| {
@@ -123,6 +128,7 @@ impl Workspace {
                     Button::new("folder-reset")
                         .ghost()
                         .small()
+                        .min_h(ui.target)
                         .icon(assets::IconName::RotateCcw)
                         .label(self.tr("Reset my view", "Tilbakestill min visning"))
                         .on_click(cx.listener(|this, _, _, cx| {

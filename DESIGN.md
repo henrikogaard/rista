@@ -33,11 +33,11 @@ Regenerate after editing `src/theme.rs` (see "Generating token exports").
 
 ## Color
 
-Folder dashboards use a single identity header, quiet breadcrumb/action rows,
-and compact bordered content cards. Gallery media belongs to documents rather
-than chrome. Pins keep a stable order; layout/filter controls remain local to the
-folder. The terminal is a collapsible, resizable lower pane, not a competing
-sidebar. ANSI red, green, and yellow use the selected palette's semantic colors,
+Folder dashboards use a single identity header, quiet breadcrumb and action
+rows, flat lists and compact bordered gallery cards. Only documents display
+gallery media. Pins keep a stable order. Layout and filter controls apply
+to the current folder. The terminal is a collapsible, resizable lower pane.
+ANSI red, green, and yellow use the selected palette's semantic colors,
 while blue, magenta, and cyan use its base colors; explicit 256-color and
 true-color escape sequences remain process-supplied content.
 
@@ -113,7 +113,8 @@ fallback such as Menlo.
 ## Spacing & radius
 
 - Base spacing unit 4px; standard gaps 8/12/16px (`gap_2/3/4`).
-- Radius follows `radius` (8px) / `radius.lg` (12px) — no custom radii.
+- Built-in themes use `radius` (4px) for controls and `radius.lg` (7px)
+  for panes and dialogs. Respect the values in custom themes.
 - Sidebar default 260px, resizable 200–420px. Split panes ≥ 280px each.
 - Compact pane headers start at 40px, with an 8px gutter between panes.
 - Sidebar detail sections scroll within at most 45% of the pane height so the
@@ -134,9 +135,13 @@ fallback such as Menlo.
   Test with a narrow column, large type and a long title.
 - **File tree** — `TreeItem` folders before files, depth ≤ 12, dotfiles and
   `.git/node_modules/target/dist` hidden. Context menu: New file here / Rename / Delete.
-- **Tabs** — single-click tree browsing reuses an italic preview tab. Double-click
-  the file or tab to keep it; editing and pinning also keep it. Cmd-click opens a
-  separate tab. Dirty, conflicted, and pinned documents cannot be replaced.
+- **Tabs** — use a medium-weight title on a quiet fill for the current tab.
+  Reserve the ring for keyboard focus. Keep the close target in place when
+  its icon is hidden. Use icons for distinct content such as a daily note,
+  image or database. Single-click tree browsing reuses an italic preview tab.
+  Double-click the file or tab to keep it. Editing and pinning also keep it.
+  Cmd-click opens a separate tab. Dirty, conflicted, and pinned documents
+  cannot be replaced.
   Preview status is session-local; restored tabs are retained.
 - **Command palette** — centered `Command` dialog with contextual commands
   first, followed by recent items, headings, notes, available tools and settings.

@@ -20,8 +20,8 @@ const RISTA_THEMES: &str = r##"{
     {
       "name": "Slate Night",
       "mode": "dark",
-      "radius": 8,
-      "radius.lg": 12,
+      "radius": 4,
+      "radius.lg": 7,
       "colors": {
         "background": "#0a0b0e",
         "foreground": "#d8dce5",
@@ -119,8 +119,8 @@ const RISTA_THEMES: &str = r##"{
     {
       "name": "Slate Day",
       "mode": "light",
-      "radius": 8,
-      "radius.lg": 12,
+      "radius": 4,
+      "radius.lg": 7,
       "colors": {
         "background": "#f6f4ef",
         "foreground": "#363b47",
@@ -770,6 +770,16 @@ mod tests {
                 check(&colors["muted.foreground"], &colors[surface], 4.5);
                 check(&colors["ring"], &colors[surface], 3.);
             }
+            check(
+                &colors["tab.active.foreground"],
+                &colors["tab.active.background"],
+                4.5,
+            );
+            check(
+                &colors["muted.foreground"],
+                &colors["title_bar.background"],
+                4.5,
+            );
             if !name.starts_with("Graphite ") {
                 continue;
             }

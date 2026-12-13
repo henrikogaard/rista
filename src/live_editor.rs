@@ -1977,7 +1977,7 @@ impl LiveView {
                 .py_0p5()
                 .gap_0p5()
                 .items_center()
-                .rounded(px(8.))
+                .rounded(cx.theme().radius_lg)
                 .bg(theme.popover)
                 .border_1()
                 .border_color(theme.border.opacity(0.85))
