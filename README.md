@@ -92,6 +92,8 @@ the look and feel of the Mac.
 
 ### Notes that connect
 
+- [Import note collections](docs/collection-import.md) from Notion, Bear and
+  Apple Notes. Preview local Markdown files, attachments and conflicts before importing.
 - Wikilinks, aliases, note embeds, backlinks, outgoing links, and tags.
 - A local graph docked beside your note that follows you from page to page,
   plus a full vault graph (`⌘G`) with search, zoom, and drag.
