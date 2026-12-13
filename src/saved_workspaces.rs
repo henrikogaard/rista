@@ -460,7 +460,7 @@ impl Workspace {
             }
             self.graph_dock = None;
         }
-        self.sync_panel_disclosures();
+        self.sync_panel_state(cx);
         self.folder = None;
         self.graph = None;
         self.peek = None;

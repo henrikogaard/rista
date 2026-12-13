@@ -1358,17 +1358,14 @@ pub(crate) fn apply_session(settings: &mut Settings, session: &WindowSession) {
     settings.panel_layout = session.panel_layout.clone();
     if let Some(visibility) = session.properties_visibility {
         settings.properties_visibility = visibility;
-    } else {
-        // Legacy sessions stored these two panels outside the inspector.
-        if session.graph_dock_open {
-            settings
-                .panel_layout
-                .select(crate::panel_layout::Panel::Graph);
-        }
-        if session.agent_open {
-            settings
-                .panel_layout
-                .select(crate::panel_layout::Panel::Agent);
+    }
+    // Legacy flat profiles and sessions stored these outside the inspector.
+    for (open, panel) in [
+        (session.graph_dock_open, crate::panel_layout::Panel::Graph),
+        (session.agent_open, crate::panel_layout::Panel::Agent),
+    ] {
+        if open && !settings.panel_layout.shown(panel) {
+            settings.panel_layout.select(panel);
         }
     }
     settings.dock_width = session
@@ -1384,9 +1381,13 @@ pub(crate) fn apply_session(settings: &mut Settings, session: &WindowSession) {
     settings.pinned_tabs = session.pinned_tabs.clone();
     settings.sidebar_collapsed = session.sidebar_collapsed;
     settings.inspector_open = session.inspector_open;
-    settings.graph_dock_open = session.graph_dock_open;
-    settings.agent_open = session.agent_open;
     settings.toolbar_layout = session.toolbar_layout.clone();
+    settings.graph_dock_open = settings
+        .panel_layout
+        .shown(crate::panel_layout::Panel::Graph);
+    settings.agent_open = settings
+        .panel_layout
+        .shown(crate::panel_layout::Panel::Agent);
     settings.panes = session.panes.clone();
     settings.expanded_folders = session.expanded_folders.clone();
     settings.sidebar_width = session
