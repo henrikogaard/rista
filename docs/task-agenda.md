@@ -54,8 +54,8 @@ current due date. Missed occurrences are skipped. A monthly date uses the
 current due day, clamped to the last day of a shorter month. Completing
 January 31 in 2027 advances to February 28, then March 28.
 
-**Reminders** in the status bar and agenda shows open tasks whose reminder
-time has arrived, including missed reminders when you reopen the vault.
+Choose **Reminders** in the status bar or agenda to see open tasks whose
+reminder time has arrived, including ones missed before reopening the vault.
 The count follows the computer's local clock, checked each minute and on
 vault updates. Reschedule the task, clear the time or complete it to remove
 a reminder. Delivery happens only inside Rísta, with no operating-system

@@ -368,29 +368,13 @@ impl Workspace {
             .gap_1()
             .items_center()
             .children(crumbs.into_iter().enumerate().map(|(ix, target)| {
-                let siblings = target.clone();
                 h_flex()
                     .gap_1()
                     .items_center()
                     .when(ix > 0, |row| {
                         row.child(div().text_color(cx.theme().muted_foreground).child("›"))
                     })
-                    .child(
-                        Button::new(("folder-crumb", ix))
-                            .ghost()
-                            .xsmall()
-                            .label(
-                                target
-                                    .file_name()
-                                    .unwrap_or_default()
-                                    .to_string_lossy()
-                                    .to_string(),
-                            )
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_folder_page(target.clone(), window, cx)
-                            })),
-                    )
-                    .child(self.sibling_button(ix, siblings, cx))
+                    .child(self.folder_crumb(ix, target, cx))
             }))
     }
 
@@ -399,6 +383,7 @@ impl Workspace {
         page: &FolderPage,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let ui = Metrics::get(cx);
         if self.is_inbox_page(page, cx) {
             return self.render_inbox_page(page, cx);
         }
@@ -414,9 +399,9 @@ impl Workspace {
         let mut content = v_flex()
             .w_full()
             .max_w(px(1060.))
-            .gap_6()
-            .px_6()
-            .py_6()
+            .gap(ui.inset)
+            .px(ui.margin)
+            .py(ui.margin)
             .child(
                 h_flex()
                     .gap_3()
@@ -451,11 +436,12 @@ impl Workspace {
             })
             .child(
                 h_flex()
-                    .gap_2()
+                    .gap(ui.gap)
                     .flex_wrap()
                     .child(
                         Button::new("folder-new-note")
                             .ghost()
+                            .min_h(ui.target)
                             .small()
                             .icon(assets::IconName::FilePlus)
                             .label(self.tr("New note", "Nytt notat"))
@@ -470,6 +456,7 @@ impl Workspace {
                     .child(
                         Button::new("folder-new-folder")
                             .ghost()
+                            .min_h(ui.target)
                             .small()
                             .icon(assets::IconName::FolderPlus)
                             .label(self.tr("New folder", "Ny mappe"))
@@ -502,6 +489,7 @@ impl Workspace {
                     .child(
                         Button::new("folder-introduction")
                             .ghost()
+                            .min_h(ui.target)
                             .small()
                             .icon(assets::IconName::SquarePen)
                             .label(
@@ -595,8 +583,8 @@ impl Workspace {
                 if contents.entries.is_empty() {
                     content = content.child(
                         v_flex()
-                            .gap_2()
-                            .py_6()
+                            .gap(ui.gap)
+                            .py(ui.margin)
                             .child(div().font_medium().child(
                                 self.tr("A place for your next idea", "Et sted for din neste idé"),
                             ))
@@ -683,15 +671,13 @@ impl Workspace {
                     matched = true;
                     let count = entries.len();
                     let range = folder::page_range(count, page.pages[section]);
-                    let mut group = v_flex().w_full().gap_2().child(
+                    let mut group = v_flex().w_full().gap(ui.gap).child(
                         h_flex()
                             .justify_between()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(item.label(self.settings.language))
+                            .child(ui.section(item.label(self.settings.language), cx))
                             .child(self.folder_pagination(page, section, count, cx)),
                     );
-                    let mut rows = h_flex().w_full().items_start().flex_wrap().gap_2();
+                    let mut rows = h_flex().w_full().items_start().flex_wrap().gap(ui.gap);
                     for entry in &entries[range] {
                         rows = rows.child(self.folder_card(entry, page, is_pinned, layout, cx));
                     }
@@ -745,6 +731,7 @@ impl Workspace {
         prefs: &Preferences,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let ui = Metrics::get(cx);
         let file_sort = prefs.file_sort.unwrap_or(self.settings.tree_sort);
         let query = self.folder_search.read(cx).value().to_lowercase();
         let filter = self.vault.read(cx).explorer_filter;
@@ -859,13 +846,10 @@ impl Workspace {
             rows = rows.child(
                 h_flex()
                     .id(("file-list-row", ix))
-                    .tab_index(0)
-                    .role(gpui::accesskit::Role::Button)
-                    .aria_label(format!("{} {}", self.tr("Open", "Åpne"), entry.name))
-                    .focus_visible(|row| row.bg(cx.theme().muted))
+                    .named_action(entry.name.clone(), cx.theme().ring)
                     .w_full()
                     .px_2()
-                    .h_8()
+                    .min_h(ui.row)
                     .gap_3()
                     .items_center()
                     .text_sm()
@@ -978,10 +962,11 @@ impl Workspace {
                     .child(self.folder_breadcrumb(&page.path, cx)),
             )
             .child(
-                div()
-                    .px_4()
-                    .py_2()
-                    .child(Input::new(&self.folder_search).small()),
+                div().px_4().py_2().child(
+                    Input::new(&self.folder_search)
+                        .aria_label(self.tr("Search this folder", "Søk i denne mappen"))
+                        .small(),
+                ),
             )
             .child(header)
             .when(count > folder::page_range(count, 0).len(), |view| {
@@ -1055,8 +1040,7 @@ impl Workspace {
                         .ghost()
                         .xsmall()
                         .label(label)
-                        .tooltip(self.tr(en, nb))
-                        .accessibility_label(self.tr(en, nb))
+                        .named_icon(self.tr(en, nb))
                         .disabled(target == current)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(page) =
@@ -1073,10 +1057,13 @@ impl Workspace {
     }
 
     fn folder_controls(&self, page: &FolderPage, cx: &mut Context<Self>) -> AnyElement {
-        let mut controls = h_flex().w_full().gap_2().flex_wrap().child(
-            div()
-                .w(px(220.))
-                .child(Input::new(&self.folder_search).small()),
+        let ui = Metrics::get(cx);
+        let mut controls = h_flex().w_full().gap(ui.gap).flex_wrap().child(
+            div().w(px(220.)).child(
+                Input::new(&self.folder_search)
+                    .aria_label(self.tr("Search this folder", "Søk i denne mappen"))
+                    .small(),
+            ),
         );
         controls = controls.child(
             div()
@@ -1087,6 +1074,7 @@ impl Workspace {
         controls = controls.child(
             Button::new("folder-sort")
                 .ghost()
+                .min_h(ui.target)
                 .small()
                 .icon(assets::IconName::ArrowDownWideNarrow)
                 .label(match page.config.sort {
@@ -1130,31 +1118,34 @@ impl Workspace {
                 page.config.status == value
             };
             filters = filters.child(
-                Button::new(("folder-filter", ix))
-                    .ghost()
-                    .xsmall()
-                    .label(if is_tag {
-                        format!("#{value}")
-                    } else {
-                        value.clone()
-                    })
-                    .selected(selected)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(page) = &this.folder {
-                            let mut config = page.config.clone();
-                            let field = if is_tag {
-                                &mut config.tag
-                            } else {
-                                &mut config.status
-                            };
-                            *field = if *field == value {
-                                String::new()
-                            } else {
-                                value.clone()
-                            };
-                            this.save_folder_view(config, window, cx);
-                        }
-                    })),
+                ui.choice(
+                    Button::new(("folder-filter", ix))
+                        .ghost()
+                        .xsmall()
+                        .label(if is_tag {
+                            format!("#{value}")
+                        } else {
+                            value.clone()
+                        }),
+                    selected,
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if let Some(page) = &this.folder {
+                        let mut config = page.config.clone();
+                        let field = if is_tag {
+                            &mut config.tag
+                        } else {
+                            &mut config.status
+                        };
+                        *field = if *field == value {
+                            String::new()
+                        } else {
+                            value.clone()
+                        };
+                        this.save_folder_view(config, window, cx);
+                    }
+                })),
             );
         }
         if !page.config.tag.is_empty() || !page.config.status.is_empty() {
@@ -1174,7 +1165,7 @@ impl Workspace {
             );
         }
         v_flex()
-            .gap_2()
+            .gap(ui.gap)
             .child(controls)
             .child(filters)
             .into_any_element()
@@ -1246,6 +1237,7 @@ impl Workspace {
         layout: folder::Layout,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let ui = Metrics::get(cx);
         let kind = card.kind;
         let target = card.path.clone();
         let icon = match kind {
@@ -1286,6 +1278,7 @@ impl Workspace {
                     .xsmall()
                     .icon(assets::IconName::Pin)
                     .selected(pinned)
+                    .toggled(pinned)
                     .accessibility_label(format!("{action} {}", card.metadata.title))
                     .tooltip(action)
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -1303,9 +1296,9 @@ impl Workspace {
             );
         }
         let mut body = v_flex()
-            .gap_2()
-            .text_sm()
-            .map(|d| if list { d.px_2().py_1() } else { d.p_3() })
+            .gap(ui.gap)
+            .text_size(ui.label)
+            .map(|d| if list { d.px_2().py_1() } else { d.p(ui.inset) })
             .child(header);
         if !list && !card.metadata.description.is_empty() {
             body = body.child(
@@ -1353,14 +1346,7 @@ impl Workspace {
                 "folder-object-{}",
                 target.display()
             )))
-            .tab_index(0)
-            .role(gpui::accesskit::Role::Button)
-            .aria_label(format!(
-                "{} {}",
-                self.tr("Open", "Åpne"),
-                card.metadata.title
-            ))
-            .focus_visible(|s| s.border_color(cx.theme().ring))
+            .named_action(card.metadata.title.clone(), cx.theme().ring)
             .when(list, |d| d.w_full())
             .when(!list, |d| d.w(px(228.)).flex_grow(1.).max_w(px(320.)))
             .border_1()
@@ -1417,118 +1403,6 @@ impl Workspace {
                 }
             }))
             .into_any_element()
-    }
-
-    pub(super) fn render_inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let properties = self
-            .active_doc()
-            .map(|d| crate::properties::properties(d.read(cx).editor.read(cx).value().as_ref()))
-            .unwrap_or_default();
-        v_flex()
-            .size_full()
-            .child(
-                h_flex()
-                    .h_10()
-                    .px_3()
-                    .justify_between()
-                    .items_center()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_medium()
-                            .child(self.tr("Inspector", "Inspektør")),
-                    )
-                    .child(
-                        Button::new("close-inspector")
-                            .ghost()
-                            .xsmall()
-                            .icon(assets::IconName::X)
-                            .tooltip(self.tr("Hide inspector", "Skjul inspektør"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.settings.inspector_open = false;
-                                this.persist_settings(cx);
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .id("inspector-details")
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.sidebar_details_scroll)
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .px_2()
-                            .py_2()
-                            .when(self.active_doc().is_some(), |column| {
-                                column.child(
-                                    v_flex()
-                                        .gap_2()
-                                        .px_2()
-                                        .pb_3()
-                                        .child(
-                                            h_flex()
-                                                .justify_between()
-                                                .items_center()
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(cx.theme().muted_foreground)
-                                                        .child(self.tr("Properties", "Egenskaper")),
-                                                )
-                                                .child(
-                                                    Button::new("inspector-properties")
-                                                        .ghost()
-                                                        .xsmall()
-                                                        .icon(assets::IconName::SquarePen)
-                                                        .tooltip(self.tr(
-                                                            "Edit properties",
-                                                            "Rediger egenskaper",
-                                                        ))
-                                                        .on_click(cx.listener(
-                                                            |this, _, window, cx| {
-                                                                this.show_properties(window, cx)
-                                                            },
-                                                        )),
-                                                ),
-                                        )
-                                        .children(properties.into_iter().map(|(key, value)| {
-                                            h_flex()
-                                                .gap_2()
-                                                .text_xs()
-                                                .child(
-                                                    div()
-                                                        .w(px(88.))
-                                                        .truncate()
-                                                        .text_color(cx.theme().muted_foreground)
-                                                        .child(key),
-                                                )
-                                                .child(
-                                                    div().flex_1().min_w_0().truncate().child(
-                                                        match value {
-                                                            serde_yaml::Value::String(s) => s,
-                                                            value => serde_yaml::to_string(&value)
-                                                                .unwrap_or_default()
-                                                                .trim()
-                                                                .to_string(),
-                                                        },
-                                                    ),
-                                                )
-                                        })),
-                                )
-                            })
-                            .child(self.render_outline(cx))
-                            .child(self.render_backlinks_pane(cx))
-                            .child(self.render_outgoing_pane(cx))
-                            .child(self.render_tasks(cx))
-                            .child(self.render_tags(cx)),
-                    )
-                    .vertical_scrollbar(&self.sidebar_details_scroll),
-            )
     }
 }
 

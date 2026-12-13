@@ -1,14 +1,17 @@
 //! Document: one open note — editor, preview state, autosave, disk sync.
 
+mod edit;
+
 use crate::actions::{SpellCorrection, SpellIgnore, SpellLearn};
 use crate::canvas_history::CanvasHistory;
 use crate::history;
 use crate::preview;
+use crate::sentence_focus::{Dimming, FocusLayer, Typewriter};
 use crate::settings::Settings;
 use crate::spellcheck::{self, Analysis, Projection, SpellChecker};
 use crate::vim::{Effect as VimEffect, Key as VimKey, Outcome as VimOutcome, VimState};
 use gpui_kit::component::input::{
-    EditorState, InputEvent, TabSize, TextDecoration, TextDecorationCollection,
+    EditorState, InputEvent, RopeExt, TabSize, TextDecoration, TextDecorationCollection,
 };
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::ActiveTheme;
@@ -155,6 +158,8 @@ pub enum DocumentEvent {
 impl EventEmitter<DocumentEvent> for Document {}
 
 pub struct Document {
+    /// Empty only for an in-memory note before its first successful save.
+    /// Never use a suggested filename as a filesystem identity.
     pub path: PathBuf,
     pub(crate) is_canvas: bool,
     /// The note's title, shared with its `/` completions so template
@@ -224,20 +229,12 @@ pub struct Document {
     pending_composer_history: Option<PendingComposerHistory>,
     composer_rollback_action: Option<ComposerHistoryDirection>,
     native_history_action: Option<u64>,
-    /// Focus mode: only the block under the caret stays lit —
-    /// decorations recompute on cursor moves while this is on.
-    pub focus_mode: bool,
-    /// Last caret position decorations were computed for. `collection.set`
-    /// itself notifies the editor, so without this guard refresh → notify
-    /// → refresh would spin forever.
-    focus_cursor: Option<usize>,
-    /// Line byte-start decorations were last computed for (cursor-aware reveal).
+    selection_history: edit::SelectionHistory,
+    focus_layer: FocusLayer,
+    pub(crate) dimming: Option<Dimming>,
+    typewriter: Typewriter,
+    pub(crate) typewriter_mode: bool,
     caret_line_start: Option<usize>,
-    /// Typewriter mode: keep the caret vertically centred while typing.
-    pub typewriter_mode: bool,
-    /// The scroll offset typewriter mode last requested — a request clamped
-    /// at the document's top or bottom must not be re-requested forever.
-    typewriter_target: Option<f32>,
     /// Last caret offset broadcast as `DocumentEvent::Selection` —
     /// dedupes so unchanged cursors don't re-render the workspace.
     status_cursor: Option<usize>,
@@ -253,7 +250,7 @@ pub struct Document {
     /// `[[targets]]` that don't resolve — shown dimmed.
     pub outgoing_unresolved: Vec<String>,
     preview_line_offsets: Vec<usize>,
-    preview_blocks: Vec<(usize, String)>,
+    pub(crate) preview_blocks: preview::Navigation,
     preview_locations: Vec<(usize, usize)>,
     mapped_preview: Option<gpui_kit::component::text::RenderedText>,
     /// Whether the preview's linked-mentions footer is expanded.
@@ -265,8 +262,9 @@ pub struct Document {
     vim_insert_keystroke_pending: bool,
 }
 
+#[derive(Default)]
 pub(crate) struct InitialDocument {
-    path: PathBuf,
+    pub(crate) path: PathBuf,
     content: String,
     disk_bytes: Option<Vec<u8>>,
     mtime: Option<SystemTime>,
@@ -381,7 +379,15 @@ impl Document {
 
         let is_canvas = crate::canvas::is_canvas(&path);
         let completions_vault = vault.clone();
-        let completion_title = Rc::new(std::cell::RefCell::new(note_title(&path)));
+        let title = if path.as_os_str().is_empty() {
+            settings
+                .language
+                .text("Untitled", "Uten tittel")
+                .to_string()
+        } else {
+            note_title(&path)
+        };
+        let completion_title = Rc::new(std::cell::RefCell::new(title));
         let completions_title = completion_title.clone();
         let completion_path = Rc::new(std::cell::RefCell::new(path.clone()));
         let completions_path = completion_path.clone();
@@ -395,7 +401,9 @@ impl Document {
                     tab_size: settings.tab_size,
                     hard_tabs: false,
                 })
-                .searchable(!is_canvas);
+                // Only raw base YAML uses the built-in overlay. Markdown
+                // delegates Find to the pane, even with the editor focused.
+                .searchable(crate::app::is_base(&path));
             if !is_canvas {
                 state.lsp_mut().completion_provider =
                     Some(Rc::new(crate::slash::VaultCompletions::new(
@@ -431,7 +439,7 @@ impl Document {
         });
 
         let mut this = Self {
-            preview_blocks: preview::navigation_blocks(&preview_text),
+            preview_blocks: preview::navigation_blocks(&preview_text, &preview_line_offsets),
             preview_locations: Vec::new(),
             mapped_preview: None,
             preview_line_offsets,
@@ -492,11 +500,12 @@ impl Document {
             pending_composer_history: None,
             composer_rollback_action: None,
             native_history_action: None,
-            focus_mode: false,
-            focus_cursor: None,
+            selection_history: edit::SelectionHistory::default(),
+            focus_layer: Default::default(),
+            dimming: None,
             caret_line_start: None,
             typewriter_mode: false,
-            typewriter_target: None,
+            typewriter: Default::default(),
             status_cursor: None,
             source_scroll_offset: Point::default(),
             vault,
@@ -629,13 +638,15 @@ impl Document {
                     if !is_vim_edit && !is_insert_keystroke {
                         this.vim.invalidate_external_edit();
                     }
+                    this.focus_layer.invalidate();
+                    this.refresh_focus(cx);
                     this.on_edited(window, cx);
                 }
             }),
             // gpui-base never clears `completion.trigger_start_offset`, so a
             // later '/' at an earlier offset would be ignored. While the menu
             // is closed, keep the trigger anchor pinned to the cursor instead.
-            cx.observe(&this.editor, |this, editor, cx| {
+            cx.observe_in(&this.editor, window, |this, editor, window, cx| {
                 let offset = editor.read(cx).scroll_offset();
                 if this.source_scroll_offset != offset {
                     this.source_scroll_offset = offset;
@@ -650,34 +661,22 @@ impl Document {
                     editor.present_completion_items(cursor, "", vec![], cx);
                     cursor
                 });
-                // Focus mode & cursor-aware syntax reveal follow the caret.
-                // Skipping unchanged positions breaks the set→notify loop.
                 if !this.is_canvas {
-                    if this.focus_mode && this.focus_cursor != Some(cursor) {
-                        this.focus_cursor = Some(cursor);
-                        let raw = this.editor.read(cx).value();
-                        let line_start = raw
-                            .as_ref()
-                            .get(..cursor.min(raw.len()))
-                            .and_then(|prefix| prefix.rfind('\n').map(|i| i + 1))
-                            .unwrap_or(0);
+                    let state = editor.read(cx);
+                    let text = state.text();
+                    let line_start = text.line_start_offset(text.offset_to_point(cursor).row);
+                    if this.caret_line_start != Some(line_start) {
                         this.caret_line_start = Some(line_start);
+                        let raw = state.value();
                         this.refresh_decorations(&raw, cx);
-                    } else if !this.focus_mode {
-                        let raw = this.editor.read(cx).value();
-                        let line_start = raw
-                            .as_ref()
-                            .get(..cursor.min(raw.len()))
-                            .and_then(|prefix| prefix.rfind('\n').map(|i| i + 1))
-                            .unwrap_or(0);
-                        if this.caret_line_start != Some(line_start) {
-                            this.caret_line_start = Some(line_start);
-                            this.refresh_decorations(&raw, cx);
-                        }
                     }
-                }
-                if this.typewriter_mode && !this.is_canvas {
-                    this.center_caret(cx);
+                    this.refresh_focus(cx);
+                    if this.typewriter_mode
+                        && editor.read(cx).focus_handle(cx).is_focused(window)
+                        && !editor.read(cx).search_session().is_active()
+                    {
+                        this.typewriter.follow(&editor, None, cx);
+                    }
                 }
                 if this.status_cursor != Some(cursor) {
                     this.status_cursor = Some(cursor);
@@ -798,7 +797,11 @@ impl Document {
     }
 
     pub fn title(&self) -> String {
-        note_title(&self.path)
+        self.completion_title.borrow().clone()
+    }
+
+    pub(crate) fn is_untitled(&self) -> bool {
+        self.path.as_os_str().is_empty()
     }
 
     /// Point the document at a renamed/moved/saved-as file.
@@ -810,6 +813,9 @@ impl Document {
     }
 
     pub fn file_name(&self) -> String {
+        if self.is_untitled() {
+            return format!("{}.md", self.title());
+        }
         self.path
             .file_name()
             .and_then(|s| s.to_str())
@@ -817,25 +823,20 @@ impl Document {
             .to_string()
     }
 
-    /// Replace the canonical buffer text from Live Preview history restoration
-    /// without pushing the full-buffer replacement onto `editor`'s native undo stack.
-    pub(crate) fn replace_without_history(
-        &mut self,
-        text: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.editor.update(cx, |ed, cx| {
-            ed.set_value(text, window, cx);
-        });
-        self.on_edited(window, cx);
-    }
-
     fn on_edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.reloading || self.is_read_only() {
             return;
         }
         let native_history_action = self.native_history_action.take().is_some();
+        if native_history_action {
+            if let Some(range) = self
+                .selection_history
+                .restored(&self.editor.read(cx).value())
+            {
+                self.editor
+                    .update(cx, |ed, cx| ed.set_selected_range(range, cx));
+            }
+        }
         if self.composer_rollback_action.take().is_some() {
             let current = self.editor.read(cx).value().to_string().into_bytes();
             self.dirty = self.disk_bytes.as_ref() != Some(&current);
@@ -884,14 +885,16 @@ impl Document {
         }));
 
         // Autosave — quiet, after the pause.
-        self.save_task = Some(cx.spawn(async move |this: WeakEntity<Document>, cx| {
-            smol::Timer::after(std::time::Duration::from_millis(800)).await;
-            let _ = this.update(&mut *cx, |this, cx| {
-                if this.revision == revision && this.dirty && !this.conflict {
-                    let _ = this.save(cx);
-                }
-            });
-        }));
+        self.save_task = (!self.is_untitled()).then(|| {
+            cx.spawn(async move |this: WeakEntity<Document>, cx| {
+                smol::Timer::after(std::time::Duration::from_millis(800)).await;
+                let _ = this.update(&mut *cx, |this, cx| {
+                    if this.revision == revision && this.dirty && !this.conflict {
+                        let _ = this.save(cx);
+                    }
+                });
+            })
+        });
         self.complete_composer_history_action(window, cx);
         cx.notify();
     }
@@ -978,6 +981,8 @@ impl Document {
         }
         self.composer_history_token = self.composer_history_token.wrapping_add(1);
         let token = self.composer_history_token;
+        self.selection_history
+            .prepare(direction, &self.editor.read(cx).value());
         self.native_history_action = Some(token);
         if let Some((expected, _)) = candidate {
             self.save_task.take();
@@ -1097,7 +1102,7 @@ impl Document {
             self.stats = (0, 0);
             self.css_classes.clear();
             self.preview_line_offsets.clear();
-            self.preview_blocks.clear();
+            self.preview_blocks = Default::default();
             self.preview_locations.clear();
             self.mapped_preview = None;
             self.refresh_outgoing(&raw, cx);
@@ -1120,9 +1125,12 @@ impl Document {
             &*resolver,
             &preview::MarkColors::from_theme(cx.theme()),
         );
+        if let Ok(mut views) = self.base_embeds.lock() {
+            views.retain(|_, view| view.read(cx).still_embedded(&raw, &text));
+        }
         self.preview_line_offsets = offsets;
         self.image_preview.refresh(&raw, self.revision, image_spans);
-        self.preview_blocks = preview::navigation_blocks(&text);
+        self.preview_blocks = preview::navigation_blocks(&text, &self.preview_line_offsets);
         self.mapped_preview = None;
         self.banner = preview::banner_spec(&raw, &doc_dir, &*resolver);
         self.stats = word_stats(&raw);
@@ -1162,68 +1170,38 @@ impl Document {
         }
     }
 
-    /// Rebuild the live-emphasis decoration layer — markdown markers
-    /// dim, inline styling applied. Runs on the same debounce as the
-    /// preview sync, so it lands once per typing burst.
-    pub fn set_focus_mode(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.focus_mode = on;
-        self.focus_cursor = None;
-        let raw = self.editor.read(cx).value();
-        self.refresh_decorations(&raw, cx);
-    }
-
-    /// Typewriter mode: keep the caret vertically centred while typing.
-    pub fn set_typewriter_mode(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.typewriter_mode = on;
-        self.typewriter_target = None;
-        if on && !self.is_canvas {
-            self.center_caret(cx);
+    pub(crate) fn set_writing_modes(&mut self, settings: &Settings, cx: &mut Context<Self>) {
+        if self.is_canvas {
+            return;
         }
+        self.dimming = settings.focus_mode.then_some(settings.focus_dimming);
+        self.refresh_focus(cx);
+        if self.typewriter_mode != settings.typewriter_mode {
+            self.typewriter_mode = settings.typewriter_mode;
+            self.typewriter.reset();
+            if self.typewriter_mode {
+                self.editor.update(cx, |_, cx| cx.notify());
+            }
+        }
+        cx.notify();
     }
 
-    /// Scroll so the caret sits at the vertical middle of the viewport.
-    ///
-    /// The editor lays the caret out in content space, so its position on
-    /// screen is `scroll_offset.y + content_y`; centre that and let the
-    /// editor clamp at the document's edges. One request is remembered so a
-    /// clamped one does not repeat and spin the editor's notify loop.
-    fn center_caret(&mut self, cx: &mut Context<Self>) {
-        self.editor.update(cx, |editor, cx| {
-            let Some((caret, _)) = editor.cursor_layout() else {
-                return;
-            };
-            let viewport = editor.input_bounds();
-            if f32::from(viewport.size.height) <= 0. {
-                return;
-            }
-            let content_y = f32::from(caret.origin.y) - f32::from(viewport.origin.y);
-            let desired = f32::from(viewport.size.height) * 0.5 - content_y;
-            let current = editor.scroll_offset();
-            if self.typewriter_target == Some(desired)
-                || (f32::from(current.y) - desired).abs() <= 0.5
-            {
-                return;
-            }
-            self.typewriter_target = Some(desired);
-            editor.set_scroll_offset(point(current.x, px(desired)), cx);
-        });
+    fn refresh_focus(&mut self, cx: &mut Context<Self>) {
+        let dimming = self
+            .dimming
+            .filter(|_| !self.editor.read(cx).search_session().is_active());
+        self.focus_layer.update(&self.editor, dimming, cx);
     }
 
     fn refresh_decorations(&mut self, raw: &str, cx: &mut Context<Self>) {
         if self.is_canvas {
             return;
         }
-        let focus = self.focus_mode;
-        let items = self.editor.update(cx, |state, cx| {
-            let caret = state.cursor();
-            let cursor = focus.then_some(caret);
-            crate::decorations::markdown_decorations_with_caret(
-                raw,
-                cx.theme(),
-                cursor,
-                Some(caret),
-            )
-        });
+        let items = crate::decorations::markdown_decorations_with_caret(
+            raw,
+            cx.theme(),
+            Some(self.editor.read(cx).cursor()),
+        );
         match &self.decorations {
             Some(collection) => collection.set(items, cx),
             None => {
@@ -1504,6 +1482,10 @@ impl Document {
         });
     }
 
+    pub(crate) fn preview_line_range(&self, line: usize) -> Option<std::ops::Range<usize>> {
+        Some(*self.preview_line_offsets.get(line)?..*self.preview_line_offsets.get(line + 1)?)
+    }
+
     pub fn reveal_preview_line(&mut self, line: usize, cx: &mut Context<Self>) {
         let Some(&source) = self.preview_line_offsets.get(line) else {
             return;
@@ -1511,7 +1493,7 @@ impl Document {
         let rendered = self.preview.read(cx).rendered_text();
         if self.mapped_preview.as_ref() != Some(&rendered) {
             self.preview_locations =
-                preview::match_navigation_blocks(&self.preview_blocks, rendered.as_str());
+                preview::match_navigation_blocks(&self.preview_blocks.blocks, rendered.as_str());
             self.mapped_preview = Some(rendered);
         }
         let Some(&(_, start)) = self
@@ -1772,6 +1754,16 @@ impl Document {
     }
 
     pub fn flush_and_save(&mut self, cx: &mut Context<Self>) -> io::Result<()> {
+        if self.is_untitled() {
+            return if self.editor.read(cx).text().len() == 0 {
+                Ok(())
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Choose a location for the new note first",
+                ))
+            };
+        }
         if !self.is_read_only()
             && !self.dirty
             && self
@@ -1804,12 +1796,17 @@ impl Document {
                 "Save As cannot convert between Canvas and text documents",
             ));
         }
-        if same_existing_path(&self.path, &path) {
-            return self.save(cx);
-        }
-        let path = canonical_save_path(&path)?;
         let text = self.editor.read(cx).value();
-        std::fs::write(&path, text.as_bytes())?;
+        let path = if self.is_untitled() {
+            save_new_note(path, text.as_bytes())?
+        } else {
+            if same_existing_path(&self.path, &path) {
+                return self.save(cx);
+            }
+            let path = canonical_save_path(&path)?;
+            std::fs::write(&path, text.as_bytes())?;
+            path
+        };
         self.set_path(path);
         self.disk_bytes = Some(text.as_bytes().to_vec());
         self.mtime = std::fs::metadata(&self.path)
@@ -2480,21 +2477,25 @@ impl Document {
             let mut at = 0;
             while let Some(mid) = line[at..].find("](") {
                 let mid = at + mid;
-                let Some(close) = line[mid + 2..].find(')') else {
-                    break;
+                let Some((target, _, used)) = crate::preview::split_link_dest(&line[mid + 2..])
+                else {
+                    at = mid + 2;
+                    continue;
                 };
-                let close = mid + 2 + close;
+                let close = mid + 2 + used - 1;
                 let Some(open) = line[..mid].rfind('[') else {
                     break;
                 };
                 if open <= rel && rel <= close {
-                    let target = line[mid + 2..close].trim_start_matches('<');
-                    let target = target.trim_end_matches('>').trim_start_matches("./");
                     return Some(
                         if target.starts_with("http://") || target.starts_with("https://") {
                             LinkTarget::Url(target.to_string())
                         } else {
-                            LinkTarget::Note(target.to_string())
+                            LinkTarget::Note(markdown_note_target(
+                                self.vault_root.as_deref(),
+                                &self.path,
+                                target,
+                            ))
                         },
                     );
                 }
@@ -2526,6 +2527,9 @@ impl Document {
 
     /// Called when the watcher noticed a filesystem change under this path.
     pub fn check_external(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_untitled() {
+            return;
+        }
         if let Some(pdf) = &self.pdf {
             pdf.update(cx, |pdf, cx| {
                 pdf.set_path(self.path.clone(), cx);
@@ -3256,55 +3260,14 @@ impl Document {
         if self.is_canvas {
             return;
         }
-        self.editor.update(cx, |editor, cx| {
-            let text = editor.value().to_string();
-            let sel = editor.selected_range();
-            let word_char = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
-            let (start, end) = if sel.is_empty() {
-                let i = sel.start.min(text.len());
-                let bytes = text.as_bytes();
-                let mut s = i;
-                while s > 0 && word_char(bytes[s - 1]) {
-                    s -= 1;
-                }
-                let mut e = i;
-                while e < bytes.len() && word_char(bytes[e]) {
-                    e += 1;
-                }
-                if s == e {
-                    return;
-                }
-                (s, e)
-            } else {
-                (sel.start, sel.end)
-            };
-            let m = marker.len();
-            let (span, inner) = if start >= m
-                && end + m <= text.len()
-                && &text[start - m..start] == marker
-                && &text[end..end + m] == marker
-            {
-                (start - m..end + m, Some(text[start..end].to_string()))
-            } else if end - start >= 2 * m
-                && text[start..end].starts_with(marker)
-                && text[start..end].ends_with(marker)
-            {
-                (start..end, Some(text[start + m..end - m].to_string()))
-            } else {
-                (start..end, None)
-            };
-            let (replacement, inner_start, inner_len) = match inner {
-                Some(inner) => (inner.clone(), span.start, inner.len()),
-                None => (
-                    format!("{marker}{}{marker}", &text[start..end]),
-                    start + m,
-                    end - start,
-                ),
-            };
-            editor.set_selected_range(span, cx);
-            editor.replace(replacement, window, cx);
-            editor.set_selected_range(inner_start..inner_start + inner_len, cx);
-        });
+        let editor = self.editor.read(cx);
+        let text = editor.value();
+        let sel = editor.selected_range();
+        let (updated, selection) = crate::live_editor::toggle_wrap_selection(&text, sel, marker);
+        self.replace_live_range(0..text.len(), &updated, window, cx);
+        self.editor
+            .update(cx, |ed, cx| ed.set_selected_range(selection, cx));
+        self.finish_projected_edit(cx);
     }
 
     /// Toggle `> ` on every line the selection touches — the "Blockquote" command. Strips it only when every non-empty
@@ -4177,17 +4140,7 @@ impl Document {
             && spellcheck::target_matches(&text, self.revision, revision, start, end, original)
     }
 
-    /// Apply live-editing settings onto this editor.
-    pub fn apply_settings(
-        &mut self,
-        settings: &Settings,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.enabled_style_snippets != settings.enabled_style_snippets {
-            self.enabled_style_snippets = settings.enabled_style_snippets.clone();
-            self.refresh_style(cx);
-        }
+    pub(crate) fn refresh_canvas_settings(&self, settings: &Settings, cx: &mut Context<Self>) {
         if let Some(canvas) = &self.canvas_view {
             let style = self.resolved_style.clone();
             let enabled_style_snippets = self.enabled_style_snippets.clone();
@@ -4201,6 +4154,20 @@ impl Document {
                 )
             });
         }
+    }
+
+    /// Apply live-editing settings onto this editor.
+    pub fn apply_settings(
+        &mut self,
+        settings: &Settings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.enabled_style_snippets != settings.enabled_style_snippets {
+            self.enabled_style_snippets = settings.enabled_style_snippets.clone();
+            self.refresh_style(cx);
+        }
+        self.refresh_canvas_settings(settings, cx);
         if let Some(pdf) = &self.pdf {
             pdf.update(cx, |pdf, cx| {
                 pdf.set_language(settings.language, window, cx)
@@ -4225,6 +4192,13 @@ impl Document {
         self.editor.update(cx, |editor, cx| {
             editor.set_soft_wrap(settings.soft_wrap, window, cx);
             editor.set_line_number(settings.show_line_numbers, window, cx);
+            editor.set_tab_size(
+                TabSize {
+                    tab_size: settings.tab_size,
+                    hard_tabs: false,
+                },
+                cx,
+            );
         });
         if spell_changed {
             self.schedule_spellcheck(cx);
@@ -4238,11 +4212,14 @@ impl Document {
                 std::sync::Arc::new(crate::style_snippets::ResolvedStyle::default());
             return;
         };
-        self.resolved_style = std::sync::Arc::new(crate::style_snippets::resolve(
-            &catalog.snapshot,
-            &self.enabled_style_snippets,
-            &self.css_classes,
-            cx.theme().is_dark(),
+        self.resolved_style = std::sync::Arc::new(crate::typography::note(
+            crate::style_snippets::resolve(
+                &catalog.snapshot,
+                &self.enabled_style_snippets,
+                &self.css_classes,
+                cx.theme().is_dark(),
+            ),
+            cx,
         ));
     }
 }
@@ -4269,6 +4246,31 @@ fn normalize_vim_key(keystroke: &Keystroke) -> Option<VimKey> {
             (!value.is_empty()).then(|| VimKey::Text(value.to_string()))
         }
     }
+}
+
+/// Turn a local Markdown destination into the same vault target as Preview.
+fn markdown_note_target(root: Option<&Path>, source: &Path, raw: &str) -> String {
+    let (path, fragment) = raw
+        .split_once('#')
+        .map_or((raw, None), |(path, fragment)| (path, Some(fragment)));
+    let mut target = root
+        .and_then(|root| {
+            let file = crate::vault::markdown_target(Some(root), source.parent()?, path)?;
+            Some(
+                file.strip_prefix(root)
+                    .ok()?
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+            )
+        })
+        .unwrap_or_else(|| {
+            crate::vault::percent_decode(path.split('?').next().unwrap_or_default())
+        });
+    if let Some(fragment) = fragment {
+        target.push('#');
+        target.push_str(&crate::vault::percent_decode(fragment));
+    }
+    target
 }
 
 /// What `link_at_cursor` resolved — a vault note or an external URL.
@@ -4829,10 +4831,27 @@ fn same_existing_path(source: &Path, target: &Path) -> bool {
             .is_some_and(|(source, target)| source == target)
 }
 
+fn save_new_note(mut path: PathBuf, bytes: &[u8]) -> io::Result<PathBuf> {
+    if path.extension().is_none() {
+        path.set_extension("md");
+    }
+    if !path.is_absolute() || !crate::cli::is_markdown(&path) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    // Resolve only the parent. The last component must be created exclusively.
+    let path = canonical_parent_and_name(&path)?;
+    crate::cli::write_new_file(&path, bytes)?;
+    Ok(path)
+}
+
 fn canonical_save_path(path: &Path) -> io::Result<PathBuf> {
     if path.exists() {
         return path.canonicalize();
     }
+    canonical_parent_and_name(path)
+}
+
+fn canonical_parent_and_name(path: &Path) -> io::Result<PathBuf> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -5061,6 +5080,71 @@ mod tests {
             std::process::id(),
             NEXT_PATH.fetch_add(1, Ordering::Relaxed)
         ))
+    }
+
+    #[test]
+    fn vault_move_source_follows_escaped_and_relative_markdown_targets() {
+        let root = test_path();
+        let note = root.join("Folder/map.md");
+        std::fs::create_dir_all(note.parent().unwrap()).unwrap();
+        std::fs::create_dir(root.join("Journal")).unwrap();
+        std::fs::write(root.join("Journal/Skagen lighthouse.md"), "").unwrap();
+        for path in [
+            "Journal/Skagen%20lighthouse.md?x=1#North%20sea",
+            "../Journal/Skagen%20lighthouse.md#North%20sea",
+        ] {
+            assert_eq!(
+                super::markdown_note_target(Some(&root), &note, path),
+                "Journal/Skagen lighthouse.md#North sea"
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn first_save_preserves_bytes_and_allows_retry_without_replacing_a_file() {
+        let dir = test_path();
+        std::fs::create_dir(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let existing = dir.join("Existing.md");
+        let original = b"---\nstatus: done\n---\n\n# Keep\n";
+        std::fs::write(&existing, original).unwrap();
+        let draft = "---\ntitle: Æøå\n---\n\n[[Existing]]".as_bytes();
+        let save = |name: &str| super::save_new_note(dir.join(name), draft);
+        assert_eq!(
+            save("Existing").unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert!(save("Existing.md/Child.md").is_err());
+        assert!(save("Missing/Note.md").is_err());
+        assert!(save("Not a note.base").is_err());
+        assert!(super::save_new_note("relative.md".into(), draft).is_err());
+        assert_eq!(std::fs::read(&existing).unwrap(), original);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let path = save("Draft").unwrap();
+        assert_eq!(path, dir.join("Draft.md"));
+        let reopened = super::Document::load_initial(&path).unwrap();
+        assert_eq!(reopened.content.as_bytes(), draft);
+        assert_eq!(reopened.disk_bytes.as_deref(), Some(draft));
+        assert_eq!(save("Other.MARKDOWN").unwrap(), dir.join("Other.MARKDOWN"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn first_save_never_follows_an_existing_or_dangling_file_symlink() {
+        let dir = test_path();
+        std::fs::create_dir(&dir).unwrap();
+        let link = dir.join("Draft.md");
+        let target = dir.join("Original.md");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(super::save_new_note(link.clone(), b"draft").is_err());
+        assert!(!target.exists());
+        std::fs::write(&target, b"original").unwrap();
+        assert!(super::save_new_note(link.clone(), b"draft").is_err());
+        assert!(link.is_symlink());
+        assert_eq!(std::fs::read(&target).unwrap(), b"original");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
