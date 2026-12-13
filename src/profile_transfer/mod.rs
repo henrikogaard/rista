@@ -153,6 +153,14 @@ impl Row {
     }
 }
 
+fn same(local: &Value, group: &str, name: &str, value: &Value) -> bool {
+    local[group].get(name).is_some_and(|old| {
+        old == value
+            || (matches!(group, "app" | "vault")
+                && portable::preference(name, old).as_ref() == Some(value))
+    })
+}
+
 fn review(
     profile: &Value,
     local: &Value,
@@ -163,80 +171,78 @@ fn review(
 ) -> Vec<Row> {
     let mut rows = Vec::new();
     let platform = profile["platform"].as_str().unwrap_or_default();
-    for group in GROUPS {
-        for (name, value) in profile[group].as_object().into_iter().flatten() {
-            let old = local[group].get(name);
-            let mut row = Row {
-                group: group.into(),
-                name: name.to_owned(),
-                value: Value::Null,
-                status: Status::Skip,
-                note: String::new(),
-                selected: false,
-            };
-            let candidate = if !vault && group.starts_with("vault") {
-                Err(l.text("Open the target vault first.", "Åpne målhvelvet først."))
-            } else {
-                portable::checked(group, name, value, platform, l)
-            };
-            match candidate {
-                Err(reason) => row.note = reason.into(),
-                Ok(value) => {
-                    row.value = value;
-                    row.status = if export {
-                        Status::Export
-                    } else if old == Some(&row.value)
-                        || (matches!(group, "app" | "vault")
-                            && old.and_then(|v| portable::preference(name, v)).as_ref()
-                                == Some(&row.value))
-                    {
-                        Status::Same
-                    } else if (group == "themes" && portable::builtin(name))
-                        || (old.is_some() && matches!(group, "themes" | "snippets"))
-                    {
-                        row.note = l
-                            .text(
-                                "Name conflict. Keeping the local file.",
-                                "Navnekonflikt. Beholder den lokale filen.",
+    for (group, name, value) in entries(profile) {
+        let old = local[group].get(name);
+        let candidate = if !vault && group.starts_with("vault") {
+            Err(l.text("Open the target vault first.", "Åpne målhvelvet først."))
+        } else {
+            portable::checked(group, name, value, platform, l)
+        };
+        let mut note = String::new();
+        let (status, value) = match candidate {
+            Err(reason) => {
+                note = reason.into();
+                (Status::Skip, Value::Null)
+            }
+            Ok(value) => {
+                let mut status = if export {
+                    Status::Export
+                } else if same(local, group, name, &value) {
+                    Status::Same
+                } else if (group == "themes" && portable::builtin(name))
+                    || (old.is_some() && matches!(group, "themes" | "snippets"))
+                {
+                    note = l
+                        .text(
+                            "Name conflict. Keeping the local file.",
+                            "Navnekonflikt. Beholder den lokale filen.",
+                        )
+                        .into();
+                    Status::Skip
+                } else if old.is_some() {
+                    Status::Conflict
+                } else {
+                    Status::Add
+                };
+                if status != Status::Skip {
+                    if let Some(missing) = portable::missing_fonts(name, &value, fonts) {
+                        let warning = if !export
+                            && matches!(group, "app" | "vault")
+                            && name == "editor_font_family"
+                        {
+                            status = Status::Skip;
+                            l.text(
+                                "Missing font. Keeping local font.",
+                                "Skrift mangler. Beholder lokal skrift.",
                             )
-                            .into();
-                        Status::Skip
-                    } else if old.is_some() {
-                        Status::Conflict
-                    } else {
-                        Status::Add
-                    };
-                    if let Some(missing) = portable::missing_fonts(name, &row.value, fonts) {
-                        row.note = format!(
-                            "{} · {missing}",
+                        } else {
                             l.text(
                                 "Missing font. Uses local fallback",
-                                "Skrift mangler. Bruker lokal reserve"
+                                "Skrift mangler. Bruker lokal reserve",
                             )
-                        );
-                        if !export && name == "editor_font_family" {
-                            row.status = Status::Skip;
-                            row.note = l
-                                .text(
-                                    "Missing font. Keeping local font.",
-                                    "Skrift mangler. Beholder lokal skrift.",
-                                )
-                                .into();
-                        }
+                        };
+                        note = format!("{warning} · {missing}");
                     }
-                    row.selected = row.status == Status::Add;
                 }
+                (status, value)
             }
-            rows.push(row);
-        }
+        };
+        rows.push(Row {
+            group: group.into(),
+            name: name.to_owned(),
+            value,
+            selected: status == Status::Add,
+            status,
+            note,
+        });
     }
     for group in profile.as_object().into_iter().flat_map(|obj| obj.keys()) {
         if !GROUPS.contains(&group.as_str())
             && !matches!(group.as_str(), "format" | "version" | "platform")
         {
             rows.push(Row {
-                group: group.clone(),
-                name: String::new(),
+                group: String::new(),
+                name: group.clone(),
                 value: Value::Null,
                 status: Status::Skip,
                 note: l.text("Unknown section", "Ukjent del").into(),
@@ -295,13 +301,7 @@ impl Receipt {
 
     fn matches(&self, current: &Value, root: Option<&Path>) -> bool {
         (self.root.is_none() || self.root.as_deref() == root)
-            && entries(&self.after).all(|(group, name, value)| {
-                current[group].get(name).is_some_and(|old| {
-                    old == value
-                        || (matches!(group, "app" | "vault")
-                            && portable::preference(name, old).as_ref() == Some(value))
-                })
-            })
+            && entries(&self.after).all(|(group, name, value)| same(current, group, name, value))
     }
 
     fn patch(&self, settings: &mut Settings, keys: &mut Bindings, undo: bool) -> Result<()> {
@@ -311,7 +311,11 @@ impl Receipt {
             } else {
                 Some(after)
             };
-            for value in [Some(after), next].into_iter().flatten() {
+            // Refuse a change we would not be able to restore.
+            for value in [Some(after), self.before[group].get(name)]
+                .into_iter()
+                .flatten()
+            {
                 portable::checked(group, name, value, OS, Language::English)
                     .map_err(anyhow::Error::msg)?;
             }

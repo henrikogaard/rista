@@ -47,7 +47,13 @@ pub(super) fn preference(key: &str, v: &Value) -> Option<Value> {
             };
             return (range.contains(&size) && size.fract() == 0.).then(|| json!(size as u32));
         }
-        "column_width" => v.is_null() || v.as_f64().is_some_and(|n| (240.0..=2000.0).contains(&n)),
+        "column_width" if !v.is_null() => {
+            let width = v.as_f64()?;
+            return (240.0..=2000.0)
+                .contains(&width)
+                .then(|| json!(width as f32));
+        }
+        "column_width" => true,
         "readable_width"
         | "soft_wrap"
         | "show_line_numbers"
@@ -56,7 +62,7 @@ pub(super) fn preference(key: &str, v: &Value) -> Option<Value> {
         | "preview_follows_source"
         | "folder_file_list"
         | "show_other_files" => v.is_boolean(),
-        "typography" => {
+        "typography" if v.is_object() => {
             let t: style_snippets::Typography = serde_json::from_value(v.clone()).ok()?;
             t.valid() && safe_families(v)
         }
@@ -185,6 +191,8 @@ fn command(name: &str) -> bool {
 fn shortcut(text: &str) -> bool {
     text.len() <= 64
         && !text.contains(char::is_whitespace)
+        && !text.trim_end_matches('-').contains("--")
+        && !text.contains("->")
         && Keystroke::parse(text).is_ok_and(|k| {
             let key = k.key.as_str();
             (k.modifiers.platform || k.modifiers.control || k.modifiers.alt)
@@ -222,6 +230,13 @@ pub(super) fn checked(
         "Støttes ikke. Beholder lokalt valg.",
     );
     match group {
+        // App typography is a full typed value on disk. Vault typography is
+        // sparse, so leave omitted properties absent to preserve inheritance.
+        "app" if name == "typography" => {
+            let t: style_snippets::Typography =
+                serde_json::from_value(preference(name, v).ok_or(invalid)?).map_err(|_| invalid)?;
+            Ok(json!(t))
+        }
         "app" | "vault" if group == "app" || name != "language" => {
             preference(name, v).ok_or(invalid)
         }
@@ -247,12 +262,14 @@ pub(super) fn checked(
             Ok(v.clone())
         }
         "themes" => palette(name, v).ok_or(invalid),
-        "snippets" if snippet_name(name) && safe_families(&v["typography"]) => {
+        "snippets" if snippet_name(name) && v.is_object() => {
             let snippet =
                 style_snippets::parse(v.to_string().as_bytes(), name, format!("{name}.json"))
                     .map_err(|_| invalid)?;
             let canonical = json!(snippet.file);
-            if canonical.to_string().len() as u64 > style_snippets::MAX_FILE_BYTES {
+            if !safe_families(&canonical["typography"])
+                || canonical.to_string().len() as u64 > style_snippets::MAX_FILE_BYTES
+            {
                 return Err(invalid);
             }
             Ok(canonical)

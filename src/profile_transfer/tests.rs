@@ -235,3 +235,48 @@ fn same_name_different_content_never_replaces_local_styles() {
     selected["vault"]["enabled_style_snippets"] = json!(["new"]);
     assert_eq!(missing_asset(&selected, &local), Some("new"));
 }
+
+#[test]
+fn sparse_and_numeric_input_stays_idempotent_after_serialization() {
+    let root = Some(Path::new("/second"));
+    let mut settings = Settings::default();
+    let mut keys = Bindings::new();
+    let local = snapshot(&settings, &keys);
+    let profile = json!({"format":"rista-preferences","version":1,"platform":"ios",
+        "app":{"typography":{"body_size":20,"line_height":1.5},"column_width":680},
+        "vault":{"typography":{"align_left":true}}});
+    let mut rows = review(&profile, &local, true, &[], Language::English, false);
+    for row in &mut rows {
+        assert!(row.enabled());
+        row.selected = true;
+    }
+    let receipt = Receipt::new(&local, selection(&rows), root);
+    receipt.patch(&mut settings, &mut keys, false).unwrap();
+    let restarted: Settings =
+        serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+    assert_eq!(
+        restarted.clone().for_vault(root).typography.body_size,
+        Some(20.)
+    );
+    let now = snapshot(&restarted, &keys);
+    assert_eq!(now["vault"]["typography"], json!({"align_left":true}));
+    assert!(receipt.matches(&now, root));
+    assert!(review(&profile, &now, true, &[], Language::English, false)
+        .iter()
+        .all(|r| r.status == Status::Same));
+}
+
+#[test]
+fn unrecognized_forms_cannot_hide_paths_or_override_the_destination() {
+    let mut input = envelope();
+    input["vault"]["typography"] = json!(["/private/font"]);
+    input["snippets"]["safe"] = json!({"typography":["/private/font"]});
+    input["shortcuts"]["quick_open"] = json!("secondary--/private/note--");
+    input["vault"]["language"] = json!("norwegian");
+    input["vault"]["root"] = json!("/private/vault");
+    input["app"]["permissions"] = json!({"tools":"allow"});
+    let rows = review(&input, &envelope(), true, &[], Language::English, false);
+    assert_eq!(rows.len(), 6);
+    assert!(rows.iter().all(|r| !r.enabled()));
+    assert_eq!(selection(&rows), envelope());
+}

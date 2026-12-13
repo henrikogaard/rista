@@ -170,6 +170,7 @@ pub(super) fn commit(
         ensure!(restore(dir)? == *receipt, "different transfer");
         None
     } else {
+        decode(&serde_json::to_vec(&receipt.after)?)?;
         let bytes = serde_json::to_vec(receipt)?;
         ensure!(bytes.len() <= MAX_BYTES * 3, "size");
         Some(bytes)

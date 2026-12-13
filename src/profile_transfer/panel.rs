@@ -137,6 +137,7 @@ impl Panel {
             let _ = view.update(cx, |this, cx| match result {
                 Ok(profile) => this.preview(Some(profile), None, cx),
                 Err(_) => {
+                    this.preview(None, None, cx);
                     this.message = Some(this.l.text(
                         "Choose a valid Rísta v1 profile up to 2 MiB and 512 items.",
                         "Velg en gyldig Rísta-profil i versjon 1 med inntil 2 MiB og 512 valg.",
@@ -294,9 +295,19 @@ impl Panel {
         .unwrap_or(key);
         let mut label = format!("{group} · {}", name.chars().take(128).collect::<String>());
         if row.status != Status::Skip && !matches!(row.group.as_str(), "themes" | "snippets") {
-            let old = self.local[&row.group].get(key);
+            let default = hotkeys::command(key)
+                .and_then(|c| c.default)
+                .map(Value::from);
+            let old = self.local[&row.group]
+                .get(key)
+                .or_else(|| match row.group.as_str() {
+                    "vault" => self.local["app"].get(key),
+                    "vault_shortcuts" => self.local["shortcuts"].get(key).or(default.as_ref()),
+                    "shortcuts" => default.as_ref(),
+                    _ => None,
+                });
             let before = self.undo.as_ref().map(|r| r.before[&row.group].get(key));
-            if row.status == Status::Conflict || before.is_some() {
+            if matches!(row.status, Status::Conflict | Status::Add) || before.is_some() {
                 label.push_str(&format!(" · {} → ", display(old, l)));
             } else {
                 label.push_str(" · ");
@@ -327,7 +338,30 @@ fn display(value: Option<&Value>, l: Language) -> String {
         None => l.text("Inherit", "Arv").into(),
         Some(Value::Bool(true)) => l.text("On", "På").into(),
         Some(Value::Bool(false)) => l.text("Off", "Av").into(),
-        Some(Value::String(name)) => name.clone(),
+        Some(Value::String(name)) => match name.as_str() {
+            "dark" => l.text("Dark", "Mørk"),
+            "light" => l.text("Light", "Lys"),
+            "system" => l.text("System", "System"),
+            "norwegian" => l.text("Norwegian", "Norsk"),
+            "english" => l.text("English", "Engelsk"),
+            "compact" => l.text("Compact", "Kompakt"),
+            "comfortable" => l.text("Comfortable", "Behagelig"),
+            "spacious" => l.text("Spacious", "Romslig"),
+            "gentle" => l.text("Gentle", "Svak"),
+            "balanced" => l.text("Balanced", "Balansert"),
+            "strong" => l.text("Strong", "Sterk"),
+            "folder" => l.text("Folder", "Mappe"),
+            "tag" => l.text("Tag", "Emneknagg"),
+            "off" => l.text("Off", "Av"),
+            "name" => l.text("Name", "Navn"),
+            "modified" => l.text("Modified", "Endret"),
+            "size" => l.text("Size", "Størrelse"),
+            "shortest" => l.text("Shortest", "Korteste"),
+            "relative" => l.text("Relative", "Relativ"),
+            "absolute" => l.text("Absolute", "Absolutt"),
+            _ => name,
+        }
+        .to_owned(),
         Some(Value::Object(obj)) => {
             let parts = obj
                 .iter()
@@ -378,6 +412,7 @@ impl Render for Panel {
                         match files::restore(&crate::settings::config_dir()) {
                             Ok(receipt) => this.preview(None, Some(receipt), cx),
                             Err(_) => {
+                                this.preview(None, None, cx);
                                 this.message = Some(
                                     l.text("No import to restore.", "Ingen import å gjenopprette.")
                                         .into(),
