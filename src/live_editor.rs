@@ -1066,6 +1066,21 @@ impl LiveView {
         }
     }
 
+    fn notify_selection(&self, cx: &mut Context<Self>) {
+        self.doc.update(cx, |_, cx| {
+            cx.emit(crate::document::DocumentEvent::Selection)
+        });
+    }
+
+    pub(crate) fn selection_stats(&self, cx: &App) -> Option<(usize, usize)> {
+        if self.editing_title {
+            return None;
+        }
+        let range = self.document_selection(cx)?;
+        let selected = self.last_doc_text.get(range)?;
+        (!selected.is_empty()).then(|| crate::writing::word_stats(selected))
+    }
+
     /// Replace `range` inside the canonical `Document::editor` and snapshot the resulting
     /// text in `self.last_doc_text` so GPUI's queued `InputEvent::Change` never kicks the
     /// user out of the active WYSIWYG block.
@@ -1273,6 +1288,7 @@ impl LiveView {
     fn deactivate_block(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.active_range = None;
         self.active_kind = None;
+        self.notify_selection(cx);
         self.focus_handle.focus(window, cx);
         cx.notify();
     }
@@ -1894,6 +1910,7 @@ impl LiveView {
     fn begin_inline_title_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let stem = self.doc.read(cx).title();
         self.editing_title = true;
+        self.notify_selection(cx);
         self.title_input.update(cx, |input, cx| {
             input.set_value(stem, window, cx);
             input.focus(window, cx);
@@ -1903,6 +1920,7 @@ impl LiveView {
 
     fn commit_inline_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editing_title = false;
+        self.notify_selection(cx);
         let next_name = self.title_input.read(cx).value().trim().to_string();
         let current_stem = self.doc.read(cx).title();
         if next_name.is_empty() || next_name == current_stem {
@@ -2393,7 +2411,15 @@ impl LiveView {
             .w_full()
             .map(|el| layout::row_spacing(el, kind, &self.doc.read(cx).resolved_style.typography))
             .child(block_surface)
-            .when_some(toolbar, |container, bar| container.child(bar))
+            // The first row's toolbar extends over the next block. Paint it
+            // after that block and keep the covered links out of hit testing.
+            .when_some(toolbar, |container, bar| {
+                if slot_ix == 0 {
+                    container.child(deferred(bar.occlude()))
+                } else {
+                    container.child(bar)
+                }
+            })
     }
 }
 

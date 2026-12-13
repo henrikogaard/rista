@@ -101,6 +101,8 @@ mod web_clip_panel;
 mod welcome;
 #[path = "writing_focus.rs"]
 mod writing_focus;
+#[path = "writing_goals.rs"]
+mod writing_goals;
 
 /// What a dialog's main button and its Enter key both run; false keeps the
 /// dialog open.
@@ -688,6 +690,7 @@ pub(crate) enum PaletteCmd {
     ToggleRail,
     WritingFocus,
     ToggleFocus,
+    WritingGoals,
     ToggleTypewriter,
     GoBack,
     GoForward,
@@ -822,6 +825,7 @@ impl PaletteCmd {
         Self::ToggleRail,
         Self::WritingFocus,
         Self::ToggleFocus,
+        Self::WritingGoals,
         Self::ToggleTypewriter,
         Self::GoBack,
         Self::GoForward,
@@ -952,6 +956,7 @@ impl PaletteCmd {
             ToggleRail => "toggle_heading_rail",
             WritingFocus => "writing_focus",
             ToggleFocus => "toggle_focus_mode",
+            WritingGoals => "writing_goals",
             ToggleTypewriter => "toggle_typewriter_mode",
             GoBack => "navigate_back",
             GoForward => "navigate_forward",
@@ -1087,6 +1092,7 @@ impl PaletteCmd {
             ToggleRail => "Vis eller skjul overskriftslisten",
             WritingFocus => "Skrivefokus…",
             ToggleFocus => "Veksle setningsfokus",
+            WritingGoals => "Skrivemål…",
             ToggleTypewriter => "Veksle skrivemaskinmodus",
             GoBack => "Gå tilbake",
             GoForward => "Gå frem",
@@ -1628,6 +1634,20 @@ impl PaletteCmd {
                 assets::IconName::Frame,
                 "Toggle sentence focus",
                 &["focus mode", "dim", "paragraph", "distraction", "writing"],
+            ),
+            WritingGoals => (
+                assets::IconName::SquarePen,
+                "Writing goals…",
+                &[
+                    "words",
+                    "session",
+                    "progress",
+                    "statistics",
+                    "ord",
+                    "økt",
+                    "fremdrift",
+                    "statistikk",
+                ],
             ),
             ToggleTypewriter => (
                 assets::IconName::Frame,
@@ -3792,6 +3812,7 @@ impl Workspace {
                     cx.notify();
                 }
                 DocumentEvent::Selection => this.source_position(changed_doc, false, cx),
+                DocumentEvent::Statistics => cx.notify(),
                 DocumentEvent::ComposerHistoryConflict => {
                     this.note_status(
                         this.tr(
@@ -9191,6 +9212,7 @@ impl Workspace {
             PaletteCmd::ToggleTypewriter => {
                 self.on_toggle_typewriter(&ToggleTypewriter, window, cx)
             }
+            PaletteCmd::WritingGoals => self.defer_dialog(Self::show_writing_goals, window, cx),
             PaletteCmd::GoBack => self.nav_back(window, cx),
             PaletteCmd::GoForward => self.nav_forward(window, cx),
             PaletteCmd::FollowLink => self.on_follow_link(&FollowLink, window, cx),
@@ -16927,6 +16949,14 @@ impl Render for Workspace {
             .when(!self.zen || self.hotkey_warning.is_some(), |this| {
                 this.child(self.render_title_bar(window, cx))
             })
+            // The macOS window buttons remain visible when Zen hides the tabs.
+            .when(
+                cfg!(target_os = "macos")
+                    && self.zen
+                    && !window.is_fullscreen()
+                    && self.hotkey_warning.is_none(),
+                |this| this.child(TitleBar::new().bg(cx.theme().background).border_0()),
+            )
             .when_some(self.hotkey_warning.clone(), |this, notice| {
                 this.child(
                     div()
@@ -17175,6 +17205,11 @@ impl Render for Workspace {
             }))
             .when(!self.zen && has_workspace, |this| {
                 this.child(self.render_status_bar(window.viewport_size().width - sheet_width, cx))
+            })
+            .when(self.zen && has_workspace, |this| {
+                this.children(
+                    self.render_zen_figures(window.viewport_size().width - sheet_width, cx),
+                )
             })
             .when_some(self.peek.as_ref(), |this, (kind, pos)| {
                 this.capture_any_mouse_down(cx.listener(|this, _, _, cx| this.dismiss_peek(cx)))

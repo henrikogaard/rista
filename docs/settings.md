@@ -29,8 +29,11 @@ such as a new shortcut or attachment folder, in place. Closing Settings
 with Escape or the close button keeps your choices and returns focus to
 the workspace.
 
-View mode applies to the active pane. When a control shows a scope,
-it tells you where the change applies.
+View mode applies to the active pane. With a vault open, appearance and
+shortcut changes apply to that vault. **Vault preferences** shows the source
+of each value. See [inheritance and reset](vault-settings-import.md#inheritance-and-reset)
+for app defaults and vault overrides. Language applies across vaults.
+
 **Files and attachments** and **Daily notes and templates** use
 paths relative to each vault. Leave a note folder empty to use the vault
 root. Press Return or leave a text field to save a valid entry.
@@ -47,6 +50,10 @@ Each window remembers its own choices, including when you save a workspace.
   independently. The Settings button stays available.
 - **Reset toolbars and status bar** restores the original pins and order.
   It leaves **Show developer tools** as you set it.
+
+Use **Zen** beside a [writing figure](writing-goals.md) to show or hide it
+in Zen mode independently of its status bar pin. Open **Writing goals**
+from the command palette to set targets.
 
 Turn off **Show developer tools** for a writing window. This hides Agent,
 Terminal, Tools and the command-line installer, including their menu and

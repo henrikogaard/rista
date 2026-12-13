@@ -150,7 +150,8 @@ fallback such as Menlo.
   **More status bar actions** when the window is narrow.
 - **Terminal** — independent rounded canvas below the editor, matching its
   surface and gutters. The resize grip appears only on hover or drag.
-- **Zen mode** — hides everything but editor+preview.
+- **Zen mode** — hides workspace controls. Writers can opt into individual
+  [writing statistics](docs/writing-goals.md) independently of the status bar.
 
 ## Markdown preview rendering
 

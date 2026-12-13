@@ -39,6 +39,24 @@ fn word_count(words: usize, language: Language) -> String {
     format!("{words} {unit}")
 }
 
+fn character_count(chars: usize, language: Language) -> String {
+    let unit = language.text(if chars == 1 { "char" } else { "chars" }, "tegn");
+    format!("{chars} {unit}")
+}
+
+fn selection_label((words, chars): (usize, usize), compact: bool, language: Language) -> String {
+    let prefix = if compact {
+        language.text("Sel.", "Valgt")
+    } else {
+        language.text("Selected", "Markert")
+    };
+    format!(
+        "{prefix} {} · {}",
+        word_count(words, language),
+        character_count(chars, language)
+    )
+}
+
 fn status_path(path: &Path, root: Option<&Path>, language: Language) -> String {
     if path.as_os_str().is_empty() {
         return language.text("Not saved", "Ikke lagret").to_owned();
@@ -285,6 +303,63 @@ impl Workspace {
         Some(row)
     }
 
+    fn writing_figure(&self, tool: Tool, compact: bool, cx: &App) -> Option<AnyElement> {
+        let doc = self.writing_document(cx)?.read(cx);
+        let language = self.settings.language;
+        let (words, chars) = doc.stats;
+        let label = match tool {
+            Tool::Words => word_count(words, language),
+            Tool::Characters => character_count(chars, language),
+            Tool::ReadingTime => format!("{} min", words.div_ceil(200)),
+            Tool::Selection => selection_label(self.writing_selection(cx)?, compact, language),
+            Tool::DocumentGoal => {
+                let target = self.settings.writing_goals.get(&doc.path)?;
+                format!("{} {words}/{target}", language.text("Note", "Notat"))
+            }
+            Tool::SessionGoal => {
+                let goal = doc.session_goal?;
+                format!(
+                    "{} {}/{}",
+                    language.text("Session", "Økt"),
+                    goal.progress(words),
+                    goal.target
+                )
+            }
+            _ => return None,
+        };
+        Some(
+            div()
+                .id(("status-count", tool as usize))
+                .role(Role::Label)
+                .aria_label(format!("{} · {label}", tool.label(language)))
+                .flex_shrink_0()
+                .child(label)
+                .into_any_element(),
+        )
+    }
+
+    pub(super) fn render_zen_figures(&self, width: Pixels, cx: &App) -> Option<Div> {
+        let figures = self.settings.toolbar_layout.zen_figures();
+        let mut labels = figures
+            .iter()
+            .filter_map(|&t| self.writing_figure(t, width < px(740.), cx))
+            .peekable();
+        labels.peek()?;
+        let ui = Metrics::get(cx);
+        Some(
+            h_flex()
+                .w_full()
+                .flex_shrink_0()
+                .flex_wrap()
+                .justify_center()
+                .gap_x(ui.inset)
+                .py(px(4.))
+                .text_size(ui.caption)
+                .text_color(cx.theme().muted_foreground)
+                .children(labels),
+        )
+    }
+
     pub(super) fn render_status_bar(
         &self,
         width: Pixels,
@@ -390,26 +465,8 @@ impl Workspace {
                         );
                     }
                 }
-                Tool::Words | Tool::ReadingTime => {
-                    if let Some(doc) = text {
-                        let words = doc.stats.0;
-                        let label = if tool == Tool::Words {
-                            word_count(words, self.settings.language)
-                        } else {
-                            format!("{} min", words.div_ceil(200))
-                        };
-                        row = row.child(
-                            div()
-                                .id(("status-count", tool as usize))
-                                .role(Role::Label)
-                                .aria_label(format!(
-                                    "{} · {label}",
-                                    tool.label(self.settings.language)
-                                ))
-                                .flex_shrink_0()
-                                .child(label),
-                        );
-                    }
+                t if t.writing_figure() => {
+                    row = row.children(self.writing_figure(t, compact, cx));
                 }
                 Tool::Cursor => {
                     if let Some(doc) = text.filter(|_| {
@@ -418,21 +475,13 @@ impl Workspace {
                     }) {
                         let editor = doc.editor.read(cx);
                         let pos = editor.cursor_position();
-                        let mut value = format!(
+                        let value = format!(
                             "{} {}, {} {}",
                             self.tr("Ln", "Linje"),
                             pos.line + 1,
                             self.tr("Col", "Kol."),
                             pos.character + 1
                         );
-                        let selected = editor.selected_range();
-                        if !selected.is_empty() {
-                            value.push_str(&format!(
-                                " ({} {})",
-                                editor.text().slice(selected).len_chars(),
-                                self.tr("selected", "valgt")
-                            ));
-                        }
                         row = row.child(div().child(value));
                     }
                 }
@@ -471,7 +520,23 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{status_path, word_count, Language, Path};
+    use super::{selection_label, status_path, word_count, Language, Path};
+
+    #[test]
+    fn selections_keep_both_figures_at_minimum_width() {
+        assert_eq!(
+            selection_label((1, 1), true, Language::English),
+            "Sel. 1 word · 1 char"
+        );
+        assert_eq!(
+            selection_label((3, 11), true, Language::Norwegian),
+            "Valgt 3 ord · 11 tegn"
+        );
+        assert_eq!(
+            selection_label((3, 11), false, Language::English),
+            "Selected 3 words · 11 chars"
+        );
+    }
 
     #[test]
     fn status_words_and_unnamed_note_are_localized() {

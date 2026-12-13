@@ -80,6 +80,7 @@ mod web_clip;
 mod windows;
 mod workspace_design;
 mod workspace_presets;
+mod writing;
 
 use crate::actions::*;
 use gpui_kit::component::input;

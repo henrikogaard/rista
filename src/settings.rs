@@ -164,6 +164,8 @@ pub struct Settings {
     #[serde(default)]
     pub(crate) vault_preferences:
         std::collections::BTreeMap<PathBuf, crate::scoped_preferences::Overrides>,
+    #[serde(deserialize_with = "crate::writing::read_goals")]
+    pub(crate) writing_goals: crate::writing::Goals,
     #[serde(deserialize_with = "crate::panel_layout::read_layout")]
     pub panel_layout: crate::panel_layout::PanelLayout,
     pub vault_panels: std::collections::BTreeMap<PathBuf, crate::panel_layout::VaultPanels>,
@@ -496,6 +498,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             vault_preferences: Default::default(),
+            writing_goals: Default::default(),
             panel_layout: Default::default(),
             vault_panels: Default::default(),
             terminal_shell: String::new(),

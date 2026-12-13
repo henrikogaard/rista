@@ -71,7 +71,7 @@ catalog! {
         Depth("Local depth", "Lokal dybde", "graph graf") [local_graph_depth];
     }
     Toolbars("Toolbars and status bar", "Verktøylinjer og statuslinje") {
-        Toolbars("Toolbars and status bar", "Verktøylinjer og statuslinje", "developer tools agent terminal toolbar hide pin order buttons shortcuts status bar reading time words backlinks properties modes width utviklerverktøy verktøylinje skjul fest rekkefølge knapper lesetid ord tilbakelenker egenskaper moduser lesebredde") [];
+        Toolbars("Toolbars and status bar", "Verktøylinjer og statuslinje", "developer tools agent terminal toolbar hide pin order buttons shortcuts status bar reading time words characters selection writing goals zen skrivemål øktmål tegn markering backlinks properties modes width utviklerverktøy verktøylinje skjul fest rekkefølge knapper lesetid ord tilbakelenker egenskaper moduser lesebredde") [];
     }
     Files("Files and attachments", "Filer og vedlegg") {
         OtherFiles("Show non-Markdown files", "Vis andre filer enn Markdown", "all files attachments bilder vedlegg") [show_other_files];

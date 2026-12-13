@@ -113,9 +113,10 @@ readable column at a given pane width.
   count visible even when every optional item is hidden. Activate the
   warning to open Links. The default order starts with the file path,
   word count and estimated reading time at 200 words per minute.
-  In Source and Split, the cursor and selection count refer to the
-  Markdown source. Compact windows omit cursor details and group status
-  actions under **More status bar actions**.
+  [Writing figures](writing-goals.md) have independent status and Zen
+  controls. In Live, selection counts use the editable block. Source and
+  Split use the Markdown selection. Compact windows keep the selection
+  totals, omit cursor details and group actions under **More status bar actions**.
 - **Toolbars** give Local graph and Agent a single home in the title bar.
   Compact windows keep the first two workspace buttons and put the
   rest under **More workspace actions**, beside Settings. The tab strip

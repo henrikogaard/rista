@@ -364,6 +364,7 @@ impl Workspace {
             home.repoint(source, destination);
         }
         self.settings.bookmarks.repoint(source, destination);
+        crate::writing::repoint_goals(&mut self.settings.writing_goals, source, destination);
         self.persist_bookmarks(cx);
         self.vault
             .update(cx, |vault, cx| vault.refresh_after_move(changed, cx));

@@ -206,6 +206,8 @@ sharing a note.
 - Open Settings (`⌘,`) to adjust appearance, fonts and language.
   Windows remember their own vault, tabs and pane layout. See
   [what travels with a note](#personalise-notes-and-colours).
+- Set [writing goals](docs/writing-goals.md) for a note or session. Choose
+  which counts to show while writing or in Zen mode.
 - [Customize toolbars and the status bar](docs/settings.md#customize-the-toolbars-and-status-bar)
   per window. Turn off **Show developer tools** to hide Agent, Terminal
   and Tools while you write.
