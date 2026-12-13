@@ -52,6 +52,7 @@ mod pdf_backend;
 mod preview;
 mod properties;
 mod prose;
+mod publish;
 mod query_embed;
 mod schedule_tasks;
 mod scoped_preferences;
