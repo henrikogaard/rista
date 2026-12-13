@@ -249,3 +249,36 @@ fn no_clobber_even_after_the_last_check() {
     assert!(install(&other, &plan.files[0]).is_err());
     assert_eq!(fs::read_to_string(other.join("New.md")).unwrap(), "mine");
 }
+
+#[cfg(unix)]
+#[test]
+fn trailing_separator_does_not_turn_a_link_into_a_destination() {
+    let export = Export::new();
+    export.add("Note.md", "text");
+    let other = export.source.parent().unwrap().join("other");
+    fs::create_dir(&other).unwrap();
+    std::os::unix::fs::symlink(&other, &export.destination).unwrap();
+    let destination = export.destination.join("");
+    assert!(preview(&export.source, &destination, Language::English).is_err());
+}
+
+#[test]
+fn exported_dates_and_relative_paths_survive_wiki_conversion() {
+    let export = Export::new();
+    export.add("År/Note.md", "[[Min by|Kart]]");
+    export.add("Bilder/Min by.md", "By");
+    let old = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    File::options()
+        .write(true)
+        .open(export.source.join("År/Note.md"))
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    export.preview().apply().unwrap();
+    let note = export.destination.join("År/Note.md");
+    assert_eq!(fs::metadata(&note).unwrap().modified().unwrap(), old);
+    assert_eq!(
+        fs::read_to_string(note).unwrap(),
+        "[Kart](../Bilder/Min%20by.md)"
+    );
+}

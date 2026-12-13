@@ -57,7 +57,8 @@ fn error(path: &Path, reason: impl std::fmt::Display) -> String {
 }
 
 fn real_dir(path: &Path) -> io::Result<bool> {
-    match fs::symlink_metadata(path) {
+    // A trailing slash makes symlink_metadata follow a directory link on Unix.
+    match fs::symlink_metadata(path.components().as_path()) {
         Ok(meta) if meta.is_dir() => Ok(true),
         Ok(_) => Err(io::ErrorKind::NotADirectory.into()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -326,7 +327,6 @@ impl Plan {
 // Only traverse real directories. Check again immediately before each write.
 fn parent_dirs(root: &Path, relative: &Path, create: bool) -> io::Result<bool> {
     let mut current = root.to_path_buf();
-    // A trailing slash makes symlink_metadata follow a directory link on Unix.
     let mut parts = relative.parent().unwrap().iter();
     loop {
         if !real_dir(&current)? {
