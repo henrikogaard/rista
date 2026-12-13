@@ -1267,10 +1267,11 @@ pub(crate) fn write_destination(
     let (vault, relative, allow_file) = match command {
         Command::New { vault, name, .. } => (vault, name, true),
         Command::Daily { vault } => {
+            let root = canonical_vault(vault)?;
+            let settings = settings.clone().for_vault(Some(&root));
             let name = crate::bases::format_moment(now, &settings.daily_format);
             let mut relative = PathBuf::from(&settings.daily_dir);
             relative.push(name);
-            let root = canonical_vault(vault)?;
             let destination = note_path(&root, &relative, true)?;
             validate_markdown_destination(&destination)?;
             let allow_file = fs::symlink_metadata(&destination).is_ok();
@@ -1315,6 +1316,7 @@ pub(crate) fn execute_write(
             validate_destination(&root, &destination, false)?;
             let text = match template {
                 Some(template) => {
+                    let settings = settings.clone().for_vault(Some(&root));
                     let template_path =
                         configured_template_path(&root, &settings.templates_dir, template, false)?;
                     let template_text = read_bounded_note(&template_path)?;
@@ -1328,6 +1330,7 @@ pub(crate) fn execute_write(
         }
         Command::Daily { vault } => {
             let root = canonical_vault(vault)?;
+            let settings = settings.clone().for_vault(Some(&root));
             let name = crate::bases::format_moment(now, &settings.daily_format);
             let mut relative = PathBuf::from(&settings.daily_dir);
             relative.push(name);

@@ -63,6 +63,7 @@ mod terminal_session;
 mod theme;
 mod updater;
 mod vault;
+mod vault_preferences;
 mod vault_settings_import;
 mod vim;
 mod windows;
@@ -304,6 +305,7 @@ fn main() {
     });
     app.on_reopen(|cx| open_paths(Vec::new(), cx));
     app.run(move |cx| {
+        theme::register_window_theme(cx);
         gpui_kit::init(cx);
         pdf::init(cx);
         theme::install_themes(cx);

@@ -57,10 +57,23 @@ semantic names such as `foreground`, `muted.foreground`, `link`,
 `caution`, `attention`, `failure`, `fail`, `missing`, `danger`, `error`, `bug`,
 `example`, `quote`, and `cite`.
 
-The Settings switch enables a snippet globally. Matching `cssclasses` in a
+Open **Settings → Vault preferences** with a Markdown note active. In a
+standalone window, choose **App defaults and note style**. Select a width
+class or a local snippet, then choose **Save classes to note**. The change
+uses normal editor undo, autosave and conflict protection. Closing the dialog
+discards the selection. **Reset note style** stages removal of the supported
+classes and keeps unknown classes. Save to apply it.
+
+Only class names go in the note. Simple strings, inline lists and block lists
+are supported under `cssclasses` or `cssclass`. The editor preserves the rest
+of the YAML, comments, line endings and note body. For ambiguous or malformed
+metadata, edit the source directly.
+
+The Settings switch enables a snippet for the [current scope](vault-settings-import.md#inheritance-and-reset).
+Matching `cssclasses` in a
 note's frontmatter also applies a valid snippet to that note, independently of
-the switch. Global snippets are applied in sorted filename order; note-local
-classes are then applied in their listed order, once each. Global colors apply
+the switch. Enabled snippets are applied in sorted filename order; note-local
+classes are then applied in their listed order, once each. Workspace colors apply
 to application chrome through the selected theme. Note-local colors are
 limited to note roles: body foreground, links, callouts and tags, preview and
 editor backgrounds, fenced-code background, inline-code background, and table

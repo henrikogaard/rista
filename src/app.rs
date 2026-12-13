@@ -236,6 +236,7 @@ pub struct Workspace {
     terminal_visible: bool,
     settings: Settings,
     settings_baseline: Settings,
+    pub(crate) window_theme: theme::Snapshot,
     zen: bool,
     palette_state: Entity<CommandState>,
     palette_sections: Vec<Vec<PaletteEntry>>,
@@ -1610,8 +1611,7 @@ impl Workspace {
         let appearance_sub = window.observe_window_appearance(move |_, cx| {
             let _ = workspace.update(cx, |this, cx| {
                 if this.settings.appearance == Appearance::System {
-                    theme::apply(&this.settings, cx);
-                    crate::apply_ui_settings(&this.settings, cx);
+                    this.window_theme = theme::Snapshot::capture(&this.settings, cx);
                     this.retheme_previews(cx);
                     cx.notify();
                 }
@@ -1620,33 +1620,45 @@ impl Workspace {
         let shared_settings_sub = cx.observe_global_in::<crate::windows::SharedPreferences>(
             window,
             |this, window, cx| {
+                let root = this.vault.read(cx).root.clone();
                 let shared = cx
                     .global::<crate::windows::SharedPreferences>()
                     .settings
-                    .clone();
+                    .clone()
+                    .for_vault(root.as_deref());
+                if window.is_window_active() {
+                    crate::hotkeys::activate(root.as_deref(), cx);
+                }
                 let (settings, changed) = crate::windows::merge_shared_settings(
                     &this.settings_baseline,
                     &shared,
                     &this.settings,
                 );
                 if changed {
-                    this.settings_baseline = shared;
-                    let settings = crate::windows::with_local_settings(settings, &this.settings);
+                    let settings = crate::windows::with_caller_facade(settings, &this.settings);
+                    this.settings_baseline = settings.clone();
                     this.apply_settings_inner(settings, window, cx, false);
+                } else {
+                    // Shortcut-only changes are not part of the projection.
+                    this.settings_view.update(cx, |_, cx| cx.notify());
                 }
             },
         );
         let style_catalog_sub =
             cx.observe_global::<crate::style_snippets::StyleSnippetCatalog>(|this, cx| {
-                theme::apply(&this.settings, cx);
-                crate::apply_ui_settings(&this.settings, cx);
+                this.window_theme = theme::Snapshot::capture(&this.settings, cx);
                 this.retheme_previews(cx);
                 this.settings_view.update(cx, |_, cx| cx.notify());
                 cx.notify();
             });
         let window_id_for_activation = window_id;
-        let activation_sub = cx.observe_window_activation(window, move |_, window, cx| {
+        let activation_sub = cx.observe_window_activation(window, move |this, window, cx| {
             crate::windows::activate_window(window_id_for_activation, window, cx);
+            if window.is_window_active() {
+                this.window_theme.install(cx);
+                let root = this.vault.read(cx).root.clone();
+                crate::hotkeys::activate(root.as_deref(), cx);
+            }
         });
         let vault = cx.new(Vault::new);
         let palette_state = cx.new(|cx| CommandState::new(window, cx));
@@ -1787,6 +1799,7 @@ impl Workspace {
             titlebar_left_x: Rc::new(std::cell::Cell::new(None)),
             measured_tab_inset: None,
             focus_handle,
+            window_theme: theme::Snapshot::capture(&settings, cx),
             settings_baseline: settings.clone(),
             settings,
             _subscriptions: vec![
@@ -1906,6 +1919,10 @@ impl Workspace {
         );
         this.restoring_session = false;
         this.persist_tabs(cx);
+        if window.is_window_active() {
+            let root = this.vault.read(cx).root.clone();
+            crate::hotkeys::activate(root.as_deref(), cx);
+        }
         this.sync_graph_active(cx);
         this.focus_active_pane_after_mount(window, cx);
         this.queue_vault_settings_offer(window, cx);
@@ -1967,6 +1984,30 @@ impl Workspace {
     // Vault plumbing
     // ------------------------------------------------------------------
 
+    fn select_preferences(
+        &mut self,
+        root: Option<&Path>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let app = cx
+            .global::<crate::windows::WindowManager>()
+            .settings
+            .clone();
+        let settings = crate::windows::with_caller_facade(app.for_vault(root), &self.settings);
+        self.settings_baseline = settings.clone();
+        self.settings = settings;
+        self.focus_mode = self.settings.focus_mode;
+        self.typewriter_mode = self.settings.typewriter_mode;
+        self.window_theme = theme::Snapshot::capture(&self.settings, cx);
+        if window.is_window_active() {
+            crate::hotkeys::activate(root, cx);
+        }
+        self.settings_view.update(cx, |view, cx| {
+            view.sync_external_settings(&self.settings, window, cx);
+        });
+    }
+
     fn open_vault_at(
         &mut self,
         root: PathBuf,
@@ -2017,6 +2058,7 @@ impl Workspace {
         self.inbox_undo.clear();
         self.explorer_search
             .update(cx, |input, cx| input.set_value("", window, cx));
+        self.select_preferences(Some(&root), window, cx);
         self.vault.update(cx, |vault, cx| {
             vault.tree_sort = self.settings.tree_sort;
             vault.show_other_files = self.settings.show_other_files;
@@ -2066,6 +2108,7 @@ impl Workspace {
         self.active_terminal = None;
         self.terminal_visible = false;
         self.settings.last_vault = None;
+        self.select_preferences(None, window, cx);
         self.persist_settings(cx);
         cx.notify();
         true
@@ -2887,7 +2930,7 @@ impl Workspace {
         }
     }
 
-    fn active_doc(&self) -> Option<&Entity<Document>> {
+    pub(crate) fn active_doc(&self) -> Option<&Entity<Document>> {
         self.active
             .and_then(|i| self.docs.get(i))
             .map(|d| &d.entity)
@@ -8173,7 +8216,7 @@ impl Workspace {
             Appearance::Dark => Appearance::Light,
             _ => Appearance::Dark,
         };
-        theme::apply(&self.settings, cx);
+        self.window_theme = theme::Snapshot::capture(&self.settings, cx);
         self.retheme_previews(cx);
         self.persist_settings(cx);
         cx.notify();
@@ -9149,7 +9192,8 @@ impl Workspace {
                 return;
             }
         };
-        plan.hotkey_baseline = crate::hotkeys::imported_bindings_snapshot(cx, &plan.hotkeys);
+        plan.hotkey_baseline =
+            crate::hotkeys::imported_bindings_snapshot(cx, &plan.root, &plan.hotkeys);
         if first_offer && !plan.has_sources() {
             return;
         }
@@ -9164,9 +9208,24 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let language = self.settings.language;
-        let app_wide = language.text(
-            "Imported preferences and shortcuts apply to the whole app, not only this vault.",
-            "Importerte innstillinger og snarveier gjelder hele appen, ikke bare dette hvelvet.",
+        let scope = format!(
+            "{} {}. {}",
+            language.text(
+                "Preferences and shortcuts apply only to",
+                "Innstillinger og snarveier gjelder bare"
+            ),
+            plan.root.display(),
+            if plan.bookmarks.is_empty() {
+                language.text(
+                    "App defaults stay unchanged.",
+                    "Appens standardvalg beholdes.",
+                )
+            } else {
+                language.text(
+                    "Bookmarks are added to the app-wide list.",
+                    "Bokmerker legges til i appens felles liste.",
+                )
+            }
         );
         let mut rows = Vec::new();
         if plan.preview.is_empty() {
@@ -9181,8 +9240,14 @@ impl Workspace {
         } else {
             for change in &plan.preview {
                 let value = match (change.category, change.value.as_str()) {
+                    (crate::vault_settings_import::ImportCategory::Bookmarks, "1") => {
+                        language.text("1 item", "1 element").into()
+                    }
                     (crate::vault_settings_import::ImportCategory::Bookmarks, count) => {
                         format!("{} {}", count, language.text("items", "elementer"))
+                    }
+                    (crate::vault_settings_import::ImportCategory::Hotkeys, "1") => {
+                        language.text("1 command", "1 kommando").into()
                     }
                     (crate::vault_settings_import::ImportCategory::Hotkeys, count) => {
                         format!("{} {}", count, language.text("commands", "kommandoer"))
@@ -9199,12 +9264,13 @@ impl Workspace {
                     (_, "(none)") => language.text("(none)", "(ingen)").to_string(),
                     (_, value) => value.to_string(),
                 };
-                rows.push(format!(
-                    "{} — {}: {}",
-                    Self::import_category_label(change.category, language),
-                    Self::import_field_label(&change.field, language),
-                    value
-                ));
+                let category = Self::import_category_label(change.category, language);
+                let field = Self::import_field_label(&change.field, language);
+                rows.push(if category == field {
+                    format!("{category} · {value}")
+                } else {
+                    format!("{category} — {field} · {value}")
+                });
             }
         }
         if plan.bookmarks_skipped > 0 {
@@ -9243,7 +9309,7 @@ impl Workspace {
                 if first_offer {
                     window.defer(cx, move |window, cx| {
                         view.update(cx, |this, cx| {
-                            this.persist_vault_import_dismissal(&root, window, cx);
+                            this.persist_vault_import_dismissal(&root, cx);
                             this.refocus(window, cx);
                         });
                     });
@@ -9271,7 +9337,7 @@ impl Workspace {
             dialog
                 .title(title)
                 .w(px(520.))
-                .description(app_wide)
+                .description(scope.clone())
                 .confirm()
                 .child(preview)
                 .footer(
@@ -9361,7 +9427,9 @@ impl Workspace {
             "monthly format" => language.text("Monthly format", "Månedlig format"),
             "quarterly format" => language.text("Quarterly format", "Kvartalsformat"),
             "yearly format" => language.text("Yearly format", "Årlig format"),
-            "attachments directory" => language.text("Attachments folder", "Vedleggsmappe"),
+            "attachmentFolderPath" | "attachments directory" => {
+                language.text("Attachments folder", "Vedleggsmappe")
+            }
             "link format" => language.text("Link format", "Lenkeformat"),
             "bookmarks" => language.text("Bookmarks", "Bokmerker"),
             "ignore filters" => language.text("Ignore filters", "Ignoreringsfiltre"),
@@ -9464,7 +9532,9 @@ impl Workspace {
             );
             return;
         }
-        if crate::hotkeys::imported_bindings_snapshot(cx, &plan.hotkeys) != plan.hotkey_baseline {
+        if crate::hotkeys::imported_bindings_snapshot(cx, &plan.root, &plan.hotkeys)
+            != plan.hotkey_baseline
+        {
             self.show_vault_import_report(
                 language.text(
                     "Shortcuts changed after preview. Nothing was imported; review a new preview.",
@@ -9480,7 +9550,8 @@ impl Workspace {
             .global::<crate::windows::WindowManager>()
             .settings
             .clone();
-        let mut proposed = crate::windows::with_local_settings(latest.clone(), &self.settings);
+        let effective = latest.clone().for_vault(Some(expected_root));
+        let mut proposed = effective.clone();
         if plan.apply_settings(&mut proposed).is_err() {
             self.show_vault_import_report(
                 language.text(
@@ -9493,6 +9564,27 @@ impl Workspace {
             );
             return;
         }
+        let (mut proposed, _) =
+            crate::windows::merge_preferences(&effective, &proposed, &latest, Some(expected_root));
+        if !plan.hotkeys.is_empty() {
+            let overrides = proposed
+                .vault_preferences
+                .entry(expected_root.to_owned())
+                .or_default();
+            overrides.bindings.extend(plan.hotkeys.clone());
+            if let Err(error) = crate::hotkeys::validate(cx, &overrides.bindings) {
+                self.show_vault_import_report(
+                    language.text(
+                        "Shortcut conflict. Nothing was imported.",
+                        "Snarveiskonflikt. Ingenting ble importert.",
+                    ),
+                    vec![error.message(language)],
+                    window,
+                    cx,
+                );
+                return;
+            }
+        }
         let bookmarks_added = proposed.bookmarks.merge_imported(plan.bookmarks.clone());
         let root_key = expected_root.to_string_lossy().to_string();
         let dismissed_offer_added = if proposed.vault_settings_import_dismissed.contains(&root_key)
@@ -9503,7 +9595,8 @@ impl Workspace {
             true
         };
         let imported_settings_changed = plan.has_settings_changes() || bookmarks_added > 0;
-        let needs_settings_save = imported_settings_changed || dismissed_offer_added;
+        let needs_settings_save =
+            imported_settings_changed || dismissed_offer_added || !plan.hotkeys.is_empty();
         let mut successes: Vec<String> = Vec::new();
         let mut warnings = plan
             .warnings
@@ -9518,10 +9611,8 @@ impl Workspace {
             ));
         }
         if needs_settings_save {
-            match crate::windows::publish_checked(self.window_id, &latest, &proposed, cx) {
-                Ok(saved) => {
-                    self.apply_settings_inner(saved.clone(), window, cx, false);
-                    self.settings_baseline = saved;
+            match crate::windows::save_preferences(proposed, cx) {
+                Ok(()) => {
                     if imported_settings_changed {
                         successes.push(
                             language
@@ -9562,21 +9653,14 @@ impl Workspace {
             }
         }
         if !plan.hotkeys.is_empty() {
-            match crate::hotkeys::apply_imported_bindings(cx, &plan.hotkeys) {
-                Ok(()) => successes.push(
-                    language
-                        .text("Shortcuts were imported.", "Snarveier ble importert.")
-                        .to_string(),
-                ),
-                Err(error) => warnings.push(format!(
-                    "{}: {}",
-                    language.text(
-                        "Shortcuts were not imported",
-                        "Snarveier ble ikke importert"
-                    ),
-                    error.message(language)
-                )),
-            }
+            successes.push(
+                language
+                    .text(
+                        "Vault shortcuts were imported.",
+                        "Snarveier for hvelvet ble importert.",
+                    )
+                    .to_string(),
+            );
         }
         if !plan.unsupported_plugins.is_empty() {
             warnings.push(format!(
@@ -9609,12 +9693,7 @@ impl Workspace {
         );
     }
 
-    fn persist_vault_import_dismissal(
-        &mut self,
-        root: &Path,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn persist_vault_import_dismissal(&mut self, root: &Path, cx: &mut Context<Self>) {
         if self.vault.read(cx).root.as_deref() != Some(root) {
             return;
         }
@@ -9626,13 +9705,10 @@ impl Workspace {
             .global::<crate::windows::WindowManager>()
             .settings
             .clone();
-        let mut proposed = crate::windows::with_local_settings(latest.clone(), &self.settings);
+        let mut proposed = latest;
         proposed.vault_settings_import_dismissed.push(key);
-        match crate::windows::publish_checked(self.window_id, &latest, &proposed, cx) {
-            Ok(saved) => {
-                self.apply_settings_inner(saved.clone(), window, cx, false);
-                self.settings_baseline = saved;
-            }
+        match crate::windows::save_preferences(proposed, cx) {
+            Ok(()) => {}
             Err(error) => self.note_status(
                 format!(
                     "{}: {error}",
@@ -9776,12 +9852,11 @@ impl Workspace {
                     Some(self.load_folder_page(page.path.clone(), page.scroll.clone(), cx));
             }
         }
-        theme::apply(&settings, cx);
+        self.window_theme = theme::Snapshot::capture(&settings, cx);
         for tab in &self.terminals {
             tab.terminal
                 .update(cx, |terminal, cx| terminal.apply_settings(&settings, cx));
         }
-        crate::apply_ui_settings(&settings, cx);
         for doc in &self.docs {
             doc.entity.update(cx, |doc, cx| {
                 doc.apply_settings(&settings, window, cx);
@@ -9817,7 +9892,14 @@ impl Workspace {
         if self.restoring_session || cx.global::<crate::windows::WindowManager>().restoring {
             return;
         }
-        crate::windows::publish(self.window_id, &self.settings_baseline, &self.settings, cx);
+        let root = self.vault.read(cx).root.clone();
+        crate::windows::publish(
+            self.window_id,
+            root.as_deref(),
+            &self.settings_baseline,
+            &self.settings,
+            cx,
+        );
         self.settings_baseline = self.settings.clone();
     }
 

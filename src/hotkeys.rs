@@ -1,5 +1,7 @@
 use crate::actions::*;
 use crate::settings::{self, Language};
+use crate::vault_preferences::Bindings;
+use crate::windows::WindowManager;
 use gpui_kit::component::input;
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
@@ -613,6 +615,7 @@ struct HotkeyRuntime {
     defaults: Vec<KeyBinding>,
     internal: Vec<KeyBinding>,
     config: KeymapConfig,
+    active: KeymapConfig,
     warning: Option<HotkeyNotice>,
 }
 
@@ -923,6 +926,7 @@ fn apply_runtime(cx: &mut App, config: KeymapConfig, warning: Option<HotkeyNotic
     });
     replace_bindings(cx, resolved);
     let state = cx.global_mut::<HotkeyRuntime>();
+    state.active = config.clone();
     state.config = config;
     state.warning = warning;
 }
@@ -936,6 +940,7 @@ pub(crate) fn initialize(cx: &mut App, internal: Vec<KeyBinding>) {
         defaults,
         internal,
         config: KeymapConfig::default(),
+        active: KeymapConfig::default(),
         warning: None,
     };
     match read_config(&keymap_path()) {
@@ -954,6 +959,7 @@ pub(crate) fn initialize(cx: &mut App, internal: Vec<KeyBinding>) {
     )
     .expect("default key bindings must be valid");
     replace_bindings(cx, resolved);
+    runtime.active = runtime.config.clone();
     cx.set_global(runtime);
 }
 
@@ -965,11 +971,61 @@ pub(crate) fn effective_shortcut(config: &KeymapConfig, id: &str) -> Option<Stri
     }
 }
 
+pub(crate) fn scoped_binding<'a>(
+    cx: &'a App,
+    root: Option<&Path>,
+    id: &str,
+) -> Option<&'a Option<String>> {
+    cx.global::<WindowManager>()
+        .settings
+        .vault_preferences
+        .get(root?)?
+        .bindings
+        .get(id)
+}
+
 pub(crate) fn shortcut(cx: &App, id: &str) -> Option<String> {
     match cx.try_global::<HotkeyRuntime>() {
-        Some(runtime) => effective_shortcut(&runtime.config, id),
+        Some(runtime) => effective_shortcut(&runtime.active, id),
         None => command(id).and_then(|spec| spec.default.map(str::to_string)),
     }
+}
+
+pub(crate) fn shortcut_for(cx: &App, root: Option<&Path>, id: &str) -> Option<String> {
+    scoped_binding(cx, root, id)
+        .cloned()
+        .unwrap_or_else(|| effective_shortcut(&cx.global::<HotkeyRuntime>().config, id))
+}
+
+// Key dispatch and native menu equivalents are app-wide. Swap them only
+// for the key window. Keep the user's keymap.json as the immutable base.
+pub(crate) fn activate(root: Option<&Path>, cx: &mut App) {
+    let runtime = cx.global::<HotkeyRuntime>();
+    let mut config = runtime.config.clone();
+    if let Some(overrides) = root.and_then(|path| {
+        cx.global::<WindowManager>()
+            .settings
+            .vault_preferences
+            .get(path)
+    }) {
+        config.bindings.extend(overrides.bindings.clone());
+    }
+    if config == runtime.active {
+        return;
+    }
+    match rebuild_runtime(runtime, &config, cx) {
+        Ok(bindings) => {
+            replace_bindings(cx, bindings);
+            cx.global_mut::<HotkeyRuntime>().active = config;
+        }
+        Err(notice) => apply_runtime(cx, runtime.config.clone(), Some(notice)),
+    }
+}
+
+pub(crate) fn validate(cx: &App, bindings: &Bindings) -> Result<(), HotkeyNotice> {
+    let runtime = cx.global::<HotkeyRuntime>();
+    let config = merge_imported_config(runtime.config.clone(), bindings)?;
+    rebuild_runtime(runtime, &config, cx).map(|_| ())
 }
 
 pub(crate) fn warning(cx: &App) -> Option<HotkeyNotice> {
@@ -979,6 +1035,17 @@ pub(crate) fn warning(cx: &App) -> Option<HotkeyNotice> {
 
 fn commit_config(cx: &mut App, config: KeymapConfig) -> Result<(), HotkeyNotice> {
     let runtime = cx.global::<HotkeyRuntime>().clone();
+    for overrides in cx
+        .global::<WindowManager>()
+        .settings
+        .vault_preferences
+        .values()
+    {
+        if !overrides.bindings.is_empty() {
+            let scoped = merge_imported_config(config.clone(), &overrides.bindings)?;
+            rebuild_runtime(&runtime, &scoped, cx)?;
+        }
+    }
     let bindings = prepare_config_commit(
         &runtime,
         &config,
@@ -987,26 +1054,43 @@ fn commit_config(cx: &mut App, config: KeymapConfig) -> Result<(), HotkeyNotice>
     )?;
     replace_bindings(cx, bindings);
     let state = cx.global_mut::<HotkeyRuntime>();
+    state.active = config.clone();
     state.config = config;
     state.warning = None;
     Ok(())
 }
 
-pub(crate) fn apply_imported_bindings(
+fn edit_bindings(
     cx: &mut App,
-    imported: &BTreeMap<String, Option<String>>,
+    root: Option<&Path>,
+    edit: impl FnOnce(&mut Bindings),
 ) -> Result<(), HotkeyNotice> {
-    let config = merge_imported_config(cx.global::<HotkeyRuntime>().config.clone(), imported)?;
-    commit_config(cx, config)
+    let Some(root) = root else {
+        let mut config = cx.global::<HotkeyRuntime>().config.clone();
+        edit(&mut config.bindings);
+        return commit_config(cx, config);
+    };
+    let mut settings = cx.global::<WindowManager>().settings.clone();
+    let overrides = settings
+        .vault_preferences
+        .entry(root.to_owned())
+        .or_default();
+    edit(&mut overrides.bindings);
+    validate(cx, &overrides.bindings)?;
+    if *overrides == Default::default() {
+        settings.vault_preferences.remove(root);
+    }
+    crate::windows::save_preferences(settings, cx).map_err(|_| HotkeyNotice::SaveFailed)
 }
 
 pub(crate) fn imported_bindings_snapshot(
     cx: &App,
+    root: &Path,
     imported: &BTreeMap<String, Option<String>>,
 ) -> BTreeMap<String, Option<String>> {
     imported
         .keys()
-        .map(|id| (id.clone(), shortcut(cx, id)))
+        .map(|id| (id.clone(), shortcut_for(cx, Some(root), id)))
         .collect()
 }
 
@@ -1042,6 +1126,7 @@ fn prepare_config_commit(
 
 pub(crate) fn set_binding(
     cx: &mut App,
+    root: Option<&Path>,
     id: &str,
     shortcut: Option<String>,
 ) -> Result<(), HotkeyNotice> {
@@ -1051,22 +1136,26 @@ pub(crate) fn set_binding(
     if let Some(shortcut) = &shortcut {
         parse_keystrokes(shortcut).map_err(|_| HotkeyNotice::InvalidShortcut(id.to_string()))?;
     }
-    let mut config = cx.global::<HotkeyRuntime>().config.clone();
-    config.bindings.insert(id.to_string(), shortcut);
-    commit_config(cx, config)
+    edit_bindings(cx, root, |bindings| {
+        bindings.insert(id.to_string(), shortcut);
+    })
 }
 
-pub(crate) fn reset_command(cx: &mut App, id: &str) -> Result<(), HotkeyNotice> {
+pub(crate) fn reset_command(
+    cx: &mut App,
+    root: Option<&Path>,
+    id: &str,
+) -> Result<(), HotkeyNotice> {
     if command(id).is_none() {
         return Err(HotkeyNotice::UnknownCommand(id.to_string()));
     }
-    let mut config = cx.global::<HotkeyRuntime>().config.clone();
-    config.bindings.remove(id);
-    commit_config(cx, config)
+    edit_bindings(cx, root, |bindings| {
+        bindings.remove(id);
+    })
 }
 
-pub(crate) fn reset_all(cx: &mut App) -> Result<(), HotkeyNotice> {
-    commit_config(cx, KeymapConfig::default())
+pub(crate) fn reset_all(cx: &mut App, root: Option<&Path>) -> Result<(), HotkeyNotice> {
+    edit_bindings(cx, root, |bindings| bindings.clear())
 }
 
 pub(crate) fn reload(cx: &mut App) {
@@ -1082,6 +1171,7 @@ pub(crate) fn reload(cx: &mut App) {
             Ok(bindings) => {
                 replace_bindings(cx, bindings);
                 let state = cx.global_mut::<HotkeyRuntime>();
+                state.active = config.clone();
                 state.config = config;
                 state.warning = None;
             }
@@ -1277,6 +1367,7 @@ mod tests {
             defaults: test_bindings(),
             internal: Vec::new(),
             config: KeymapConfig::default(),
+            active: KeymapConfig::default(),
             warning: None,
         };
         let before = runtime.config.clone();
@@ -1314,6 +1405,7 @@ mod tests {
             defaults: defaults.clone(),
             internal: internal.clone(),
             config: KeymapConfig::default(),
+            active: KeymapConfig::default(),
             warning: None,
         };
         let config = parse_config(r#"{"version":1,"bindings":{"new_file":"ctrl-alt-z"}}"#).unwrap();

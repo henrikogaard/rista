@@ -6,7 +6,15 @@ Choose **Import vault settings…** in the command palette to retry at any time.
 
 ## Scope
 
-Imported preferences are stored in the app's global Settings and apply across vaults. Shortcuts are global as well. The preview calls this out before confirmation. Bookmarks are merged into the app's bookmark list as absolute paths within the selected vault. Repeating an import does not duplicate existing bookmarks.
+The preview names the target vault. Import saves preferences and shortcuts as local overrides for that canonical folder. Windows on other vaults keep their own settings. When bookmarks are present the preview also explains the shared effect. Bookmarks join the app-wide list as absolute paths inside the selected vault. Repeating an import does not duplicate them.
+
+## Inheritance and reset
+
+Open **Settings → Vault preferences** to see the current vault's effective values and their sources. **Reset** on a vault row restores inheritance. Under **App defaults**, Reset restores the built-in value for every vault that inherits that setting. Edit app defaults in a window with no vault open. Existing settings and `keymap.json` continue to supply those defaults after an upgrade.
+
+With a vault open, changes to appearance, snippets, editor layout, focus and typewriter modes, graph display, file and folder rules, templates, periodic notes and shortcuts apply to that vault. The Hotkeys section shows the source of each binding. Reset there inherits the app shortcut, while Unbind explicitly disables it. Keyboard dispatch and native menu shortcuts follow the active window. Language, terminal configuration and spelling preferences remain app-wide. Tabs, pane modes, sidebar geometry and open panels still belong to each window session.
+
+Overrides live in the local `settings.json` under `vault_preferences`, keyed by the resolved folder path. Opening a symlink to a vault uses the same preferences. Moving the folder to another path starts with app defaults. Nothing is added to shared notes unless you explicitly [save note style classes](style-snippets.md).
 
 The importer reads these files when present:
 
@@ -31,4 +39,4 @@ Attachment folders are vault-relative by default. `.` selects the vault root; `.
 
 Link format supports shortest, relative, and vault-relative targets for generated wikilinks. Changing the format does not rewrite existing explicit links. Note rename rewrites links in the renamed note and links pointing to it; the existing tree-move path does not rewrite links. Relative links resolve from their originating note and are included in backlink analysis; copied links use vault-relative targets because their destination is unknown. Ordinary names continue to use the vault index.
 
-Settings are saved before shortcuts are applied. These are separate stores, so a shortcut-save failure can leave successfully imported settings in place; the final report distinguishes that partial result. Changes to imported fields made after preview cause the import to stop rather than overwrite newer values.
+The importer checks the vault, target paths, imported fields and shortcuts again before applying the preview. A shortcut conflict or stale preview stops the import. Preferences, vault shortcuts, bookmarks and first-offer state are saved together before changes appear in the windows. The app keymap file stays untouched.
