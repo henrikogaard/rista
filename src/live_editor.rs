@@ -1475,6 +1475,15 @@ impl LiveView {
         cx.notify();
     }
 
+    pub(crate) fn active_task_line(&self, cx: &App) -> Option<usize> {
+        if !matches!(self.active_kind, Some(BlockKind::TaskItem { .. })) {
+            return None;
+        }
+        let start = self.active_range.as_ref()?.start;
+        let value = self.doc.read(cx).editor.read(cx).value();
+        Some(value.get(..start)?.bytes().filter(|&b| b == b'\n').count() + 1)
+    }
+
     fn toggle_active_task_checkbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(BlockKind::TaskItem {
             indent,
@@ -1487,6 +1496,15 @@ impl LiveView {
         let Some(range) = self.active_range.clone() else {
             return;
         };
+        if !checked && self.block_editor.read(cx).value().contains("@due(") {
+            if let Some(line) = self.active_task_line(cx) {
+                // The canonical editor records one change. Its subscription
+                // also adds the discrete Live undo snapshot.
+                self.doc
+                    .update(cx, |doc, cx| doc.toggle_task(line, window, cx));
+                return;
+            }
+        }
         let next_kind = BlockKind::TaskItem {
             indent,
             marker,

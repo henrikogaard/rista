@@ -48,6 +48,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::SystemTime;
 
+#[path = "agenda.rs"]
+mod agenda;
 #[path = "agent_panel.rs"]
 mod agent_panel;
 #[path = "bookmarks_panel.rs"]
@@ -287,6 +289,7 @@ pub struct Workspace {
     /// default,).
     tags_expanded: std::collections::BTreeSet<String>,
     tasks_open: bool,
+    reminders_due: usize,
     outline_open: bool,
     backlinks_open: bool,
     outgoing_open: bool,
@@ -590,6 +593,8 @@ pub(crate) enum PaletteCmd {
     AppendDaily,
     CarryOverTasks,
     ScheduleTask,
+    TaskAgenda,
+    EditTaskDate,
     GoToDate,
     QuickCapture,
     Inbox,
@@ -705,6 +710,8 @@ impl PaletteCmd {
         Self::AppendDaily,
         Self::CarryOverTasks,
         Self::ScheduleTask,
+        Self::TaskAgenda,
+        Self::EditTaskDate,
         Self::GoToDate,
         Self::QuickCapture,
         Self::Inbox,
@@ -823,6 +830,8 @@ impl PaletteCmd {
             AppendDaily => "append_daily_note",
             CarryOverTasks => "carry_over_tasks",
             ScheduleTask => "schedule_task",
+            TaskAgenda => "task_agenda",
+            EditTaskDate => "edit_task_date",
             GoToDate => "go_to_date",
             QuickCapture => "quick_capture",
             Inbox => "open_inbox",
@@ -946,6 +955,8 @@ impl PaletteCmd {
             AppendDaily => "Legg til i dagsnotat",
             CarryOverTasks => "Overfør uferdige oppgaver",
             ScheduleTask => "Planlegg oppgave…",
+            TaskAgenda => "Oppgaveagenda",
+            EditTaskDate => "Rediger frist for oppgave…",
             GoToDate => "Gå til dato…",
             QuickCapture => "Hurtignotat",
             Inbox => "Innboks",
@@ -1158,6 +1169,33 @@ impl PaletteCmd {
                 assets::IconName::CalendarDays,
                 "Carry over unfinished tasks",
                 &["daily", "todo", "migrate", "yesterday", "overfør"],
+            ),
+            TaskAgenda => (
+                assets::IconName::CalendarDays,
+                "Task agenda",
+                &[
+                    "today",
+                    "overdue",
+                    "upcoming",
+                    "reminders",
+                    "oppgaver",
+                    "forfalt",
+                    "påminnelser",
+                ],
+            ),
+            EditTaskDate => (
+                assets::IconName::Calendar,
+                "Edit task due date…",
+                &[
+                    "reschedule",
+                    "priority",
+                    "repeat",
+                    "reminder",
+                    "frist",
+                    "prioritet",
+                    "gjenta",
+                    "påminnelse",
+                ],
             ),
             ScheduleTask => (
                 assets::IconName::CalendarDays,
@@ -1707,6 +1745,7 @@ impl Workspace {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
 
+        Self::start_reminder_clock(cx);
         let vault_sub = cx.subscribe(&vault, |this, _v, event: &VaultEvent, cx| {
             this.on_vault_event(event, cx);
         });
@@ -1757,6 +1796,7 @@ impl Workspace {
             tags_open: settings.panes.tags,
             tags_expanded: Default::default(),
             tasks_open: settings.panes.tasks,
+            reminders_due: 0,
             outline_open: settings.panes.outline,
             backlinks_open: settings.panes.backlinks,
             outgoing_open: settings.panes.outgoing,
@@ -2776,6 +2816,7 @@ impl Workspace {
                 cx.notify();
             }
             VaultEvent::Files { changed } => {
+                self.refresh_reminders(cx);
                 self.merge_fs_check(changed.clone());
                 match changed {
                     Some(paths) => self.search_service.invalidate(paths.iter().cloned()),
@@ -3099,44 +3140,6 @@ impl Workspace {
     pub fn toggle_task_pub(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(doc) = self.active_doc() {
             doc.update(cx, |doc, cx| doc.toggle_task(line, window, cx));
-        }
-    }
-
-    /// Sidebar Tasks-pane checkbox → mark the task done (`- [x]`).
-    /// Goes through the editor when the note is open (undoable,
-    /// autosaves); flips the marker on disk for closed notes.
-    fn complete_task(
-        &mut self,
-        path: PathBuf,
-        line: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(doc) = self
-            .docs
-            .iter()
-            .find(|d| d.entity.read(cx).path == path)
-            .map(|d| d.entity.clone())
-        {
-            doc.update(cx, |doc, cx| doc.toggle_task(line, window, cx));
-            return;
-        }
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            return;
-        };
-        let out: String = text
-            .split_inclusive('\n')
-            .enumerate()
-            .map(|(i, l)| {
-                if i + 1 == line {
-                    l.replacen("[ ]", "[x]", 1)
-                } else {
-                    l.to_string()
-                }
-            })
-            .collect();
-        if std::fs::write(&path, out).is_ok() {
-            self.note_status("Task completed", cx);
         }
     }
 
@@ -5651,12 +5654,15 @@ impl Workspace {
         });
         window.open_dialog(cx, move |dialog, _window, _cx| {
             dialog
-                .title(language.text("Schedule task", "Planlegg oppgave"))
+                .title(language.text(
+                    "Move to daily or weekly note",
+                    "Flytt til dags- eller ukenotat",
+                ))
                 .w(px(400.))
                 .child(dialog_body.clone())
                 .footer(dialog_footer(
                     language.text("Cancel", "Avbryt"),
-                    ("schedule-confirm", language.text("Schedule", "Planlegg")),
+                    ("schedule-confirm", language.text("Move", "Flytt")),
                     confirm.clone(),
                 ))
                 .on_ok({
@@ -6254,9 +6260,20 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if let Some(doc) = self.active_doc().cloned() {
-            let toggled = doc.update(cx, |doc, cx| doc.toggle_task_at_cursor(window, cx));
+            let toggled = if self.settings.view_mode == ViewMode::Live {
+                self.live_task_line(cx)
+                    .is_some_and(|line| doc.update(cx, |doc, cx| doc.toggle_task(line, window, cx)))
+            } else {
+                doc.update(cx, |doc, cx| doc.toggle_task_at_cursor(window, cx))
+            };
             if !toggled {
-                self.note_status("No task on this line", cx);
+                self.note_status(
+                    self.tr(
+                        "No editable task on this line",
+                        "Ingen redigerbar oppgave på denne linjen",
+                    ),
+                    cx,
+                );
             }
         }
     }
@@ -8792,6 +8809,8 @@ impl Workspace {
                 self.defer_dialog(Self::show_carryover_dialog, window, cx)
             }
             PaletteCmd::ScheduleTask => self.defer_dialog(Self::show_schedule_dialog, window, cx),
+            PaletteCmd::TaskAgenda => self.defer_dialog(Self::show_agenda, window, cx),
+            PaletteCmd::EditTaskDate => self.defer_dialog(Self::edit_task_date, window, cx),
             PaletteCmd::GoToDate => self.defer_dialog(Self::show_go_to_date, window, cx),
             PaletteCmd::CloseFolder => {
                 self.close_vault(window, cx);
@@ -13644,11 +13663,18 @@ impl Workspace {
                                 .size_4()
                                 .text_color(theme.muted_foreground),
                             )
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                                format!("{} · {}", self.tr("Tasks", "Oppgaver"), tasks.len()),
+                            ))
                             .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(format!("Tasks · {}", tasks.len())),
+                                Button::new("tasks-agenda")
+                                    .ghost()
+                                    .xsmall()
+                                    .label(self.tr("Agenda", "Agenda"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.show_agenda(window, cx);
+                                    })),
                             ),
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -13690,15 +13716,10 @@ impl Workspace {
                                                         .text_color(theme.muted_foreground),
                                                 )
                                                 .on_click(cx.listener({
-                                                    let path = path.clone();
+                                                    let task = task.clone();
                                                     move |this, _, window, cx| {
                                                         cx.stop_propagation();
-                                                        this.complete_task(
-                                                            path.clone(),
-                                                            line,
-                                                            window,
-                                                            cx,
-                                                        );
+                                                        this.complete_task(&task, window, cx);
                                                     }
                                                 })),
                                         )
@@ -16701,7 +16722,10 @@ impl Workspace {
                         // Only offered when the caret or selection is on an open task.
                         if !spell_doc.read(cx).selected_task_lines(cx).is_empty() {
                             menu = menu.menu(
-                                language.text("Schedule task…", "Planlegg oppgave…"),
+                                language.text("Edit task due date…", "Rediger frist for oppgave…"),
+                                Box::new(EditTaskDate),
+                            ).menu(
+                                language.text("Move to daily or weekly note…", "Flytt til dags- eller ukenotat…"),
                                 Box::new(ScheduleTask),
                             );
                         }
@@ -17347,6 +17371,25 @@ impl Workspace {
                                 rel_path
                             }),
                     )
+                    .when(self.reminders_due > 0, |bar| {
+                        bar.child(
+                            Button::new("due-reminders")
+                                .ghost()
+                                .xsmall()
+                                .label(format!(
+                                    "{} · {}",
+                                    self.tr("Reminders", "Påminnelser"),
+                                    self.reminders_due
+                                ))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_agenda(
+                                        crate::task_plan::Filter::Reminders,
+                                        window,
+                                        cx,
+                                    )
+                                })),
+                        )
+                    })
                     .children(self.status_note.as_ref().map(|note| {
                         div()
                             .text_xs()
@@ -17688,6 +17731,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_open_daily))
             .on_action(cx.listener(Self::on_quick_capture))
             .on_action(cx.listener(Self::on_schedule_task))
+            .on_action(
+                cx.listener(|this, _: &EditTaskDate, window, cx| this.edit_task_date(window, cx)),
+            )
             .on_action(cx.listener(Self::on_open_inbox))
             .on_action(cx.listener(Self::on_close_folder))
             .on_action(cx.listener(Self::on_save))

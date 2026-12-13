@@ -2320,7 +2320,7 @@ impl Document {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.is_canvas {
+        if self.is_canvas || self.is_read_only() || self.conflict {
             return false;
         }
         self.editor.update(cx, |editor, cx| {
@@ -2354,6 +2354,21 @@ impl Document {
                         .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
                 if !bullet {
                     return false;
+                }
+                if next == "x" && seg.contains("@due(") {
+                    match crate::task_plan::recurrence_edit(
+                        &text,
+                        line,
+                        chrono::Local::now().date_naive(),
+                    ) {
+                        Ok(Some((range, date))) => {
+                            editor.set_selected_range(range, cx);
+                            editor.replace(date, window, cx);
+                            return true;
+                        }
+                        Err(()) => return false,
+                        Ok(None) => {}
+                    }
                 }
                 editor.set_selected_range(at + 1..at + 2, cx);
                 editor.replace(next.to_string(), window, cx);

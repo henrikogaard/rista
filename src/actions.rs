@@ -27,6 +27,7 @@ actions!(
         MoveLineDown,
         ToggleCheckbox,
         ScheduleTask,
+        EditTaskDate,
         ToggleItalic,
         DuplicateBlock,
         DeleteLine,

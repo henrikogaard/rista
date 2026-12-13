@@ -227,6 +227,8 @@ impl Vault {
         self.all_items.clear();
         self.search_paths = Arc::new(Vec::new());
         self.notes.clear();
+        self.tasks.clear();
+        self.tags.clear();
         self.attachments.borrow_mut().clear();
         self.by_rel.clear();
         self.by_stem.clear();
