@@ -13,6 +13,7 @@ records what shipped in each release, including the four modes in 0.4.0.
 - [CHANGELOG.md](../CHANGELOG.md) — native release history.
 - [AGENTS.md](../AGENTS.md) — repository and engineering guidance.
 - [Architecture](ARCHITECTURE.md) — current runtime structure and file behavior.
+- [Theme editor](theme-editor.md) — preview, save and exchange a pair of palettes.
 - [Advanced search](advanced-search.md) — query operators, scopes, and embedded query blocks.
 - [Sentence focus](sentence-focus.md) — dimming, typewriter scrolling and Zen.
 - [Vim mode](vim-mode.md) — the optional modal editing command subset and limitations.

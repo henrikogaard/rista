@@ -220,6 +220,9 @@ impl SettingsView {
             window,
             |_this, _state, _event: &InputEvent, _window, cx| cx.notify(),
         ));
+        // A pair created in another window is available here too, even if
+        // this vault keeps its own light and dark selections.
+        subs.push(cx.observe_global_in::<theme::ThemeCatalog>(window, Self::refresh_palettes));
         for (period, dir_input, format_input) in &periodic_inputs {
             let period = *period;
             subs.push(cx.subscribe_in(
@@ -658,8 +661,35 @@ impl SettingsView {
         })
     }
 
+    pub(crate) fn studio_settings(&self, cx: &App) -> Option<Settings> {
+        Some(self.workspace.upgrade()?.read(cx).settings().clone())
+    }
+
+    pub(crate) fn use_pair(
+        &mut self,
+        dark: String,
+        light: String,
+        appearance: Appearance,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_setting(
+            cx,
+            |settings| {
+                settings.dark_theme = dark;
+                settings.light_theme = light;
+                settings.appearance = appearance;
+            },
+            window,
+        );
+    }
+
     fn reload_themes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         theme::install_themes(cx);
+        self.update_setting(cx, |_| {}, window);
+    }
+
+    fn refresh_palettes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ws) = self.workspace.upgrade() else {
             return;
         };
@@ -683,8 +713,6 @@ impl SettingsView {
                 select.set_selected_index(Some(IndexPath::new(index)), window, cx);
             });
         }
-        ws.update(cx, |ws, cx| ws.apply_settings(settings, window, cx));
-        self.settings_cache = ws.read(cx).settings().clone();
         cx.notify();
     }
 
@@ -1198,6 +1226,7 @@ impl Render for SettingsView {
                     .child(
                         h_flex()
                             .gap_2()
+                            .child(theme::studio::entry(cx.weak_entity(), settings.language))
                             .child(
                                 Button::new("create-theme")
                                     .small()
@@ -1239,8 +1268,8 @@ impl Render for SettingsView {
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
                             .child(settings.language.text(
-                                "Create a copy of the active palette, edit its JSON colours, then reload and select it above.",
-                                "Lag en kopi av den aktive paletten, rediger JSON-fargene, last inn på nytt og velg den over.",
+                                "For a custom palette, edit the JSON copy, reload themes and choose it in Appearance.",
+                                "Rediger JSON-kopien, last inn temaer på nytt og velg den nye paletten i Utseende.",
                             )),
                     )
                     .when(self.theme_write_failed, |view| {

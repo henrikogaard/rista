@@ -79,10 +79,13 @@ pub fn text_style(ctx: &PreviewCtx, cx: &App) -> gpui_kit::base::TextViewStyle {
     table.corner_radii.top_right = Some(radius.into());
     table.corner_radii.bottom_left = Some(radius.into());
     table.corner_radii.bottom_right = Some(radius.into());
-    let code_block = StyleRefinement {
+    let mut code_block = StyleRefinement {
         corner_radii: table.corner_radii.clone(),
         ..Default::default()
     };
+    if let Some(color) = crate::theme::note_color("rista.code", cx) {
+        code_block = code_block.bg(resolved_color(ctx, "muted.background", color));
+    }
     let table_head_background = resolved_color(ctx, "table.head.background", theme.table_head);
     let table_head_foreground =
         resolved_color(ctx, "table.head.foreground", theme.table_head_foreground);
@@ -2328,17 +2331,26 @@ fn callout_accent(kind: &str, ctx: Option<&PreviewCtx>, cx: &App) -> gpui_kit::H
         "success" | "check" | "done" | "tip" | "hint" | "important" => "success",
         _ => "info.background",
     });
+    if custom_role == Some("link") {
+        return ctx.map_or(cx.theme().link, |ctx| {
+            resolved_color(ctx, "link", cx.theme().link)
+        });
+    }
     let color = semantic_color(role, ctx, cx);
     let has_snippet_color = ctx.is_some_and(|ctx| {
         let token = crate::style_snippets::color_token_for_role(role);
         ctx.style.colors.contains_key(token)
     });
     let chroma = (1.0 - (2.0 * color.l - 1.0).abs()) * color.s;
-    if custom_role.is_none() && !has_snippet_color && role == "info.background" && chroma < 0.08 {
-        cx.theme().blue
-    } else {
-        color
+    if custom_role.is_none() && !has_snippet_color && role == "info.background" {
+        if let Some(accent) = crate::theme::note_color("rista.callout", cx) {
+            return accent;
+        }
+        if chroma < 0.08 {
+            return cx.theme().blue;
+        }
     }
+    color
 }
 
 pub(crate) fn semantic_color(role: &str, ctx: Option<&PreviewCtx>, cx: &App) -> Hsla {
@@ -2348,6 +2360,11 @@ pub(crate) fn semantic_color(role: &str, ctx: Option<&PreviewCtx>, cx: &App) -> 
         .unwrap_or_else(|| match role {
             "foreground" => theme.foreground,
             "muted.foreground" => theme.muted_foreground,
+            // An unstyled tag inherits the link colour. Explicit snippet roles
+            // and Markdown links keep their own colour.
+            "link" if !ctx.is_some_and(|ctx| ctx.style.tag_token.is_some()) => {
+                crate::theme::note_color("rista.tag", cx).unwrap_or(theme.link)
+            }
             "link" => theme.link,
             "info.background" => theme.info,
             "warning" => theme.warning,
