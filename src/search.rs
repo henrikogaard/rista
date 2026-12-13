@@ -889,6 +889,7 @@ impl Render for ProjectSearch {
                                     (None, _) => hit.sample.clone(),
                                 };
                                 ListItem::new(ix)
+                                    .accessibility_label(format!("{} · {}", hit.sample, subtitle))
                                     .w_full()
                                     .px_2p5()
                                     .py_1p5()

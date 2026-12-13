@@ -49,12 +49,19 @@ pub(super) fn path_item(path: &Path, root: Option<&Path>) -> CommandItem {
         .filter(|p| !p.as_os_str().is_empty())
         .map(|p| p.to_string_lossy().into_owned());
     let snippet = (!is_dir).then(|| note_preview_snippet(path)).flatten();
+    let label = relative_path.to_string_lossy().into_owned();
     CommandItem::new()
-        .label(relative_path.to_string_lossy().into_owned())
+        .label(label.clone())
         .keywords([title.clone()])
         .child(move |_, cx| {
             let theme = cx.theme();
             v_flex()
+                .id("path-result")
+                .role(Role::Label)
+                .aria_value(match &snippet {
+                    Some(text) => format!("{label} · {text}"),
+                    None => label.clone(),
+                })
                 .w_full()
                 .min_w_0()
                 .gap_0p5()

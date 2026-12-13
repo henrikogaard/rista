@@ -8396,6 +8396,9 @@ impl Workspace {
                     .child(move |_, cx| {
                         let theme = cx.theme();
                         h_flex()
+                            .id("heading-result")
+                            .role(Role::Label)
+                            .aria_value(format!("{display} · {line_label}"))
                             .w_full()
                             .items_center()
                             .gap_2()
@@ -8439,6 +8442,9 @@ impl Workspace {
                     .keywords(cmd_keywords)
                     .child(move |_, cx| {
                         let mut row = h_flex()
+                            .id("command-result")
+                            .role(Role::Label)
+                            .aria_value(hotkeys::hint(cx, shortcut_id, &label))
                             .w_full()
                             .items_center()
                             .gap_2()
@@ -12639,7 +12645,7 @@ impl Workspace {
                     .xsmall()
                     .accessibility_label(search_tip.clone())
                     .tooltip(search_tip)
-                    .icon(assets::IconName::Command)
+                    .icon(assets::IconName::ListFilter)
                     .when_some(
                         hotkeys::shortcut_label(cx, "open_command_palette"),
                         |button, keys| button.label(keys),

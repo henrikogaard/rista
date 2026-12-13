@@ -3,7 +3,6 @@ use crate::scoped_preferences::Bindings;
 use crate::settings::{self, Language};
 use crate::windows::WindowManager;
 use gpui_kit::component::input;
-use gpui_kit::component::kbd::Kbd;
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -987,6 +986,20 @@ pub(crate) fn initialize(cx: &mut App, internal: Vec<KeyBinding>) {
     cx.set_global(runtime);
 }
 
+pub(crate) fn shortcut_label(cx: &App, id: &str) -> Option<String> {
+    Some(
+        shortcut(cx, id)?
+            .split_whitespace()
+            .map(|stroke| {
+                Keystroke::parse(stroke)
+                    .ok()
+                    .map(|key| gpui_kit::component::kbd::Kbd::format(&key))
+            })
+            .collect::<Option<Vec<_>>>()?
+            .join(" "),
+    )
+}
+
 pub(crate) fn effective_shortcut(config: &KeymapConfig, id: &str) -> Option<String> {
     match config.bindings.get(id) {
         Some(Some(shortcut)) => Some(shortcut.clone()),
@@ -1022,21 +1035,6 @@ pub(crate) fn shortcut(cx: &App, id: &str) -> Option<String> {
         Some(runtime) => effective_shortcut(&runtime.active, id),
         None => command(id).and_then(|spec| spec.default.map(str::to_string)),
     }
-}
-
-fn format_shortcut(shortcut: &str) -> Option<String> {
-    let strokes = parse_keystrokes(shortcut).ok()?;
-    Some(
-        strokes
-            .iter()
-            .map(Kbd::format)
-            .collect::<Vec<_>>()
-            .join(" "),
-    )
-}
-
-pub(crate) fn shortcut_label(cx: &App, id: &str) -> Option<String> {
-    format_shortcut(&shortcut(cx, id)?)
 }
 
 pub(crate) fn hint(cx: &App, id: &str, label: &str) -> String {
@@ -1486,22 +1484,13 @@ mod tests {
                     assert_eq!(labels.len(), 1, "{id}");
                     let actual = keymap
                         .bindings_for_action(action.as_ref())
-                        .map(|binding| {
-                            binding_sequence(binding)
-                                .iter()
-                                .map(super::Kbd::format)
-                                .collect::<Vec<_>>()
-                                .join(" ")
-                        })
+                        .map(binding_sequence)
                         .collect::<Vec<_>>();
-                    assert_eq!(
-                        actual,
-                        expected
-                            .as_deref()
-                            .and_then(super::format_shortcut)
-                            .into_iter()
-                            .collect::<Vec<_>>()
-                    );
+                    let expected = expected
+                        .map(|keys| parse_keystrokes(&keys).unwrap())
+                        .into_iter()
+                        .collect::<Vec<_>>();
+                    assert_eq!(actual, expected);
                 }
             }
         }
@@ -1509,8 +1498,6 @@ mod tests {
             effective_shortcut(&app, "quick_open").as_deref(),
             Some("secondary-p")
         );
-        let chord = super::format_shortcut("ctrl-k ctrl-l").unwrap();
-        assert_eq!(chord.split_whitespace().count(), 2);
     }
 
     #[test]
