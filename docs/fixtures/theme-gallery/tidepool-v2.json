@@ -1,0 +1,36 @@
+{
+  "format": 1, "id": "tidepool", "revision": 2, "name": "Tidepool",
+  "creator": "Rísta", "licence": "MIT", "style": "cool",
+  "themes": [
+    {
+      "name": "Tidepool Night", "mode": "dark",
+      "colors": {
+        "background": "#0B1A23", "sidebar.background": "#10222D",
+        "group_box.background": "#132B35", "foreground": "#E3F4F3",
+        "border": "#33515C", "selection": "#29535F",
+        "primary.background": "#FFD195", "primary.foreground": "#0C2828",
+        "link": "#8DDCEB", "rista.code": "#0B2029", "rista.tag": "#FFCD8E"
+      },
+      "highlight": {"syntax": {
+        "keyword": {"color": "#A4D6FF"}, "string": {"color": "#8FE6BE"},
+        "number": {"color": "#FFD09B"}, "function": {"color": "#D1BCFF"},
+        "comment": {"color": "#91ABB0"}
+      }}
+    },
+    {
+      "name": "Tidepool Day", "mode": "light",
+      "colors": {
+        "background": "#DFEFEE", "sidebar.background": "#E7F4F2",
+        "group_box.background": "#F6FCFA", "foreground": "#133640",
+        "border": "#B3D3D4", "selection": "#B5E5DD",
+        "primary.background": "#8B452E", "primary.foreground": "#FFFFFF",
+        "link": "#05647B", "rista.code": "#E3F2F2", "rista.tag": "#874630"
+      },
+      "highlight": {"syntax": {
+        "keyword": {"color": "#005D81"}, "string": {"color": "#166548"},
+        "number": {"color": "#884A12"}, "function": {"color": "#6A4596"},
+        "comment": {"color": "#486469"}
+      }}
+    }
+  ]
+}

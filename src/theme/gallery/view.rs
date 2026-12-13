@@ -1,0 +1,692 @@
+//! The sample is isolated. Trying a palette switches only this window's
+//! snapshot, so an unrelated save cannot accidentally persist the preview.
+use super::store::{Failure, Gallery};
+use super::{browse, change, pair, theme, Change, Item, Language, Style, Value, BASES, MODES};
+use crate::accessibility::{ActionExt, DialogExt};
+use crate::app::Workspace;
+use crate::settings::{config_dir, Appearance};
+use crate::workspace_design::Metrics;
+use gpui_kit::base::StyledExt;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Sizable, Theme, WindowExt};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use std::rc::Rc;
+
+struct Browser {
+    workspace: WeakEntity<Workspace>,
+    lang: Language,
+    search: Entity<InputState>,
+    gallery: Gallery,
+    mode: Option<usize>,
+    style: Option<Style>,
+    matches: Vec<usize>,
+    selected: usize,
+    side: usize,
+    scroll: ScrollHandle,
+    preview: bool,
+    preview_focus: FocusHandle,
+    confirm_remove: bool,
+    status: Option<&'static str>,
+}
+
+pub(crate) fn open(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let lang = ws.language();
+    let workspace = cx.weak_entity();
+    let search = cx.new(|cx| {
+        InputState::new(window, cx).placeholder(lang.text(
+            "Search themes, creators or licences…",
+            "Søk etter tema, skaper eller lisens…",
+        ))
+    });
+    let browser = cx.new(|cx: &mut Context<Browser>| {
+        cx.subscribe_in(&search, window, |view, _, event, window, cx| match event {
+            InputEvent::Change => view.filter(None, cx),
+            InputEvent::PressEnter { .. } => view.try_on(window, cx),
+            _ => {}
+        })
+        .detach();
+        cx.on_release(|view, cx| view.cancel(cx)).detach();
+        let mut view = Browser {
+            workspace,
+            lang,
+            search: search.clone(),
+            gallery: browse(&config_dir()),
+            mode: None,
+            style: None,
+            matches: Vec::new(),
+            selected: 0,
+            side: usize::from(!cx.theme().is_dark()),
+            scroll: ScrollHandle::new(),
+            preview: false,
+            preview_focus: cx.focus_handle(),
+            confirm_remove: false,
+            status: None,
+        };
+        view.filter(Some("tidepool"), cx);
+        view
+    });
+    window.open_dialog(cx, move |dialog, window, cx| {
+        let size = window.viewport_size();
+        let dialog = dialog.on_ok(|_, _, _| false).child(browser.clone());
+        if browser.read(cx).preview {
+            dialog
+                .overlay(false)
+                .close_button(false)
+                .overlay_closable(false)
+                .margin_top((size.height - px(150.)).max(px(12.)))
+                .w(px(554.))
+        } else {
+            dialog
+                .named_dialog(lang.text("Theme gallery", "Temagalleri"), lang)
+                .margin_top(((size.height - px(630.)) / 2.).max(px(12.)))
+                .w(px(836.))
+        }
+    });
+    window.defer(cx, move |w, cx| search.update(cx, |s, cx| s.focus(w, cx)));
+}
+
+impl Browser {
+    fn current(&self) -> Option<&Item> {
+        self.matches
+            .get(self.selected)
+            .map(|&i| &self.gallery.items[i])
+    }
+
+    fn filter(&mut self, keep: Option<&str>, cx: &mut Context<Self>) {
+        let query = self.search.read(cx).value();
+        self.matches = self
+            .gallery
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| {
+                item.entry
+                    .matches(&query, self.mode.map(|i| MODES[i]), self.style)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let index = self
+            .matches
+            .iter()
+            .position(|&i| Some(self.gallery.items[i].entry.id.as_str()) == keep)
+            .unwrap_or_default();
+        self.select(index, cx);
+    }
+
+    fn select(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.selected = index;
+        self.status = None;
+        self.confirm_remove = false;
+        self.side = self.mode.unwrap_or(usize::from(!cx.theme().is_dark()));
+        if let Some(item) = self.current() {
+            if item.entry.variant(MODES[self.side]).is_none() {
+                self.side = 1 - self.side;
+            }
+            self.scroll.scroll_to_item(index);
+        }
+        cx.notify();
+    }
+
+    fn try_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(v) = self
+            .current()
+            .and_then(|i| i.entry.variant(MODES[self.side]))
+            .cloned()
+        else {
+            return;
+        };
+        let Ok(mut config) = serde_json::from_value::<theme::ThemeConfig>(v.clone()) else {
+            return;
+        };
+        let Some(ws) = self.workspace.upgrade() else {
+            return;
+        };
+        ws.update(cx, |ws, cx| {
+            if let Some(snippets) = cx.try_global::<crate::style_snippets::StyleSnippetCatalog>() {
+                config = crate::style_snippets::patch_theme(
+                    &config,
+                    &snippets.snapshot,
+                    &ws.settings().enabled_style_snippets,
+                    self.side == 0,
+                );
+            }
+            Theme::update(cx, |t| t.apply_config(&Rc::new(config)));
+            crate::apply_ui_settings(ws.settings(), cx);
+            ws.window_theme = theme::Snapshot::current(Some(v), cx);
+            refresh_note(ws, cx);
+        });
+        self.confirm_remove = false;
+        self.preview = true;
+        self.preview_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn cancel(&mut self, cx: &mut App) {
+        if std::mem::take(&mut self.preview) {
+            let _ = self.workspace.update(cx, |ws, cx| {
+                ws.window_theme = theme::Snapshot::capture(ws.settings(), cx);
+                refresh_note(ws, cx);
+            });
+        }
+    }
+
+    fn apply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = self.current() else { return };
+        let Some(variant) = item.entry.variant(MODES[self.side]) else {
+            return;
+        };
+        let name = variant["name"].as_str().unwrap().to_owned();
+        let root = config_dir();
+        let catalog = theme::load_catalog(&root.join("themes"), None);
+        if !browse(&root).items.contains(item) || catalog.sources.get(&name) != Some(variant) {
+            self.status = Some(self.lang.text(
+                "Palette changed or name in use. Reopen the gallery.",
+                "Paletten er endret eller navnet er i bruk. Åpne galleriet på nytt.",
+            ));
+            cx.notify();
+            return;
+        }
+        cx.set_global(catalog);
+        let _ = self.workspace.update(cx, |ws, cx| {
+            let mut settings = ws.settings().clone();
+            if self.side == 0 {
+                settings.dark_theme = name;
+                settings.appearance = Appearance::Dark;
+            } else {
+                settings.light_theme = name;
+                settings.appearance = Appearance::Light;
+            }
+            ws.apply_settings(settings, window, cx);
+        });
+        window.close_dialog(cx);
+    }
+
+    fn commit(&mut self, action: Change, cx: &mut Context<Self>) {
+        let Some(item) = self.current() else { return };
+        let id = item.entry.id.clone();
+        let root = config_dir();
+        let result = change(&root, item, action);
+        let l = self.lang;
+        let side = self.side;
+        self.gallery = browse(&root);
+        self.filter(Some(&id), cx);
+        if self
+            .current()
+            .is_some_and(|i| i.entry.variant(MODES[side]).is_some())
+        {
+            self.side = side;
+        }
+        self.status = Some(match result {
+            Ok(()) => {
+                theme::install_themes(cx);
+                match action {
+                    Change::Install => l.text("Installed. Choose a variant to use it.", "Installert. Velg en variant for å ta den i bruk."),
+                    Change::Update => l.text("Updated. You can revert to the previous version.", "Oppdatert. Du kan gå tilbake til forrige versjon."),
+                    Change::Remove => l.text("Removed. Missing palettes fall back to Graphite.", "Fjernet. Graphite erstatter manglende paletter."),
+                    Change::Revert => l.text("Previous version restored.", "Forrige versjon er gjenopprettet."),
+                    Change::Restore => l.text("Original restored. Local edits kept in a .backup file.", "Originalen er gjenopprettet. Lokale endringer beholdes i en .backup-fil."),
+                }
+            }
+            Err(Failure::Collision) => l.text("Name or file already in use. Keep the original and rename the new palette.", "Navnet eller filen er i bruk. Behold originalen og gi den nye paletten et annet navn."),
+            Err(Failure::Changed) => l.text("Files changed. Review the refreshed gallery.", "Filene er endret. Se gjennom det oppdaterte galleriet."),
+            Err(Failure::Write) => l.text("Could not save. Check the gallery folder and file permissions.", "Kunne ikke lagre. Sjekk gallerimappen og filrettighetene."),
+        });
+        cx.notify();
+    }
+}
+
+fn refresh_note(ws: &Workspace, cx: &mut Context<Workspace>) {
+    if let Some(doc) = ws.active_doc() {
+        doc.update(cx, |doc, cx| doc.refresh_preview_style(cx));
+    }
+    cx.notify();
+}
+
+fn side_name(side: usize, l: Language) -> &'static str {
+    if side == 0 {
+        l.text("Night", "Natt")
+    } else {
+        l.text("Day", "Dag")
+    }
+}
+
+impl Browser {
+    fn filters(&self, cx: &Context<Self>) -> impl IntoElement {
+        let l = self.lang;
+        let ui = Metrics::get(cx);
+        let all = l.text("All", "Alle");
+        let modes =
+            h_flex()
+                .gap_1()
+                .children(
+                    [None, Some(0), Some(1)]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, mode)| {
+                            let label = mode.map_or(all, |s| side_name(s, l));
+                            ui.choice(
+                                Button::new(("gallery-mode", i))
+                                    .small()
+                                    .ghost()
+                                    .label(label)
+                                    .accessibility_label(format!(
+                                        "{} · {label}",
+                                        l.text("Appearance", "Utseende")
+                                    ))
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        view.mode = mode;
+                                        view.filter(None, cx);
+                                    })),
+                                mode == self.mode,
+                                cx,
+                            )
+                        }),
+                );
+        let styles = h_flex().gap_1().children(
+            [
+                None,
+                Some(Style::Cool),
+                Some(Style::Warm),
+                Some(Style::Quiet),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(i, style)| {
+                let label = style.map_or(all, |s| s.label(l));
+                ui.choice(
+                    Button::new(("gallery-style", i))
+                        .small()
+                        .ghost()
+                        .label(label)
+                        .accessibility_label(format!("{} · {label}", l.text("Style", "Stil")))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.style = style;
+                            view.filter(None, cx);
+                        })),
+                    style == self.style,
+                    cx,
+                )
+            }),
+        );
+        h_flex()
+            .w_full()
+            .flex_wrap()
+            .gap_2()
+            .justify_between()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(l.text("Appearance", "Utseende"))
+                    .child(modes),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(l.text("Style", "Stil"))
+                    .child(styles),
+            )
+    }
+
+    fn variants(&self, item: &Item, cx: &Context<Self>) -> impl IntoElement {
+        let ui = Metrics::get(cx);
+        h_flex()
+            .gap_1()
+            .children(MODES.iter().enumerate().filter_map(|(i, mode)| {
+                let variant = item.entry.variant(mode)?;
+                Some(
+                    ui.choice(
+                        Button::new(("gallery-variant", i))
+                            .small()
+                            .ghost()
+                            .label(side_name(i, self.lang))
+                            .accessibility_label(variant["name"].as_str().unwrap().to_owned())
+                            .on_click(cx.listener(move |view, _, w, cx| {
+                                view.side = i;
+                                view.confirm_remove = false;
+                                if view.preview {
+                                    view.try_on(w, cx);
+                                }
+                                cx.notify();
+                            })),
+                        i == self.side,
+                        cx,
+                    ),
+                )
+            }))
+    }
+
+    fn card(&self, index: usize, item: &Item, cx: &Context<Self>) -> impl IntoElement {
+        let l = self.lang;
+        let entry = &item.entry;
+        let side = if entry.variant(MODES[self.side]).is_some() {
+            self.side
+        } else {
+            1 - self.side
+        };
+        let variant = entry.variant(MODES[side]).unwrap();
+        let swatch = |key| pair::color(variant, key, &BASES[side]);
+        let modes = if entry.themes.len() == 2 {
+            l.text("Night + Day", "Natt + dag")
+        } else {
+            side_name(side, l)
+        };
+        let summary = format!("{} · {modes}", entry.style.label(l));
+        let selected = self.selected == index;
+        let theme = cx.theme().colors;
+        let state = match item.revision() {
+            Some(_) if item.modified() => l.text("Edited", "Endret"),
+            Some(r) if r < entry.revision => l.text("Update", "Oppdater"),
+            Some(_) => l.text("Installed", "Installert"),
+            None => "",
+        };
+        v_flex()
+            .id(("gallery-card", index))
+            .named_action(format!("{} · {summary} {state}", entry.name), theme.ring)
+            .aria_selected(selected)
+            .cursor_pointer()
+            .flex_none()
+            .w_full()
+            .rounded_md()
+            .border_1()
+            .border_color(if selected { theme.ring } else { theme.border })
+            .hover(move |s| s.bg(theme.muted))
+            .p_2()
+            .gap_1()
+            .child(
+                h_flex()
+                    .justify_between()
+                    .gap_1()
+                    .child(div().min_w_0().truncate().font_semibold().child(format!(
+                        "{}{}",
+                        if selected { "✓ " } else { "" },
+                        entry.name
+                    )))
+                    .child(div().text_color(theme.muted_foreground).child(state)),
+            )
+            .child(
+                h_flex().rounded_sm().overflow_hidden().h(px(20.)).children(
+                    [
+                        "background",
+                        "group_box.background",
+                        "primary.background",
+                        "syntax.string",
+                        "syntax.function",
+                        "foreground",
+                    ]
+                    .iter()
+                    .map(|key| div().h_full().flex_1().bg(swatch(key))),
+                ),
+            )
+            .child(div().text_color(theme.muted_foreground).child(summary))
+            .on_click(cx.listener(move |view, _, _, cx| view.select(index, cx)))
+    }
+
+    fn actions(&self, item: &Item, cx: &Context<Self>) -> impl IntoElement {
+        let l = self.lang;
+        let button = |id: &'static str, label: &'static str, action| {
+            Button::new(id)
+                .small()
+                .label(label)
+                .on_click(cx.listener(move |view, _, _, cx| view.commit(action, cx)))
+        };
+        let row = h_flex().gap_2().flex_wrap();
+        if self.confirm_remove {
+            return row
+                .child(l.text(
+                    "Remove this theme and its installed variants?",
+                    "Fjerne alle installerte varianter av temaet?",
+                ))
+                .child(
+                    Button::new("keep")
+                        .small()
+                        .label(l.text("Keep", "Behold"))
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.confirm_remove = false;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    button("remove-confirm", l.text("Remove", "Fjern"), Change::Remove).danger(),
+                );
+        }
+        let row = row
+            .child(
+                Button::new("preview-gallery")
+                    .small()
+                    .label(l.text("Preview on note", "Vis i notatet"))
+                    .on_click(cx.listener(|view, _, w, cx| view.try_on(w, cx))),
+            )
+            .child(div().flex_1());
+        let Some(revision) = item.revision() else {
+            return row.child(
+                button("install", l.text("Install", "Installer"), Change::Install).primary(),
+            );
+        };
+        if item.modified() {
+            return row.child(button(
+                "restore",
+                l.text(
+                    "Back up edits and restore",
+                    "Sikkerhetskopier og gjenopprett",
+                ),
+                Change::Restore,
+            ));
+        }
+        let row = row
+            .child(
+                Button::new("remove")
+                    .small()
+                    .ghost()
+                    .label(l.text("Remove…", "Fjern…"))
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.confirm_remove = true;
+                        cx.notify();
+                    })),
+            )
+            .when_some(item.previous(), |row, prev| {
+                row.child(
+                    Button::new("revert")
+                        .small()
+                        .label(format!("{} v{prev}", l.text("Revert to", "Tilbake til")))
+                        .on_click(cx.listener(|view, _, _, cx| view.commit(Change::Revert, cx))),
+                )
+            });
+        if revision < item.entry.revision {
+            row.child(button("update", l.text("Update", "Oppdater"), Change::Update).primary())
+        } else {
+            row.child(
+                Button::new("use")
+                    .small()
+                    .primary()
+                    .label(format!(
+                        "{} {}",
+                        l.text("Use", "Bruk"),
+                        side_name(self.side, l)
+                    ))
+                    .on_click(cx.listener(|view, _, w, cx| view.apply(w, cx))),
+            )
+        }
+    }
+}
+
+impl Render for Browser {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let l = self.lang;
+        let base = v_flex().w_full().gap_2().text_size(Metrics::get(cx).label);
+        if self.preview {
+            let item = self.current().unwrap();
+            return base
+                .track_focus(&self.preview_focus)
+                .key_context("ThemePreview")
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .flex_wrap()
+                        .justify_between()
+                        .child(div().font_semibold().child(item.entry.name.clone()))
+                        .child(self.variants(item, cx))
+                        .child(
+                            Button::new("back-gallery")
+                                .small()
+                                .label(l.text("Back to gallery", "Til galleriet"))
+                                .on_click(cx.listener(|view, _, w, cx| {
+                                    view.cancel(cx);
+                                    view.search.update(cx, |s, cx| s.focus(w, cx));
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("cancel-preview")
+                                .small()
+                                .label(l.text("Cancel", "Avbryt"))
+                                .on_click(cx.listener(|view, _, w, cx| {
+                                    view.cancel(cx);
+                                    w.close_dialog(cx);
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(l.text(
+                            "Temporary preview · Esc to cancel",
+                            "Midlertidig forhåndsvisning · Esc for å avbryte",
+                        )),
+                );
+        }
+        let compact = window.viewport_size().width < px(780.);
+        let height = (window.viewport_size().height - px(280.)).clamp(px(230.), px(394.));
+        let search = Input::new(&self.search)
+            .small()
+            .aria_label(l.text("Search themes", "Søk etter tema"));
+        let mut panel = base
+            .pt_1()
+            .child(
+                div()
+                    .capture_key_down(cx.listener(|view, e: &KeyDownEvent, _, cx| {
+                        let next = match e.keystroke.key.as_str() {
+                            "up" => view.selected.saturating_sub(1),
+                            "down" => (view.selected + 1).min(view.matches.len().saturating_sub(1)),
+                            _ => return,
+                        };
+                        view.select(next, cx);
+                        cx.stop_propagation();
+                    }))
+                    .child(search),
+            )
+            .child(self.filters(cx));
+        if self.gallery.skipped > 0 {
+            panel = panel.child(
+                div()
+                    .id("gallery-warning")
+                    .role(Role::Status)
+                    .text_color(cx.theme().warning)
+                    .child(format!(
+                        "{} · {}",
+                        self.gallery.skipped,
+                        l.text(
+                            "Skipped invalid, incompatible or duplicate files",
+                            "Ugyldige, inkompatible eller dupliserte filer er hoppet over"
+                        )
+                    )),
+            );
+        }
+        let Some(item) = self.current() else {
+            return panel.child(div().id("gallery-empty").role(Role::Status).py_4().child(
+                self.status.unwrap_or(l.text(
+                    "No matches. Clear the search or try another filter.",
+                    "Ingen treff. Tøm søket eller prøv et annet filter.",
+                )),
+            ));
+        };
+        let variant = item.entry.variant(MODES[self.side]).unwrap();
+        let entry = &item.entry;
+        let status = self.status.unwrap_or_else(|| if item.modified() {
+            l.text("Local changes protected. Back them up before updating or removing.", "Lokale endringer er beskyttet. Ta sikkerhetskopi før oppdatering eller fjerning.")
+        } else {
+            l.text("Local files only · ↑ ↓ to browse · Enter to preview", "Kun lokale filer · ↑ ↓ for å bla · Enter for å forhåndsvise")
+        });
+        let details = format!(
+            "{} · {} · {} v1",
+            entry.creator,
+            entry.licence,
+            l.text("Rísta format", "Rísta-format")
+        );
+        let title = format!("{}  v{}", entry.name, entry.revision);
+        let list = v_flex()
+            .w(px(if compact { 166. } else { 218. }))
+            .flex_none()
+            .id("gallery-list")
+            .track_scroll(&self.scroll)
+            .overflow_y_scroll()
+            .vertical_scrollbar(&self.scroll)
+            .pr_2()
+            .gap_2()
+            .children(
+                self.matches
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &index)| self.card(i, &self.gallery.items[index], cx)),
+            );
+        let sample = v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_2()
+            .child(
+                h_flex()
+                    .justify_between()
+                    .gap_1()
+                    .flex_wrap()
+                    .child(
+                        v_flex()
+                            .min_w_0()
+                            .flex_1()
+                            .child(div().truncate().font_semibold().text_sm().child(title))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(details),
+                            ),
+                    )
+                    .child(self.variants(item, cx)),
+            )
+            .child(theme::studio::sample::note(
+                variant,
+                &BASES[self.side],
+                l,
+                compact,
+                cx,
+            ));
+        panel
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_stretch()
+                    .w_full()
+                    .h(height)
+                    .child(list)
+                    .child(sample),
+            )
+            .child(
+                div()
+                    .id("gallery-status")
+                    .role(Role::Status)
+                    .aria_label(status)
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(status),
+            )
+            .child(
+                div()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .child(self.actions(item, cx)),
+            )
+    }
+}

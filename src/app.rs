@@ -723,6 +723,7 @@ pub(crate) enum PaletteCmd {
     AssessVault,
     ImportVaultSettings,
     ToggleTheme,
+    ThemeGallery,
     Quit,
     Graph,
     LocalGraph,
@@ -856,6 +857,7 @@ impl PaletteCmd {
         Self::ExportPdf,
         Self::ExportDocx,
         Self::ToggleTheme,
+        Self::ThemeGallery,
         Self::Settings,
         Self::WritingTypography,
         Self::AssessVault,
@@ -990,6 +992,7 @@ impl PaletteCmd {
             ExportPdf => "export_pdf",
             ExportDocx => "export_docx",
             ToggleTheme => "toggle_theme",
+            ThemeGallery => "theme_gallery",
             Settings => "open_settings",
             WritingTypography => "writing_typography",
             AssessVault => "assess_vault",
@@ -1129,6 +1132,7 @@ impl PaletteCmd {
             ExportDocx => "Eksporter notat som DOCX…",
             ExportPdf => "Eksporter notat som PDF…",
             ToggleTheme => "Veksle tema",
+            ThemeGallery => "Temagalleri…",
             Settings => "Innstillinger",
             WritingTypography => "Skrift og sideoppsett…",
             AssessVault => "Sjekk hvelvkompatibilitet…",
@@ -1836,6 +1840,11 @@ impl PaletteCmd {
                 &["vault", "settings", "import", "preferences"],
             ),
             ToggleTheme => (assets::IconName::Moon, "Toggle theme", &["dark", "light"]),
+            ThemeGallery => (
+                assets::IconName::Moon,
+                "Theme gallery…",
+                &["palette", "colour", "appearance", "temagalleri", "farger"],
+            ),
             Quit => (assets::IconName::Close, "Quit Rísta", &["exit"]),
             Graph => (
                 assets::IconName::Waypoints,
@@ -9329,6 +9338,7 @@ impl Workspace {
                 self.show_vault_settings_import(false, false, window, cx)
             }
             PaletteCmd::ToggleTheme => self.on_toggle_theme(&ToggleTheme, window, cx),
+            PaletteCmd::ThemeGallery => self.defer_dialog(theme::gallery::open, window, cx),
             PaletteCmd::Quit => window.dispatch_action(Quit.boxed_clone(), cx),
         }
     }

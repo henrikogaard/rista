@@ -1,0 +1,19 @@
+{
+  "format": 1, "id": "linen", "revision": 1, "name": "Linen",
+  "creator": "Rísta", "licence": "MIT", "style": "quiet",
+  "themes": [{
+    "name": "Linen Day", "mode": "light",
+    "colors": {
+      "background": "#EBE7DE", "sidebar.background": "#F2EFE6",
+      "group_box.background": "#FFFCF4", "foreground": "#38372D",
+      "border": "#CEC9B9", "selection": "#DAE3CB",
+      "primary.background": "#4F6137", "primary.foreground": "#FFFFFF",
+      "link": "#526636", "rista.tag": "#8B4537", "rista.code": "#F1EEE1"
+    },
+    "highlight": {"syntax": {
+      "keyword": {"color": "#655083"}, "string": {"color": "#456033"},
+      "number": {"color": "#894B25"}, "function": {"color": "#376274"},
+      "comment": {"color": "#676050"}
+    }}
+  }]
+}

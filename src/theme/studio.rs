@@ -1,6 +1,6 @@
 //! Visual editing of a portable pair of palettes. The installed themes are immutable.
-mod pair;
-mod sample;
+pub(super) mod pair;
+pub(super) mod sample;
 
 use crate::settings::{Appearance, Language, Settings};
 use crate::settings_panel::SettingsView;

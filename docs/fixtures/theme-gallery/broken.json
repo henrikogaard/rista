@@ -1,0 +1,5 @@
+{
+  "format": 1, "id": "broken", "revision": 1, "name": "Broken",
+  "creator": "Rísta", "licence": "MIT", "style": "quiet",
+  "themes": [{"name": "Broken Day", "mode": "light", "colors": {"foreground": "invalid"}}]
+}

@@ -7,6 +7,7 @@
 use gpui_kit::component::theme::{Theme, ThemeConfig, ThemeMode, ThemeSet};
 use gpui_kit::*;
 
+pub(crate) mod gallery;
 pub(crate) mod studio;
 
 pub const NIGHT_THEME_NAME: &str = "Graphite Night";
@@ -381,6 +382,10 @@ pub fn themes_dir() -> std::path::PathBuf {
 }
 
 pub fn install_themes(cx: &mut App) {
+    cx.set_global(load_catalog(&themes_dir(), None));
+}
+
+fn load_catalog(dir: &std::path::Path, excluding: Option<&str>) -> ThemeCatalog {
     let mut sources = std::collections::HashMap::new();
     let mut remember = |set: &serde_json::Value| {
         for variant in set["themes"].as_array().into_iter().flatten() {
@@ -394,7 +399,7 @@ pub fn install_themes(cx: &mut App) {
     let set: ThemeSet = serde_json::from_value(builtins).expect("bundled themes must parse");
     let mut themes: Vec<_> = set.themes.into_iter().map(std::rc::Rc::new).collect();
     let mut errors = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(themes_dir()) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
         let mut paths: Vec<_> = entries
             .flatten()
             .map(|entry| entry.path())
@@ -424,11 +429,14 @@ pub fn install_themes(cx: &mut App) {
             }
         }
     }
-    cx.set_global(ThemeCatalog {
+    let mut catalog = ThemeCatalog {
         themes,
         errors,
         sources,
-    });
+    };
+    // User files always take priority over managed copies.
+    gallery::register(dir, excluding, &mut catalog);
+    catalog
 }
 
 pub(crate) fn parse_custom(raw: &str) -> anyhow::Result<ThemeSet> {
@@ -474,9 +482,13 @@ pub(crate) fn valid_hex(color: &str) -> bool {
 pub fn note_color(role: &str, cx: &App) -> Option<Hsla> {
     use gpui_kit::component::{ActiveTheme, Colorize};
     let variant = cx
-        .try_global::<ThemeCatalog>()?
-        .sources
-        .get(cx.theme().theme_name().as_ref())?;
+        .try_global::<Snapshot>()
+        .and_then(|snapshot| snapshot.1.as_deref())
+        .or_else(|| {
+            cx.try_global::<ThemeCatalog>()?
+                .sources
+                .get(cx.theme().theme_name().as_ref())
+        })?;
     Hsla::parse_hex(variant["colors"][role].as_str()?).ok()
 }
 
@@ -533,14 +545,21 @@ pub(crate) fn selected_theme(
 // would refresh every window recursively, so swap cached snapshots only.
 struct WindowTheme;
 #[derive(Clone)]
-pub(crate) struct Snapshot(std::rc::Rc<Theme>);
+pub(crate) struct Snapshot(std::rc::Rc<Theme>, Option<std::rc::Rc<serde_json::Value>>);
 impl Global for Snapshot {}
 
 impl Snapshot {
     pub(crate) fn capture(settings: &crate::settings::Settings, cx: &mut App) -> Self {
         apply(settings, cx);
         crate::apply_ui_settings(settings, cx);
-        let snapshot = Self(std::rc::Rc::new(Theme::global(cx).clone()));
+        Self::current(None, cx)
+    }
+
+    fn current(preview: Option<serde_json::Value>, cx: &mut App) -> Self {
+        let snapshot = Self(
+            std::rc::Rc::new(Theme::global(cx).clone()),
+            preview.map(std::rc::Rc::new),
+        );
         cx.set_global(snapshot.clone());
         snapshot
     }
