@@ -248,7 +248,7 @@ pub struct Document {
     /// `[[targets]]` that don't resolve — shown dimmed.
     pub outgoing_unresolved: Vec<String>,
     preview_line_offsets: Vec<usize>,
-    preview_blocks: Vec<(usize, String)>,
+    pub(crate) preview_blocks: preview::Navigation,
     preview_locations: Vec<(usize, usize)>,
     mapped_preview: Option<gpui_kit::component::text::RenderedText>,
     /// Whether the preview's linked-mentions footer is expanded.
@@ -428,7 +428,7 @@ impl Document {
         });
 
         let mut this = Self {
-            preview_blocks: preview::navigation_blocks(&preview_text),
+            preview_blocks: preview::navigation_blocks(&preview_text, &preview_line_offsets),
             preview_locations: Vec::new(),
             mapped_preview: None,
             preview_line_offsets,
@@ -1082,7 +1082,7 @@ impl Document {
             self.stats = (0, 0);
             self.css_classes.clear();
             self.preview_line_offsets.clear();
-            self.preview_blocks.clear();
+            self.preview_blocks = Default::default();
             self.preview_locations.clear();
             self.mapped_preview = None;
             self.refresh_outgoing(&raw, cx);
@@ -1107,7 +1107,7 @@ impl Document {
         );
         self.preview_line_offsets = offsets;
         self.image_preview.refresh(&raw, self.revision, image_spans);
-        self.preview_blocks = preview::navigation_blocks(&text);
+        self.preview_blocks = preview::navigation_blocks(&text, &self.preview_line_offsets);
         self.mapped_preview = None;
         self.banner = preview::banner_spec(&raw, &doc_dir, &*resolver);
         self.stats = word_stats(&raw);
@@ -1470,7 +1470,7 @@ impl Document {
         let rendered = self.preview.read(cx).rendered_text();
         if self.mapped_preview.as_ref() != Some(&rendered) {
             self.preview_locations =
-                preview::match_navigation_blocks(&self.preview_blocks, rendered.as_str());
+                preview::match_navigation_blocks(&self.preview_blocks.blocks, rendered.as_str());
             self.mapped_preview = Some(rendered);
         }
         let Some(&(_, start)) = self

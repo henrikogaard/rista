@@ -68,8 +68,11 @@ links and tasks are written. Press `⌘1` to return to Live.
   edit a link.
 - Cover images, image embeds, callouts, tables, task lists, and note icons such
   as `:LiInbox:` — all from standard Markdown.
-- An outline for every note, link and image completion with `[[` and `![[`,
-  and gentle warnings for links that point nowhere.
+- A [heading rail and outline](docs/ARCHITECTURE.md#section-navigation)
+  that follow your place in a note. Press **⌘K** and choose **Focus heading
+  rail** to browse by keyboard or **Toggle heading rail** to hide or show it.
+- Link and image completion with `[[` and `![[`, and gentle warnings for
+  links that point nowhere.
 - Tabs that behave like a code editor's: single-click to preview, double-click or
   start typing to keep it open.
 - Autosave, session restore, local page history, and a zen mode for focused

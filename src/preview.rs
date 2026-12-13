@@ -256,8 +256,15 @@ pub fn extensions(
         .plugin(MermaidPlugin)
 }
 
-/// Rewrite the reference editor syntax into CommonMark for the preview pipeline.
-pub fn navigation_blocks(source: &str) -> Vec<(usize, String)> {
+/// Preview byte offsets for reveal, and original source lines for the top-level rows of
+/// the scrollable Preview. Derive both from the same Markdown parse.
+#[derive(Default)]
+pub struct Navigation {
+    pub blocks: Vec<(usize, String)>,
+    pub rows: Vec<usize>,
+}
+
+pub fn navigation_blocks(preview: &str, line_offsets: &[usize]) -> Navigation {
     fn collect(node: &markdown::mdast::Node, out: &mut Vec<(usize, String)>) {
         use markdown::mdast::Node;
         if matches!(node, Node::Heading(_) | Node::Paragraph(_) | Node::Code(_)) {
@@ -275,9 +282,18 @@ pub fn navigation_blocks(source: &str) -> Vec<(usize, String)> {
     }
     let mut options = markdown::ParseOptions::gfm();
     options.constructs.frontmatter = true;
-    let mut out = Vec::new();
-    if let Ok(node) = markdown::to_mdast(source, &options) {
-        collect(&node, &mut out);
+    let mut out = Navigation::default();
+    if let Ok(node) = markdown::to_mdast(preview, &options) {
+        collect(&node, &mut out.blocks);
+        out.rows = node
+            .children()
+            .into_iter()
+            .flatten()
+            // Removed comment lines can share an offset. The last matching
+            // line is the one that contributed the visible block.
+            .filter_map(|block| block.position())
+            .map(|p| line_offsets.partition_point(|&offset| offset <= p.start.offset))
+            .collect();
     }
     out
 }
@@ -711,7 +727,14 @@ mod navigation_tests {
     fn source_blocks_map_to_rendered_text_not_markdown_offsets() {
         let source = "# Øgård\n\n**Bold** and [a link](note.md).\n\n## Øgård\n";
         let rendered = "Øgård\nBold and a link.\nØgård\n";
-        let mapped = match_navigation_blocks(&navigation_blocks(source), rendered);
+        let (text, offsets) = preprocess_mapped(
+            source,
+            Path::new("/vault/note.md"),
+            None,
+            &|_| None,
+            &Default::default(),
+        );
+        let mapped = match_navigation_blocks(&navigation_blocks(&text, &offsets).blocks, rendered);
         assert_eq!(
             mapped,
             vec![
@@ -734,6 +757,20 @@ mod navigation_tests {
             headings("---\nlabel: x\n---\nTitle\n=====\n~~~\n# Not a heading\n~~~\n## Real"),
             vec![(4, 1, "Title".into()), (9, 2, "Real".into())]
         );
+    }
+
+    #[test]
+    fn preview_rows_follow_source_lines_after_multiline_comments() {
+        let source = "# Først\n\n%% hidden\nmore\nend %%\n\n## Neste\n\nText";
+        let (text, offsets) = preprocess_mapped(
+            source,
+            Path::new("/vault/note.md"),
+            None,
+            &|_| None,
+            &Default::default(),
+        );
+        assert!(text[offsets[6]..].starts_with("## Neste"));
+        assert_eq!(navigation_blocks(&text, &offsets).rows, [1, 7, 9]);
     }
 
     #[test]

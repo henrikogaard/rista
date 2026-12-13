@@ -40,6 +40,8 @@ as needed for the affected features.
 
 ## Preview and vault regression
 
+- [ ] In a note with 48 headings cycling through levels 1–6 and repeated names, scroll, edit an early heading and fold its parent. Check the outline and rail agree. Reach the final duplicate by pointer and by **Focus heading rail** → End → Return, then use Back and Forward. Verify mode, folds, selection and unchanged Markdown after undoing the edit.
+- [ ] Open the same note in two panes, one Live and one Preview. Check independent section indicators at large text sizes in both appearances. Check the focused name, level, source line and current marker with accessibility tools. Toggle the rail off, reopen and focus it again.
 - [ ] Check headings, local images, cover/banner content, callouts, wiki links, note transclusion, and base embeds in preview.
 - [ ] Move rapidly between file rows and resolved wiki links, including a row and link for the same note. Only the current target should show a card. Move away, press Escape, switch tabs, navigate, or hide the sidebar with ⌘B and confirm the card closes without taking typing focus.
 - [ ] Drag a note across another note into a folder, then use Undo last move. Repeat with a cancelled drag. No hover card should remain over the editor, and hovering a file or wiki link again should still show its preview.

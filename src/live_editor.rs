@@ -29,6 +29,8 @@ use std::rc::Rc;
 use unicode_segmentation::UnicodeSegmentation;
 
 mod prose;
+mod sections;
+pub(crate) use sections::ReadingPosition;
 mod selection;
 
 #[path = "live_find.rs"]
@@ -648,6 +650,9 @@ pub fn build_render_slots(
 
     for vis in &visible {
         let block = &parsed.blocks[vis.index];
+        // A collapsed section occupies one row. Consume its entire source
+        // span before measuring blank lines between visible blocks.
+        let visible_end = parsed.blocks[vis.index + vis.collapsed_count].range.end;
         let base_normal_nl = if !seen_any_block {
             leading_normal_nl
         } else if prev_was_list && block.kind.is_list_item() {
@@ -690,7 +695,7 @@ pub fn build_render_slots(
                         index: vis.index,
                         collapsed_count: vis.collapsed_count,
                     });
-                    prev_end = block.range.end;
+                    prev_end = visible_end;
                     prev_was_list = block.kind.is_list_item();
                     seen_any_block = true;
                     continue;
@@ -709,7 +714,7 @@ pub fn build_render_slots(
                         kind: active_kind_owned.clone(),
                     });
                     active_emitted = true;
-                    prev_end = block.range.end.max(act.end);
+                    prev_end = visible_end.max(act.end);
                     prev_was_list = active_kind_owned.is_list_item();
                     seen_any_block = true;
                     continue;
@@ -729,7 +734,7 @@ pub fn build_render_slots(
             index: vis.index,
             collapsed_count: vis.collapsed_count,
         });
-        prev_end = block.range.end;
+        prev_end = visible_end;
         prev_was_list = block.kind.is_list_item();
         seen_any_block = true;
     }
@@ -898,6 +903,7 @@ pub struct LiveView {
     editing_title: bool,
     find_reveal: Option<live_find::FindReveal>,
     folded_headings: BTreeSet<usize>,
+    section: sections::Position,
     scroll: ScrollHandle,
     position: layout::SavedPosition,
     focus_handle: FocusHandle,
@@ -1015,7 +1021,7 @@ impl LiveView {
                     // This Change event was produced by LiveView's own write; stay in the block!
                     return;
                 }
-                this.last_doc_text = current;
+                this.update_document_text(current);
                 let focused = this
                     .block_editor
                     .read(cx)
@@ -1052,6 +1058,7 @@ impl LiveView {
             editing_title: false,
             find_reveal: None,
             folded_headings: BTreeSet::new(),
+            section: Default::default(),
             scroll: ScrollHandle::new(),
             position: Default::default(),
             focus_handle: cx.focus_handle(),
@@ -1073,7 +1080,7 @@ impl LiveView {
         self.doc.update(cx, |doc, cx| {
             doc.replace_live_range(range, &replacement, window, cx);
         });
-        self.last_doc_text = self.doc.read(cx).editor.read(cx).value().to_string();
+        self.update_document_text(self.doc.read(cx).editor.read(cx).value().to_string());
         self.reverse_selection = None;
         cx.defer_in(window, |this, _, cx| {
             this.sync_selection(cx);
@@ -1110,7 +1117,6 @@ impl LiveView {
         let raw = self.doc.read(cx).editor.read(cx).value().to_string();
         let parsed = parse_live_document(&raw);
         if parsed.blocks.is_empty() {
-            self.append_and_focus_block(window, cx);
             return;
         }
         let target = parsed
@@ -1120,8 +1126,11 @@ impl LiveView {
             .rfind(|(_, b)| b.start_line <= line)
             .map(|(ix, _)| ix)
             .unwrap_or(0);
-        self.folded_headings.clear();
+        sections::unfold_path(&parsed.blocks, target, &mut self.folded_headings);
+        self.section.line = line;
+        self.section.reveal = true;
         self.activate_block_index(target, true, window, cx);
+        self.sync_selection(cx);
     }
 
     pub fn focus_active_or_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1808,8 +1817,8 @@ impl LiveView {
         self.doc
             .update(cx, |doc, cx| doc.toggle_wrap(marker, window, cx));
         let editor = self.doc.read(cx).editor.read(cx);
-        self.last_doc_text = editor.value().to_string();
         let sel = editor.selected_range();
+        self.update_document_text(editor.value().to_string());
         self.select_document(sel.start, sel.end, window, cx);
     }
 
@@ -2135,7 +2144,7 @@ impl LiveView {
         body_font: Option<SharedString>,
         language: crate::settings::Language,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Stateful<Div> {
         let theme = cx.theme().colors;
         let font = layout::BlockFont::new(
             kind,
@@ -2327,7 +2336,6 @@ impl LiveView {
             .map(|el| layout::row_spacing(el, kind, &self.doc.read(cx).resolved_style.typography))
             .child(block_surface)
             .when_some(toolbar, |container, bar| container.child(bar))
-            .into_any_element()
     }
 }
 
@@ -2449,10 +2457,6 @@ impl Render for LiveView {
                 .map(|c| c.snapshot.clone()),
             enabled_style_snippets,
         };
-
-        let headings = preview::headings(&raw);
-        let show_toc_rail = headings.len() >= 2;
-        let view_entity = cx.entity();
 
         let ui = crate::workspace_design::Metrics::get(cx);
         let mut column = v_flex()
@@ -2611,8 +2615,15 @@ impl Render for LiveView {
                 column = column.child(div().h(ui.gap).flex_none());
             }
             let (block_ix, collapsed_count) = match slot {
-                RenderSlot::Active { kind, .. } => {
-                    let active = self.render_active_block(
+                RenderSlot::Active { range, kind } => {
+                    let heading_line = parsed
+                        .blocks
+                        .binary_search_by_key(&range.start, |block| block.range.start)
+                        .ok()
+                        .map(|ix| &parsed.blocks[ix])
+                        .filter(|block| matches!(block.kind, BlockKind::Heading(_)))
+                        .map(|block| block.start_line);
+                    let row = self.render_active_block(
                         slot_ix,
                         kind,
                         body_font_size,
@@ -2620,6 +2631,7 @@ impl Render for LiveView {
                         settings_language,
                         cx,
                     );
+                    let active = row.on_prepaint(self.measure_section(heading_line, true));
                     column = if reveal_find {
                         column.child(
                             div()
@@ -2768,6 +2780,7 @@ impl Render for LiveView {
                 }));
 
             if is_heading {
+                row = row.on_prepaint(self.measure_section(Some(heading_line), false));
                 row = row.child(
                     div()
                         .id(("live-heading-fold", heading_line))
@@ -2799,10 +2812,13 @@ impl Render for LiveView {
                             .size_3(),
                         )
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             if !this.folded_headings.remove(&heading_line) {
                                 this.folded_headings.insert(heading_line);
+                                this.deactivate_block(window, cx);
+                                this.section.line = heading_line;
+                                App::notify(cx, this.workspace.entity_id());
                             }
                             cx.notify();
                         })),
@@ -2871,6 +2887,7 @@ impl Render for LiveView {
         column = column.child(
             div()
                 .id("live-tail-canvas")
+                .on_prepaint(Self::finish_sections(cx))
                 .w_full()
                 .flex_1()
                 .min_h(px(280.))
@@ -2946,14 +2963,7 @@ impl Render for LiveView {
                             }))
                             .child(column),
                     )
-                    .vertical_scrollbar(&self.scroll)
-                    .when(show_toc_rail, |container| {
-                        container.child(ui.outline_rail(&headings, cx, move |line, window, cx| {
-                            view_entity.update(cx, |this, cx| {
-                                this.focus_block_for_line(line, window, cx);
-                            });
-                        }))
-                    }),
+                    .vertical_scrollbar(&self.scroll),
             )
             .when(mentions_count > 0, |this| {
                 this.child(
@@ -3211,6 +3221,12 @@ mod tests {
         assert_eq!(vis[2].index, 2);
         assert_eq!(vis[2].collapsed_count, 3);
         assert_eq!(vis[3].index, 6);
+        // Folded source must not come back as clickable empty rows in the
+        // gap before the next section, including when the heading is active.
+        for active in [None, Some(&doc.blocks[2].range)] {
+            let slots = build_render_slots(raw, &doc, active, None, &folded);
+            assert_eq!(slots.len(), vis.len());
+        }
 
         let active_range = doc.blocks[4].range.clone();
         let vis_active = visible_blocks(&doc.blocks, &folded, Some(&active_range));
