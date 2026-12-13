@@ -10,6 +10,7 @@ use crate::app::Workspace;
 use crate::document::Document;
 use crate::preview;
 use gpui_kit::assets;
+use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{
     self, Editor, EditorState, Input, InputEvent, InputState, TabSize, TextDecorationCollection,
@@ -2520,6 +2521,11 @@ impl Render for LiveView {
                 cx.theme().mono_font_family.clone(),
                 &style.typography,
             );
+            let title_style = StyleRefinement::default()
+                .text_size(px(title.size))
+                .font_family(title.family)
+                .font_weight(title.weight)
+                .line_height(relative(title.leading));
             if self.editing_title {
                 column = column.child(
                     div()
@@ -2532,10 +2538,7 @@ impl Render for LiveView {
                             Input::new(&self.title_input)
                                 .appearance(false)
                                 .bordered(false)
-                                .text_size(px(title.size))
-                                .font_family(title.family)
-                                .font_weight(title.weight)
-                                .line_height(relative(title.leading)),
+                                .refine_style(&title_style),
                         ),
                 );
             } else {
@@ -2547,10 +2550,7 @@ impl Render for LiveView {
                         .cursor_text()
                         .rounded(px(6.))
                         .hover(|s| s.bg(theme.muted.opacity(0.25)))
-                        .text_size(px(title.size))
-                        .font_family(title.family)
-                        .font_weight(title.weight)
-                        .line_height(relative(title.leading))
+                        .refine_style(&title_style)
                         .text_color(theme.foreground)
                         .child(doc_title.clone())
                         .on_click(cx.listener(|this, _, window, cx| {

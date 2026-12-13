@@ -117,7 +117,11 @@ impl Panel {
                 .collect::<Vec<_>>()
         };
         let sizes = numbers(10, 28, 1, 1.);
-        let font = l.text("font", "skrift");
+        let font = if self.section == 3 {
+            l.text("fallback font", "reserveskrift")
+        } else {
+            l.text("font", "skrift")
+        };
         let size = l.text("size (px)", "størrelse (px)");
         let body = l.text("Prose", "Brødtekst");
         let heading = l.text("Headings", "Overskrifter");

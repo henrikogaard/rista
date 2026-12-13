@@ -85,20 +85,26 @@ Syntax colours live under `highlight.syntax`; retain that nested object.
 
 ## Typography
 
-- The UI defaults to the theme font at 13 px. Section labels are uppercase,
-  semibold and muted.
-- [Writing typography](docs/typography.md) sets independent local fonts and
-  sizes for prose, headings, fenced code, Source and the interface.
-- Live and Preview default to 14 px prose with 1.5 leading. Heading weight
-  defaults to 600. Source and code use a monospace fallback such as Menlo.
-- Notes default to a centred 720 px column. The `wide` class lifts the cap,
-  while `narrow` and `readable` force it on.
+- Keep interface labels compact and distinguish headings with size and weight.
+  Source uses a configurable monospace family. Terminal preferences are separate.
+- Keep rendered text and the focused paragraph aligned. Compare wraps, line
+  spacing, caret position and scroll position at small and large sizes, including
+  with a custom line height. Change pane width as well as window width.
+- Readable line length is on by default. The nominal cap is 720 px before
+  pane padding. A note can opt out with `cssclasses: [wide]` or opt in with
+  `narrow` or `readable`. Snippets can supply another width.
 - Wikilinks keep the surrounding text size and carry a faint underline that
   strengthens on hover, so they read as links in monochrome palettes too.
 - Style snippets can supply a shared theme-color overlay and note-scoped
   typography and layout via JSON. Note-local styles resolve from frontmatter
   classes and never mutate the application theme. See
   [Style snippets](docs/style-snippets.md).
+
+[Writing typography](docs/typography.md) sets independent local fonts and
+sizes for prose, headings, fenced code, Source and the interface. The UI
+defaults to the theme font at 13 px. Live and Preview default to 14 px prose
+with 1.5 leading and heading weight 600. Source and code use a monospace
+fallback such as Menlo.
 
 ## Spacing & radius
 

@@ -1342,12 +1342,13 @@ impl Render for SettingsView {
                             )
                         },
                     )
-                    .child(crate::typography::entry(self.workspace.clone(), settings.language))
-                    .child(Self::row(
-                        cx,
-                        source_font,
-                        Select::new(&self.font_select).accessibility_label(source_font).w(px(180.)),
-                    ))
+                    .child(v_flex().gap_2()
+                        .child(crate::typography::entry(self.workspace.clone(), settings.language))
+                        .child(Self::row(
+                            cx,
+                            source_font,
+                            Select::new(&self.font_select).accessibility_label(source_font).w(px(180.)),
+                        )))
                     .child(Self::row(
                         cx,
                         settings

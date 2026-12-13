@@ -69,7 +69,11 @@ editor backgrounds, fenced-code background, inline-code background, and table
 header colors. Other note-local tokens do not affect workspace chrome. Source
 editor syntax colors remain unchanged. Local typography and readable width
 affect only the note. `wide` disables the width cap; `narrow` and `readable`
-force it. A snippet `readable_width` replaces the app cap (720 px by default).
+force it. A snippet `readable_width` replaces the normal 720 px cap.
+The example above sets it to 760 px.
+
+For sparse heading size or weight arrays, `null` preserves the value from an
+earlier snippet or the built-in style.
 
 The optional `typography` fields below share the controls in Writing typography.
 An omitted value inherits the previous layer.
@@ -83,9 +87,6 @@ An omitted value inherits the previous layer.
 | `paragraph_spacing`, `list_spacing` | 0–64 px and 0–40 px |
 | `page_margin` | 0–96 px on each side |
 | `align_left` | `true` for a left-aligned column, `false` for centred |
-
-For sparse heading size or weight arrays, `null` preserves the value from an
-earlier snippet or the built-in style.
 
 Files are reloaded while Rísta runs after changes settle. Invalid JSON, invalid
 values, unknown fields or color tokens, unreadable files, symbolic links,

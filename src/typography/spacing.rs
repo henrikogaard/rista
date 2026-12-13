@@ -240,12 +240,45 @@ fn space_clusters(line: &mut LineLayout, text: &str, gap: Pixels) {
         glyph.position.x += offset;
         previous = Some(cluster);
     }
-    line.width += offset;
+    // The editor measures a prefix in isolation. TextView uses the next
+    // glyph's x in the full line. Include the final cluster's advance so
+    // the two break at the same word, even at a fractional pixel boundary.
+    if previous.is_some() {
+        line.width += offset + gap;
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{point, px, space_clusters, FontId, GlyphId, LineLayout, ShapedGlyph, ShapedRun};
+
+    #[test]
+    fn writing_typography_wraps_measured_prefixes_at_the_same_x_as_rendered_words() {
+        let line = |text: &str| {
+            let mut line = LineLayout {
+                font_size: px(22.),
+                ascent: px(16.),
+                descent: px(6.),
+                width: px(10. * text.len() as f32),
+                len: text.len(),
+                runs: vec![ShapedRun {
+                    font_id: FontId(1),
+                    glyphs: (0..text.len())
+                        .map(|index| ShapedGlyph {
+                            id: GlyphId(0),
+                            position: point(px(index as f32 * 10.), px(0.)),
+                            index,
+                            is_emoji: false,
+                        })
+                        .collect(),
+                }],
+            };
+            space_clusters(&mut line, text, px(0.5));
+            line
+        };
+        assert_eq!(line("bay. ").width, line("bay. The").x_for_index(5));
+        assert_eq!(line("").width, px(0.));
+    }
 
     #[test]
     fn writing_typography_keeps_combining_marks_and_byte_indices_intact() {
@@ -269,7 +302,7 @@ mod tests {
             }],
         };
         space_clusters(&mut line, "e\u{301}x", px(1.5));
-        assert_eq!(line.width, px(21.5));
+        assert_eq!(line.width, px(23.));
         assert_eq!(line.runs[0].glyphs[1].position.x, px(0.));
         assert_eq!(line.x_for_index(3), px(11.5));
         assert_eq!(line.index_for_x(px(12.)), Some(3));
