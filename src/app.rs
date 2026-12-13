@@ -17652,6 +17652,14 @@ impl Render for Workspace {
             .when(!self.zen || self.hotkey_warning.is_some(), |this| {
                 this.child(self.render_title_bar(window, cx))
             })
+            // The macOS window buttons remain visible when Zen hides the tabs.
+            .when(
+                cfg!(target_os = "macos")
+                    && self.zen
+                    && !window.is_fullscreen()
+                    && self.hotkey_warning.is_none(),
+                |this| this.child(TitleBar::new().bg(cx.theme().background).border_0()),
+            )
             .when_some(self.hotkey_warning.clone(), |this, notice| {
                 this.child(
                     div()

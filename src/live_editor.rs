@@ -2462,7 +2462,15 @@ impl LiveView {
             .w_full()
             .my(px(my_px))
             .child(block_surface)
-            .when_some(toolbar, |container, bar| container.child(bar))
+            // The first row's toolbar extends over the next block. Paint it
+            // after that block and keep the covered links out of hit testing.
+            .when_some(toolbar, |container, bar| {
+                if slot_ix == 0 {
+                    container.child(deferred(bar.occlude()))
+                } else {
+                    container.child(bar)
+                }
+            })
             .into_any_element()
     }
 }
