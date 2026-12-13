@@ -26,6 +26,7 @@ actions!(
         MoveLineUp,
         MoveLineDown,
         ToggleCheckbox,
+        ProseAssistance,
         ScheduleTask,
         ToggleItalic,
         DuplicateBlock,

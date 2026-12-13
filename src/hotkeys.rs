@@ -355,6 +355,14 @@ const ACTION_COMMANDS: &[CommandSpec] = &[
         ToggleTypewriter
     ),
     action_command!(
+        "prose_assistance",
+        "Prose assistance…",
+        "Skrivehjelp…",
+        Some("secondary-;"),
+        None,
+        ProseAssistance
+    ),
+    action_command!(
         "writing_focus",
         "Writing focus…",
         "Skrivefokus…",
@@ -854,9 +862,13 @@ fn parse_config(source: &str) -> Result<KeymapConfig, HotkeyNotice> {
             );
         }
     }
-    // These palette commands used to have no defaults. A pre-existing
+    // Preserve previously assigned shortcuts. A pre-existing
     // assignment takes precedence over a new default on keymap load.
-    for id in ["toggle_focus_mode", "toggle_typewriter_mode"] {
+    for id in [
+        "toggle_focus_mode",
+        "toggle_typewriter_mode",
+        "prose_assistance",
+    ] {
         if bindings.contains_key(id) {
             continue;
         }
