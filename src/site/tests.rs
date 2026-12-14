@@ -58,7 +58,23 @@ fn only_selected_pages_and_assets_leave_the_vault() {
     let home = &site.pages["index.html"];
     assert_eq!(home.page.assets.len(), 1);
     assert_eq!(home.page.omitted_links, 3);
-    assert_eq!(home.page.omitted_targets, ["Log", "Private", "Missing"]);
+    assert_eq!(
+        home.page
+            .omitted_targets
+            .iter()
+            .map(|t| t.target.as_str())
+            .collect::<Vec<_>>(),
+        ["Log", "Private.md", "Missing"]
+    );
+    use crate::publish::Reason;
+    assert_eq!(
+        home.page
+            .omitted_targets
+            .iter()
+            .map(|t| t.reason)
+            .collect::<Vec<_>>(),
+        [Reason::Ambiguous, Reason::Excluded, Reason::Unresolved]
+    );
     assert_eq!(home.page.omitted_embeds, 1);
     assert_eq!(home.broken, ["#yesterday"]);
     assert!(!home.page.html.contains("href=\"#yesterday\""));
@@ -287,7 +303,8 @@ fn sharing_the_vault_index_keeps_the_same_html() {
     for (path, expected) in files.iter().zip(individual) {
         let page = inventory.render(text, path, &style).unwrap();
         assert_eq!(page.html, expected);
-        assert_eq!(page.omitted_targets, ["note-42"]);
+        assert_eq!(page.omitted_targets.len(), 1);
+        assert_eq!(page.omitted_targets[0].target, "note-42.md");
         assert!(!page.html.contains("note-42"));
     }
     eprintln!(

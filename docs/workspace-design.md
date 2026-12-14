@@ -155,8 +155,10 @@ readable column at a given pane width.
   Narrow windows keep the first two pinned workspace buttons, medium
   windows keep three. **More workspace actions** holds the rest when at
   least two actions would move. Pin order stays the same. Inactive tabs
-  shorten first. Opening a note or resizing the window brings the selected
-  tab into view. You can still scroll sideways while **New note** stays put.
+  shorten first. In crowded strips, the count beside **New note** opens
+  a list of all notes in that pane. Choose a title with the arrow keys and
+  Return. Opening a note or resizing the window brings the selected tab
+  into view. You can still scroll sideways while **New note** stays put.
   Document actions belong to their own pane.
   Change their order and visibility in
   [Settings](settings.md#customize-the-toolbars-and-status-bar).

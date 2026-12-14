@@ -30,11 +30,16 @@ impl SettingsView {
                     }, window);
                 })));
         for bar in Bar::ALL {
-            rows = rows.child(ui.section(bar.label(language), cx).mt_2());
+            rows = rows.child(
+                ui.section(bar.label(language), cx)
+                    .mt_3()
+                    .font_semibold()
+                    .text_color(cx.theme().foreground),
+            );
             if bar == Bar::Status {
                 rows = rows.child(div().text_xs().text_color(cx.theme().muted_foreground).child(language.text(
-                    "Pin figures here or choose Zen to show them in Zen mode. Set writing goals in the command palette.",
-                    "Fest tall her eller velg Zen for å vise dem i Zen-modus. Angi skrivemål i kommandopaletten.",
+                    "Switches control the status bar. Choose Zen separately to show figures in Zen mode. Set writing goals in the command palette.",
+                    "Bryterne styrer statuslinjen. Velg Zen separat for å vise tall i Zen-modus. Angi skrivemål i kommandopaletten.",
                 )));
             }
             let pinned = layout.visible(bar);
@@ -47,11 +52,6 @@ impl SettingsView {
             for (index, tool) in pinned.chain(hidden).enumerate() {
                 let name = tool.label(language);
                 let visible = index < count;
-                let action = if visible {
-                    language.text("Hide", "Skjul")
-                } else {
-                    language.text("Pin", "Fest")
-                };
                 let mut controls = h_flex().items_center().gap_1();
                 if visible {
                     for (delta, icon, verb, disabled) in [
@@ -130,21 +130,21 @@ impl SettingsView {
                         cx,
                         name,
                         controls.child(
-                            Button::new(("pin-tool", tool as usize))
+                            Switch::new(("pin-tool", tool as usize))
                                 .small()
-                                .ghost()
-                                .min_w(px(56.))
-                                .label(action)
-                                .accessibility_label(format!("{action} · {name}"))
-                                .on_click(cx.listener(move |this, _, window, cx| {
+                                .color(cx.theme().muted_foreground)
+                                .checked(visible)
+                                .accessibility_label(format!("{} · {name}", bar.label(language)))
+                                .on_click(cx.listener(move |this, checked, window, cx| {
                                     this.update_setting(
                                         cx,
-                                        |s| s.toolbar_layout.set_pinned(tool, !visible),
+                                        |s| s.toolbar_layout.set_pinned(tool, *checked),
                                         window,
                                     );
                                 })),
                         ),
                     )
+                    .min_h(ui.target)
                     .group("toolbar-item"),
                 );
             }

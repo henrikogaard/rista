@@ -12,6 +12,7 @@ pub(super) struct NoteFind {
     focus: FocusHandle,
     query: Entity<InputState>,
     replacement: Entity<InputState>,
+    show_replace: bool,
     return_to_preview: bool,
     undo_replacement: bool,
     source_hint: Option<String>,
@@ -241,6 +242,7 @@ impl Workspace {
                 focus: cx.focus_handle(),
                 query,
                 replacement,
+                show_replace: false,
                 return_to_preview,
                 undo_replacement: false,
                 source_hint: None,
@@ -301,6 +303,17 @@ impl Workspace {
                 editor.next_search_match(cx);
             }
         });
+        find.reveal(cx);
+    }
+
+    fn show_replacement(&mut self, show: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(find) = &mut self.note_find else {
+            return;
+        };
+        find.show_replace = show;
+        let field = if show { &find.replacement } else { &find.query };
+        field.read(cx).focus_handle(cx).focus(window, cx);
+        // Recheck the match against the new viewport after changing the bar height.
         find.reveal(cx);
     }
 
@@ -369,6 +382,7 @@ impl Workspace {
         let count = session.matcher.label();
         let match_case = !session.case_insensitive;
         let editable = can_replace(find.mode, document.is_read_only());
+        let expanded = find.show_replace;
         let field = |state: &Entity<InputState>, label: String| {
             div()
                 .flex_1()
@@ -390,11 +404,30 @@ impl Workspace {
         );
         // Reserve one shared column for both rows. Keep a complete group
         // together when a narrow pane wraps it below the input.
-        let width = px(if editable { 168. } else { 285. })
-            .max(cx.theme().font_size * if editable { 11. } else { 20. })
+        let width = px(if editable { 192. } else { 285. })
+            .max(cx.theme().font_size * if editable { 13. } else { 20. })
             + cx.theme().font_size * (count.len().saturating_sub(5) as f32 * 0.65);
         let controls = || row().w(width).max_w_full().flex_none().justify_end();
         let actions = controls()
+            .when(editable, |row| {
+                let label = if expanded {
+                    self.tr("Hide Replace", "Skjul erstatt")
+                } else {
+                    self.tr("Show Replace (Tab)", "Vis erstatt (Tab)")
+                };
+                row.child(
+                    control("note-find-expand", label)
+                        .icon(if expanded {
+                            assets::IconName::ChevronDown
+                        } else {
+                            assets::IconName::ChevronRight
+                        })
+                        .toggled(expanded)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.show_replacement(!expanded, window, cx)
+                        })),
+                )
+            })
             .child(
                 div()
                     .id("note-find-count")
@@ -451,9 +484,7 @@ impl Workspace {
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.set_view_mode(ViewMode::Source, window, cx);
                             this.pending_editor_focus = None;
-                            if let Some(find) = &this.note_find {
-                                find.replacement.read(cx).focus_handle(cx).focus(window, cx);
-                            }
+                            this.show_replacement(true, window, cx);
                         })),
                 )
             })
@@ -501,18 +532,16 @@ impl Workspace {
                     cx.stop_propagation();
                 },
             ))
-            .capture_action::<input::IndentInline>(cx.listener(|this, _, window, cx| {
+            .capture_action::<input::IndentInline>(cx.listener(move |this, _, window, cx| {
                 let Some(find) = &this.note_find else { return };
-                if find.mode != ViewMode::Preview
-                    && find.query.read(cx).focus_handle(cx).is_focused(window)
-                {
-                    find.replacement.read(cx).focus_handle(cx).focus(window, cx);
+                if editable && find.query.read(cx).focus_handle(cx).is_focused(window) {
+                    this.show_replacement(true, window, cx);
                     cx.stop_propagation();
                 }
             }))
             .capture_action::<input::Undo>(cx.listener(Self::undo_note_replacement))
             .child(row().child(query).child(actions))
-            .when(editable, |bar| {
+            .when(editable && expanded, |bar| {
                 bar.child(
                     row()
                         .child(field(

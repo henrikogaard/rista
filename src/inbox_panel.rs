@@ -51,23 +51,39 @@ impl Workspace {
                 .submit_on_enter(true)
                 .placeholder(placeholder)
         });
-        let title = self.tr("Quick capture", "Hurtignotat");
-        let hint = self.tr(
-            "Enter to save · Shift+Enter for a new line",
-            "Enter for å lagre · Shift+Enter for ny linje",
-        );
+        let language = self.settings.language;
+        let hint = self.tr("Shift+Enter for a new line", "Shift+Enter for ny linje");
         let view = cx.entity();
+        let confirm: DialogConfirm = Rc::new({
+            let input = input.clone();
+            move |_, window, cx| {
+                let text = input.read(cx).value().to_string();
+                let saved = !text.trim().is_empty()
+                    && view.update(cx, |this, cx| this.capture_to_inbox(&text, cx));
+                if saved {
+                    view.update(cx, |this, cx| this.refocus(window, cx));
+                } else {
+                    input.update(cx, |input, cx| input.focus(window, cx));
+                }
+                saved
+            }
+        });
         window.open_dialog(cx, {
             let input = input.clone();
             move |dialog, _window, cx| {
                 dialog
-                    .title(title)
+                    .named_dialog(language.text("Quick capture", "Hurtignotat"), language)
                     .w(px(440.))
                     .child(
                         v_flex()
                             .w_full()
                             .gap_2()
-                            .child(Textarea::new(&input).h(px(96.)).appearance(true))
+                            .child(
+                                Textarea::new(&input)
+                                    .aria_label(placeholder)
+                                    .h(px(96.))
+                                    .appearance(true),
+                            )
                             .child(
                                 div()
                                     .text_xs()
@@ -75,17 +91,14 @@ impl Workspace {
                                     .child(hint),
                             ),
                     )
+                    .footer(dialog_footer(
+                        language.text("Cancel", "Avbryt"),
+                        ("capture-save", language.text("Save ↵", "Lagre ↵")),
+                        confirm.clone(),
+                    ))
                     .on_ok({
-                        let view = view.clone();
-                        let input = input.clone();
-                        move |_, window, cx| {
-                            let text = input.read(cx).value().to_string();
-                            view.update(cx, |this, cx| {
-                                this.capture_to_inbox(&text, cx);
-                                this.refocus(window, cx);
-                            });
-                            true
-                        }
+                        let confirm = confirm.clone();
+                        move |event, window, cx| confirm(event, window, cx)
                     })
             }
         });
@@ -95,13 +108,10 @@ impl Workspace {
     }
 
     /// Writes one capture note through the same path as `rista inbox`.
-    fn capture_to_inbox(&mut self, text: &str, cx: &mut Context<Self>) {
+    fn capture_to_inbox(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
         let Some(root) = self.vault.read(cx).root.clone() else {
-            return;
+            return false;
         };
-        if text.trim().is_empty() {
-            return;
-        }
         let command = crate::cli::Command::Inbox {
             vault: root,
             text: Some(text.to_string()),
@@ -111,8 +121,12 @@ impl Workspace {
             Ok(_) => {
                 self.vault.update(cx, |vault, cx| vault.refresh(cx));
                 self.note_status(self.tr("Captured to Inbox", "Lagt i innboksen"), cx);
+                true
             }
-            Err(error) => self.note_status(error.message(self.settings.language).to_owned(), cx),
+            Err(error) => {
+                self.note_status(error.message(self.settings.language).to_owned(), cx);
+                false
+            }
         }
     }
 

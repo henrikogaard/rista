@@ -3,7 +3,7 @@
 use super::*;
 use crate::accessibility::ActionExt;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::{MoveDown, MoveUp};
+use gpui_kit::component::input::{Enter, MoveDown, MoveUp};
 use gpui_kit::component::Icon;
 
 pub(super) struct Navigation {
@@ -151,7 +151,10 @@ impl SettingsView {
         cx.notify();
     }
 
-    pub(super) fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_selected(&mut self, _: &Enter, window: &mut Window, cx: &mut Context<Self>) {
+        // A single-line input propagates Return after submission. Consume it
+        // here so a subsequent input change cannot reset the selected result.
+        cx.stop_propagation();
         if self.nav.page.is_some() {
             if self.filtering_shortcuts() && self.matching_shortcuts(cx).is_empty() {
                 return;
@@ -214,7 +217,9 @@ impl SettingsView {
                             Target::Shortcut(spec) => {
                                 hotkeys::shortcut_for(cx, root.as_deref(), spec.id)
                                     .map(|key| catalog::key_label(&key))
-                                    .unwrap_or_else(|| group.into())
+                                    .unwrap_or_else(|| {
+                                        language.text("Unbound", "Ikke tilordnet").into()
+                                    })
                             }
                             _ if group == name => String::new(),
                             _ => group.to_string(),
@@ -224,7 +229,7 @@ impl SettingsView {
                         } else {
                             format!("{name} · {hint}")
                         };
-                        h_flex()
+                        let row = h_flex()
                             .id(("settings-result", ix))
                             .named_action(label, colors.ring)
                             .w_full()
@@ -260,7 +265,36 @@ impl SettingsView {
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.nav.selected = ix;
                                 this.navigate(Some(target), window, cx)
-                            }))
+                            }));
+                        // Keep one scroll child per destination. Headings are
+                        // attached to their first row and never take focus.
+                        let heading = match target {
+                            Target::Setting(_) if ix == 0 => {
+                                language.text("Settings", "Innstillinger")
+                            }
+                            Target::Shortcut(_)
+                                if ix == 0
+                                    || !matches!(self.nav.results[ix - 1], Target::Shortcut(_)) =>
+                            {
+                                group
+                            }
+                            _ => return row.into_any_element(),
+                        };
+                        v_flex()
+                            .flex_shrink_0()
+                            .when(ix > 0, |block| block.mt_2())
+                            .child(
+                                metrics
+                                    .section(heading, cx)
+                                    .id(("settings-group", ix))
+                                    .role(Role::Heading)
+                                    .aria_label(heading)
+                                    .px_2()
+                                    .py_1()
+                                    .font_semibold(),
+                            )
+                            .child(row)
+                            .into_any_element()
                     }),
             )
     }
@@ -479,6 +513,7 @@ impl Render for SettingsView {
             .child(
                 div()
                     .w_full()
+                    .capture_action(cx.listener(Self::open_selected))
                     .when(!self.filtering_shortcuts(), |view| {
                         view.capture_action(
                             cx.listener(|this, _: &MoveUp, _, cx| this.move_selection(-1, cx)),

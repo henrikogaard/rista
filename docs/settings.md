@@ -13,8 +13,8 @@ browse all categories.
 
 Search for **Vault preferences**, **Writing typography** or **Theme gallery**
 to open the panel directly. They are also in **General**, **Typography**
-and **Appearance**, respectively. Matching keyboard shortcuts appear below
-the panel in search results.
+and **Appearance**, respectively. Results group matching settings first,
+then keyboard shortcuts. Choosing a shortcut opens its binding editor.
 
 The command palette (⌘K) also has a **Settings** group. Choose a setting
 there to go straight to its control. For example, **Editor · Soft wrap**
@@ -61,14 +61,16 @@ Changes to app shortcuts preserve active vault bindings.
 paths relative to each vault. Leave a note folder empty to use the vault
 root. Press Return or leave a text field to save a valid entry. An inline
 warning marks an invalid folder. The last valid folder stays in use.
+As you type a date format, the filename beneath it shows what the pattern
+would produce today.
 
 ## Customize the toolbars and status bar
 
 Open **Toolbars and status bar** or search for `toolbar` or `verktøylinje`.
 Each window remembers its own choices, including when you save a workspace.
 
-- Choose **Hide** to remove a button or a status item. Its shortcut still
-  works. Choose **Pin** at the end of its group to put it back.
+- Turn an item's switch off to hide it. Its shortcut still works. Turn the
+  switch back on at the end of its group to show it again.
 - Hover over a pinned item or press Tab to reveal **Move up** and
   **Move down**. These actions move the item left or right.
   You can adjust each view mode, readable width, backlinks and properties

@@ -232,28 +232,20 @@ impl SettingsView {
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder(search_prompt(settings.language)));
         let mut subs = Vec::new();
-        subs.push(cx.subscribe_in(
-            &search,
-            window,
-            |this, _, event: &InputEvent, window, cx| match event {
-                InputEvent::Change => this.refresh_results(cx),
-                InputEvent::PressEnter { .. } => this.open_selected(window, cx),
-                _ => {}
-            },
-        ));
-        subs.push(cx.subscribe_in(
-            &hotkey_search,
-            window,
-            |this, _, event: &InputEvent, window, cx| match event {
-                InputEvent::Change => {
+        subs.push(cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.refresh_results(cx);
+            }
+        }));
+        subs.push(
+            cx.subscribe(&hotkey_search, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
                     this.expanded_shortcut = None;
                     this.nav.scroll.set_offset(Point::default());
                     cx.notify();
                 }
-                InputEvent::PressEnter { .. } => this.open_selected(window, cx),
-                _ => {}
-            },
-        ));
+            }),
+        );
         subs.push(cx.subscribe_in(
             &spell_language_search,
             window,
@@ -285,6 +277,9 @@ impl SettingsView {
                 format_input,
                 window,
                 move |this, state, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        cx.notify();
+                    }
                     if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                         return;
                     }
@@ -452,6 +447,9 @@ impl SettingsView {
             &daily_format_input,
             window,
             |this, state, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
                 if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                     return;
                 }
@@ -483,6 +481,9 @@ impl SettingsView {
             &unique_format_input,
             window,
             |this, state, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
                 if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                     return;
                 }
@@ -1445,6 +1446,42 @@ impl SettingsView {
         )
     }
 
+    fn format_row(
+        cx: &App,
+        id: Setting,
+        label: &'static str,
+        input: &Entity<InputState>,
+    ) -> gpui_kit::Div {
+        let preview = filename_example(
+            id,
+            &input.read(cx).value(),
+            chrono::Local::now().naive_local(),
+        );
+        v_flex()
+            .gap_1()
+            .child(Self::row(
+                cx,
+                label,
+                Input::new(input).aria_label(label).w(px(180.)),
+            ))
+            .child(h_flex().w_full().justify_end().min_h(px(16.)).when_some(
+                preview,
+                |row, name| {
+                    row.child(
+                        div()
+                            .id(("filename-example", id as usize))
+                            .role(Role::Label)
+                            .aria_label(format!("{label} · {name}"))
+                            .w(px(180.))
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .truncate()
+                            .child(name),
+                    )
+                },
+            ))
+    }
+
     fn row(cx: &App, label: impl IntoElement, control: impl IntoElement) -> gpui_kit::Div {
         h_flex()
             .w_full()
@@ -2269,12 +2306,7 @@ impl SettingsView {
                         Input::new(&self.daily_dir_input).aria_label(settings.language.text("Daily note folder", "Mappe for dagsnotater")).w(px(180.)),
                     ))
                     .children(folder_error(&self.daily_dir_input, cx)),
-                Setting::DailyFormat => v_flex().gap_2()
-                    .child(Self::row(
-                        cx,
-                        settings.language.text("Daily note format", "Format for dagsnotater"),
-                        Input::new(&self.daily_format_input).aria_label(settings.language.text("Daily note format", "Format for dagsnotater")).w(px(180.)),
-                    )),
+                Setting::DailyFormat => Self::format_row(cx, id, label, &self.daily_format_input),
                 Setting::UniqueFolder => v_flex().gap_2()
                     .child(Self::row(
                         cx,
@@ -2282,12 +2314,7 @@ impl SettingsView {
                         Input::new(&self.unique_dir_input).aria_label(settings.language.text("Unique note folder", "Mappe for unike notater")).w(px(180.)),
                     ))
                     .children(folder_error(&self.unique_dir_input, cx)),
-                Setting::UniqueFormat => v_flex().gap_2()
-                    .child(Self::row(
-                        cx,
-                        settings.language.text("Unique note format", "Format for unike notater"),
-                        Input::new(&self.unique_format_input).aria_label(settings.language.text("Unique note format", "Format for unike notater")).w(px(180.)),
-                    )),
+                Setting::UniqueFormat => Self::format_row(cx, id, label, &self.unique_format_input),
                 Setting::Week | Setting::Month | Setting::Quarter | Setting::Year => {
                     let (index, folder_label, format_label) = match id {
                         Setting::Week => (0, language.text("Weekly note folder", "Mappe for ukesnotater"), language.text("Weekly note format", "Format for ukesnotater")),
@@ -2299,7 +2326,7 @@ impl SettingsView {
                     v_flex().gap_3()
                         .child(Self::row(cx, folder_label, Input::new(dir).aria_label(folder_label).w(px(180.))))
                         .children(folder_error(dir, cx))
-                        .child(Self::row(cx, format_label, Input::new(format).aria_label(format_label).w(px(180.))))
+                        .child(Self::format_row(cx, id, format_label, format))
                 }
                 Setting::Hotkeys => v_flex().child(self.hotkeys_section(language, window, cx)),
                 Setting::Agents => v_flex().child(
@@ -2390,6 +2417,18 @@ impl SettingsView {
     }
 }
 
+fn filename_example(id: Setting, pattern: &str, now: chrono::NaiveDateTime) -> Option<String> {
+    let pattern = pattern.trim();
+    if pattern.is_empty() {
+        return None;
+    }
+    Some(if id == Setting::UniqueFormat {
+        format!("{}.md", crate::bases::format_moment(now, pattern))
+    } else {
+        crate::settings::period_filename(now.date(), pattern)
+    })
+}
+
 // Use the app language even when it differs from the system locale.
 // Only installed spell-check identifiers reach Foundation.
 fn spell_language_name(code: &str, language: Language) -> String {
@@ -2431,6 +2470,31 @@ fn valid_folder(dir: &str, required: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{app_controls, valid_folder, Settings, ViewMode, FONT_SIZES};
+
+    #[test]
+    fn filename_examples_use_period_midnight_and_unique_note_time() {
+        use super::{filename_example, Setting};
+        let now = chrono::NaiveDate::from_ymd_opt(2021, 1, 1)
+            .unwrap()
+            .and_hms_opt(13, 45, 0)
+            .unwrap();
+        for (id, pattern, expected) in [
+            (
+                Setting::DailyFormat,
+                " DD.MM.YYYY-HHmm ",
+                "01.01.2021-0000.md",
+            ),
+            (Setting::UniqueFormat, "YYYYMMDDHHmm", "202101011345.md"),
+            (Setting::Week, "GGGG-[W]WW", "2020-W53.md"),
+            (Setting::Quarter, "YYYY-[Q]Q", "2021-Q1.md"),
+        ] {
+            assert_eq!(
+                filename_example(id, pattern, now).as_deref(),
+                Some(expected)
+            );
+        }
+        assert!(filename_example(Setting::Year, " ", now).is_none());
+    }
 
     #[test]
     #[cfg(target_os = "macos")]

@@ -31,7 +31,9 @@ impl Workspace {
         let source = doc.path.clone();
         let text = doc.editor.read(cx).value().to_string();
         let root = doc.vault_root.clone();
-        let files = self.vault.read(cx).attachment_path_snapshot();
+        let vault = self.vault.read(cx);
+        let mut files = Arc::unwrap_or_clone(vault.attachment_path_snapshot());
+        files.extend_from_slice(&vault.notes);
         let style = Style::publication(lang, false, cx);
         self.refocus(window, cx);
         self.note_status(
@@ -240,10 +242,7 @@ impl Publication {
                 "Bare dette øyeblikksbildet, også ulagrede endringer. Ingen egenskaper, historikk eller lenkede notater. Bilder bygges inn uten opprinnelige metadata.",
             )));
         if page.omitted_links + page.omitted_embeds > 0 {
-            let links = l.text(
-                "Private or unresolved links omitted",
-                "Private eller ukjente lenker utelatt",
-            );
+            let links = l.text("Links omitted", "Utelatte lenker");
             let embeds = l.text(
                 "Missing or unsupported embeds omitted",
                 "Manglende eller ustøttede innebygginger utelatt",
@@ -276,14 +275,19 @@ impl Publication {
             } else if i < outgoing {
                 page.external_links[i - page.assets.len()].clone()
             } else {
-                let raw = &page.omitted_targets[i - outgoing];
-                let name = crate::vault::percent_decode(raw);
-                let label = if name.chars().any(char::is_control) || name.contains('�') {
-                    raw
-                } else {
-                    &name
-                };
-                format!("{} · {label}", l.text("Omitted", "Utelatt"))
+                let ix = i - outgoing;
+                let item = &page.omitted_targets[ix];
+                // Keep the reason visible when a group continues on a new page.
+                if i == self.offset || ix == 0 || page.omitted_targets[ix - 1].reason != item.reason
+                {
+                    body = body.child(
+                        div()
+                            .text_xs()
+                            .font_semibold()
+                            .child(item.reason.heading(l)),
+                    );
+                }
+                item.target.clone()
             };
             body = body.child(
                 div()

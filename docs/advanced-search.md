@@ -4,6 +4,10 @@ Choose **Search vault contents** from the sidebar, the Edit menu or either
 picker to search across notes. Use **Find in note** for the active document
 and **Quick switcher** to open a file or folder by name.
 
+In a note, ⌘F opens just the query row. Use Return and Shift-Return to
+move between matches. In an editable mode, press Tab in the query or use
+the chevron to show **Replace**. Escape returns to the note.
+
 Use **Filters** to insert a search operator. Click a result once to preview
 the matching passage. Long excerpts start near the match. Table rows show
 readable cell text unless the matching text needs the original Markdown.

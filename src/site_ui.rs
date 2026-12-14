@@ -437,11 +437,15 @@ impl SiteDialog {
                     page.omitted_embeds
                 ));
             }
-            for target in &page.omitted_targets {
-                row = row.child(format!(
-                    "{} · {target}",
-                    l.text("Omitted link", "Utelatt lenke")
-                ));
+            for group in page.omitted_targets.chunk_by(|a, b| a.reason == b.reason) {
+                row = row
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_semibold()
+                            .child(group[0].reason.heading(l)),
+                    )
+                    .children(group.iter().map(|item| item.target.clone()));
             }
             for href in &entry.broken {
                 row = row.child(format!(
