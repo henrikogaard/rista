@@ -12,6 +12,7 @@ pub(super) struct Navigation {
     results: Vec<Target>,
     selected: usize,
     pub(super) scroll: ScrollHandle,
+    results_scroll: ScrollHandle,
     focus_control: bool,
 }
 
@@ -23,6 +24,7 @@ impl Navigation {
             results: Self::categories(),
             selected: 0,
             scroll: ScrollHandle::new(),
+            results_scroll: ScrollHandle::new(),
             focus_control: false,
         }
     }
@@ -43,14 +45,22 @@ pub(super) fn search_prompt(language: Language) -> &'static str {
     )
 }
 
-fn scope_hint(language: Language) -> &'static str {
-    language.text(
-        "Changes save immediately. View mode applies to this pane. Folder paths start at the vault root.",
-        "Endringer lagres straks. Visningen gjelder denne ruten. Mappestier starter i roten av hvelvet.",
-    )
-}
-
 impl SettingsView {
+    fn filtering_shortcuts(&self) -> bool {
+        matches!(
+            self.nav.page,
+            Some(Target::Category(Category::Shortcuts) | Target::Setting(Setting::Hotkeys))
+        )
+    }
+
+    pub(crate) fn active_search(&self) -> &Entity<InputState> {
+        if self.filtering_shortcuts() {
+            &self.hotkey_search
+        } else {
+            &self.nav.search
+        }
+    }
+
     pub(crate) fn open(
         &mut self,
         target: Option<Target>,
@@ -63,24 +73,44 @@ impl SettingsView {
         self.nav
             .search
             .update(cx, |input, cx| input.set_value("", window, cx));
+        self.refresh_results(cx);
         self.navigate(target, window, cx);
     }
 
     fn navigate(&mut self, page: Option<Target>, window: &mut Window, cx: &mut Context<Self>) {
         self.recording = None;
+        self.expanded_shortcut = None;
+        if let Some(Target::Setting(
+            id @ (Setting::Gallery | Setting::WritingTypography | Setting::Vault),
+        )) = page
+        {
+            // Keep the search mounted underneath the panel. A palette jump
+            // arrives while the workspace is already being updated.
+            self.nav
+                .search
+                .update(cx, |input, cx| input.focus(window, cx));
+            let workspace = self.workspace.clone();
+            let language = self.settings_cache.language;
+            window.defer(cx, move |window, cx| match id {
+                Setting::Gallery => {
+                    let _ = workspace.update(cx, |ws, cx| theme::gallery::open(ws, window, cx));
+                }
+                Setting::WritingTypography => crate::typography::open(workspace, window, cx),
+                _ => crate::scoped_preferences::open(workspace, language, window, cx),
+            });
+            cx.notify();
+            return;
+        }
         self.nav.page = page;
-        self.nav.focus_control = page.is_some();
+        self.nav.focus_control = page.is_some() && !self.filtering_shortcuts();
         self.nav.scroll.set_offset(Point::default());
         if page.is_none() {
-            self.refresh_results(cx);
-        } else if matches!(
-            page,
-            Some(Target::Category(Category::Shortcuts) | Target::Setting(Setting::Hotkeys))
-        ) {
+            self.update_results(cx);
+        } else if self.filtering_shortcuts() {
             self.hotkey_search
                 .update(cx, |input, cx| input.set_value("", window, cx));
         }
-        self.nav.search.update(cx, |input, cx| {
+        self.active_search().update(cx, |input, cx| {
             input.focus(window, cx);
             if page.is_none() {
                 input.select_all(window, cx);
@@ -90,6 +120,12 @@ impl SettingsView {
     }
 
     pub(super) fn refresh_results(&mut self, cx: &mut Context<Self>) {
+        self.nav.selected = 0;
+        self.nav.results_scroll.set_offset(Point::default());
+        self.update_results(cx);
+    }
+
+    fn update_results(&mut self, cx: &mut Context<Self>) {
         let query = self.nav.search.read(cx).value();
         self.nav.results = if query.trim().is_empty() {
             Navigation::categories()
@@ -101,14 +137,20 @@ impl SettingsView {
             .results
             .retain(|target| target.available(&self.settings_cache));
         self.nav.page = None;
-        self.nav.selected = 0;
-        self.nav.scroll.set_offset(Point::default());
+        self.nav.selected = self
+            .nav
+            .selected
+            .min(self.nav.results.len().saturating_sub(1));
+        self.nav.focus_control = false;
         self.recording = None;
         cx.notify();
     }
 
     pub(super) fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.nav.page.is_some() {
+            if self.filtering_shortcuts() && self.matching_shortcuts(cx).is_empty() {
+                return;
+            }
             self.nav.focus_control = true;
             cx.notify();
         } else if let Some(target) = self.nav.results.get(self.nav.selected).copied() {
@@ -119,13 +161,13 @@ impl SettingsView {
     fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
         cx.stop_propagation();
         if self.nav.page.is_some() {
-            self.refresh_results(cx);
+            self.update_results(cx);
         }
         let len = self.nav.results.len();
         if len > 0 {
             self.nav.selected =
                 (self.nav.selected as isize + delta).rem_euclid(len as isize) as usize;
-            self.nav.scroll.scroll_to_item(self.nav.selected);
+            self.nav.results_scroll.scroll_to_item(self.nav.selected);
             cx.notify();
         }
     }
@@ -138,7 +180,7 @@ impl SettingsView {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .track_scroll(&self.nav.scroll)
+            .track_scroll(&self.nav.results_scroll)
             .gap_0p5()
             .when(self.nav.results.is_empty(), |view| {
                 view.child(
@@ -208,6 +250,7 @@ impl SettingsView {
                                     .text_color(colors.muted_foreground),
                             )
                             .on_click(cx.listener(move |this, _, window, cx| {
+                                this.nav.selected = ix;
                                 this.navigate(Some(target), window, cx)
                             }))
                     }),
@@ -232,8 +275,7 @@ impl SettingsView {
                         let preview = std::mem::take(&mut this.preview);
                         this.apply_patch(cx, |s| preview.restore(s), window, false);
                         this.preview = Default::default();
-                        this.nav
-                            .search
+                        this.active_search()
                             .update(cx, |input, cx| input.focus(window, cx));
                         cx.notify();
                     })),
@@ -244,8 +286,7 @@ impl SettingsView {
                     .label(language.text("Keep changes", "Behold endringer"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.preview = Default::default();
-                        this.nav
-                            .search
+                        this.active_search()
                             .update(cx, |input, cx| input.focus(window, cx));
                         cx.notify();
                     })),
@@ -264,7 +305,7 @@ impl Render for SettingsView {
         if std::mem::take(&mut self.nav.focus_control) {
             // The input immediately precedes the controls in tab order. Wait
             // until the destination has actually mounted before focusing it.
-            let handle = self.nav.search.focus_handle(cx);
+            let handle = self.active_search().focus_handle(cx);
             window.on_next_frame(move |window, cx| {
                 if handle.is_focused(window) {
                     window.focus_next(cx);
@@ -275,12 +316,39 @@ impl Render for SettingsView {
             .size_full()
             .gap_2()
             .pb_2()
+            .when(self.nav.page.is_none(), |view| {
+                view.child(
+                    h_flex()
+                        .h(px(28.))
+                        .px_1()
+                        .justify_between()
+                        .child(div().text_sm().font_semibold().child(
+                            if self.nav.search.read(cx).value().is_empty() {
+                                language.text("Categories", "Kategorier")
+                            } else {
+                                language.text("Results", "Treff")
+                            },
+                        ))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(
+                                    language.text(
+                                        "Changes save immediately",
+                                        "Endringer lagres straks",
+                                    ),
+                                ),
+                        ),
+                )
+            })
             .when_some(self.nav.page, |view, page| {
                 let category = page.category();
                 view.child(
                     h_flex()
                         .w_full()
                         .gap_1()
+                        .min_h(px(28.))
                         .flex_wrap()
                         .child(
                             Button::new("settings-back")
@@ -325,31 +393,34 @@ impl Render for SettingsView {
             .child(
                 div()
                     .w_full()
-                    .capture_action(
-                        cx.listener(|this, _: &MoveUp, _, cx| this.move_selection(-1, cx)),
-                    )
-                    .capture_action(
-                        cx.listener(|this, _: &MoveDown, _, cx| this.move_selection(1, cx)),
-                    )
+                    .when(!self.filtering_shortcuts(), |view| {
+                        view.capture_action(
+                            cx.listener(|this, _: &MoveUp, _, cx| this.move_selection(-1, cx)),
+                        )
+                        .capture_action(
+                            cx.listener(|this, _: &MoveDown, _, cx| this.move_selection(1, cx)),
+                        )
+                    })
                     .child(
-                        Input::new(&self.nav.search)
-                            .aria_label(search_prompt(language))
+                        Input::new(self.active_search())
+                            .aria_label(if self.filtering_shortcuts() {
+                                language.text("Search shortcuts", "Søk etter snarveier")
+                            } else {
+                                search_prompt(language)
+                            })
                             .prefix(Icon::new(IconName::Search).size_4())
                             .cleanable(true)
                             .w_full(),
                     ),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(scope_hint(language)),
             )
             .child(match self.nav.page {
                 Some(page) => self
                     .controls(page, &settings, window, cx)
                     .into_any_element(),
                 None => self.results(language, cx).into_any_element(),
+            })
+            .when(self.filtering_shortcuts(), |view| {
+                view.child(self.shortcut_footer(language, cx))
             })
             .when(self.preview.active(), |view| {
                 view.child(self.preview_bar(language, cx))

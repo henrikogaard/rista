@@ -265,6 +265,12 @@ fn canvas_panels(id: impl Into<ElementId>, axis: Axis) -> ResizablePanelGroup {
     }))
 }
 
+struct SettingsDetail {
+    title: &'static str,
+    panel: AnyView,
+    back: bool,
+}
+
 pub struct Workspace {
     window_id: u64,
     vault: Entity<Vault>,
@@ -294,6 +300,7 @@ pub struct Workspace {
     palette_state: Entity<CommandState>,
     palette_sections: Vec<Vec<PaletteEntry>>,
     settings_view: Entity<SettingsView>,
+    settings_detail: Option<SettingsDetail>,
     settings_sheet: Option<(FocusHandle, WeakFocusHandle)>,
     rename_input: Entity<InputState>,
     /// Input backing the base-cell edit dialog.
@@ -2102,6 +2109,7 @@ impl Workspace {
             palette_sections: Vec::new(),
             settings_view,
             settings_sheet: None,
+            settings_detail: None,
             rename_input,
             cell_input,
             tag_input,
@@ -9192,7 +9200,42 @@ impl Workspace {
         cx.notify();
     }
 
+    // Detail pages use the same sheet, so the note never changes width on navigation.
+    pub(crate) fn open_settings_detail(
+        &mut self,
+        title: &'static str,
+        panel: AnyView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let origin = window
+            .focused(cx)
+            .unwrap_or_else(|| self.focus_handle.clone())
+            .downgrade();
+        let back = self.settings_sheet.is_some();
+        let (focus, _) = self
+            .settings_sheet
+            .get_or_insert_with(|| (cx.focus_handle(), origin));
+        focus.focus(window, cx);
+        self.settings_detail = Some(SettingsDetail { title, panel, back });
+        cx.notify();
+    }
+
+    pub(crate) fn settings_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_detail.take().is_some_and(|page| page.back) {
+            self.settings_view
+                .read(cx)
+                .active_search()
+                .clone()
+                .update(cx, |input, cx| input.focus(window, cx));
+            cx.notify();
+        } else {
+            self.close_settings(window, cx);
+        }
+    }
+
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_detail = None;
         if let Some((_, origin)) = self.settings_sheet.take() {
             if let Some(origin) = origin
                 .upgrade()
@@ -9215,7 +9258,8 @@ impl Workspace {
         focus: FocusHandle,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let title = self.tr("Settings", "Innstillinger");
+        let detail = self.settings_detail.as_ref();
+        let title = detail.map_or(self.tr("Settings", "Innstillinger"), |p| p.title);
         let surface = v_flex()
             .id("settings-dialog")
             .role(Role::Dialog)
@@ -9226,6 +9270,7 @@ impl Workspace {
             .right_0()
             .bottom_0()
             .w(px(Self::SETTINGS_SHEET_WIDTH))
+            .max_w_full()
             .bg(cx.theme().group_box)
             .border_l_1()
             .border_color(cx.theme().border)
@@ -9235,7 +9280,22 @@ impl Workspace {
                     .px_4()
                     .py_2()
                     .justify_between()
-                    .child(div().font_semibold().child(title))
+                    .gap_2()
+                    .when(detail.is_some_and(|page| page.back), |header| {
+                        header.child(
+                            Button::new("back-settings")
+                                .small()
+                                .ghost()
+                                .icon(assets::IconName::ChevronLeft)
+                                .named_icon(
+                                    self.tr("Back to settings", "Tilbake til innstillinger"),
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.settings_back(window, cx)
+                                })),
+                        )
+                    })
+                    .child(div().flex_1().font_semibold().child(title))
                     .child(
                         Button::new("close-settings")
                             .ghost()
@@ -9252,13 +9312,21 @@ impl Workspace {
                     .flex_1()
                     .min_h_0()
                     .px_3()
-                    .child(self.settings_view.clone()),
+                    .child(if let Some(page) = detail {
+                        v_flex()
+                            .size_full()
+                            .child(page.panel.clone())
+                            .overflow_y_scrollbar()
+                            .into_any_element()
+                    } else {
+                        self.settings_view.clone().into_any_element()
+                    }),
             );
         let handle = cx.entity();
         gpui_kit::base::Sheet::new(cx)
             .focus_handle(focus)
             .request_close(move |window, cx| {
-                handle.update(cx, |this, cx| this.close_settings(window, cx))
+                handle.update(cx, |this, cx| this.settings_back(window, cx))
             })
             .overlay(div().size_full().occlude())
             .surface(surface)
@@ -16384,7 +16452,9 @@ impl Render for Workspace {
         }
         let has_workspace = vault_open || !self.docs.is_empty();
         let gutter = Metrics::get(cx).gap / 2.;
-        let previewing = self.settings_sheet.is_some() && self.active_doc().is_some();
+        let previewing = self.settings_sheet.is_some()
+            && self.active_doc().is_some()
+            && window.viewport_size().width >= px(Self::SETTINGS_SHEET_WIDTH + 300.);
         let sheet_width = px(if previewing {
             Self::SETTINGS_SHEET_WIDTH
         } else {

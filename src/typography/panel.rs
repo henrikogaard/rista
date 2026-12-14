@@ -3,10 +3,10 @@ use crate::{
     preview,
     settings::{Language, Settings},
 };
-use gpui_kit::base::{Placement, Selectable};
+use gpui_kit::base::Selectable;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme, IndexPath, Sizable, WindowExt};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme, IndexPath, Sizable};
 use gpui_kit::*;
 
 fn title(lang: Language) -> &'static str {
@@ -38,12 +38,13 @@ pub(crate) fn open(workspace: WeakEntity<Workspace>, window: &mut Window, cx: &m
             panel.controls(window, cx);
             panel
         });
-        window.open_sheet_at(Placement::Right, cx, move |sheet, window, _| {
-            sheet
-                .title(title(language).trim_end_matches('…'))
-                .overlay(false)
-                .size(px(432.).min(window.viewport_size().width))
-                .child(panel.clone())
+        ws.update(cx, |ws, cx| {
+            ws.open_settings_detail(
+                title(language).trim_end_matches('…'),
+                panel.into(),
+                window,
+                cx,
+            )
         });
     });
 }
@@ -548,8 +549,8 @@ impl Render for Panel {
             );
         }
         view.child(div().text_xs().text_color(muted).child(l.text(
-            "App defaults · Snippets can override these choices.",
-            "Standardvalg for appen · Utdrag kan overstyre valgene.",
+            "Style snippets can override these choices.",
+            "Stilutdrag kan overstyre disse valgene.",
         )))
         .child(self.sample(ws, cx))
     }

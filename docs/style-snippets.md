@@ -59,7 +59,7 @@ semantic names such as `foreground`, `muted.foreground`, `link`,
 `caution`, `attention`, `failure`, `fail`, `missing`, `danger`, `error`, `bug`,
 `example`, `quote`, and `cite`.
 
-Open **Settings → Vault preferences** with a Markdown note active. In a
+Open **Settings → General → Vault preferences** with a Markdown note active. In a
 standalone window, choose **App defaults and note style**. Select a width
 class or a local snippet, then choose **Save classes to note**. The change
 uses normal editor undo, autosave and conflict protection. Closing the dialog

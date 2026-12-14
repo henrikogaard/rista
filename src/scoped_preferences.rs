@@ -8,7 +8,7 @@ use std::path::Path;
 
 mod classes;
 mod panel;
-pub(crate) use panel::button;
+pub(crate) use panel::{button, open};
 
 pub(crate) type Bindings = BTreeMap<String, Option<String>>;
 
