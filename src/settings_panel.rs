@@ -1559,50 +1559,47 @@ impl SettingsView {
                 .cleanable(true)
                 .w_full(),
         );
-        // Keep selections in preference order and removable even when filtered or unavailable.
-        if !selected.is_empty() {
-            view = view.child(
-                h_flex()
-                    .gap_1()
-                    .flex_wrap()
-                    .children(selected.iter().map(|code| {
-                        let id = code.clone();
-                        let installed = self.installed_spell_languages.contains(code);
-                        let name = if installed {
-                            spell_language_name(code, language)
-                        } else {
-                            format!("{code} · {}", language.text("Unavailable", "Utilgjengelig"))
-                        };
-                        Button::new(format!("spell-remove-{code}"))
-                            .small()
-                            .ghost()
-                            .icon(gpui_kit::assets::IconName::Close)
-                            .accessibility_label(format!(
-                                "{} · {name}",
-                                language.text("Remove", "Fjern")
-                            ))
-                            .label(name)
-                            .when(!installed, |button| button.text_color(cx.theme().danger))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.remove_spell_language(&id, window, cx);
-                                if !this.settings_cache.spellcheck_languages.is_empty() {
-                                    this.spell_language_search
-                                        .update(cx, |input, cx| input.focus(window, cx));
-                                }
-                            }))
-                    })),
-            );
-        }
-
-        let mut matches = self
+        let matches = self
             .installed_spell_languages
             .iter()
             .map(|code| (code, spell_language_name(code, language)))
             .filter(|(code, name)| {
                 code.to_lowercase().contains(&query) || name.to_lowercase().contains(&query)
             })
+            .collect::<Vec<_>>();
+        // A visible switch already lets the user remove that language.
+        // Keep filtered-out and unavailable selections reachable as well.
+        let mut hidden = selected
+            .iter()
+            .filter(|code| !matches.iter().any(|(visible, _)| visible == code))
             .peekable();
-        if matches.peek().is_none() {
+        if hidden.peek().is_some() {
+            view = view.child(h_flex().gap_1().flex_wrap().children(hidden.map(|code| {
+                let id = code.clone();
+                let installed = self.installed_spell_languages.contains(code);
+                let name = if installed {
+                    spell_language_name(code, language)
+                } else {
+                    format!("{code} · {}", language.text("Unavailable", "Utilgjengelig"))
+                };
+                Button::new(format!("spell-remove-{code}"))
+                    .small()
+                    .ghost()
+                    .icon(gpui_kit::assets::IconName::Close)
+                    .accessibility_label(format!("{} · {name}", language.text("Remove", "Fjern")))
+                    .label(name)
+                    .when(!installed, |button| button.text_color(cx.theme().danger))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.remove_spell_language(&id, window, cx);
+                        if !this.settings_cache.spellcheck_languages.is_empty() {
+                            this.spell_language_search
+                                .update(cx, |input, cx| input.focus(window, cx));
+                        }
+                    }))
+            })));
+        }
+
+        if matches.is_empty() {
             return view.child(
                 div()
                     .text_xs()
@@ -1615,7 +1612,7 @@ impl SettingsView {
                 .id("spellcheck-language-list")
                 .max_h(px(160.))
                 .overflow_y_scrollbar()
-                .children(matches.map(|(code, name)| {
+                .children(matches.into_iter().map(|(code, name)| {
                     let id = code.clone();
                     Self::row(
                         cx,
