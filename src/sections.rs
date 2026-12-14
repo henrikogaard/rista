@@ -1,7 +1,7 @@
 //! One heading index and navigation path for the rail, palette and outline.
 use super::*;
 use gpui_kit::component::tooltip::Tooltip;
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 
 type Heading = (usize, usize, String);
 type Headings = Rc<Vec<Heading>>;
@@ -12,8 +12,14 @@ fn current(headings: &[Heading], line: usize) -> Option<usize> {
         .checked_sub(1)
 }
 
+struct HeadingIndex {
+    revision: u64,
+    headings: Headings,
+    moves: OnceCell<Rc<Vec<[bool; 2]>>>,
+}
+
 pub(super) struct Sections {
-    index: RefCell<Option<(u64, Headings)>>,
+    index: RefCell<Option<Rc<HeadingIndex>>>,
     source_line: Option<usize>,
     preview_line: usize,
     rail: ScrollHandle,
@@ -107,17 +113,42 @@ impl Sections {
 }
 
 impl OpenDoc {
-    fn headings(&self, cx: &App) -> Headings {
+    fn heading_index(&self, cx: &App) -> Rc<HeadingIndex> {
         let doc = self.entity.read(cx);
         let mut cache = self.sections.index.borrow_mut();
-        if let Some((revision, headings)) = &*cache {
-            if *revision == doc.content_revision {
-                return headings.clone();
+        if let Some(index) = &*cache {
+            if index.revision == doc.content_revision {
+                return index.clone();
             }
         }
-        let headings = Rc::new(preview::headings(&doc.editor.read(cx).value()));
-        *cache = Some((doc.content_revision, headings.clone()));
-        headings
+        let index = Rc::new(HeadingIndex {
+            revision: doc.content_revision,
+            headings: Rc::new(preview::headings(&doc.editor.read(cx).value())),
+            moves: OnceCell::new(),
+        });
+        *cache = Some(index.clone());
+        index
+    }
+
+    fn headings(&self, cx: &App) -> Headings {
+        self.heading_index(cx).headings.clone()
+    }
+
+    pub(super) fn outline_moves(&self, cx: &App) -> Rc<Vec<[bool; 2]>> {
+        let doc = self.entity.read(cx);
+        let index = self.heading_index(cx);
+        if doc.is_read_only() || doc.is_canvas || index.headings.len() < 2 {
+            return Rc::default();
+        }
+        index
+            .moves
+            .get_or_init(|| {
+                Rc::new(crate::document::outline_moves(
+                    &doc.editor.read(cx).value(),
+                    &index.headings,
+                ))
+            })
+            .clone()
     }
 
     fn line(&self, mode: ViewMode, cx: &App) -> usize {
@@ -232,6 +263,73 @@ impl Workspace {
             };
             cx.notify();
         }
+    }
+
+    pub(super) fn outline_move_button(
+        &self,
+        ix: usize,
+        heading: &Heading,
+        down: bool,
+        selected: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = cx.theme().colors;
+        let (id, icon, tip) = if down {
+            (
+                "outline-move-down",
+                assets::IconName::ArrowDown,
+                self.tr("Move section down", "Flytt seksjon ned"),
+            )
+        } else {
+            (
+                "outline-move-up",
+                assets::IconName::ArrowUp,
+                self.tr("Move section up", "Flytt seksjon opp"),
+            )
+        };
+        let line = heading.0;
+        div()
+            .id((id, ix))
+            .named_action(format!("{tip} · {}", heading.2), theme.ring)
+            .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+            .size(Metrics::get(cx).target)
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(cx.theme().radius)
+            .text_color(theme.muted_foreground)
+            .when(!selected, |button| {
+                button
+                    .opacity(0.)
+                    .group_hover("outline-row", |s| s.opacity(1.))
+                    .focus(|s| s.opacity(1.))
+            })
+            .hover(|s| s.bg(theme.border).text_color(theme.foreground))
+            .child(Icon::new(icon).size_3())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(
+                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    // A first tap reveals actions on devices without hover.
+                    if !selected && matches!(event, gpui::ClickEvent::Touch(_)) {
+                        this.jump_section(line, window, cx);
+                        return;
+                    }
+                    let Some(active) = this.active else { return };
+                    let doc = this.docs[active].entity.clone();
+                    let Some(next) = doc.update(cx, |doc, cx| {
+                        doc.move_heading_section_in_editor(line, down, window, cx)
+                    }) else {
+                        return;
+                    };
+                    // Focus the visible editor. Focusing the hidden Source buffer
+                    // in Live or Preview leaves Undo without a key context.
+                    let target = Location::new(&this.docs[active], next, cx);
+                    this.show_section(active, target, window, cx);
+                    doc.update(cx, |doc, cx| doc.finish_projected_edit(cx));
+                }),
+            )
     }
 
     pub(super) fn jump_section(
@@ -451,6 +549,7 @@ impl Workspace {
                 let focused = keyboard == Some(ix);
                 h_flex()
                     .id(("heading-tick", ix))
+                    .group("heading-tick")
                     .role(Role::ListBoxOption)
                     .aria_label(name.clone())
                     .aria_selected(active)
@@ -465,19 +564,23 @@ impl Workspace {
                     .flex_shrink_0()
                     .rounded(px(4.))
                     .justify_end()
-                    .pr(px(6.))
+                    // Keep right edges aligned inside the keyboard ring.
+                    .pr(px(if focused { 5. } else { 7. }))
                     .cursor_pointer()
                     .hover(|row| row.bg(theme.muted))
-                    .when(active, |row| row.bg(theme.accent))
                     .child(
                         div()
                             .rounded_full()
-                            .w(px(26. - 3. * level as f32))
-                            .h(px(if active { 5. } else { 2. }))
-                            .bg(if active {
-                                theme.accent_foreground
+                            .w(px(20. - 2. * level as f32))
+                            .h(px(if active { 4. } else { 1. }))
+                            .bg(if active || focused {
+                                theme.foreground
                             } else {
-                                theme.muted_foreground
+                                theme.muted_foreground.opacity(0.8)
+                            })
+                            .group_hover("heading-tick", |tick| {
+                                tick.bg(theme.foreground)
+                                    .h(px(if active { 4. } else { 2. }))
                             }),
                     )
                     .on_click(cx.listener(move |ws, _, window, cx| {

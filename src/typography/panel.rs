@@ -1,12 +1,13 @@
+use super::{Choices, Session};
 use crate::{
     app::Workspace,
     preview,
     settings::{Language, Settings},
 };
-use gpui_kit::base::Selectable;
+use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme, IndexPath, Sizable};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Disableable, IndexPath, Sizable};
 use gpui_kit::*;
 
 fn title(lang: Language) -> &'static str {
@@ -25,12 +26,11 @@ pub(crate) fn open(workspace: WeakEntity<Workspace>, window: &mut Window, cx: &m
         let Some(ws) = workspace.upgrade() else {
             return;
         };
-        let settings = ws.read(cx).settings().clone();
-        let language = settings.language;
+        let language = ws.read(cx).preference_settings(cx).language;
         let panel = cx.new(|cx| {
             let mut panel = Panel {
                 workspace,
-                original: settings,
+                session: Session::default(),
                 section: 0,
                 rows: Vec::new(),
                 notice: String::new(),
@@ -49,6 +49,30 @@ pub(crate) fn open(workspace: WeakEntity<Workspace>, window: &mut Window, cx: &m
     });
 }
 
+// A select also confirms its existing value. Preserve implicit defaults so
+// choosing Auto twice does not create a vault override or enable Undo.
+fn set_level<T: Copy + PartialEq + std::str::FromStr>(
+    levels: &mut Option<Vec<Option<T>>>,
+    index: usize,
+    value: Option<String>,
+) {
+    let value = value.and_then(|v| v.parse().ok());
+    if levels.as_ref().and_then(|levels| levels[index]) == value {
+        return;
+    }
+    let values = levels.get_or_insert_with(|| vec![None; 6]);
+    values[index] = value;
+    if values.iter().all(Option::is_none) {
+        *levels = None;
+    }
+}
+
+fn set_choice<T: Copy + PartialEq>(choice: &mut Option<T>, value: T, implicit: T) {
+    if choice.unwrap_or(implicit) != value {
+        *choice = (value != implicit).then_some(value);
+    }
+}
+
 type Change = Box<dyn Fn(&mut Settings, Option<String>)>;
 type Picker = Entity<SelectState<SearchableVec<String>>>;
 struct Field {
@@ -58,7 +82,7 @@ struct Field {
 }
 struct Panel {
     workspace: WeakEntity<Workspace>,
-    original: Settings,
+    session: Session,
     section: usize,
     rows: Vec<(&'static str, Vec<Field>)>,
     notice: String,
@@ -69,7 +93,7 @@ impl Panel {
         let Some(ws) = self.workspace.upgrade() else {
             return;
         };
-        let s = ws.read(cx).settings().clone();
+        let s = ws.read(cx).preference_settings(cx).clone();
         let t = &s.typography;
         let l = s.language;
         let auto = l.text("Auto", "Auto");
@@ -230,10 +254,7 @@ impl Panel {
                                     .map(|v| v.to_string()),
                                 true,
                                 Box::new(move |s, v| {
-                                    s.typography
-                                        .heading_sizes
-                                        .get_or_insert_with(|| vec![None; 6])[i] =
-                                        v.and_then(|v| v.parse().ok())
+                                    set_level(&mut s.typography.heading_sizes, i, v)
                                 }),
                             ),
                             pick(
@@ -245,10 +266,7 @@ impl Panel {
                                     .map(|v| v.to_string()),
                                 true,
                                 Box::new(move |s, v| {
-                                    s.typography
-                                        .heading_weights
-                                        .get_or_insert_with(|| vec![None; 6])[i] =
-                                        v.and_then(|v| v.parse().ok())
+                                    set_level(&mut s.typography.heading_weights, i, v)
                                 }),
                             ),
                         ],
@@ -307,7 +325,9 @@ impl Panel {
                         Box::new(|s, v| {
                             let cap = v.and_then(|v| v.parse().ok());
                             s.readable_width = cap.is_some();
-                            s.column_width = cap.or(s.column_width);
+                            if let Some(width) = cap {
+                                set_choice(&mut s.column_width, width, 720.);
+                            }
                         }),
                     )],
                 ));
@@ -326,7 +346,11 @@ impl Panel {
                         ),
                         false,
                         Box::new(move |s, v| {
-                            s.typography.align_left = Some(v.as_deref() == Some(left))
+                            set_choice(
+                                &mut s.typography.align_left,
+                                v.as_deref() == Some(left),
+                                false,
+                            )
                         }),
                     )],
                 ));
@@ -349,16 +373,21 @@ impl Panel {
         cx: &mut Context<Self>,
     ) {
         let _ = self.workspace.update(cx, |ws, cx| {
-            let mut settings = ws.settings().clone();
+            let mut settings = ws.preference_settings(cx).clone();
+            let before = Choices::from(&settings);
             patch(&mut settings);
-            ws.apply_typography(settings, window, cx);
+            let next = Choices::from(&settings);
+            if next != before {
+                self.session.record(before, next);
+                ws.apply_preference_settings(settings, window, cx);
+            }
         });
         self.notice.clear();
         cx.notify();
     }
 
     fn sample(&self, ws: &Workspace, cx: &App) -> impl IntoElement {
-        let s = ws.settings();
+        let s = ws.preference_settings(cx);
         let ctx = preview::PreviewCtx {
             properties_visibility: s.properties_visibility,
             language: s.language,
@@ -372,19 +401,27 @@ impl Panel {
             depth: 0,
             line_offset: 0,
             live_mode: true,
-            style: s.for_render(&super::note(Default::default(), cx).into()),
+            style: s.for_render(
+                &crate::style_snippets::ResolvedStyle {
+                    typography: cx
+                        .global::<super::Fonts>()
+                        .resolve_families(s.typography.clone()),
+                    ..Default::default()
+                }
+                .into(),
+            ),
             catalog: None,
             enabled_style_snippets: Vec::new(),
         };
         let sample = s.language.text(
             "# The northern coast\n\nAt first light the tide turns.\n\nWe follow the [coastal path](#coast) north.\n\n## Field notes\n\n- A sheltered bay\n- A pair of terns\n\n```\nwind = 4\n```\n\n| Time | Tide |\n| --- | --- |\n| 08:30 | Low |",
-            "# Nordkysten\n\nVed daggry snur tidevannet.\n\nVi følger [kyststien](#kyst) nordover.\n\n## Feltnotater\n\n- En lun vik\n- Et ternepar\n\n```\n vind = 4\n```\n\n| Tid | Vannstand |\n| --- | --- |\n| 08:30 | Fjære |"
+            "# Nordkysten\n\nVed daggry snur tidevannet.\n\nVi følger [kyststien](#kyst) nordover.\n\n## Feltnotater\n\n- En lun vik\n- Et ternepar\n\n```\nvind = 4\n```\n\n| Tid | Vannstand |\n| --- | --- |\n| 08:30 | Fjære |"
         );
         div()
             .w_full()
             .border_1()
             .border_color(cx.theme().border)
-            .rounded(px(8.))
+            .rounded(px(6.))
             .bg(cx.theme().background)
             .child(
                 s.page(&ctx.style, &[]).column(
@@ -395,7 +432,7 @@ impl Panel {
                             false,
                         ))
                         .w_full()
-                        .py_3(),
+                        .py_4(),
                 ),
             )
     }
@@ -407,7 +444,7 @@ impl Render for Panel {
             return div();
         };
         let ws = ws.read(cx);
-        let s = ws.settings();
+        let s = ws.preference_settings(cx);
         let l = s.language;
         let muted = cx.theme().muted_foreground;
         let sections = [
@@ -434,24 +471,45 @@ impl Render for Panel {
                 "Brukes når valgt skrift mangler på denne enheten.",
             ),
         };
-        let mut controls = v_flex().gap_1p5();
+        let app = ws.editing_app_defaults(cx);
+        let scope = if app {
+            l.text("App defaults", "Standardvalg")
+        } else {
+            l.text("This vault", "Dette hvelvet")
+        };
+        let defaults = if app {
+            Choices::from(&Settings::default())
+        } else {
+            Choices::from(&cx.global::<crate::windows::WindowManager>().settings)
+        };
+        let current = Choices::from(s);
+        let actions = [
+            (
+                l.text("Undo session changes", "Angre endringer i økten"),
+                self.session.undo(&current),
+            ),
+            (
+                l.text("Reset all typography", "Tilbakestill all typografi"),
+                (defaults != current).then_some(defaults),
+            ),
+        ];
+        let mut controls = v_flex().gap_2();
         for (label, fields) in &self.rows {
             let mut row = h_flex()
                 .w_full()
                 .gap_2()
                 .items_center()
                 .justify_between()
-                .child(div().text_sm().min_w(px(88.)).child(*label));
+                .child(div().text_sm().min_w(px(94.)).child(*label));
             for (i, field) in fields.iter().enumerate() {
                 let select = Select::new(&field.state)
-                    .small()
                     .accessibility_label(field.label.clone())
                     .menu_width(px(215.))
                     .menu_max_h(px(260.))
                     .search_placeholder(l.text("Search…", "Søk…"));
                 // Select's outer focus target fills its parent. Constrain the
                 // parent so a size menu cannot squeeze the family to zero.
-                let slot = if i == 1 || self.section == 2 {
+                let slot = if (self.section == 0 && i == 1) || self.section == 2 {
                     div()
                         .flex_none()
                         .w(px(if self.section == 2 { 145. } else { 88. }))
@@ -459,6 +517,10 @@ impl Render for Panel {
                     div().flex_1().min_w_0()
                 };
                 row = row.child(slot.child(select.w_full()));
+            }
+            if self.section == 0 && fields.len() == 1 {
+                // Heading sizes live on Levels. Keep all family selectors aligned.
+                row = row.child(div().flex_none().w(px(88.)));
             }
             controls = controls.child(row);
         }
@@ -470,14 +532,17 @@ impl Render for Panel {
             .pb_4()
             .child(
                 h_flex()
+                    .w_full()
                     .gap_1()
-                    .flex_wrap()
                     .children(sections.into_iter().enumerate().map(|(i, name)| {
-                        Button::new(("typography-section", i))
+                        let button = Button::new(("typography-section", i))
                             .small()
+                            .flex_1()
+                            .min_h(px(28.))
                             .ghost()
-                            .selected(i == self.section)
-                            .label(name)
+                            .label(name);
+                        crate::workspace_design::Metrics::get(cx)
+                            .choice(button, i == self.section, cx)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.section = i;
                                 this.controls(window, cx);
@@ -485,13 +550,49 @@ impl Render for Panel {
                             }))
                     })),
             )
-            .child(div().text_xs().text_color(muted).child(hint))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(format!("{scope} · {hint}")),
+            )
             .child(controls)
+            .child(h_flex().flex_wrap().gap_1().justify_between().children(
+                actions.into_iter().enumerate().map(|(i, (label, target))| {
+                    Button::new(("restore-type", i))
+                        .small()
+                        .min_h(px(26.))
+                        .ghost()
+                        .label(label)
+                        .accessibility_label(format!("{label} · {scope}"))
+                        .disabled(target.is_none())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if let Some(source) = &target {
+                                this.change(|s| source.apply(s), window, cx);
+                                this.controls(window, cx);
+                                this.rows[0].1[0]
+                                    .state
+                                    .read(cx)
+                                    .focus_handle(cx)
+                                    .focus(window, cx);
+                            }
+                        }))
+                }),
+            ))
             .child(
                 h_flex()
                     .flex_wrap()
                     .gap_1()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .pt_3()
                     .justify_between()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_semibold()
+                            .child(l.text("Preview", "Forhåndsvisning")),
+                    )
                     .child(
                         Button::new("save-type")
                             .small()
@@ -499,7 +600,7 @@ impl Render for Panel {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(ws) = this.workspace.upgrade() {
                                     this.notice = match super::save_snippet(
-                                        ws.read(cx).settings(),
+                                        ws.read(cx).preference_settings(cx),
                                         &crate::style_snippets::snippets_dir(),
                                     ) {
                                         Ok(name) => {
@@ -516,28 +617,6 @@ impl Render for Panel {
                                     cx.notify();
                                 }
                             })),
-                    )
-                    .child(
-                        h_flex().gap_1().children(
-                            [l.text("Revert", "Angre"), l.text("Reset", "Tilbakestill")]
-                                .into_iter()
-                                .enumerate()
-                                .map(|(i, label)| {
-                                    Button::new(("restore-type", i))
-                                        .small()
-                                        .ghost()
-                                        .label(label)
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            let source = if i == 0 {
-                                                this.original.clone()
-                                            } else {
-                                                Settings::default()
-                                            };
-                                            this.change(|s| super::reset(s, &source), window, cx);
-                                            this.controls(window, cx);
-                                        }))
-                                }),
-                        ),
                     ),
             );
         if !self.notice.is_empty() {
@@ -553,5 +632,27 @@ impl Render for Panel {
             "Stilutdrag kan overstyre disse valgene.",
         )))
         .child(self.sample(ws, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{set_choice, set_level, Choices, Settings};
+
+    #[test]
+    fn confirming_or_returning_to_auto_preserves_implicit_defaults() {
+        let mut s = Settings::default();
+        let initial = Choices::from(&s);
+        set_choice(&mut s.column_width, 720., 720.);
+        set_choice(&mut s.typography.align_left, false, false);
+        set_level(&mut s.typography.heading_sizes, 1, None);
+        assert!(Choices::from(&s) == initial);
+        set_level(&mut s.typography.heading_sizes, 1, Some("22".into()));
+        set_level(&mut s.typography.heading_sizes, 3, None);
+        assert_eq!(s.typography.heading_sizes.as_ref().unwrap()[1], Some(22.));
+        set_level(&mut s.typography.heading_sizes, 1, None);
+        set_choice(&mut s.column_width, 680., 720.);
+        set_choice(&mut s.column_width, 720., 720.);
+        assert!(Choices::from(&s) == initial);
     }
 }

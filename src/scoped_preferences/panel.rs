@@ -105,9 +105,12 @@ impl Panel {
                 .filter(|s| !s.contains([',', '\n']) && !s.contains(char::is_whitespace))
                 .cloned(),
         );
+        let show_app = workspace
+            .upgrade()
+            .is_some_and(|ws| ws.read(cx).editing_app_defaults(cx));
         Self {
             workspace,
-            show_app: root.is_none(),
+            show_app,
             expanded: false,
             root,
             document,
@@ -393,8 +396,10 @@ impl Render for Panel {
                 "Valg merket App følger standardvalgene i appen.",
             )
         } else {
-            language.text("App defaults apply wherever a vault inherits them. Edit in Settings with no vault open.",
-                "Standardvalg gjelder der hvelvet arver dem. Endre i innstillingene uten åpent hvelv.")
+            language.text(
+                "Choose App defaults in Settings to edit values shared across vaults.",
+                "Velg Standardvalg i innstillingene for å endre verdier som deles av flere hvelv.",
+            )
         };
         list = list.child(
             div()

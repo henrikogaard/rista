@@ -2160,31 +2160,16 @@ impl LiveView {
                         .to_owned(),
                 };
                 let checked = *checked;
-                let mut cb = div()
-                    .id((
+                let mut cb = crate::workspace_design::task_checkbox(
+                    (
                         "live-task-cb",
                         actual_line.unwrap_or(0) * 2 + usize::from(active),
-                    ))
-                    .named_action(task, theme.ring)
-                    .role(Role::CheckBox)
-                    .aria_toggled(checked.into())
-                    .size(px(24.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .border_1()
-                    .rounded(px(3.5))
-                    .cursor_pointer();
-                if checked {
-                    cb = cb.border_color(theme.accent).bg(theme.accent).child(
-                        Icon::new(assets::IconName::Check)
-                            .size_3()
-                            .text_color(theme.accent_foreground),
-                    );
-                } else {
-                    cb = cb.border_color(theme.muted_foreground.opacity(0.8));
-                }
+                    ),
+                    checked,
+                    active || actual_line.is_some(),
+                    cx,
+                )
+                .aria_label(task);
                 if active {
                     cb = cb
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

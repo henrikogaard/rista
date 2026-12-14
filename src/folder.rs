@@ -128,7 +128,7 @@ impl Metadata {
 
 fn plain(node: &markdown::mdast::Node, out: &mut String) {
     match node {
-        markdown::mdast::Node::Text(text) => out.push_str(&text.value),
+        markdown::mdast::Node::Text(text) => append_labels(&text.value, out),
         markdown::mdast::Node::InlineCode(code) => out.push_str(&code.value),
         _ => {
             if let Some(children) = node.children() {
@@ -140,10 +140,8 @@ fn plain(node: &markdown::mdast::Node, out: &mut String) {
     }
 }
 
-/// One line of inline Markdown as the words a reader sees: emphasis and
-/// code marks dropped, `[label](url)` and `[[note|alias]]` shown by label.
-pub fn inline_plain_text(line: &str) -> String {
-    let mut unwrapped = String::new();
+// Only expand wiki links in ordinary text. Code spans stay literal.
+fn append_labels(line: &str, unwrapped: &mut String) {
     let mut rest = line;
     while let Some(start) = rest.find("[[") {
         let Some(len) = rest[start + 2..].find("]]") else {
@@ -155,12 +153,32 @@ pub fn inline_plain_text(line: &str) -> String {
         rest = &rest[start + 2 + len + 2..];
     }
     unwrapped.push_str(rest);
-    let Ok(root) = markdown::to_mdast(&unwrapped, &markdown::ParseOptions::default()) else {
-        return unwrapped;
+}
+
+/// One line of Markdown as the words a reader sees, without list markers,
+/// emphasis or link destinations.
+pub fn inline_plain_text(line: &str) -> String {
+    let Ok(root) = markdown::to_mdast(line, &markdown::ParseOptions::gfm()) else {
+        return line.to_string();
     };
     let mut text = String::new();
     plain(&root, &mut text);
     text
+}
+
+/// Keep the visible cells of a pipe row, after resolving wiki aliases.
+pub fn reading_line(line: &str) -> String {
+    let line = line.trim();
+    let text = inline_plain_text(line);
+    if line.starts_with('|') && line.ends_with('|') {
+        text.split('|')
+            .map(str::trim)
+            .filter(|cell| !cell.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ")
+    } else {
+        text.trim().to_owned()
+    }
 }
 
 fn excerpt(body: &str) -> String {
@@ -352,6 +370,17 @@ mod tests {
             "See docs now"
         );
         assert_eq!(inline_plain_text("[[unclosed"), "[[unclosed");
+    }
+
+    #[test]
+    fn snippets_hide_syntax_without_rewriting_code_or_literal_pipes() {
+        assert_eq!(
+            reading_line("- [X] [[Port|Pier]] and **sky**"),
+            "Pier and sky"
+        );
+        assert_eq!(reading_line(r"| 01 | [[Logbook\|Log]] |"), "01 · Log");
+        assert_eq!(reading_line("A | B"), "A | B");
+        assert_eq!(reading_line("`[[Name|alias]]`"), "[[Name|alias]]");
     }
 
     #[test]

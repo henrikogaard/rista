@@ -139,7 +139,7 @@ fn scalar_text(value: &Value) -> String {
 }
 
 /// Display form: lists become `a, b, c`, scalars their plain text.
-fn display_value(value: &Value) -> String {
+pub(crate) fn display_value(value: &Value) -> String {
     match value {
         Value::Sequence(items) => items.iter().map(scalar_text).collect::<Vec<_>>().join(", "),
         other => scalar_text(other),

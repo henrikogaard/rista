@@ -29,6 +29,9 @@ macro_rules! catalog {
             fn keywords(self) -> &'static str {
                 match self { $($(Self::$id => concat!($keywords, $(" ", stringify!($field)),*),)+)+ }
             }
+            pub(super) fn fields(self) -> &'static [&'static str] {
+                match self { $($(Self::$id => &[$(stringify!($field)),*],)+)+ }
+            }
             pub(super) fn reset(self, settings: &mut Settings) {
                 let defaults = Settings::default();
                 match self { $($(Self::$id => { $(settings.$field = defaults.$field;)* },)+)+ }
@@ -299,7 +302,7 @@ impl Setting {
             Self::View => language.text("Live", "Direkte").into(),
             Self::Wrap => toggle(defaults.soft_wrap).into(),
             Self::Vim => toggle(defaults.vim_mode).into(),
-            Self::Properties => language.text("Expanded", "Utvidet").into(),
+            Self::Properties => language.text("Collapsed", "Sammenfoldet").into(),
             Self::Lines => toggle(defaults.show_line_numbers).into(),
             Self::Tabs => defaults.tab_size.to_string(),
             Self::Extract => language.text("Link", "Lenke").into(),

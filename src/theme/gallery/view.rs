@@ -171,7 +171,7 @@ impl Browser {
             }
             Theme::update(cx, |t| t.apply_config(&Rc::new(config)));
             crate::apply_ui_settings(ws.settings(), cx);
-            ws.window_theme = theme::Snapshot::current(Some(v), cx);
+            ws.window_theme = theme::Snapshot::current(Some(v), ws.settings(), cx);
             ws.retheme_previews(cx);
             cx.notify();
         });
@@ -209,7 +209,7 @@ impl Browser {
         }
         cx.set_global(catalog);
         let _ = self.workspace.update(cx, |ws, cx| {
-            let mut settings = ws.settings().clone();
+            let mut settings = ws.preference_settings(cx).clone();
             if self.side == 0 {
                 settings.dark_theme = name;
                 settings.appearance = Appearance::Dark;
@@ -217,7 +217,7 @@ impl Browser {
                 settings.light_theme = name;
                 settings.appearance = Appearance::Light;
             }
-            ws.apply_settings(settings, window, cx);
+            ws.apply_preference_settings(settings, window, cx);
         });
         window.close_dialog(cx);
     }
