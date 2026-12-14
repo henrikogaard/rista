@@ -4458,6 +4458,7 @@ impl Workspace {
         self.docs.clear();
         self.doc_tokens.clear();
         self.layout = EditorLayout::empty();
+        self.tab_viewports.clear();
         self.folder = None;
         self.active = None;
         self.persist_tabs(cx);
@@ -10289,17 +10290,10 @@ impl Workspace {
             return;
         }
         self.show_panel(Panel::Agent, cx);
-        let prompt = format!(
-            "{}\n\n> {}\n\n",
-            self.tr(
-                "Help with this excerpt from the current note:",
-                "Hjelp med dette utdraget fra gjeldende notat:"
-            ),
-            trimmed.replace('\n', "\n> ")
-        );
-        self.agent_panel
-            .update(cx, |panel, cx| panel.prefill_prompt(prompt, window, cx));
-        cx.notify();
+        let lead = self.tr("Help with this excerpt", "Hjelp med dette utdraget");
+        self.agent_panel.update(cx, |panel, cx| {
+            panel.prefill_prompt(lead, trimmed, window, cx)
+        });
     }
 
     /// Edit `prop` on the active document — the preview's Properties

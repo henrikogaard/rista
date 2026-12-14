@@ -56,6 +56,22 @@ fn switch_draft(
     drafts.remove(&next).unwrap_or_default()
 }
 
+fn excerpt_insertion(lead: &str, excerpt: &str, draft: &str, cursor: usize) -> String {
+    let quote = excerpt.replace('\n', "\n> ");
+    if draft.trim().is_empty() {
+        return format!("{lead}\n\n> {quote}\n\n");
+    }
+    let prefix = &draft[..cursor];
+    let gap = if prefix.is_empty() || prefix.ends_with("\n\n") {
+        ""
+    } else if prefix.ends_with('\n') {
+        "\n"
+    } else {
+        "\n\n"
+    };
+    format!("{gap}> {quote}\n\n")
+}
+
 fn context_label(root: Option<&Path>, path: &Path) -> String {
     root.and_then(|root| path.strip_prefix(root).ok())
         .filter(|relative| !relative.as_os_str().is_empty())
@@ -188,7 +204,7 @@ impl AgentPanel {
     ) -> Self {
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .auto_grow(2, 6)
+                .auto_grow(2, 7)
                 .submit_on_enter(true)
                 .placeholder(language.text("Ask the agent…", "Spør agenten…"))
         });
@@ -316,12 +332,14 @@ impl AgentPanel {
 
     pub(super) fn prefill_prompt(
         &mut self,
-        prompt: String,
+        lead: &str,
+        excerpt: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.composer.update(cx, |composer, cx| {
             // Keep an existing draft and make inserting the excerpt undoable.
+            let prompt = excerpt_insertion(lead, excerpt, &composer.value(), composer.cursor());
             composer.insert(prompt, window, cx);
             composer.focus(window, cx);
         });
@@ -2316,19 +2334,12 @@ impl Render for AgentPanel {
                                     let path = pending.path.clone();
                                     let before = pending.before.clone();
                                     let after = pending.after.clone();
-                                    let diff = agent::simple_diff(
-                                        &path.display().to_string(),
-                                        &before,
-                                        &after,
-                                    );
                                     v_flex()
                                         .w_full()
                                         .gap_2()
-                                        .p_3()
-                                        .bg(theme.group_box)
-                                        .rounded(px(8.))
-                                        .border_1()
-                                        .border_color(theme.border.opacity(0.7))
+                                        .pt_3()
+                                        .border_t_1()
+                                        .border_color(theme.border)
                                         .child(div().text_xs().font_semibold().child(self.tr(
                                             cx,
                                             "Proposed file change",
@@ -2353,7 +2364,7 @@ impl Render for AgentPanel {
                                             div()
                                                 .max_h(px(150.))
                                                 .overflow_y_scrollbar()
-                                                .child(Self::render_diff(&diff, cx)),
+                                                .child(self.render_diff(&before, &after, cx)),
                                         )
                                         .child(
                                             h_flex()
@@ -2734,35 +2745,38 @@ impl AgentPanel {
             .child(message)
     }
 
-    fn render_diff(diff: &str, cx: &Context<Self>) -> impl IntoElement {
+    fn render_diff(&self, before: &str, after: &str, cx: &Context<Self>) -> impl IntoElement {
+        let diff = agent::simple_diff("", before, after);
+        let theme = cx.theme().colors;
         v_flex()
             .w_full()
-            .font_family("monospace")
-            .text_xs()
-            .children(
-                diff.lines()
-                    .filter(|line| {
-                        !(line.starts_with("--- ")
-                            || line.starts_with("+++ ")
-                            || line.starts_with("@@"))
+            .text_sm()
+            .when(diff.is_empty(), |view| {
+                view.text_color(theme.muted_foreground)
+                    .child(if before == after {
+                        self.tr(cx, "No text changes", "Ingen tekstendringer")
+                    } else {
+                        self.tr(cx, "Only line endings changed", "Bare linjeskift er endret")
                     })
-                    .map(|line| {
-                        let text = match line.split_at_checked(1) {
-                            Some((sign @ ("+" | "-"), rest)) => format!("{sign} {rest}"),
-                            _ => line.to_string(),
-                        };
-                        let row = div().w_full().px_1().rounded(cx.theme().radius).child(text);
-                        if line.starts_with('+') {
-                            row.text_color(cx.theme().success)
-                                .bg(cx.theme().success.opacity(0.1))
-                        } else if line.starts_with('-') {
-                            row.text_color(cx.theme().danger)
-                                .bg(cx.theme().danger.opacity(0.1))
-                        } else {
-                            row.text_color(cx.theme().muted_foreground)
-                        }
-                    }),
-            )
+            })
+            // The path is already above the diff. Skip only the three header lines.
+            // A deleted or inserted line can itself begin with --- or +++.
+            .children(diff.lines().skip(3).map(|line| {
+                let (sign, content) = line.split_at(1);
+                let color = if sign == "+" {
+                    theme.success
+                } else {
+                    theme.danger
+                };
+                h_flex()
+                    .w_full()
+                    .items_start()
+                    .gap_1()
+                    .p_1()
+                    .bg(color.opacity(0.1))
+                    .child(div().flex_none().font_semibold().child(sign.to_owned()))
+                    .child(div().min_w_0().flex_1().child(content.to_owned()))
+            }))
     }
 
     fn render_tool(&self, id: &str, cx: &mut Context<Self>) -> AnyElement {
@@ -2842,7 +2856,7 @@ impl AgentPanel {
                             .bg(cx.theme().group_box)
                             .rounded(cx.theme().radius)
                             .child(div().text_xs().child(path.clone()))
-                            .child(Self::render_diff(&agent::simple_diff(path, old, new), cx))
+                            .child(self.render_diff(old, new, cx))
                             .into_any_element()
                     } else {
                         div()
@@ -2908,8 +2922,8 @@ fn clear_missing_notice(
 #[cfg(test)]
 mod tests {
     use super::{
-        clear_missing_notice, context_label, merge_active_context, review_notice, switch_draft,
-        AgentStatus,
+        clear_missing_notice, context_label, excerpt_insertion, merge_active_context,
+        review_notice, switch_draft, AgentStatus,
     };
     use crate::settings::Language;
     use std::collections::HashSet;
@@ -2966,6 +2980,23 @@ mod tests {
         );
         assert_eq!(switch_draft(&mut drafts, b, a, String::new()), "");
         assert!(drafts.is_empty());
+    }
+
+    #[test]
+    fn excerpt_keeps_the_existing_question_separate_from_the_quote() {
+        assert_eq!(
+            excerpt_insertion("Help", "one\ntwo", "", 0),
+            "Help\n\n> one\n> two\n\n"
+        );
+        assert_eq!(
+            excerpt_insertion("Help", "one", "intro", 5),
+            "\n\n> one\n\n"
+        );
+        assert_eq!(
+            excerpt_insertion("Help", "one", "intro\n", 6),
+            "\n> one\n\n"
+        );
+        assert_eq!(excerpt_insertion("Help", "one", "intro", 0), "> one\n\n");
     }
 
     #[test]
