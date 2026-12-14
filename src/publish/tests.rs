@@ -27,8 +27,11 @@ fn omitted_note_count_is_distinct_from_the_number_of_links() {
         "3 links to 2 notes omitted"
     );
     assert_eq!(
-        many.omitted_targets[0].review_label(Language::English),
-        "Pier.md"
+        many.omitted_targets
+            .iter()
+            .map(|target| target.review_label(Language::English))
+            .collect::<Vec<_>>(),
+        ["Sound map.md · 2 links", "Pier.md"]
     );
 }
 
