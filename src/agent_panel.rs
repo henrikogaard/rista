@@ -6,7 +6,7 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{self, Textarea, TextareaState};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, Sizable};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -44,6 +44,27 @@ struct AgentDiscovery {
     errors: Vec<String>,
 }
 
+fn switch_draft(
+    drafts: &mut HashMap<Option<PathBuf>, String>,
+    previous: Option<PathBuf>,
+    next: Option<PathBuf>,
+    draft: String,
+) -> String {
+    if !draft.is_empty() {
+        drafts.insert(previous, draft);
+    }
+    drafts.remove(&next).unwrap_or_default()
+}
+
+fn context_label(root: Option<&Path>, path: &Path) -> String {
+    root.and_then(|root| path.strip_prefix(root).ok())
+        .filter(|relative| !relative.as_os_str().is_empty())
+        .or_else(|| path.file_name().map(Path::new))
+        .unwrap_or(path)
+        .display()
+        .to_string()
+}
+
 fn normalize_context_path(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
@@ -65,6 +86,13 @@ fn merge_active_context(
             context.insert(0, next.to_path_buf());
         }
     }
+}
+
+fn review_notice(language: crate::settings::Language) -> &'static str {
+    language.text(
+        "You review writes requested through ACP. The agent and its tools can also change files directly.",
+        "Du godkjenner filendringer via ACP. Agenten og verktøyene kan også endre filer direkte."
+    )
 }
 
 fn setup_help_text(choice: &AgentChoice, language: crate::settings::Language) -> String {
@@ -112,6 +140,8 @@ enum AgentStatus {
 pub(super) struct AgentPanel {
     workspace: WeakEntity<Workspace>,
     composer: Entity<TextareaState>,
+    /// Unsent text stays in this window, keyed by its vault. Never persist it.
+    drafts: HashMap<Option<PathBuf>, String>,
     _composer_sub: Subscription,
     focus_handle: FocusHandle,
     selected: Option<AgentChoice>,
@@ -145,7 +175,7 @@ pub(super) struct AgentPanel {
     pending_permissions: Vec<PendingPermission>,
     pending_writes: Vec<PendingWrite>,
     expanded_tools: HashSet<String>,
-    thoughts_expanded: bool,
+    expanded_thoughts: HashSet<usize>,
     transcript_scroll: ScrollHandle,
 }
 
@@ -158,6 +188,7 @@ impl AgentPanel {
     ) -> Self {
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
+                .auto_grow(2, 6)
                 .submit_on_enter(true)
                 .placeholder(language.text("Ask the agent…", "Spør agenten…"))
         });
@@ -167,6 +198,7 @@ impl AgentPanel {
         Self {
             workspace,
             composer,
+            drafts: HashMap::new(),
             _composer_sub: composer_sub,
             focus_handle: cx.focus_handle(),
             selected: None,
@@ -197,7 +229,7 @@ impl AgentPanel {
             pending_permissions: Vec::new(),
             pending_writes: Vec::new(),
             expanded_tools: HashSet::new(),
-            thoughts_expanded: false,
+            expanded_thoughts: HashSet::new(),
             transcript_scroll: ScrollHandle::new(),
         }
     }
@@ -243,6 +275,12 @@ impl AgentPanel {
         max + self.transcript_scroll.offset().y <= px(24.)
     }
 
+    fn show_composer(&self, cx: &App) -> bool {
+        self.selected.is_some()
+            || !self.composer.read(cx).value().is_empty()
+            || !self.explicit_context.is_empty()
+    }
+
     fn needs_setup(&self, cx: &App) -> bool {
         self.selected.is_none()
             && self.process.is_none()
@@ -264,7 +302,7 @@ impl AgentPanel {
         window.defer(cx, move |window, cx| {
             let _ = panel.update(cx, |panel, cx| {
                 panel.refresh_agents(cx);
-                if panel.needs_setup(cx) {
+                if !panel.show_composer(cx) {
                     panel.focus_handle.focus(window, cx);
                 } else {
                     panel
@@ -283,7 +321,8 @@ impl AgentPanel {
         cx: &mut Context<Self>,
     ) {
         self.composer.update(cx, |composer, cx| {
-            composer.set_value(prompt, window, cx);
+            // Keep an existing draft and make inserting the excerpt undoable.
+            composer.insert(prompt, window, cx);
             composer.focus(window, cx);
         });
         self.focus_composer(window, cx);
@@ -329,8 +368,25 @@ impl AgentPanel {
         }
     }
 
-    pub(super) fn vault_changed(&mut self, cx: &mut Context<Self>) {
-        self.stop(cx);
+    pub(super) fn vault_changed(
+        &mut self,
+        previous: Option<PathBuf>,
+        next: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.disconnect(cx);
+        let draft = self.composer.read(cx).value().to_string();
+        let restored = switch_draft(&mut self.drafts, previous, next, draft);
+        self.composer
+            .update(cx, |input, cx| input.set_value(restored, window, cx));
+        self.conversation_root = None;
+        self.update = UpdateState::default();
+        self.expanded_tools.clear();
+        self.expanded_thoughts.clear();
+        self.missing_notice = None;
+        self.error_details = None;
+        self.details_open = false;
         self.applied.clear();
         self.review_notice = None;
         self.context.clear();
@@ -419,55 +475,75 @@ impl AgentPanel {
             })
     }
 
-    fn show_other_setup(&self, window: &mut Window, cx: &mut Context<Self>) {
+    fn extensions_button(&self, cx: &Context<Self>) -> Button {
+        let dir = self
+            .workspace
+            .upgrade()
+            .and_then(|workspace| workspace.read(cx).vault.read(cx).root.clone())
+            .map(|root| root.join(".rista/plugins"))
+            .unwrap_or_else(extensions::user_dir);
+        Button::new("agent-open-extensions")
+            .ghost()
+            .xsmall()
+            .self_start()
+            .icon(assets::IconName::FolderOpen)
+            .label(self.tr(cx, "Open extensions folder", "Åpne utvidelsesmappen"))
+            .on_click(move |_, _, cx| {
+                if std::fs::create_dir_all(&dir).is_ok() {
+                    cx.reveal_path(&dir);
+                }
+            })
+    }
+
+    fn show_setup(&self, choices: &[AgentChoice], window: &mut Window, cx: &mut Context<Self>) {
         let language = self.language(cx);
-        let setup = self
-            .discovery
+        let choices = choices
             .iter()
-            .flat_map(|discovery| &discovery.missing)
             .map(|choice| {
-                format!(
-                    "{}: {}",
-                    choice.agent.name.text(language),
-                    setup_help_text(choice, language)
+                (
+                    choice.agent.name.text(language).to_string(),
+                    setup_help_text(choice, language),
                 )
             })
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        window.open_alert_dialog(cx, move |dialog, _, _| {
+            .collect::<Vec<_>>();
+        window.open_dialog(cx, move |dialog, _, cx| {
             dialog
-                .title(language.text("Setup for other agents", "Oppsett for andre agenter"))
-                .description(setup.clone())
-                .show_cancel(false)
-                .ok_text(language.text("Done", "Ferdig"))
+                .named_dialog(language.text("Agent setup", "Agentoppsett"), language)
+                .w(px(520.))
+                .child(div().text_sm().child(language.text(
+                    "Install and sign in with each tool separately. Rísta does not store your credentials.",
+                    "Installer og logg inn i hvert verktøy for seg. Rísta lagrer ikke påloggingsopplysningene dine.",
+                )))
+                .child(
+                    v_flex()
+                        .w_full()
+                        .gap_3()
+                        .max_h(px(360.))
+                        .overflow_y_scrollbar()
+                        .children(choices.iter().enumerate().map(|(ix, (name, text))| {
+                            v_flex()
+                                .flex_none()
+                                .gap_1()
+                                .child(div().text_sm().font_semibold().child(name.clone()))
+                                .child(
+                                    gpui_kit::base::TextView::markdown(("agent-help", ix), text.clone())
+                                        .style(gpui_kit::base::TextViewStyle::default()
+                                            .with_foreground(cx.theme().muted_foreground)
+                                            .with_code_background(cx.theme().muted)
+                                            .with_selection(cx.theme().selection)
+                                            .with_dark(cx.theme().is_dark()))
+                                        .text_sm()
+                                        .selectable(true),
+                                )
+                        })),
+                )
         });
     }
 
-    fn show_setup(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let language = self.language(cx);
-        let setup = self
-            .selected
-            .as_ref()
-            .map(|choice| setup_help_text(choice, language))
-            .unwrap_or_else(|| {
-                language
-                    .text(
-                        "Choose a preset to see its setup instructions, or add a custom agent manifest with an absolute executable path.",
-                        "Velg et forhåndsvalg for å se oppsettinstruksjonene, eller legg til et egendefinert agentmanifest med en absolutt filbane.",
-                    )
-                    .to_string()
-            });
-        let details = language.text(
-            "Adapters and providers are not bundled. Rísta never installs or authenticates them; credentials stay with the configured tools.",
-            "Adaptere og leverandører følger ikke med. Rísta installerer dem aldri eller logger inn; legitimasjon forblir hos de konfigurerte verktøyene.",
-        );
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            dialog
-                .title(language.text("Agent setup", "Agentoppsett"))
-                .description(format!("{setup}\n\n{details}"))
-                .show_cancel(false)
-                .ok_text(language.text("Done", "Ferdig"))
-        });
+    fn show_missing_setup(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(discovery) = &self.discovery {
+            self.show_setup(&discovery.missing, window, cx);
+        }
     }
 
     fn confirm_launch(
@@ -481,7 +557,6 @@ impl AgentPanel {
         let name = choice.agent.name.text(language).to_string();
         let args = serde_json::to_string(&choice.agent.args).unwrap_or_else(|_| "[]".into());
         let program = choice.agent.program.clone();
-        let setup = setup_help_text(&choice, language);
         let view = cx.entity();
         window.open_alert_dialog(cx, move |dialog, _, _| {
             let view = view.clone();
@@ -489,26 +564,19 @@ impl AgentPanel {
             let root = root.clone();
             let program = program.clone();
             let args = args.clone();
-            let setup = setup.clone();
             dialog
                 .title(format!("{} {name}?", language.text("Start", "Start")))
                 .description(format!(
-                    "{}\n{}\n{}\n{}\n{}\n{}\n\n{}\n\n{}\n\n{}",
-                    language.text("Executable:", "Kjørbar fil:"),
-                    program,
-                    language.text("Arguments:", "Argumenter:"),
-                    args,
-                    language.text("Working directory:", "Arbeidsmappe:"),
+                    "{}  {program}\n{}  {args}\n{}  {}\n\n{}\n\n{}",
+                    language.text("Executable", "Program"),
+                    language.text("Arguments", "Argumenter"),
+                    language.text("Working directory", "Arbeidsmappe"),
                     root.display(),
-                    setup,
                     language.text(
-                        "Adapters and providers are not bundled. Rísta does not install or authenticate them; credentials remain with the tools.",
-                        "Adaptere og leverandører følger ikke med. Rísta installerer dem ikke eller logger inn; legitimasjon forblir hos verktøyene."
+                        "This agent runs with your user permissions, outside a sandbox. It can access files and the network.",
+                        "Agenten kjører med dine brukerrettigheter uten sandkasse. Den har tilgang til filer og nettverk."
                     ),
-                    language.text(
-                        "Runs with your user permissions and is not sandboxed. It can access files and the network. Approval applies only to file writes requested through ACP; the agent and its tools may change files directly.",
-                        "Kjører med brukerrettighetene dine og er ikke sandkasseisolert. Den kan få tilgang til filer og nettverk. Godkjenning gjelder bare filskriving via ACP; agenten og verktøyene kan endre filer direkte."
-                    )
+                    review_notice(language)
                 ))
                 .show_cancel(true)
                 .ok_text(language.text("Start agent", "Start agent"))
@@ -531,14 +599,17 @@ impl AgentPanel {
         &mut self,
         choice: AgentChoice,
         root: PathBuf,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if matches!(self.status, AgentStatus::Working | AgentStatus::Stopping) {
             return;
         }
-        self.stop(cx);
+        self.disconnect(cx);
         self.selected = Some(choice.clone());
+        self.picker_open = false;
+        self.expanded_tools.clear();
+        self.expanded_thoughts.clear();
         self.model_selection.reset();
         self.model_selector_open = false;
         self.model_error = None;
@@ -579,6 +650,8 @@ impl AgentPanel {
             return;
         }
         self.process = Some(process.clone());
+        self.composer
+            .update(cx, |input, cx| input.focus(window, cx));
         let entity = cx.entity().downgrade();
         cx.spawn(async move |_, cx| loop {
             smol::Timer::after(Duration::from_millis(16)).await;
@@ -616,6 +689,7 @@ impl AgentPanel {
                 Err(error) => {
                     let connecting = self.status == AgentStatus::Connecting;
                     self.set_failure(connecting, error, cx);
+                    self.detach_process();
                     let process = process.clone();
                     std::thread::spawn(move || process.stop());
                     return false;
@@ -633,10 +707,13 @@ impl AgentPanel {
                     let text = self.tr(cx, "Agent exited with", "Agenten avsluttet med");
                     self.set_failure(false, format!("{text} {status}"), cx);
                 }
+                self.detach_process();
+                cx.notify();
                 false
             }
             Err(error) => {
                 self.set_process_error(error.to_string(), cx);
+                self.detach_process();
                 let process = process.clone();
                 std::thread::spawn(move || process.stop());
                 false
@@ -1091,7 +1168,8 @@ impl AgentPanel {
         cx.notify();
     }
 
-    fn send_prompt(&mut self, prompt: String, cx: &mut Context<Self>) {
+    fn send_from_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt = self.composer.read(cx).value().to_string();
         let prompt = prompt.trim();
         if !self.can_prompt(prompt) {
             return;
@@ -1112,6 +1190,10 @@ impl AgentPanel {
             self.set_process_error(error, cx);
             return;
         }
+        // Preserve a draft if the agent disconnected before accepting it.
+        self.composer.update(cx, |composer, cx| {
+            composer.set_value(String::new(), window, cx)
+        });
         self.prompt_id = Some(id);
         self.applied.clear();
         self.review_notice = None;
@@ -1122,17 +1204,6 @@ impl AgentPanel {
         self.status = AgentStatus::Working;
         self.error = None;
         cx.notify();
-    }
-
-    fn send_from_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let prompt = self.composer.read(cx).value().to_string();
-        if !self.can_prompt(&prompt) {
-            return;
-        }
-        self.composer.update(cx, |composer, cx| {
-            composer.set_value(String::new(), window, cx)
-        });
-        self.send_prompt(prompt, cx);
     }
 
     fn answer_permission(&mut self, request: &Value, option: Option<&str>, cx: &mut Context<Self>) {
@@ -1301,17 +1372,35 @@ impl AgentPanel {
         }
     }
 
-    fn finish_stop(&mut self, cx: &mut Context<Self>) {
+    // Stop during a turn normally keeps the session for follow-up prompts.
+    // A vault change or a fresh session must also detach the old receiver
+    // immediately, before it can deliver late messages to the new chat.
+    fn disconnect(&mut self, cx: &mut Context<Self>) {
+        self.stop(cx);
+        if self.stopping {
+            self.finish_stop(cx);
+        }
+    }
+
+    // A failed adapter can no longer answer requests or handle reviews.
+    // Leave the failure and transcript visible while allowing a new choice.
+    fn detach_process(&mut self) {
         self.process = None;
+        self.pending_permissions.clear();
+        self.pending_writes.clear();
         self.session_id = None;
         self.initialize_id = None;
         self.session_id_request = None;
         self.prompt_id = None;
         self.stopping = false;
-        self.status = AgentStatus::Idle;
         self.model_selection.reset();
         self.model_selector_open = false;
         self.model_error = None;
+    }
+
+    fn finish_stop(&mut self, cx: &mut Context<Self>) {
+        self.detach_process();
+        self.status = AgentStatus::Idle;
         self.error = None;
         cx.notify();
     }
@@ -1398,7 +1487,18 @@ impl Workspace {
         self.close_settings(window, cx);
         let panel = self.agent_panel.clone();
         window.defer(cx, move |window, cx| {
-            panel.update(cx, |panel, cx| panel.show_setup(window, cx));
+            panel.update(cx, |panel, cx| {
+                panel.refresh_agents(cx);
+                if let Some(discovery) = &panel.discovery {
+                    let choices = discovery
+                        .installed
+                        .iter()
+                        .chain(&discovery.missing)
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    panel.show_setup(&choices, window, cx);
+                }
+            });
         });
     }
 
@@ -1558,7 +1658,7 @@ impl Workspace {
 }
 
 impl Render for AgentPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let language = self.language(cx);
         // Detection reads manifests and stats files, so it runs when the
         // panel or picker opens, not on every streamed frame.
@@ -1570,10 +1670,6 @@ impl Render for AgentPanel {
         let installed = discovery.map_or(&[][..], |discovery| &discovery.installed);
         let has_missing = discovery.is_some_and(|discovery| !discovery.missing.is_empty());
         let errors = discovery.map_or(&[][..], |discovery| &discovery.errors);
-        let context_root = self
-            .workspace
-            .upgrade()
-            .and_then(|workspace| workspace.read(cx).vault.read(cx).root.clone());
         let has_configured_agents = discovery.is_some_and(|discovery| {
             discovery
                 .installed
@@ -1586,20 +1682,21 @@ impl Render for AgentPanel {
             .map(|choice| choice.agent.name.text(language))
             .unwrap_or(self.tr(cx, "Choose an agent", "Velg en agent"));
         let can_send = self.can_prompt(self.composer.read(cx).value().as_ref());
-        let can_start_conversation =
-            !matches!(self.status, AgentStatus::Working | AgentStatus::Stopping);
+
         let is_grok =
             current_choice.is_some_and(|choice| extensions::is_grok_agent(&choice.agent.id));
         let model_choices = self.allowed_models();
         let selected_model_name = agent::selected_model_name(&self.model_selection.state, is_grok)
             .map(str::to_owned)
             .unwrap_or_else(|| self.tr(cx, "Choose model", "Velg modell").to_string());
-        let show_model_picker = is_grok || !self.model_selection.state.choices.is_empty();
+        let show_model_picker = self.session_id.is_some()
+            && (is_grok || !self.model_selection.state.choices.is_empty());
         let can_select_model = self.status == AgentStatus::Ready
             && self.prompt_id.is_none()
             && self.model_selection.pending.is_none();
         let grok_model_selected = agent::has_usable_model(&self.model_selection.state, is_grok);
-        let show_empty_state = self.update.transcript.is_empty()
+        let show_empty_state = !show_picker
+            && self.update.transcript.is_empty()
             && self.pending_permissions.is_empty()
             && self.pending_writes.is_empty()
             && self.error.is_none();
@@ -1614,14 +1711,7 @@ impl Render for AgentPanel {
             );
 
         let theme = cx.theme().colors;
-        let can_add_current_note = self
-            .active_context
-            .as_ref()
-            .filter(|active| !self.context.contains(*active))
-            .cloned();
-
-        let setup_only = self.needs_setup(cx);
-        let show_setup = setup_only && !self.picker_open && errors.is_empty();
+        let show_setup = self.needs_setup(cx) && errors.is_empty();
         let picker_drawer = (show_picker && !show_setup).then(|| {
             let mut content = v_flex()
                 .gap_1p5()
@@ -1630,28 +1720,13 @@ impl Render for AgentPanel {
                 .border_b_1()
                 .border_color(theme.border.opacity(0.55))
                 .when(installed.is_empty(), |content| {
-                    content.child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(self.tr(
-                                cx,
-                                "No installed agents found.",
-                                "Fant ingen installerte agenter.",
-                            )),
-                    )
-                })
-                .when(!installed.is_empty() && !has_configured_agents, |content| {
-                    content.child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(self.tr(
-                                cx,
-                                "Built-in presets need their agent tools installed separately. Add custom agents with a manifest.",
-                                "Innebygde forhåndsvalg krever at agentverktøy installeres separat. Legg til egendefinerte agenter med et manifest.",
-                            )),
-                    )
+                    content.child(div().text_xs().text_color(theme.muted_foreground).child(
+                        self.tr(
+                            cx,
+                            "No installed agents found.",
+                            "Fant ingen installerte agenter.",
+                        ),
+                    ))
                 })
                 .when(!installed.is_empty(), |content| {
                     content.child(
@@ -1659,11 +1734,6 @@ impl Render for AgentPanel {
                             .gap_0p5()
                             .max_h(px(150.))
                             .overflow_y_scrollbar()
-                            .bg(theme.group_box)
-                            .border_1()
-                            .border_color(theme.border.opacity(0.65))
-                            .rounded(px(8.))
-                            .p_1()
                             .children(installed.iter().enumerate().map(|(index, choice)| {
                                 let source = choice
                                     .manifest_id
@@ -1676,6 +1746,7 @@ impl Render for AgentPanel {
                                     .ghost()
                                     .xsmall()
                                     .w_full()
+                                    .min_h(px(28.))
                                     .accessibility_label(name.clone())
                                     .child(
                                         h_flex()
@@ -1683,7 +1754,22 @@ impl Render for AgentPanel {
                                             .min_w_0()
                                             .justify_between()
                                             .items_center()
-                                            .child(div().truncate().child(name))
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_sm()
+                                                    .child(name),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(theme.muted_foreground)
+                                                    .truncate()
+                                                    .child(source.to_owned()),
+                                            )
                                             .when(is_selected, |row| {
                                                 row.child(
                                                     Icon::new(assets::IconName::Check)
@@ -1696,17 +1782,20 @@ impl Render for AgentPanel {
                                     .disabled(self.process.is_some())
                                     .on_click(cx.listener({
                                         let choice = choice.clone();
-                                        move |this, _, _, cx| {
+                                        move |this, _, window, cx| {
                                             if agent::can_select_agent(this.process.is_some()) {
-                                                if this.selected_unavailable() {
-                                                    this.status = AgentStatus::Idle;
-                                                    this.error = None;
-                                                }
+                                                this.status = AgentStatus::Idle;
+                                                this.error = None;
+                                                this.error_details = None;
+                                                this.missing_notice = None;
                                                 this.selected = Some(choice.clone());
                                                 this.model_selection.reset();
                                                 this.model_selector_open = false;
                                                 this.model_error = None;
                                                 this.picker_open = false;
+                                                this.composer.update(cx, |input, cx| {
+                                                    input.focus(window, cx)
+                                                });
                                                 cx.notify();
                                             }
                                         }
@@ -1721,12 +1810,16 @@ impl Render for AgentPanel {
                             .xsmall()
                             .self_start()
                             .label(if installed.is_empty() {
-                                language.text("View setup instructions", "Vis installasjonsveiledning")
+                                language
+                                    .text("View setup instructions", "Vis installasjonsveiledning")
                             } else {
-                                language.text("Show setup for other agents", "Vis oppsett for andre agenter")
+                                language.text(
+                                    "Show setup for other agents",
+                                    "Vis oppsett for andre agenter",
+                                )
                             })
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.show_other_setup(window, cx)
+                                this.show_missing_setup(window, cx)
                             })),
                     )
                 });
@@ -1739,25 +1832,7 @@ impl Render for AgentPanel {
                 );
             }
             if !has_configured_agents {
-                let extensions_dir = self
-                    .workspace
-                    .upgrade()
-                    .and_then(|workspace| workspace.read(cx).vault.read(cx).root.clone())
-                    .map(|root| root.join(".rista/plugins"))
-                    .unwrap_or_else(extensions::user_dir);
-                content = content.child(
-                    Button::new("agent-open-extensions")
-                        .ghost()
-                        .xsmall()
-                        .self_start()
-                        .icon(assets::IconName::FolderOpen)
-                        .label(self.tr(cx, "Open extensions folder", "Åpne utvidelsesmappen"))
-                        .on_click(move |_, _, cx| {
-                            if std::fs::create_dir_all(&extensions_dir).is_ok() {
-                                cx.reveal_path(&extensions_dir);
-                            }
-                        }),
-                );
+                content = content.child(self.extensions_button(cx));
             }
             content
         });
@@ -1773,11 +1848,7 @@ impl Render for AgentPanel {
                             .gap_0p5()
                             .max_h(px(140.))
                             .overflow_y_scrollbar()
-                            .bg(theme.group_box)
-                            .border_1()
-                            .border_color(theme.border.opacity(0.65))
-                            .rounded(px(8.))
-                            .p_1()
+
                             .children(model_choices.iter().enumerate().map(|(index, choice)| {
                                 let value = choice.value.clone();
                                 Button::new(("agent-model-choice", index))
@@ -1785,7 +1856,9 @@ impl Render for AgentPanel {
                                     .xsmall()
                                     .w_full()
                                     .justify_start()
-                                    .label(choice.name.clone())
+                                    .accessibility_label(choice.name.clone())
+                                    .tooltip(choice.name.clone())
+                                    .child(div().min_w_0().truncate().child(choice.name.clone()))
                                     .disabled(!can_select_model)
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.select_model(value.clone(), cx);
@@ -1832,180 +1905,181 @@ impl Render for AgentPanel {
 
         let panel = v_flex()
             .size_full()
+            .min_h(px(220.))
             .bg(theme.group_box)
-            .rounded(cx.theme().radius_lg)
-            .overflow_hidden()
             .track_focus(&self.focus_handle)
             .key_context("RistaAgent")
-            // ── Header ──
             .child(
                 h_flex()
-                    .h_10()
-                    .flex_shrink_0()
-                    .px_3()
-                    .gap_1p5()
+                    .min_h(px(34.))
+                    .flex_none()
+                    .px_1()
+                    .gap_1()
                     .items_center()
-                    .child(
-                        Icon::new(assets::IconName::MessageSquareQuote)
-                            .size_3p5()
-                            .text_color(theme.muted_foreground),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .font_semibold()
-                            .text_color(theme.foreground)
-                            .child(self.tr(cx, "Agent", "Agent")),
-                    )
-                    .when(!setup_only, |header| {
-                        header
-                            .child(
+                    .child(div().flex_1().min_w_0().child(
+                        if self.process.is_some() || self.selected.is_none() {
+                            div()
+                                .pl_2()
+                                .text_sm()
+                                .font_semibold()
+                                .truncate()
+                                .child(
+                                    if show_setup {
+                                        language.text("Agent setup", "Agentoppsett")
+                                    } else {
+                                        current_name
+                                    }
+                                    .to_owned(),
+                                )
+                                .into_any_element()
+                        } else {
+                            Button::new("agent-picker")
+                                .ghost()
+                                .small()
+                                .accessibility_label(format!(
+                                    "{} · {current_name}",
+                                    language.text("Choose an agent", "Velg en agent")
+                                ))
+                                .tooltip(language.text("Choose an agent", "Velg en agent"))
+                                .w_full()
+                                .child(
+                                    h_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .font_semibold()
+                                                .child(current_name.to_string()),
+                                        )
+                                        .child(
+                                            Icon::new(assets::IconName::ChevronDown)
+                                                .size_3()
+                                                .flex_none(),
+                                        ),
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.picker_open = !this.picker_open;
+                                    if this.picker_open {
+                                        this.refresh_agents(cx);
+                                    }
+                                    cx.notify();
+                                }))
+                                .into_any_element()
+                        },
+                    ))
+                    .when(
+                        self.status != AgentStatus::Idle && !show_working,
+                        |header| {
+                            header.child(
                                 div()
+                                    .id("agent-status")
+                                    .role(Role::Status)
                                     .text_xs()
-                                    .text_color(theme.muted_foreground.opacity(0.8))
+                                    .text_color(theme.muted_foreground)
                                     .child(self.render_status(cx)),
                             )
+                        },
+                    )
+                    .when(self.process.is_some(), |header| {
+                        header
+                            .when(self.status == AgentStatus::Ready, |h| {
+                                h.child(
+                                    Button::new("agent-new-conversation")
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(assets::IconName::Plus)
+                                        .named_icon(language.text("New conversation", "Ny samtale"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.start_new_conversation(window, cx)
+                                        })),
+                                )
+                            })
                             .child(
-                                Button::new("agent-new-conversation")
+                                Button::new("agent-stop")
                                     .ghost()
                                     .xsmall()
-                                    .icon(assets::IconName::Plus)
-                                    .tooltip(self.tr(cx, "New conversation", "Ny samtale"))
-                                    .disabled(!can_start_conversation)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.start_new_conversation(window, cx)
-                                    })),
+                                    .icon(assets::IconName::Square)
+                                    .named_icon(language.text("Stop agent", "Stopp agent"))
+                                    .disabled(self.stopping)
+                                    .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
                             )
-                    })
-                    .when(self.process.is_some(), |header| {
-                        header.child(
-                            Button::new("agent-stop")
-                                .ghost()
-                                .xsmall()
-                                .icon(assets::IconName::Square)
-                                .tooltip(self.tr(cx, "Stop agent", "Stopp agent"))
-                                .disabled(self.stopping)
-                                .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
-                        )
                     })
                     .child(
                         Button::new("agent-hide-panel")
                             .ghost()
                             .xsmall()
                             .icon(assets::IconName::Close)
-                            .tooltip(self.tr(cx, "Hide agent panel", "Skjul agentpanel"))
+                            .named_icon(language.text("Hide agent panel", "Skjul agentpanel"))
                             .on_click({
                                 let workspace = self.workspace.clone();
                                 move |_, _, cx| {
-                                    if let Some(workspace) = workspace.upgrade() {
-                                        workspace.update(cx, |workspace, cx| {
-                                            workspace.hide_panel(Panel::Agent, cx);
-                                        });
-                                    }
+                                    let _ = workspace.update(cx, |workspace, cx| {
+                                        workspace.hide_panel(Panel::Agent, cx)
+                                    });
                                 }
                             }),
                     ),
             )
-            // ── Collapsible Agent Picker Drawer ──
             .when_some(picker_drawer, |panel, drawer| panel.child(drawer));
-        if setup_only {
-            return panel.when(show_setup, |panel| {
-                panel.child(
-                    v_flex().gap_2().px_3().py_2()
-                        .child(div().text_sm().font_semibold().child(language.text(
-                            "No agents installed", "Ingen agenter installert")))
-                        .child(div().text_xs().text_color(theme.muted_foreground).child(language.text(
-                            "Install a supported command-line tool or add a custom agent.",
-                            "Installer et støttet kommandolinjeverktøy eller legg til en egen agent.")))
-                        .child(Button::new("agent-setup").small().self_start()
-                            .label(language.text("Set up an agent…", "Sett opp en agent…"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.picker_open = true;
-                                this.focus_composer(window, cx);
-                            }))),
+        if show_setup {
+            let hint = language.text(
+                "Install an adapter or add a custom agent, then check again.",
+                "Installer en adapter eller legg til en egen agent, og søk på nytt.",
+            );
+            return panel
+                .child(
+                    v_flex()
+                        .gap_2()
+                        .px_3()
+                        .py_2()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_medium()
+                                .child(language.text("No agents found", "Fant ingen agenter")),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(hint),
+                        )
+                        .child(
+                            Button::new("agent-setup")
+                                .small()
+                                .self_start()
+                                .label(language.text("Set up an agent…", "Sett opp en agent…"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.show_missing_setup(window, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new("agent-refresh")
+                                .small()
+                                .ghost()
+                                .self_start()
+                                .label(language.text("Check again", "Søk på nytt"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.refresh_agents(cx);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(self.extensions_button(cx)),
                 )
-            });
+                .into_any_element();
         }
         panel
             .capture_action::<input::Enter>(cx.listener(
                 |this, enter: &input::Enter, window, cx| {
-                    if !enter.shift {
+                    if !enter.shift && this.composer.read(cx).focus_handle(cx).is_focused(window) {
                         this.send_from_composer(window, cx);
                         cx.stop_propagation();
                     }
                 },
             ))
-            // ── Context References Row (when notes are attached) ──
-            .when(!self.context.is_empty(), |panel| {
-                panel.child(
-                    h_flex()
-                        .flex_wrap()
-                        .gap_1()
-                        .px_3()
-                        .pt_2()
-                        .pb_1()
-                        .justify_end()
-                        .children(self.context.iter().enumerate().map(|(index, path)| {
-                            let label = path
-                                .file_stem()
-                                .map(|s| s.to_string_lossy().to_string())
-                                .unwrap_or_else(|| {
-                                    path.strip_prefix(
-                                        context_root.as_deref().unwrap_or(Path::new("")),
-                                    )
-                                    .unwrap_or(path)
-                                    .display()
-                                    .to_string()
-                                });
-                            h_flex()
-                                .gap_1()
-                                .items_center()
-                                .px_2()
-                                .py_0p5()
-                                .bg(theme.background.opacity(0.65))
-                                .border_1()
-                                .border_color(theme.border.opacity(0.5))
-                                .rounded(px(6.))
-                                .child(
-                                    div()
-                                        .max_w(px(160.))
-                                        .truncate()
-                                        .text_xs()
-                                        .text_color(theme.red.opacity(0.85))
-                                        .child(label),
-                                )
-                                .when_some(
-                                    std::fs::metadata(path)
-                                        .ok()
-                                        .filter(|meta| meta.is_file())
-                                        .map(|meta| agent::format_size(meta.len())),
-                                    |chip, size| {
-                                        chip.child(
-                                            div()
-                                                .text_size(px(10.))
-                                                .text_color(theme.muted_foreground.opacity(0.7))
-                                                .child(size),
-                                        )
-                                    },
-                                )
-                                .child(
-                                    Button::new(("remove-agent-context", index))
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(assets::IconName::Close)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if index < this.context.len() {
-                                                this.remove_context(index);
-                                                cx.notify();
-                                            }
-                                        })),
-                                )
-                        })),
-                )
-            })
             // ── Transcript ──
             .child(
                 div()
@@ -2030,7 +2104,7 @@ impl Render for AgentPanel {
                                     match item {
                                         TranscriptItem::User(text) => div()
                                             .self_flex_end()
-                                            .max_w(px(280.))
+                                            .max_w(relative(0.94))
                                             .px_3()
                                             .py_2()
                                             .bg(theme.muted.opacity(0.7))
@@ -2070,7 +2144,7 @@ impl Render for AgentPanel {
                                                             .ghost()
                                                             .xsmall()
                                                             .icon(assets::IconName::Copy)
-                                                            .tooltip(self.tr(
+                                                            .named_icon(self.tr(
                                                                 cx,
                                                                 "Copy response",
                                                                 "Kopier svar",
@@ -2087,50 +2161,41 @@ impl Render for AgentPanel {
                                                 .into_any_element()
                                         }
                                         TranscriptItem::Thought(text) => {
-                                            let label = if self.thoughts_expanded {
-                                                self.tr(cx, "Hide thinking", "Skjul tenking")
+                                            let expanded = self.expanded_thoughts.contains(&ix);
+                                            let label = if expanded {
+                                                language.text("Hide thinking", "Skjul tenking")
                                             } else {
-                                                self.tr(cx, "Thought process", "Tankeprosess")
+                                                language.text("Thought process", "Tankeprosess")
                                             };
                                             v_flex()
                                                 .w_full()
-                                                .gap_1p5()
+                                                .gap_1()
                                                 .child(
-                                                    h_flex()
-                                                        .id(("agent-thought", text.len()))
-                                                        .w_full()
-                                                        .px_2p5()
-                                                        .py_1p5()
-                                                        .gap_1p5()
-                                                        .items_center()
-                                                        .rounded(px(7.))
-                                                        .bg(theme.group_box.opacity(0.65))
-                                                        .border_1()
-                                                        .border_color(theme.border.opacity(0.55))
-                                                        .cursor_pointer()
-                                                        .hover(|s| s.bg(theme.muted.opacity(0.45)))
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.thoughts_expanded =
-                                                                !this.thoughts_expanded;
-                                                            cx.notify();
-                                                        }))
-                                                        .child(
-                                                            div()
-                                                                .text_xs()
-                                                                .text_color(theme.muted_foreground)
-                                                                .child(label),
-                                                        )
-                                                        .child(
-                                                            Icon::new(if self.thoughts_expanded {
-                                                                assets::IconName::ChevronDown
-                                                            } else {
-                                                                assets::IconName::ChevronRight
-                                                            })
-                                                            .size_3()
-                                                            .text_color(theme.muted_foreground),
-                                                        ),
+                                                    Button::new(("agent-thought", ix))
+                                                        .ghost()
+                                                        .xsmall()
+                                                        .min_h(px(24.))
+                                                        .self_start()
+                                                        .icon(if expanded {
+                                                            assets::IconName::ChevronDown
+                                                        } else {
+                                                            assets::IconName::ChevronRight
+                                                        })
+                                                        .label(label)
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                if !this
+                                                                    .expanded_thoughts
+                                                                    .remove(&ix)
+                                                                {
+                                                                    this.expanded_thoughts
+                                                                        .insert(ix);
+                                                                }
+                                                                cx.notify();
+                                                            },
+                                                        )),
                                                 )
-                                                .when(self.thoughts_expanded, |card| {
+                                                .when(expanded, |card| {
                                                     card.child(
                                                         div()
                                                             .px_2p5()
@@ -2364,39 +2429,37 @@ impl Render for AgentPanel {
                                 )
                             })
                             .when_some(self.error.clone(), |content, error| {
-                                content.child(
-                                    v_flex()
-                                        .gap_1()
-                                        .p_2p5()
-                                        .bg(theme.group_box)
-                                        .border_1()
-                                        .border_color(theme.danger.opacity(0.35))
-                                        .rounded(px(8.))
-                                        .text_xs()
-                                        .child(error)
-                                        .when_some(self.error_details.clone(), |this, details| {
-                                            this.child(
-                                                Button::new("agent-error-details")
-                                                    .ghost()
-                                                    .xsmall()
-                                                    .label(self.tr(cx, "Details", "Detaljer"))
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.details_open = !this.details_open;
-                                                        cx.notify();
-                                                    })),
-                                            )
-                                            .when(
-                                                self.details_open,
-                                                |this| {
-                                                    this.child(
-                                                        div()
-                                                            .text_color(theme.muted_foreground)
-                                                            .child(details),
-                                                    )
-                                                },
-                                            )
-                                        }),
-                                )
+                                content.child(v_flex().gap_1().text_sm().child(error).when_some(
+                                    self.error_details.clone(),
+                                    |this, details| {
+                                        this.child(
+                                            Button::new("agent-error-details")
+                                                .ghost()
+                                                .xsmall()
+                                                .self_start()
+                                                .icon(if self.details_open {
+                                                    assets::IconName::ChevronDown
+                                                } else {
+                                                    assets::IconName::ChevronRight
+                                                })
+                                                .label(self.tr(cx, "Details", "Detaljer"))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.details_open = !this.details_open;
+                                                    cx.notify();
+                                                })),
+                                        )
+                                        .when(
+                                            self.details_open,
+                                            |this| {
+                                                this.child(
+                                                    div()
+                                                        .text_color(theme.muted_foreground)
+                                                        .child(details),
+                                                )
+                                            },
+                                        )
+                                    },
+                                ))
                             })
                             .when(show_working, |content| {
                                 content.child(
@@ -2405,10 +2468,6 @@ impl Render for AgentPanel {
                                         .py_1p5()
                                         .gap_1p5()
                                         .items_center()
-                                        .rounded(px(7.))
-                                        .bg(theme.group_box.opacity(0.65))
-                                        .border_1()
-                                        .border_color(theme.border.opacity(0.55))
                                         .child(
                                             Icon::new(assets::IconName::Loader)
                                                 .size_3()
@@ -2427,239 +2486,252 @@ impl Render for AgentPanel {
             )
             // ── Model Selector Drawer (when open) ──
             .when_some(model_drawer, |panel, drawer| panel.child(drawer))
-            // ── Bottom Composer ──
-            .child(
-                v_flex()
-                    .gap_2()
-                    .px_3()
-                    .pt_2()
-                    .pb_2p5()
-                    .when_some(can_add_current_note, |box_area, active_path| {
-                        box_area.child(
-                            h_flex().items_center().child(
-                                div()
-                                    .id("agent-add-current-note")
-                                    .px_2p5()
-                                    .py_1()
-                                    .rounded(px(6.))
-                                    .bg(theme.background.opacity(0.6))
-                                    .border_1()
-                                    .border_color(theme.border.opacity(0.55))
-                                    .cursor_pointer()
-                                    .hover(|s| {
-                                        s.bg(theme.muted.opacity(0.5)).text_color(theme.foreground)
-                                    })
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(self.tr(
-                                        cx,
-                                        "+ Add current note as context",
-                                        "+ Legg til aktivt notat som kontekst",
-                                    ))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.add_context(active_path.clone(), cx);
-                                    })),
-                            ),
-                        )
-                    })
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .rounded(cx.theme().radius_lg)
-                            .bg(theme.background.opacity(0.7))
-                            .border_1()
-                            .border_color(theme.border.opacity(0.65))
-                            .overflow_hidden()
-                            .child(
-                                div().px_2().pt_1p5().child(
-                                    Textarea::new(&self.composer)
-                                        .h(px(64.))
-                                        .appearance(false)
-                                        .bordered(false)
-                                        .disabled(
-                                            self.process.is_none()
-                                                || self.session_id.is_none()
-                                                || self.stopping,
-                                        ),
-                                ),
-                            )
-                            .child(
-                                h_flex()
-                                    .px_2()
-                                    .pb_1p5()
-                                    .pt_0p5()
-                                    .justify_between()
-                                    .items_center()
-                                    .child(
-                                        h_flex()
-                                            .gap_1()
-                                            .items_center()
-                                            .child(
-                                                Button::new("agent-add-context")
-                                                    .ghost()
-                                                    .xsmall()
-                                                    .icon(assets::IconName::Plus)
-                                                    .tooltip(self.tr(
-                                                        cx,
-                                                        "Add context files",
-                                                        "Legg til kontekstfiler",
-                                                    ))
-                                                    .on_click(cx.listener(
-                                                        |this, _, window, cx| {
-                                                            this.add_files(window, cx)
-                                                        },
-                                                    )),
-                                            )
-                                            .child(
-                                                Button::new("agent-setup")
-                                                    .ghost()
-                                                    .xsmall()
-                                                    .label(self.tr(cx, "Setup", "Oppsett"))
-                                                    .tooltip(self.tr(
-                                                        cx,
-                                                        "Show setup instructions",
-                                                        "Vis oppsettinstruksjoner",
-                                                    ))
-                                                    .on_click(cx.listener(
-                                                        |this, _, window, cx| {
-                                                            this.show_setup(window, cx)
-                                                        },
-                                                    )),
-                                            ),
-                                    )
-                                    .child(
-                                        Button::new("agent-send")
-                                            .primary()
-                                            .xsmall()
-                                            .icon(assets::IconName::ArrowUp)
-                                            .tooltip(self.tr(cx, "Send (Enter)", "Send (Enter)"))
-                                            .disabled(!can_send)
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.send_from_composer(window, cx)
-                                            })),
-                                    ),
-                            ),
-                    )
-                    // ── Quiet Footer Selector Bar ──
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .gap_1()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                h_flex()
-                                    .gap_1()
-                                    .items_center()
-                                    .min_w_0()
-                                    .child(
-                                        Button::new("agent-picker")
-                                            .ghost()
-                                            .xsmall()
-                                            .icon(assets::IconName::ChevronDown)
-                                            .label(current_name)
-                                            .tooltip(if self.process.is_some() {
-                                                self.tr(
-                                                    cx,
-                                                    "Stop the agent before choosing another",
-                                                    "Stopp agenten før du velger en annen",
-                                                )
-                                            } else {
-                                                self.tr(cx, "Choose an agent", "Velg en agent")
-                                            })
-                                            .disabled(self.process.is_some())
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                if agent::can_select_agent(this.process.is_some()) {
-                                                    let open = !this.picker_open;
-                                                    if open {
-                                                        this.refresh_agents(cx);
-                                                    }
-                                                    this.picker_open = open;
-                                                    cx.notify();
-                                                }
-                                            })),
-                                    )
-                                    .when(show_model_picker, |row| {
-                                        row.child(
-                                            Button::new("agent-model-picker")
-                                                .ghost()
-                                                .xsmall()
-                                                .label(selected_model_name.clone())
-                                                .tooltip(self.tr(
-                                                    cx,
-                                                    "Choose a model advertised by the agent",
-                                                    "Velg en modell som agenten har oppgitt",
-                                                ))
-                                                .disabled(!can_select_model)
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    if this.status == AgentStatus::Ready
-                                                        && this.prompt_id.is_none()
-                                                        && this.model_selection.pending.is_none()
-                                                    {
-                                                        this.model_selector_open =
-                                                            !this.model_selector_open;
-                                                        cx.notify();
-                                                    }
-                                                })),
-                                        )
-                                    }),
-                            ),
-                    ),
-            )
+            .when(self.show_composer(cx), |panel| {
+                panel.child(self.render_composer(
+                    window,
+                    cx,
+                    show_model_picker.then_some(selected_model_name),
+                    can_select_model,
+                    can_send,
+                ))
+            })
+            .into_any_element()
     }
 }
 
 impl AgentPanel {
-    fn render_empty_state(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_composer(
+        &self,
+        window: &Window,
+        cx: &Context<Self>,
+        model: Option<String>,
+        can_select_model: bool,
+        can_send: bool,
+    ) -> impl IntoElement {
         let language = self.language(cx);
-        let name = self
-            .selected
+        let theme = cx.theme().colors;
+        let context_root = self
+            .workspace
+            .upgrade()
+            .and_then(|workspace| workspace.read(cx).vault.read(cx).root.clone());
+        let can_add_current_note = self
+            .active_context
             .as_ref()
-            .map(|choice| choice.agent.name.text(language).to_string());
-        let message = match (&name, self.status) {
-            (None, _) => self
-                .tr(
-                    cx,
-                    "Choose an agent to get started.",
-                    "Velg en agent for å komme i gang.",
-                )
-                .to_string(),
-            (Some(_), AgentStatus::Connecting) => self.tr(cx, "Connecting…", "Kobler til…").into(),
-            (Some(_), AgentStatus::Ready) => self
-                .tr(
-                    cx,
-                    "Ask anything about this vault. The open note is added as context.",
-                    "Spør om hva som helst i dette hvelvet. Det åpne notatet legges til som kontekst.",
-                )
-                .to_string(),
-            (Some(name), _) => format!("{name} {}", self.tr(cx, "is not running.", "kjører ikke.")),
+            .filter(|active| !self.context.contains(*active))
+            .cloned();
+
+        let focused = self.composer.read(cx).focus_handle(cx).is_focused(window);
+        let start = self.process.is_none() || self.status == AgentStatus::Error;
+        let label = if self.status == AgentStatus::Error {
+            language.text("Try again", "Prøv igjen")
+        } else {
+            language.text("Start chat", "Start samtale")
         };
-        v_flex()
+        let context = v_flex().w_full().flex_none().px_2().pb_2().gap_1().when(
+            !self.context.is_empty() || can_add_current_note.is_some(),
+            |area| {
+                area.child(
+                    v_flex()
+                        .w_full()
+                        .max_h(px(78.))
+                        .overflow_y_scrollbar()
+                        .children(self.context.iter().enumerate().map(|(index, path)| {
+                            let label = context_label(context_root.as_deref(), path);
+                            let size = std::fs::metadata(path)
+                                .ok()
+                                .filter(|m| m.is_file())
+                                .map(|m| agent::format_size(m.len()));
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .gap_1p5()
+                                .pl_1()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(Icon::new(assets::IconName::FileText).size_3().flex_none())
+                                .child(
+                                    div()
+                                        .id(("agent-file", index))
+                                        .flex_1()
+                                        .truncate()
+                                        .min_w_0()
+                                        .tooltip({
+                                            let label = label.clone();
+                                            move |window, cx| {
+                                                gpui_kit::component::tooltip::Tooltip::new(
+                                                    label.clone(),
+                                                )
+                                                .build(window, cx)
+                                            }
+                                        })
+                                        .child(label.clone()),
+                                )
+                                .when_some(size, |row, size| {
+                                    row.child(div().flex_none().child(size))
+                                })
+                                .child(
+                                    Button::new(("remove-agent-context", index))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(assets::IconName::Close)
+                                        .named_icon(format!(
+                                            "{} · {label}",
+                                            language
+                                                .text("Remove from context", "Fjern fra kontekst")
+                                        ))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.remove_context(index);
+                                            cx.notify();
+                                        })),
+                                )
+                        }))
+                        .when_some(can_add_current_note, |area, path| {
+                            area.child(
+                                Button::new("agent-add-current-note")
+                                    .ghost()
+                                    .xsmall()
+                                    .self_start()
+                                    .min_h(px(24.))
+                                    .icon(assets::IconName::FilePlus)
+                                    .label(
+                                        language
+                                            .text("Attach current note", "Legg ved aktivt notat"),
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.add_context(path.clone(), cx)
+                                    })),
+                            )
+                        }),
+                )
+            },
+        );
+        let input = v_flex()
             .w_full()
-            .flex_1()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .px_4()
+            .p_1()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(if focused { theme.ring } else { theme.border })
+            .bg(theme.background)
             .child(
-                div()
-                    .text_sm()
-                    .text_center()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(message),
+                Textarea::new(&self.composer)
+                    .aria_label(language.text("Message to agent", "Melding til agenten"))
+                    .appearance(false)
+                    .bordered(false),
+            );
+        let show_model_picker = model.is_some();
+        let controls = h_flex()
+            .w_full()
+            .items_center()
+            .gap_1()
+            .child(
+                Button::new("agent-add-context")
+                    .ghost()
+                    .xsmall()
+                    .icon(assets::IconName::Plus)
+                    .named_icon(language.text("Add context files", "Legg til kontekstfiler"))
+                    .on_click(cx.listener(|this, _, window, cx| this.add_files(window, cx))),
             )
-            .when_some(name.filter(|_| self.process.is_none()), |state, name| {
-                state.child(
+            .when_some(model, |row, selected_model_name| {
+                row.child(
+                    Button::new("agent-model-picker")
+                        .ghost()
+                        .xsmall()
+                        .min_h(px(24.))
+                        .min_w_0()
+                        .flex_1()
+                        .justify_start()
+                        .accessibility_label(format!(
+                            "{} · {selected_model_name}",
+                            language.text("Choose model", "Velg modell")
+                        ))
+                        .tooltip(selected_model_name.clone())
+                        .child(
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_1()
+                                .child(div().min_w_0().truncate().child(selected_model_name))
+                                .child(
+                                    Icon::new(assets::IconName::ChevronDown)
+                                        .size_3()
+                                        .flex_none(),
+                                ),
+                        )
+                        .disabled(!can_select_model)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.model_selector_open = !this.model_selector_open;
+                            cx.notify();
+                        })),
+                )
+            })
+            .when(!show_model_picker, |row| {
+                row.child(
+                    h_flex().flex_1().min_w_0().child(
+                        Button::new("agent-setup")
+                            .ghost()
+                            .xsmall()
+                            .min_h(px(24.))
+                            .label(language.text("Setup", "Oppsett"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if let Some(selected) = &this.selected {
+                                    this.show_setup(std::slice::from_ref(selected), window, cx);
+                                } else {
+                                    this.show_missing_setup(window, cx);
+                                }
+                            })),
+                    ),
+                )
+            })
+            .when(start, |row| {
+                row.child(
                     Button::new("agent-start")
                         .primary()
                         .small()
-                        .icon(assets::IconName::Play)
-                        .label(format!("{} {name}", self.tr(cx, "Start", "Start")))
+                        .label(label)
+                        .disabled(self.selected.is_none() || self.selected_unavailable())
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.start_new_conversation(window, cx)
                         })),
                 )
             })
+            .when(!start, |row| {
+                row.child(
+                    Button::new("agent-send")
+                        .primary()
+                        .xsmall()
+                        .icon(assets::IconName::ArrowUp)
+                        .named_icon(language.text("Send message (Enter)", "Send melding (Enter)"))
+                        .disabled(!can_send)
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.send_from_composer(window, cx)),
+                        ),
+                )
+            });
+        context.child(input.child(controls))
+    }
+
+    fn render_empty_state(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let language = self.language(cx);
+        let message = match self.status {
+            AgentStatus::Idle => language.text(
+                "Start a chat to send messages. You can draft one first.",
+                "Start en samtale for å sende meldinger. Du kan skrive et utkast først.",
+            ),
+            AgentStatus::Ready if self.context.is_empty() => language.text(
+                "Ask a question or attach a note with +.",
+                "Still et spørsmål eller legg ved et notat med +.",
+            ),
+            AgentStatus::Ready => language.text(
+                "Your next message includes links to the files below.",
+                "Neste melding får lenker til filene nedenfor.",
+            ),
+            _ => "",
+        };
+        div()
+            .w_full()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child(message)
     }
 
     fn render_diff(diff: &str, cx: &Context<Self>) -> impl IntoElement {
@@ -2708,7 +2780,8 @@ impl AgentPanel {
         let (status_icon, status_label) = match tool.status.as_str() {
             "in_progress" => (assets::IconName::Loader, self.tr(cx, "Running", "Kjører")),
             "completed" => (assets::IconName::Check, self.tr(cx, "Done", "Ferdig")),
-            "failed" | "cancelled" => (assets::IconName::X, self.tr(cx, "Failed", "Feilet")),
+            "cancelled" => (assets::IconName::X, self.tr(cx, "Cancelled", "Avbrutt")),
+            "failed" => (assets::IconName::X, self.tr(cx, "Failed", "Feilet")),
             _ => (assets::IconName::Circle, self.tr(cx, "Pending", "Venter")),
         };
         let theme = cx.theme();
@@ -2722,10 +2795,6 @@ impl AgentPanel {
                     .py_1()
                     .gap_2()
                     .items_center()
-                    .rounded(px(7.))
-                    .bg(theme.group_box.opacity(0.6))
-                    .border_1()
-                    .border_color(theme.border.opacity(0.55))
                     .child(
                         Button::new(("agent-tool", tool_index))
                             .ghost()
@@ -2738,7 +2807,9 @@ impl AgentPanel {
                             } else {
                                 assets::IconName::ChevronRight
                             })
-                            .label(tool.title)
+                            .accessibility_label(format!("{} · {status_label}", tool.title))
+                            .tooltip(tool.title.clone())
+                            .child(div().flex_1().min_w_0().truncate().child(tool.title))
                             .on_click(cx.listener({
                                 let id = id.to_string();
                                 move |this, _, _, cx| {
@@ -2836,7 +2907,11 @@ fn clear_missing_notice(
 
 #[cfg(test)]
 mod tests {
-    use super::{clear_missing_notice, merge_active_context, AgentStatus};
+    use super::{
+        clear_missing_notice, context_label, merge_active_context, review_notice, switch_draft,
+        AgentStatus,
+    };
+    use crate::settings::Language;
     use std::collections::HashSet;
     use std::path::{Path, PathBuf};
 
@@ -2866,9 +2941,45 @@ mod tests {
 
     #[test]
     fn only_protocol_mediated_writes_are_described_as_reviewed() {
-        let notice = "Approval applies only to file writes requested through ACP; the agent and its tools may change files directly.";
-        assert!(notice.contains("only"));
+        let notice = review_notice(Language::English);
+        assert!(notice.contains("requested through ACP"));
         assert!(notice.contains("directly"));
+        assert!(review_notice(Language::Norwegian).contains("direkte"));
+    }
+
+    #[test]
+    fn changing_vaults_keeps_drafts_separate_and_does_not_restore_sent_text() {
+        let mut drafts = Default::default();
+        let a = Some(PathBuf::from("Private"));
+        let b = Some(PathBuf::from("Work"));
+        assert_eq!(
+            switch_draft(&mut drafts, a.clone(), b.clone(), "Private note".into()),
+            ""
+        );
+        assert_eq!(
+            switch_draft(&mut drafts, b.clone(), a.clone(), "Work note".into()),
+            "Private note"
+        );
+        assert_eq!(
+            switch_draft(&mut drafts, a.clone(), b.clone(), String::new()),
+            "Work note"
+        );
+        assert_eq!(switch_draft(&mut drafts, b, a, String::new()), "");
+        assert!(drafts.is_empty());
+    }
+
+    #[test]
+    fn context_disambiguates_files_and_preserves_extensions() {
+        let root = Path::new("/test");
+        assert_eq!(
+            context_label(Some(root), &root.join("A").join("Map.md")),
+            "A/Map.md".replace('/', std::path::MAIN_SEPARATOR_STR)
+        );
+        assert_eq!(
+            context_label(Some(root), &root.join("B").join("Map.svg")),
+            "B/Map.svg".replace('/', std::path::MAIN_SEPARATOR_STR)
+        );
+        assert_eq!(context_label(None, &root.join("Draft.md")), "Draft.md");
     }
 
     #[test]

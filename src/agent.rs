@@ -821,7 +821,7 @@ pub fn plan_undo(
     }
 }
 
-/// `812 B`, `3.4 KB`, `1.2 MB`: a rough size for a context chip.
+/// `812 B`, `3.4 KB`, `1.2 MB`: a rough size for an attached file.
 pub fn format_size(bytes: u64) -> String {
     const KB: f64 = 1024.0;
     if bytes < 1024 {

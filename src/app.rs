@@ -2506,8 +2506,10 @@ impl Workspace {
                 return false;
             }
         }
-        self.agent_panel
-            .update(cx, |panel, cx| panel.vault_changed(cx));
+        let previous = self.vault.read(cx).root.clone();
+        self.agent_panel.update(cx, |panel, cx| {
+            panel.vault_changed(previous, Some(root.clone()), window, cx)
+        });
         self.close_all_docs(window, cx);
         self.clear_file_menu();
         self.graph = None;
@@ -2567,8 +2569,10 @@ impl Workspace {
             self.note_status(format!("Could not close folder: {err}"), cx);
             return false;
         }
-        self.agent_panel
-            .update(cx, |panel, cx| panel.vault_changed(cx));
+        let previous = self.vault.read(cx).root.clone();
+        self.agent_panel.update(cx, |panel, cx| {
+            panel.vault_changed(previous, None, window, cx)
+        });
         self.close_all_docs(window, cx);
         self.clear_file_menu();
         self.graph = None;
@@ -2708,13 +2712,14 @@ impl Workspace {
                             let view = view.clone();
                             let path = path.clone();
                             window.on_next_frame(move |window, cx| {
-                                view.update(cx, |this, cx| {
+                                let panel = view.update(cx, |this, cx| {
                                     this.show_panel(Panel::Agent, cx);
-                                    this.agent_panel.update(cx, |panel, cx| {
-                                        panel.add_context(path, cx);
-                                        panel.focus_composer(window, cx);
-                                    });
-                                    cx.notify();
+                                    this.agent_panel.clone()
+                                });
+                                // Attaching a path reads the workspace to check the active vault.
+                                panel.update(cx, |panel, cx| {
+                                    panel.add_context(path, cx);
+                                    panel.focus_composer(window, cx);
                                 });
                             });
                         }

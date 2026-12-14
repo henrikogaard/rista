@@ -204,10 +204,21 @@ impl Workspace {
             })
     }
 
-    fn render_panel_group(&self, group: Group, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_panel_group(
+        &self,
+        group: Group,
+        solo: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let panel = group.active;
         let theme = cx.theme().colors;
         let height = self.panel_height(panel);
+        // The default chat can fill a solo dock. Keep an explicit resize in
+        // either layout, and leave space for sibling panels when stacked.
+        let stretch = solo
+            && panel == Panel::Agent
+            && self.panel_resize.is_none()
+            && self.saved_dock_height(panel.id()).is_none();
         let content = match panel {
             Panel::Properties => self.render_panel_properties(cx).into_any_element(),
             Panel::Outline => self.render_outline(cx).into_any_element(),
@@ -228,6 +239,7 @@ impl Workspace {
         v_flex()
             .w_full()
             .flex_none()
+            .when(stretch, |el| el.h_full())
             .id(("inspector-group", panel as usize))
             .role(Role::Group)
             .aria_label(panel.label(self.settings.language))
@@ -266,6 +278,7 @@ impl Workspace {
                     .relative()
                     .w_full()
                     .pb_1()
+                    .when(stretch, |el| el.flex_1().min_h_0().flex().flex_col())
                     .on_drag_move::<ResizePanel>(cx.listener(
                         move |this, event: &DragMoveEvent<ResizePanel>, _, cx| {
                             if event.drag(cx).0 == panel {
@@ -279,7 +292,10 @@ impl Workspace {
                         div()
                             .id(SharedString::from(format!("panel-scroll-{}", panel.id())))
                             .w_full()
-                            .when_some(height, |el, height| el.h(px(panel.clamp_height(height))))
+                            .when(stretch, |el| el.flex_1().min_h_0())
+                            .when_some(height.filter(|_| !stretch), |el, height| {
+                                el.h(px(panel.clamp_height(height)))
+                            })
                             // Links contains both Backlinks and Outgoing links. Give
                             // each list the normal allowance before nesting a scroller.
                             .when(height.is_none(), |el| {
@@ -335,6 +351,7 @@ impl Workspace {
             self.settings.inspector_open,
             self.settings.toolbar_layout.show_developer_tools,
         );
+        let solo = groups.len() == 1 && groups[0].active == Panel::Agent;
         // Wait for the first layout of the newly visible dock. Until then
         // the scroll handle may refer to an entirely different set of groups.
         if std::mem::take(&mut self.reveal_panel) {
@@ -342,7 +359,10 @@ impl Workspace {
                 if let Some(index) = groups.iter().position(|group| group.active == panel) {
                     let scroll = self.sidebar_details_scroll.clone();
                     window.on_next_frame(move |window, cx| {
-                        focus.focus(window, cx);
+                        // Keep the caret if opening the panel already focused a child.
+                        if !focus.contains_focused(window, cx) {
+                            focus.focus(window, cx);
+                        }
                         scroll.scroll_to_top_of_item(index);
                         window.refresh();
                     });
@@ -363,7 +383,11 @@ impl Workspace {
                             .truncate()
                             .text_size(ui.label + px(1.))
                             .font_semibold()
-                            .child(self.tr("Inspector", "Inspektør")),
+                            .child(if solo {
+                                "Agent"
+                            } else {
+                                self.tr("Inspector", "Inspektør")
+                            }),
                     )
                     .child(
                         ui.tool(
@@ -415,7 +439,11 @@ impl Workspace {
                                 })),
                         )
                     })
-                    .children(groups.into_iter().map(|g| self.render_panel_group(g, cx)))
+                    .children(
+                        groups
+                            .into_iter()
+                            .map(|g| self.render_panel_group(g, solo, cx)),
+                    )
                     .vertical_scrollbar(&self.sidebar_details_scroll),
             )
     }
