@@ -19,7 +19,9 @@ use the top row for system controls, hold Fn when pressing F6.
 The selected tab has a filled background. In a split, the focused pane
 has the stronger fill and a heavier tab title. The close button stays
 visible there, except on pinned tabs. Other close buttons appear on
-pointer hover or keyboard focus. The selected file has a line on the left.
+pointer hover or keyboard focus. Search and the file tree show selection
+with a filled row and a heavier title. Focused fields use a single outline
+that follows all four edges, even inside a scrolling dialog.
 A tab's accessible name includes its unsaved, pinned or preview state.
 Icon buttons and tab close targets reserve at least 24 × 24 logical pixels.
 

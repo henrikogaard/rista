@@ -36,6 +36,9 @@ No cloud. No accounts. No telemetry. Files are just files.
 - **Compact density** — tight spacing, small type (11–14px), nothing wastes vertical space.
 - **No gradients in UI chrome** — flat mineral surfaces only.
 - **Quiet chrome** — borderless toolbar controls, one-pixel separators, text-only status bar.
+- **No accent stripes** — never mark selection, focus, drops or callouts with
+  a thick side border. Use a flat fill and a heavier label for selection.
+  Focus must trace all four edges evenly, including inside clipped dialogs.
 - **Core by default** — writing workflows come first. The shipped native baseline also includes the note/link graph and calendar `.base` views; treat the current architecture documentation as the source of truth for shipped modules.
 
 ---

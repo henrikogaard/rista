@@ -373,7 +373,7 @@ body{{font-family:{font}system-ui,sans-serif;font-size:{size}px;line-height:{lea
 @media screen{{body{{max-width:48rem;margin:2rem auto;padding:0 1rem}}}}
 h1,h2,h3,h4,h5,h6{{font-family:{heading}system-ui,sans-serif;line-height:1.2;break-after:avoid;page-break-after:avoid;margin:1.2em 0 .5em}}{headings}
 p{{margin:{gap}px 0;orphans:3;widows:3}}pre{{white-space:pre-wrap;overflow-wrap:anywhere;background:{muted};padding:.8em;border-radius:4px}}
-code{{font-family:{code}monospace;font-size:{code_size}px}}blockquote{{border-left:3px solid {border};padding:.3em 1em;margin:1em 0}}.callout{{background:{muted}}}
+code{{font-family:{code}monospace;font-size:{code_size}px}}blockquote{{padding:.3em 1em;margin:1em 0}}blockquote:not(.callout){{border-left:3px solid {border}}}.callout{{background:{muted}}}
 table,thead,tbody{{display:block}}table{{width:100%;margin:1em 0}}thead{{break-after:avoid;page-break-after:avoid}}
 tr{{display:flex;break-inside:avoid;page-break-inside:avoid}}
 th,td{{display:block;flex:1;min-width:0;border:1px solid {border};padding:.4em;text-align:left;overflow-wrap:anywhere}}th{{background:{muted}}}
@@ -814,6 +814,7 @@ pub(crate) mod tests {
             "<th>A</th>",
             "<pre><code>",
             "class=\"callout\"",
+            "blockquote:not(.callout){border-left:",
             "data:image/png;base64,",
             "&lt;script&gt;",
             "default-src 'none'",

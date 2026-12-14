@@ -3652,7 +3652,7 @@ impl MarkdownPlugin for TranscludePlugin {
                 div()
                     .w_full()
                     .my_2()
-                    .border_l_2()
+                    .border_l_2() // Markdown content rule for an embedded quotation.
                     .border_color(theme.border)
                     .pl_3()
                     .child(

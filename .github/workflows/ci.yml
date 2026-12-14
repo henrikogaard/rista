@@ -19,6 +19,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check for one-sided control accents
+        run: |
+          if git grep -nE '\.border_[lr](_([2-9]|[1-9][0-9]+))?\(' -- 'src/*.rs' | grep -vF '// Markdown content rule'; then
+            echo 'Use a flat selection fill or full focus outline. See DESIGN.md.'
+            exit 1
+          fi
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy

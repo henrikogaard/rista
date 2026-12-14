@@ -14032,21 +14032,22 @@ impl Workspace {
                                                     })
                                             })
                                             .when(entry_state.is_selected(), |row| row
-                                                .aria_active_descendant()
-                                                .border_l_2().border_color(theme.ring))
+                                                .aria_active_descendant().font_semibold())
                                             .w_full()
                                             .h(ui.row)
                                             .rounded(cx.theme().radius)
                                             .py_0()
                                             .px_2()
                                             .text_size(ui.label)
-                                            .text_color(if is_active || is_folder {
+                                            .text_color(if entry_state.is_selected() || is_active || is_folder {
                                                 theme.foreground
                                             } else {
                                                 theme.sidebar_foreground
                                             })
-                                            .when(is_active, |el| el.font_medium())
-                                            .selected(entry_state.is_selected() || is_active)
+                                            .when(is_active && !entry_state.is_selected(), |row| {
+                                                row.font_medium().bg(theme.muted.opacity(0.55))
+                                            })
+                                            .selected(entry_state.is_selected())
                                             .secondary_selected(entry_state.is_right_clicked())
                                             .disabled(entry.is_disabled())
                                             .child(
@@ -14832,7 +14833,9 @@ impl Workspace {
                     }
                 })
                 .drag_over::<DraggedTab>(|style, _, _, cx| {
-                    style.border_l_2().border_color(cx.theme().info)
+                    style
+                        .bg(cx.theme().info.opacity(0.18))
+                        .text_color(cx.theme().foreground)
                 })
                 .on_drop::<DraggedTab>({
                     let view = view.clone();

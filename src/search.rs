@@ -1123,6 +1123,7 @@ impl Render for ProjectSearch {
                                     .map(|n| n.to_string_lossy().to_string())
                                     .unwrap_or_default();
                                 let theme = cx.theme();
+                                let selected = ix == selected_index;
                                 let folder = std::path::Path::new(&hit.sample)
                                     .parent()
                                     .filter(|dir| {
@@ -1131,7 +1132,8 @@ impl Render for ProjectSearch {
                                     .map(|dir| dir.display().to_string());
                                 ListItem::new(ix)
                                     .role(Role::ListBoxOption)
-                                    .aria_selected(ix == selected_index)
+                                    .aria_selected(selected)
+                                    .selected(selected)
                                     .accessibility_label(if hit.first_line.is_some() {
                                         format!(
                                             "{name}, {}, {} · {}",
@@ -1145,11 +1147,6 @@ impl Render for ProjectSearch {
                                     .px_2p5()
                                     .py_1p5()
                                     .rounded(theme.radius)
-                                    .border_l_2()
-                                    .border_color(theme.ring.opacity(0.))
-                                    .when(ix == selected_index, |this| {
-                                        this.bg(theme.secondary).border_color(theme.ring)
-                                    })
                                     .child(
                                         v_flex()
                                             .w_full()
@@ -1166,6 +1163,11 @@ impl Render for ProjectSearch {
                                                             .text_sm()
                                                             .truncate()
                                                             .text_color(theme.foreground)
+                                                            .when(selected, |title| {
+                                                                title.font_weight(
+                                                                    FontWeight::SEMIBOLD,
+                                                                )
+                                                            })
                                                             .child(name),
                                                     )
                                                     .when_some(folder, |row, folder| {

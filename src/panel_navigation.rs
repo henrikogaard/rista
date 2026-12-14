@@ -235,7 +235,7 @@ impl Workspace {
                 self.panel_focus.as_ref().filter(|(p, _)| *p == panel),
                 |el, (_, focus)| {
                     el.track_focus(focus)
-                        .focus_visible(move |s| s.border_l_2().border_color(theme.ring))
+                        .focus_visible(move |s| s.border_1().border_color(theme.ring))
                 },
             )
             .when(group.tabs.len() > 1, |row| {

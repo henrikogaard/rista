@@ -2422,7 +2422,7 @@ impl LiveView {
                 box_el
                     .pl_3()
                     .py_0p5()
-                    .border_l_2()
+                    .border_l_2() // Markdown content rule for a blockquote.
                     .border_color(theme.border.opacity(0.85))
             })
             .when_some(list_gutter, |row, g| row.child(g))
