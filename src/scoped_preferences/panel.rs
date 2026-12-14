@@ -6,10 +6,8 @@ use crate::settings::{Language, Settings};
 use crate::style_snippets::StyleSnippetCatalog;
 use crate::windows::{save_preferences, WindowManager};
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::{
-    h_flex, v_flex, ActiveTheme, Disableable, Selectable, Sizable, WindowExt,
-};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Disableable, Selectable, Sizable};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::path::PathBuf;
 
@@ -28,6 +26,7 @@ struct Panel {
     selected: Vec<String>,
     options: Vec<String>,
     show_app: bool,
+    expanded: bool,
     error: Option<&'static str>,
 }
 
@@ -57,17 +56,26 @@ pub(crate) fn button(workspace: WeakEntity<Workspace>, language: Language, cx: &
     Button::new("vault-preferences")
         .small()
         .label(label)
-        .on_click(move |_, window, cx| {
-            let panel = cx.new(|cx| Panel::new(workspace.clone(), cx));
-            window.open_dialog(cx, move |dialog, _, _| {
-                dialog
-                    .title(
-                        language.text("Preferences and note style", "Innstillinger og notatstil"),
-                    )
-                    .w(px(560.))
-                    .child(panel.clone())
-            });
-        })
+        .on_click(move |_, window, cx| open(workspace.clone(), language, window, cx))
+}
+
+pub(crate) fn open(
+    workspace: WeakEntity<Workspace>,
+    language: Language,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    window.defer(cx, move |window, cx| {
+        let title = if root(&workspace, cx).is_some() {
+            language.text("Vault preferences", "Hvelvinnstillinger")
+        } else {
+            language.text("App defaults and note style", "Standardvalg og notatstil")
+        };
+        let panel = cx.new(|cx| Panel::new(workspace.clone(), cx));
+        let _ = workspace.update(cx, |ws, cx| {
+            ws.open_settings_detail(title, panel.into(), window, cx)
+        });
+    });
 }
 
 impl Panel {
@@ -100,6 +108,7 @@ impl Panel {
         Self {
             workspace,
             show_app: root.is_none(),
+            expanded: false,
             root,
             document,
             selected: original.clone(),
@@ -131,7 +140,7 @@ impl Panel {
                 editor.set_selected_range(range, cx);
                 editor.replace(replacement, window, cx);
             });
-            window.close_dialog(cx);
+            ws.update(cx, |ws, cx| ws.settings_back(window, cx));
         } else {
             self.error = Some(message);
             cx.notify();
@@ -234,26 +243,103 @@ fn value_label(value: &serde_json::Value, language: Language) -> String {
             .map(|item| value_label(item, language))
             .collect::<Vec<_>>()
             .join(", "),
-        Value::Object(map) => map
-            .iter()
-            .map(|(k, v)| format!("{k} → {}", value_label(v, language)))
-            .collect::<Vec<_>>()
-            .join(", "),
+        Value::Object(map) if map.len() == 1 => language.text("1 entry", "1 oppføring").into(),
+        Value::Object(map) => format!("{} {}", map.len(), language.text("entries", "oppføringer")),
+    }
+}
+
+fn choice_label(row: &Row, l: Language) -> String {
+    match (row.key, row.value.as_str().unwrap_or_default()) {
+        ("appearance", "dark") => l.text("Dark", "Mørk"),
+        ("appearance", "light") => l.text("Light", "Lys"),
+        ("appearance", "system") => l.text("System", "System"),
+        ("density", "compact") => l.text("Compact", "Kompakt"),
+        ("density", "comfortable") => l.text("Comfortable", "Komfortabel"),
+        ("density", "spacious") => l.text("Spacious", "Romslig"),
+        ("focus_dimming", "balanced") => l.text("Balanced", "Balansert"),
+        ("focus_dimming", "gentle") => l.text("Gentle", "Svak"),
+        ("focus_dimming", "strong") => l.text("Strong", "Sterk"),
+        ("properties_visibility", "expanded") => l.text("Expanded", "Utvidet"),
+        ("properties_visibility", "collapsed") => l.text("Collapsed", "Sammentrukket"),
+        ("properties_visibility", "hidden") => l.text("Hidden", "Skjult"),
+        ("tree_sort", "modified") => l.text("Modified", "Endret"),
+        ("tree_sort", "name") => l.text("Name", "Navn"),
+        ("tree_sort", "type") => l.text("Type", "Type"),
+        ("tree_sort", "size") => l.text("Size", "Størrelse"),
+        ("graph_colors", "off") => l.text("Off", "Av"),
+        ("graph_colors", "folder") => l.text("Folder", "Mappe"),
+        ("graph_colors", "tag") => l.text("Tag", "Tagg"),
+        ("link_format", "shortest") => l.text("Shortest", "Kortest"),
+        ("link_format", "relative") => l.text("Relative", "Relativ"),
+        ("link_format", "absolute") => l.text("Absolute", "Absolutt"),
+        _ => return value_label(&row.value, l),
+    }
+    .to_owned()
+}
+
+fn typography_label(key: &str, l: Language) -> &'static str {
+    match key {
+        "body_font" => l.text("Body", "Brødtekst"),
+        "editor_font" => l.text("Source", "Kilde"),
+        "code_font" => l.text("Code", "Kode"),
+        "heading_font" => l.text("Headings", "Overskrifter"),
+        "ui_font" => l.text("Interface", "Grensesnitt"),
+        "body_fallback" => l.text("Body fallback", "Brødtekstreserve"),
+        "heading_fallback" => l.text("Heading fallback", "Overskriftsreserve"),
+        "code_fallback" => l.text("Code fallback", "Kodereserve"),
+        "editor_fallback" => l.text("Source fallback", "Kildereserve"),
+        "ui_fallback" => l.text("Interface fallback", "Grensesnittreserve"),
+        "ui_size" => l.text("Interface size", "Grensesnittstørrelse"),
+        "editor_size" => l.text("Source size", "Kildestørrelse"),
+        "code_size" => l.text("Code size", "Kodestørrelse"),
+        "letter_spacing" => l.text("Letter spacing", "Tegnavstand"),
+        "paragraph_spacing" => l.text("Paragraph spacing", "Avsnittsavstand"),
+        "list_spacing" => l.text("List spacing", "Listeavstand"),
+        "page_margin" => l.text("Margin", "Marg"),
+        "align_left" => l.text("Left aligned", "Venstrestilt"),
+        "body_size" => l.text("Body size", "Tekststørrelse"),
+        "line_height" => l.text("Line height", "Linjehøyde"),
+        "heading_sizes" => l.text("Heading sizes", "Overskriftstørrelser"),
+        "heading_weights" => l.text("Heading weights", "Skriftvekter"),
+        _ => l.text("Typography", "Typografi"),
+    }
+}
+
+fn typography_changes<'a>(
+    value: &'a serde_json::Value,
+    base: &'a serde_json::Value,
+) -> impl Iterator<Item = (&'a String, &'a serde_json::Value)> {
+    value
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(move |(k, v)| base.get(k.as_str()) != Some(*v))
+}
+
+fn typography_summary(
+    value: &serde_json::Value,
+    base: &serde_json::Value,
+    language: Language,
+) -> String {
+    match typography_changes(value, base).count() {
+        0 => language.text("Automatic", "Automatisk").into(),
+        1 => language.text("1 change", "1 tilpasning").into(),
+        n => format!("{n} {}", language.text("changes", "tilpasninger")),
     }
 }
 
 impl Render for Panel {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let app = &cx.global::<WindowManager>().settings;
         let language = app.language;
-        let mut view = v_flex().gap_3().text_sm();
+        let mut view = v_flex().gap_3().px_1().pb_4().flex_none().text_sm();
         if root(&self.workspace, cx) != self.root {
             return view.child(language.text(
                 "Vault changed. Reopen preferences.",
                 "Hvelvet er endret. Åpne innstillingene på nytt.",
             ));
         }
-        let mut list = v_flex().gap_2().w_full();
+        let mut list = v_flex().gap_1().w_full();
         if let Some(path) = &self.root {
             let vault = language.text("This vault", "Dette hvelvet");
             view = view.child(
@@ -281,7 +367,14 @@ impl Render for Panel {
                     ),
             );
             if !self.show_app {
-                view = view.child(div().truncate().text_xs().child(path.display().to_string()));
+                view = view.child(
+                    div().truncate().text_sm().child(
+                        path.file_name()
+                            .unwrap_or(path.as_os_str())
+                            .to_string_lossy()
+                            .into_owned(),
+                    ),
+                );
             }
         }
         if !self.show_app || self.root.is_none() {
@@ -295,8 +388,10 @@ impl Render for Panel {
             self.root.as_deref()
         };
         let hint = if target.is_some() {
-            language.text("These settings and shortcuts apply to this vault. Reset to inherit the app value.",
-                "Disse innstillingene og snarveier gjelder dette hvelvet. Tilbakestill for å arve fra appen.")
+            language.text(
+                "Settings marked App follow your app defaults.",
+                "Valg merket App følger standardvalgene i appen.",
+            )
         } else {
             language.text("App defaults apply wherever a vault inherits them. Edit in Settings with no vault open.",
                 "Standardvalg gjelder der hvelvet arver dem. Endre i innstillingene uten åpent hvelv.")
@@ -324,14 +419,33 @@ impl Render for Panel {
             } else {
                 "App"
             };
-            let reset_label = language.text("Reset", "Tilbakestill");
+            let reset_label = if self.show_app {
+                language.text("Restore default", "Til standard")
+            } else {
+                language.text("Use app value", "Bruk appverdi")
+            };
             let enabled = if self.show_app {
                 row.value != default.value
             } else {
                 row.overridden
             };
-            let value = value_label(&row.value, language);
             let key = row.key;
+            // Vault patches are sparse. A deliberate override can even be the factory value.
+            let (changed, base) = match overrides.values.get(key) {
+                Some(patch) => (patch, &serde_json::Value::Null),
+                None => (&row.value, &default.value),
+            };
+            let value = if key == "typography" {
+                if !self.show_app && !row.overridden {
+                    language
+                        .text("Inherited from App", "Arvet fra appen")
+                        .to_owned()
+                } else {
+                    typography_summary(changed, base, language)
+                }
+            } else {
+                choice_label(&row, language)
+            };
             let name = format!("{reset_label} {} · {source} · {value}", row.label);
             list = list.child(
                 h_flex()
@@ -339,46 +453,118 @@ impl Render for Panel {
                     .flex_none()
                     .w_full()
                     .items_center()
-                    .child(div().w(px(130.)).child(row.label))
-                    .child(div().flex_1().min_w_0().child(value))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(source),
-                    )
-                    .child(
-                        Button::new(format!("reset-{key}"))
-                            .label(reset_label)
-                            .accessibility_label(name)
-                            .small()
-                            .ghost()
-                            .disabled(!enabled)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let mut app = cx.global::<WindowManager>().settings.clone();
-                                let target = if this.show_app {
-                                    None
+                    .min_h(px(26.))
+                    .child(div().w(px(140.)).flex_none().child(row.label))
+                    .child(div().flex_1().min_w_0().child(
+                        if key == "typography"
+                            && enabled
+                            && typography_changes(changed, base).next().is_some()
+                        {
+                            Button::new("typography-changes")
+                                .ghost()
+                                .small()
+                                .label(value)
+                                .icon(if self.expanded {
+                                    gpui_kit::assets::IconName::ChevronDown
                                 } else {
-                                    this.root.as_deref()
-                                };
-                                reset(&mut app, target, key);
-                                if save_preferences(app, cx).is_err() {
-                                    this.error = Some(language.text(
-                                        "Could not save preferences.",
-                                        "Kunne ikke lagre innstillingene.",
-                                    ));
-                                }
-                                cx.notify();
-                            })),
-                    ),
+                                    gpui_kit::assets::IconName::ChevronRight
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.expanded = !this.expanded;
+                                    cx.notify();
+                                }))
+                                .into_any_element()
+                        } else {
+                            div()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(value)
+                                .into_any_element()
+                        },
+                    ))
+                    .when(!enabled && !self.show_app && key != "typography", |line| {
+                        line.child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(source),
+                        )
+                    })
+                    .when(enabled, |line| {
+                        line.child(
+                            Button::new(format!("reset-{key}"))
+                                .label(reset_label)
+                                .accessibility_label(name)
+                                .small()
+                                .ghost()
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    window.focus_next(cx);
+                                    let mut app = cx.global::<WindowManager>().settings.clone();
+                                    let target = if this.show_app {
+                                        None
+                                    } else {
+                                        this.root.as_deref()
+                                    };
+                                    reset(&mut app, target, key);
+                                    if save_preferences(app, cx).is_err() {
+                                        this.error = Some(language.text(
+                                            "Could not save preferences.",
+                                            "Kunne ikke lagre innstillingene.",
+                                        ));
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                    }),
             );
+            if key == "typography" && self.expanded && enabled {
+                for (key, value) in typography_changes(changed, base) {
+                    list = list.child(
+                        h_flex()
+                            .pl_3()
+                            .gap_2()
+                            .text_xs()
+                            .child(div().w(px(112.)).child(typography_label(key, language)))
+                            .child(div().flex_1().min_w_0().child(value_label(value, language))),
+                    );
+                }
+            }
         }
         if let Some(error) = self.error {
             view = view.child(div().text_color(cx.theme().danger).child(error));
         }
-        view.child(
-            list.max_h((window.viewport_size().height - px(235.)).clamp(px(165.), px(485.)))
-                .overflow_y_scrollbar(),
-        )
+        view.child(list)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{typography_summary, value_label, Language};
+    use serde_json::json;
+
+    #[test]
+    fn preferences_describe_inheritance_without_dumping_internal_keys() {
+        let defaults = json!({"body_font": null,"heading_weights":[600,500]});
+        assert_eq!(
+            typography_summary(
+                &json!({"body_font":null}),
+                &serde_json::Value::Null,
+                Language::English
+            ),
+            "1 change"
+        );
+        let custom = json!({"body_font":"Inter","heading_weights":[600,500]});
+        assert_eq!(value_label(&defaults, Language::English), "2 entries");
+        assert_eq!(
+            typography_summary(&defaults, &defaults, Language::English),
+            "Automatic"
+        );
+        assert_eq!(
+            typography_summary(&custom, &defaults, Language::Norwegian),
+            "1 tilpasning"
+        );
+        assert_eq!(
+            typography_summary(&custom, &defaults, Language::English),
+            "1 change"
+        );
     }
 }

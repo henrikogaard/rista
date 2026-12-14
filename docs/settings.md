@@ -8,7 +8,13 @@ a category with a keyword, such as `editor wrap`.
 Use ↑ and ↓ to select a result, then Return to focus its control. Use Space
 on a switch or a choice, and Tab or Shift-Tab to move between controls.
 The category name beside **Results** opens related controls. Choose
-**Results** to edit the same search. Clear the field to browse all categories.
+**Results** to return to your search and selected row. Clear the field to
+browse all categories.
+
+Search for **Vault preferences**, **Writing typography** or **Theme gallery**
+to open the panel directly. They are also in **General**, **Typography**
+and **Appearance**, respectively. Matching keyboard shortcuts appear below
+the panel in search results.
 
 The command palette (⌘K) also has a **Settings** group. Choose a setting
 there to go straight to its control. For example, **Editor · Soft wrap**
@@ -22,8 +28,8 @@ to try a light or dark palette, **Typography** for note or interface text
 size, or **Workspace** for density. A note with its own
 [style snippet](style-snippets.md) can override an app font or text size.
 
-Changes save immediately. **Reset** restores the default printed beside a
-control. **Cancel preview** restores the visual choices you changed since
+Changes save immediately. When a control differs from its built-in default,
+**Reset** appears below it with the value it will restore. **Cancel preview** restores the visual choices you changed since
 opening Settings or choosing **Keep changes**. It leaves other changes,
 such as a new shortcut or attachment folder, in place. Closing Settings
 with Escape or the close button keeps your choices and returns focus to
@@ -31,12 +37,14 @@ the workspace.
 
 View mode applies to the active pane. With a vault open, appearance and
 shortcut changes apply to that vault. **Vault preferences** shows the source
-of each value. See [inheritance and reset](vault-settings-import.md#inheritance-and-reset)
+of each value. Choose **Use app value** to remove a vault override.
+Use the back arrow or Escape to return to the same search. See [inheritance and reset](vault-settings-import.md#inheritance-and-reset)
 for app defaults and vault overrides. Language applies across vaults.
 
 **Files and attachments** and **Daily notes and templates** use
 paths relative to each vault. Leave a note folder empty to use the vault
-root. Press Return or leave a text field to save a valid entry.
+root. Press Return or leave a text field to save a valid entry. An inline
+warning marks an invalid folder. The last valid folder stays in use.
 
 ## Customize the toolbars and status bar
 
@@ -74,9 +82,15 @@ In the palette, choose the **Keyboard shortcuts** result to edit the
 binding. Choosing the command itself runs it.
 
 **Record** waits for the next shortcut. Escape cancels recording.
-**Unbind** leaves the command without a shortcut. **Reset** restores the
-original binding. Open **Keyboard shortcuts** for **Reset all** and
-**Reload**.
+**Unbind** removes the current shortcut. **Reset** removes a custom binding,
+restoring the app shortcut in a vault or the built-in shortcut in app defaults.
+
+**Keyboard shortcuts** focuses its own filter. Press Return after filtering
+to reach the first matching command. Expand a row with Space to record,
+remove or reset its shortcut. The footer shows which vault or app
+defaults you are editing. **Reset all** asks you to confirm the scope and
+number of custom bindings, including those hidden by the filter. **Reload**
+reads the keymap again.
 
 ## Local files and tools
 

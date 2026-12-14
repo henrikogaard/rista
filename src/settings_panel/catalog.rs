@@ -43,14 +43,17 @@ macro_rules! catalog {
 catalog! {
     General("General", "Generelt") {
         Language("Navigation language", "Navigasjonsspråk", "english norsk bokmål språk interface") [language];
+        Vault("Vault preferences", "Hvelvinnstillinger", "vault settings hvelv innstillinger app defaults note style standardvalg notatstil") [];
     }
     Appearance("Appearance", "Utseende") {
         Mode("Appearance", "Utseende", "light dark system lys mørk theme tema") [appearance];
         Dark("Dark palette", "Mørk palett", "theme colours colors natt tema farger") [dark_theme];
         Light("Light palette", "Lys palett", "theme colours colors dag tema farger") [light_theme];
+        Gallery("Theme gallery", "Temagalleri", "browse themes tema galleri install themes installer tema") [];
         Themes("Create theme", "Lag tema", "edit colours colors rediger farger edit colors custom reload themes last inn temaer på nytt palette palett") [];
     }
     Typography("Typography", "Typografi") {
+        WritingTypography("Writing typography", "Skrift og sideoppsett", "font layout spacing line height linjeavstand brødtekst") [];
         Font("Source font", "Skrifttype i kildevisning", "editor font typeface tekst skrift") [editor_font_family];
         NoteSize("Note text size", "Tekststørrelse i notater", "editor font size zoom skriftstørrelse tekststørrelse") [editor_font_size];
         UiSize("Interface size", "Størrelse på grensesnitt", "ui size text font size skriftstørrelse") [ui_font_size];
@@ -323,6 +326,9 @@ impl Setting {
             Self::Shell => "$SHELL".into(),
             Self::Toolbars
             | Self::Hotkeys
+            | Self::Vault
+            | Self::Gallery
+            | Self::WritingTypography
             | Self::Plugins
             | Self::Themes
             | Self::Config
@@ -388,6 +394,26 @@ mod tests {
                 matches!(search(&index, query).first(), Some(Target::Setting(id)) if *id == expected),
                 "{query}"
             );
+        }
+    }
+
+    #[test]
+    fn panels_rank_ahead_of_their_shortcut_editors_in_both_languages() {
+        let index = entries(Language::English, |_| None);
+        for (id, category) in [
+            (Setting::Vault, Category::General),
+            (Setting::Gallery, Category::Appearance),
+            (Setting::WritingTypography, Category::Typography),
+        ] {
+            assert!(Target::Category(category).shows(id));
+            for language in [Language::English, Language::Norwegian] {
+                let query = id.label(language);
+                assert!(
+                    matches!(search(&index, query).first(), Some(Target::Setting(found)) if *found == id),
+                    "{query}"
+                );
+                assert!(id.default_label(&Settings::default(), language).is_none());
+            }
         }
     }
 

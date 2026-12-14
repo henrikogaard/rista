@@ -11,6 +11,7 @@ use preview::{sync_text, Preview};
 
 use crate::app::Workspace;
 use crate::hotkeys::{self, CommandSpec, HotkeyNotice};
+use crate::scoped_preferences::Bindings;
 use crate::settings::{
     Appearance, GraphColors, Language, Period, PropertiesVisibility, Settings, ViewMode,
     EDITOR_FONTS,
@@ -28,7 +29,7 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::component::Disableable;
 use gpui_kit::component::Sizable;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme, IndexPath};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme, IndexPath, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -44,6 +45,7 @@ pub struct SettingsView {
     installed_spell_languages: Vec<String>,
     capture_focus: FocusHandle,
     recording: Option<String>,
+    expanded_shortcut: Option<&'static str>,
     hotkey_notice: Option<HotkeyNotice>,
     font_select: Entity<SelectState<SearchableVec<String>>>,
     font_size_select: Entity<SelectState<SearchableVec<String>>>,
@@ -182,7 +184,8 @@ impl SettingsView {
             state
         });
         let daily_dir_input = cx.new(|cx| {
-            let mut state = InputState::new(window, cx).placeholder("vault root");
+            let mut state = InputState::new(window, cx)
+                .placeholder(settings.language.text("Vault root", "Hvelvrot"));
             state.set_value(settings.daily_dir.clone(), window, cx);
             state
         });
@@ -192,7 +195,8 @@ impl SettingsView {
             state
         });
         let unique_dir_input = cx.new(|cx| {
-            let mut state = InputState::new(window, cx).placeholder("vault root");
+            let mut state = InputState::new(window, cx)
+                .placeholder(settings.language.text("Vault root", "Hvelvrot"));
             state.set_value(settings.unique_note_dir.clone(), window, cx);
             state
         });
@@ -208,7 +212,8 @@ impl SettingsView {
                 let (dir, format) = settings.period(period);
                 let (dir, format) = (dir.to_string(), format.to_string());
                 let dir_input = cx.new(|cx| {
-                    let mut state = InputState::new(window, cx).placeholder("vault root");
+                    let mut state = InputState::new(window, cx)
+                        .placeholder(settings.language.text("Vault root", "Hvelvrot"));
                     state.set_value(dir, window, cx);
                     state
                 });
@@ -236,7 +241,15 @@ impl SettingsView {
         subs.push(cx.subscribe_in(
             &hotkey_search,
             window,
-            |_this, _state, _event: &InputEvent, _window, cx| cx.notify(),
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    this.expanded_shortcut = None;
+                    this.nav.scroll.set_offset(Point::default());
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => this.open_selected(window, cx),
+                _ => {}
+            },
         ));
         subs.push(cx.subscribe_in(
             &spell_language_search,
@@ -252,11 +265,14 @@ impl SettingsView {
                 dir_input,
                 window,
                 move |this, state, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        cx.notify();
+                    }
                     if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                         return;
                     }
                     let dir = state.read(cx).value().trim().to_string();
-                    if !is_vault_relative(&dir) {
+                    if !valid_folder(&dir, false) {
                         return;
                     }
                     this.update_setting(cx, |s| *s.period_mut(period).0 = dir, window);
@@ -381,12 +397,15 @@ impl SettingsView {
             &attachments_input,
             window,
             |this, state, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
                 if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                     return;
                 }
                 let dir = state.read(cx).value().trim().to_string();
                 // Vault-relative only: no absolute paths or traversal.
-                if dir.is_empty() || !is_vault_relative(&dir) {
+                if !valid_folder(&dir, true) {
                     return;
                 }
                 this.update_setting(cx, |s| s.attachments_dir = dir, window);
@@ -396,11 +415,14 @@ impl SettingsView {
             &templates_input,
             window,
             |this, state, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
                 if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                     return;
                 }
                 let dir = state.read(cx).value().trim().to_string();
-                if dir.is_empty() || !is_vault_relative(&dir) {
+                if !valid_folder(&dir, true) {
                     return;
                 }
                 this.update_setting(cx, |s| s.templates_dir = dir, window);
@@ -410,11 +432,14 @@ impl SettingsView {
             &daily_dir_input,
             window,
             |this, state, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
                 if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                     return;
                 }
                 let dir = state.read(cx).value().trim().to_string();
-                if !is_vault_relative(&dir) {
+                if !valid_folder(&dir, false) {
                     return;
                 }
                 this.update_setting(cx, |s| s.daily_dir = dir, window);
@@ -438,11 +463,14 @@ impl SettingsView {
             &unique_dir_input,
             window,
             |this, state, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
                 if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                     return;
                 }
                 let dir = state.read(cx).value().trim().to_string();
-                if !is_vault_relative(&dir) {
+                if !valid_folder(&dir, false) {
                     return;
                 }
                 this.update_setting(cx, |s| s.unique_note_dir = dir, window);
@@ -475,6 +503,7 @@ impl SettingsView {
             installed_spell_languages,
             capture_focus,
             recording: None,
+            expanded_shortcut: None,
             hotkey_notice: None,
             dark_theme_select,
             light_theme_select,
@@ -586,6 +615,18 @@ impl SettingsView {
             }
         }
         if previous.language != settings.language {
+            for input in [&self.daily_dir_input, &self.unique_dir_input]
+                .into_iter()
+                .chain(self.periodic_inputs.iter().map(|(_, input, _)| input))
+            {
+                input.update(cx, |input, cx| {
+                    input.set_placeholder(
+                        settings.language.text("Vault root", "Hvelvrot"),
+                        window,
+                        cx,
+                    )
+                });
+            }
             self.nav.search.update(cx, |input, cx| {
                 input.set_placeholder(search_prompt(settings.language), window, cx);
             });
@@ -840,6 +881,8 @@ impl SettingsView {
         if matches!(key.as_str(), "escape" | "esc") {
             self.recording = None;
             self.hotkey_notice = None;
+            self.active_search()
+                .update(cx, |input, cx| input.focus(window, cx));
             cx.notify();
             return;
         }
@@ -848,6 +891,8 @@ impl SettingsView {
         let result = hotkeys::set_binding(cx, root.as_deref(), &id, Some(shortcut));
         self.recording = None;
         self.apply_hotkey_result(result, cx);
+        self.active_search()
+            .update(cx, |input, cx| input.focus(window, cx));
     }
 
     fn shortcut_label(shortcut: Option<&str>, unbound: &str) -> gpui_kit::Div {
@@ -866,6 +911,23 @@ impl SettingsView {
         }
     }
 
+    fn matching_shortcuts(&self, cx: &App) -> Vec<CommandSpec> {
+        let query = self.hotkey_search.read(cx).value().to_lowercase();
+        let root = self.shortcut_root(cx);
+        hotkeys::commands()
+            .into_iter()
+            .filter(|spec| self.settings_cache.toolbar_layout.allows_command(spec.id))
+            .filter(|spec| {
+                query.is_empty()
+                    || catalog::shortcut_matches(
+                        *spec,
+                        &query,
+                        hotkeys::shortcut_for(cx, root.as_deref(), spec.id),
+                    )
+            })
+            .collect()
+    }
+
     fn hotkeys_section(
         &mut self,
         language: Language,
@@ -876,26 +938,11 @@ impl SettingsView {
             Some(Target::Shortcut(spec)) => Some(spec),
             _ => None,
         };
-        let query = self.hotkey_search.read(cx).value().to_lowercase();
-        let commands = if let Some(spec) = single {
-            vec![spec]
-        } else {
-            hotkeys::commands()
-                .into_iter()
-                .filter(|spec| self.settings_cache.toolbar_layout.allows_command(spec.id))
-                .filter(|spec| {
-                    query.is_empty()
-                        || catalog::shortcut_matches(*spec, &query, hotkeys::shortcut(cx, spec.id))
-                })
-                .collect()
-        };
+        let commands = single.map_or_else(|| self.matching_shortcuts(cx), |spec| vec![spec]);
+        let root = self.shortcut_root(cx);
         let has_commands = !commands.is_empty();
         let unbound = language.text("Unbound", "Ikke tilordnet");
-        let mut rows = v_flex()
-            .max_h(px(320.))
-            .overflow_y_scrollbar()
-            .p_1()
-            .gap_1();
+        let mut rows = v_flex().gap_1();
         for spec in commands {
             rows = rows.child(self.hotkey_row(spec, language, unbound, cx));
         }
@@ -908,12 +955,19 @@ impl SettingsView {
             );
         }
 
-        let mut section = if single.is_some() {
-            v_flex()
-        } else {
-            self.shortcut_header(language, cx)
-        }
-        .child(rows);
+        let mut section = v_flex().gap_1().when(single.is_some(), |section| {
+            let scope = if root.is_some() {
+                language.text("Vault shortcut", "Snarvei i hvelvet")
+            } else {
+                language.text("App shortcut", "Snarvei i appen")
+            };
+            section.child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(scope),
+            )
+        });
         if let Some(notice) = self.hotkey_notice.clone().or_else(|| hotkeys::warning(cx)) {
             section = section.child(
                 div()
@@ -930,8 +984,7 @@ impl SettingsView {
                 capture.on_action(cx.listener(
                     |this, _: &gpui_kit::base::actions::Cancel, window, cx| {
                         this.recording = None;
-                        this.nav
-                            .search
+                        this.active_search()
                             .update(cx, |input, cx| input.focus(window, cx));
                         cx.stop_propagation();
                         cx.notify();
@@ -941,60 +994,132 @@ impl SettingsView {
             .capture_key_down(
                 cx.listener(|this, event, window, cx| this.capture_hotkey(event, window, cx)),
             )
-            .child(section)
+            .child(section.child(rows))
     }
 
-    fn shortcut_header(&self, language: Language, cx: &mut Context<Self>) -> gpui_kit::Div {
-        v_flex()
-            .gap_2()
+    // Count the bindings that reset_all actually clears, including unbound
+    // commands and entries hidden by the filter or by the current toolbar.
+    fn shortcut_overrides<'a>(root: Option<&std::path::Path>, cx: &'a App) -> Option<&'a Bindings> {
+        match root {
+            Some(root) => cx
+                .global::<crate::windows::WindowManager>()
+                .settings
+                .vault_preferences
+                .get(root)
+                .map(|prefs| &prefs.bindings),
+            None => Some(hotkeys::app_bindings(cx)),
+        }
+    }
+
+    fn shortcut_footer(&self, language: Language, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let root = self.shortcut_root(cx);
+        let count = Self::shortcut_overrides(root.as_deref(), cx).map_or(0, Bindings::len);
+        let scope = match &root {
+            Some(path) => format!(
+                "{} · {}",
+                language.text("Vault", "Hvelv"),
+                path.file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy()
+            ),
+            None => language
+                .text("App defaults", "Standardvalg i appen")
+                .to_string(),
+        };
+        h_flex()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .pt_2()
+            .gap_1()
             .child(
-                h_flex()
-                    .w_full()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_semibold()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(language.text("HOTKEYS", "HURTIGTASTER")),
-                    )
-                    .child(
-                        h_flex()
-                            .flex_wrap()
-                            .gap_1()
-                            .child(
-                                Button::new("hotkeys-reset-all")
-                                    .label(language.text("Reset all", "Tilbakestill alle"))
-                                    .small()
-                                    .ghost()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let root = this.shortcut_root(cx);
-                                        let result = hotkeys::reset_all(cx, root.as_deref());
-                                        this.apply_hotkey_result(result, cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("hotkeys-reload")
-                                    .label(language.text("Reload", "Last på nytt"))
-                                    .small()
-                                    .ghost()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        hotkeys::reload(cx);
-                                        hotkeys::activate(this.shortcut_root(cx).as_deref(), cx);
-                                        this.hotkey_notice = None;
-                                        this.sync_hotkey_warning(cx);
-                                        cx.notify();
-                                    })),
-                            ),
-                    ),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(scope.clone()),
             )
             .child(
-                Input::new(&self.hotkey_search)
-                    .aria_label(language.text("Search shortcuts", "Søk etter snarveier"))
-                    .w_full(),
+                Button::new("hotkeys-reload")
+                    .label(language.text("Reload", "Last på nytt"))
+                    .small()
+                    .ghost()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        hotkeys::reload(cx);
+                        hotkeys::activate(this.shortcut_root(cx).as_deref(), cx);
+                        this.hotkey_notice = None;
+                        this.sync_hotkey_warning(cx);
+                        cx.notify();
+                    })),
             )
+            .when(count > 0, |footer| {
+                footer.child(
+                    Button::new("hotkeys-reset-all")
+                        .label(format!(
+                            "{} ({count})…",
+                            language.text("Reset all", "Tilbakestill alle")
+                        ))
+                        .small()
+                        .ghost()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if this.shortcut_root(cx) == root {
+                                this.confirm_shortcut_reset(language, &scope, window, cx);
+                            }
+                        })),
+                )
+            })
+    }
+
+    fn confirm_shortcut_reset(
+        &self,
+        language: Language,
+        scope: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let root = self.shortcut_root(cx);
+        let Some(before) = Self::shortcut_overrides(root.as_deref(), cx).cloned() else {
+            return;
+        };
+        let view = cx.entity();
+
+        let description = format!(
+            "{scope}\n{} · {}\n{}",
+            language.text("Custom shortcuts", "Egne snarveier"),
+            before.len(),
+            language.text(
+                "This includes shortcuts outside the current filter.",
+                "Dette omfatter også snarveier utenfor filteret."
+            )
+        );
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let view = view.clone();
+            let root = root.clone();
+            let before = before.clone();
+            dialog
+                .title(language.text("Reset all shortcuts?", "Tilbakestille alle snarveier?"))
+                .description(description.clone())
+                .button_props(
+                    gpui_kit::component::dialog::DialogButtonProps::default()
+                        .show_cancel(true)
+                        .cancel_text(language.text("Cancel", "Avbryt"))
+                        .ok_text(language.text("Reset all", "Tilbakestill alle")),
+                )
+                .on_ok(move |_, window, cx| {
+                    view.update(cx, |this, cx| {
+                        if this.shortcut_root(cx) == root
+                            && Self::shortcut_overrides(root.as_deref(), cx) == Some(&before)
+                        {
+                            let result = hotkeys::reset_all(cx, root.as_deref());
+                            this.apply_hotkey_result(result, cx);
+                        }
+                        this.active_search()
+                            .update(cx, |input, cx| input.focus(window, cx));
+                    });
+                    true
+                })
+        })
     }
 
     fn hotkey_row(
@@ -1007,12 +1132,62 @@ impl SettingsView {
         let id = spec.id.to_string();
         let root = self.shortcut_root(cx);
         let current = hotkeys::shortcut_for(cx, root.as_deref(), spec.id);
-        let source = if hotkeys::scoped_binding(cx, root.as_deref(), spec.id).is_some() {
-            language.text("Vault", "Hvelv")
-        } else {
-            language.text("App", "App")
-        };
+        let custom = Self::shortcut_overrides(root.as_deref(), cx)
+            .is_some_and(|bindings| bindings.contains_key(spec.id));
         let current_label = Self::shortcut_label(current.as_deref(), unbound);
+        use crate::accessibility::ActionExt;
+        use gpui_kit::assets::IconName;
+        use gpui_kit::component::Icon;
+        let single = matches!(self.nav.page, Some(Target::Shortcut(_)));
+        let expanded = single || self.expanded_shortcut == Some(spec.id);
+        let mut heading = h_flex()
+            .w_full()
+            .min_h(px(28.))
+            .flex_wrap()
+            .gap_1()
+            .items_center()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(120.))
+                    .text_sm()
+                    .child(spec.label(language)),
+            )
+            .child(current_label);
+        if !single {
+            let name = format!(
+                "{} · {}",
+                spec.label(language),
+                current.as_deref().unwrap_or(unbound)
+            );
+            let colors = cx.theme().colors;
+            heading = heading.child(
+                Icon::new(if expanded {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .size_3p5()
+                .text_color(colors.muted_foreground),
+            );
+            let summary = div()
+                .id(SharedString::from(format!("binding-{id}")))
+                .named_action(name, colors.ring)
+                .aria_expanded(expanded)
+                .rounded_md()
+                .px_1()
+                .cursor_pointer()
+                .hover(move |style| style.bg(colors.muted))
+                .child(heading)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.expanded_shortcut = (!expanded).then_some(spec.id);
+                    cx.notify();
+                }));
+            heading = v_flex().child(summary);
+            if !expanded {
+                return heading;
+            }
+        }
         let inherited = hotkeys::shortcut_for(cx, None, spec.id);
         let default_label = Self::shortcut_label(
             if root.is_some() {
@@ -1035,35 +1210,8 @@ impl SettingsView {
             .w_full()
             .min_w_0()
             .gap_1()
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .text_sm()
-                    .child(spec.label(language)),
-            )
-            .child(
-                h_flex()
-                    .w_full()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(source),
-                    )
-                    .child(current_label)
-                    .child(
-                        div()
-                            .ml_2()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(language.text("After reset", "Etter tilbakestilling")),
-                    )
-                    .child(default_label),
-            )
+            .pb_1()
+            .child(heading)
             .child(
                 h_flex()
                     .w_full()
@@ -1083,39 +1231,57 @@ impl SettingsView {
                                 this.start_hotkey_recording(record_id.clone(), window, cx);
                             })),
                     )
-                    .child(
-                        Button::new(format!("hotkey-unbind-{unbind_id}"))
-                            .accessibility_label(format!(
-                                "{} {}",
-                                language.text("Unbind", "Fjern"),
-                                spec.label(language)
-                            ))
-                            .label(language.text("Unbind", "Fjern"))
-                            .small()
-                            .ghost()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let root = this.shortcut_root(cx);
-                                let result =
-                                    hotkeys::set_binding(cx, root.as_deref(), &unbind_id, None);
-                                this.apply_hotkey_result(result, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new(format!("hotkey-reset-{reset_id}"))
-                            .accessibility_label(format!(
-                                "{} {}",
-                                language.text("Reset", "Tilbakestill"),
-                                spec.label(language)
-                            ))
-                            .label(language.text("Reset", "Tilbakestill"))
-                            .small()
-                            .ghost()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let root = this.shortcut_root(cx);
-                                let result = hotkeys::reset_command(cx, root.as_deref(), &reset_id);
-                                this.apply_hotkey_result(result, cx);
-                            })),
-                    ),
+                    .when(current.is_some(), |row| {
+                        row.child(
+                            Button::new(format!("hotkey-unbind-{unbind_id}"))
+                                .accessibility_label(format!(
+                                    "{} {}",
+                                    language.text("Unbind", "Fjern"),
+                                    spec.label(language)
+                                ))
+                                .label(language.text("Unbind", "Fjern"))
+                                .small()
+                                .ghost()
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    let root = this.shortcut_root(cx);
+                                    let result =
+                                        hotkeys::set_binding(cx, root.as_deref(), &unbind_id, None);
+                                    this.apply_hotkey_result(result, cx);
+                                    this.active_search()
+                                        .update(cx, |input, cx| input.focus(window, cx));
+                                })),
+                        )
+                    })
+                    .when(custom, |row| {
+                        row.child(
+                            Button::new(format!("hotkey-reset-{reset_id}"))
+                                .accessibility_label(format!(
+                                    "{} {}",
+                                    language.text("Reset", "Tilbakestill"),
+                                    spec.label(language)
+                                ))
+                                .label(language.text("Reset", "Tilbakestill"))
+                                .small()
+                                .ghost()
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    let root = this.shortcut_root(cx);
+                                    let result =
+                                        hotkeys::reset_command(cx, root.as_deref(), &reset_id);
+                                    this.apply_hotkey_result(result, cx);
+                                    this.active_search()
+                                        .update(cx, |input, cx| input.focus(window, cx));
+                                })),
+                        )
+                    })
+                    .when(custom, |row| {
+                        row.child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(language.text("After reset", "Etter tilbakestilling")),
+                        )
+                        .child(default_label)
+                    }),
             )
     }
 
@@ -1273,6 +1439,22 @@ impl SettingsView {
             .filter(|id| page.shows(**id) && Target::Setting(**id).available(settings))
         {
             let label = id.label(language);
+            let folder_error = |input: &Entity<InputState>, cx: &App| {
+                let required = matches!(id, Setting::Attachments | Setting::Templates);
+                (!valid_folder(input.read(cx).value().trim(), required)).then(|| {
+                    let message = language.text(
+                        "Enter a folder inside the vault. The previous folder is still in use.",
+                        "Angi en mappe i hvelvet. Forrige mappe er fortsatt i bruk.",
+                    );
+                    div()
+                        .id(("folder-error", id as usize))
+                        .role(Role::Status)
+                        .aria_label(format!("{label} · {message}"))
+                        .text_xs()
+                        .text_color(cx.theme().danger)
+                        .child(message)
+                })
+            };
             let control = match id {
                 Setting::Mode => v_flex().gap_2()
                     .child(Self::row(
@@ -1309,6 +1491,12 @@ impl SettingsView {
                 Setting::Light => v_flex().gap_2()
                     .child(Self::row(cx, settings.language.text("Light palette", "Lys palett"),
                         Select::new(&self.light_theme_select).accessibility_label(settings.language.text("Light palette", "Lys palett")).w(px(180.)))),
+                Setting::Gallery => v_flex().child(
+                    Button::new("settings-theme-gallery").small().label(format!("{label}…"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let _ = this.workspace.update(cx, |ws, cx| theme::gallery::open(ws, window, cx));
+                        })),
+                ),
                 Setting::Themes => v_flex().gap_2()
                     .child(
                         h_flex()
@@ -1561,7 +1749,8 @@ impl SettingsView {
                         cx,
                         source_font,
                         Select::new(&self.font_select).accessibility_label(source_font).w(px(180.)),
-                    ))
+                    )),
+                Setting::WritingTypography => v_flex()
                     .child(crate::typography::entry(self.workspace.clone(), settings.language)),
                 Setting::Language => v_flex().gap_2()
                     .child(Self::row(
@@ -1586,7 +1775,8 @@ impl SettingsView {
                                     window,
                                 );
                             })),
-                    ))
+                    )),
+                Setting::Vault => v_flex()
                     .child(crate::scoped_preferences::button(self.workspace.clone(), settings.language, cx)),
                 Setting::NoteSize => v_flex().gap_2()
                     .child(Self::row(
@@ -1882,7 +2072,7 @@ impl SettingsView {
                                                         );
                                                     },
                                                 )),
-                                            )
+                                            ).py_1()
                                         }),
                                 ),
                         )
@@ -1933,19 +2123,22 @@ impl SettingsView {
                         cx,
                         settings.language.text("Attachment folder", "Vedleggsmappe"),
                         Input::new(&self.attachments_input).aria_label(settings.language.text("Attachment folder", "Vedleggsmappe")).w(px(180.)),
-                    )),
+                    ))
+                    .children(folder_error(&self.attachments_input, cx)),
                 Setting::Templates => v_flex().gap_2()
                     .child(Self::row(
                         cx,
                         settings.language.text("Template folder", "Malmappe"),
                         Input::new(&self.templates_input).aria_label(settings.language.text("Template folder", "Malmappe")).w(px(180.)),
-                    )),
+                    ))
+                    .children(folder_error(&self.templates_input, cx)),
                 Setting::DailyFolder => v_flex().gap_2()
                     .child(Self::row(
                         cx,
                         settings.language.text("Daily note folder", "Mappe for dagsnotater"),
                         Input::new(&self.daily_dir_input).aria_label(settings.language.text("Daily note folder", "Mappe for dagsnotater")).w(px(180.)),
-                    )),
+                    ))
+                    .children(folder_error(&self.daily_dir_input, cx)),
                 Setting::DailyFormat => v_flex().gap_2()
                     .child(Self::row(
                         cx,
@@ -1957,7 +2150,8 @@ impl SettingsView {
                         cx,
                         settings.language.text("Unique note folder", "Mappe for unike notater"),
                         Input::new(&self.unique_dir_input).aria_label(settings.language.text("Unique note folder", "Mappe for unike notater")).w(px(180.)),
-                    )),
+                    ))
+                    .children(folder_error(&self.unique_dir_input, cx)),
                 Setting::UniqueFormat => v_flex().gap_2()
                     .child(Self::row(
                         cx,
@@ -1979,6 +2173,7 @@ impl SettingsView {
                                 .child(Input::new(dir).aria_label(format!("{} {label}", settings.language.text("Folder","Mappe"))).w(px(88.)))
                                 .child(Input::new(format).aria_label(format!("{} {label}", settings.language.text("Format","Format"))).w(px(88.))),
                         ))
+                        .children(folder_error(dir, cx))
                 }
                 Setting::Hotkeys => v_flex().child(self.hotkeys_section(language, window, cx)),
                 Setting::Agents => v_flex().child(
@@ -2011,7 +2206,8 @@ impl SettingsView {
                 }
             };
             let block = control.flex_shrink_0().when_some(
-                id.default_label(&defaults, language),
+                id.default_label(&defaults, language)
+                    .filter(|_| !id.is_default(settings, &defaults)),
                 |block, value| {
                     let reset = language.text("Reset", "Tilbakestill");
                     block.child(
@@ -2035,10 +2231,9 @@ impl SettingsView {
                                     .ghost()
                                     .label(reset)
                                     .accessibility_label(format!("{reset} {label}"))
-                                    .disabled(id.is_default(settings, &defaults))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.apply_patch(cx, |s| id.reset(s), window, false);
-                                        // Reset becomes disabled. Keep Tab and Escape in the sheet.
+                                        // Reset disappears. Keep Tab and Escape in the sheet.
                                         this.nav
                                             .search
                                             .update(cx, |input, cx| input.focus(window, cx));
@@ -2055,21 +2250,32 @@ impl SettingsView {
 
 /// A folder setting must stay inside the vault — `C:\x`, `\\server`,
 /// `/x`, and `..` would let `root.join` escape it.
-fn is_vault_relative(dir: &str) -> bool {
-    let path = std::path::Path::new(dir);
-    !path.has_root()
-        && !path.is_absolute()
-        && !path.components().any(|c| {
-            matches!(
-                c,
-                std::path::Component::ParentDir | std::path::Component::Prefix(_)
-            )
-        })
+fn valid_folder(dir: &str, required: bool) -> bool {
+    (!required || !dir.is_empty())
+        && !dir.starts_with(['/', '\\'])
+        && !matches!(dir.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic())
+        && !dir.split(['/', '\\']).any(|part| part == "..")
 }
 
 #[cfg(test)]
 mod tests {
-    use super::FONT_SIZES;
+    use super::{valid_folder, FONT_SIZES};
+
+    #[test]
+    fn relative_folder_fields_allow_the_root_only_for_optional_paths() {
+        assert!(valid_folder("", false));
+        assert!(!valid_folder("", true));
+        assert!(valid_folder("Loggbok/Øya", true));
+        for path in [
+            "/tmp",
+            "notes/../out",
+            r"C:\Drafts",
+            r"\\server",
+            r"docs\..\out",
+        ] {
+            assert!(!valid_folder(path, false), "{path}");
+        }
+    }
 
     #[test]
     fn note_zoom_sizes_can_all_be_selected() {
