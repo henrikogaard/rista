@@ -4668,34 +4668,16 @@ impl MarkdownPlugin for TaskListPlugin {
                 Some(checked) => {
                     let ctx = self.doc_anchored.then(|| self.ctx.clone()).flatten();
                     let line = item.line;
-                    let mut cb = div()
-                        .id(("task-checkbox", line))
-                        .role(Role::CheckBox)
-                        .aria_label(item.body.clone())
-                        .aria_toggled(checked.into())
-                        .when(ctx.is_some(), |cb| {
-                            cb.tab_index(0)
-                                .focus_visible(|s| s.border_2().border_color(theme.ring))
-                        })
-                        .size(px(24.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .flex_none()
-                        .border_1()
-                        .rounded(px(3.));
-                    if checked {
-                        cb = cb.border_color(theme.accent).bg(theme.accent).child(
-                            Icon::new(assets::IconName::Check)
-                                .size_3()
-                                .text_color(theme.accent_foreground),
-                        );
-                    } else {
-                        cb = cb.border_color(theme.muted_foreground);
-                    }
+                    let mut cb = crate::workspace_design::task_checkbox(
+                        ("task-checkbox", line),
+                        checked,
+                        ctx.is_some(),
+                        cx,
+                    )
+                    .aria_label(item.body.clone());
                     if let Some(ctx) = ctx {
                         let actual_line = line + ctx.line_offset;
-                        cb = cb.cursor_pointer().on_click(move |_, window, cx| {
+                        cb = cb.on_click(move |_, window, cx| {
                             cx.stop_propagation();
                             let _ = ctx
                                 .workspace

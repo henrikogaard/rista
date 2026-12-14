@@ -35,11 +35,28 @@ fn opens_result(event: &ClickEvent) -> bool {
     event.is_keyboard() || event.click_count() >= 2
 }
 
+/// The preview pane always shows source. Only clean a result subtitle if
+/// the match remains visible, so searching a destination still makes sense.
+fn search_excerpt(through_hit: &[&str], query: &str) -> String {
+    let line = through_hit.last().copied().unwrap_or_default().trim();
+    let mut fences = crate::properties::FenceTracker::default();
+    if through_hit.iter().fold(false, |_, l| fences.in_fence(l)) {
+        return line.to_owned();
+    }
+    let text = crate::folder::reading_line(line);
+    if text.to_lowercase().contains(&query.to_lowercase()) {
+        text
+    } else {
+        line.to_owned()
+    }
+}
+
 /// Read a compact snippet around `line` (1-based) plus context lines for the
 /// right-hand search preview pane.
 fn load_hit_context(
     path: &std::path::Path,
     focus_line: Option<usize>,
+    query: Option<&str>,
 ) -> (Option<String>, Vec<(usize, String)>) {
     let Ok(raw) = std::fs::read_to_string(path) else {
         return (None, Vec::new());
@@ -55,13 +72,17 @@ fn load_hit_context(
         .get(target_ix)
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
+        .map(|s| match query {
+            Some(q) if crate::cli::is_markdown(path) => search_excerpt(&lines[..=target_ix], q),
+            _ => s.to_owned(),
+        })
         .map(|s| {
             if s.chars().count() > 96 {
                 let mut out: String = s.chars().take(95).collect();
                 out.push('…');
                 out
             } else {
-                s.to_string()
+                s
             }
         });
     let start = target_ix.saturating_sub(4);
@@ -231,11 +252,13 @@ impl ProjectSearch {
                 search.busy = false;
                 match result {
                     Ok(response) => {
+                        let query = search.query_input.read(cx).value();
                         search.results = response
                             .results
                             .into_iter()
                             .map(|hit| {
-                                let (snippet, _) = load_hit_context(&hit.path, hit.first_line);
+                                let (snippet, _) =
+                                    load_hit_context(&hit.path, hit.first_line, Some(query.trim()));
                                 SearchHit {
                                     sample: hit.relative_path.clone(),
                                     path: hit.path,
@@ -784,7 +807,7 @@ impl Render for ProjectSearch {
             .child({
                 let selected_hit = results.get(selected_index).cloned();
                 let preview_pane = selected_hit.as_ref().map(|hit| {
-                    let (_, ctx_lines) = load_hit_context(&hit.path, hit.first_line);
+                    let (_, ctx_lines) = load_hit_context(&hit.path, hit.first_line, None);
                     let focus_line = hit.first_line;
                     let note_title = hit
                         .path
@@ -1113,6 +1136,14 @@ impl Drop for ProjectSearch {
 mod tests {
     use super::opens_result;
     use gpui_kit::{ClickEvent, MouseClickEvent, MouseUpEvent};
+
+    #[test]
+    fn search_shows_a_readable_match_without_hiding_literal_targets_or_code() {
+        let line = "- [ ] See [[Harbour|Pier]]";
+        assert_eq!(super::search_excerpt(&[line], "pier"), "See Pier");
+        assert_eq!(super::search_excerpt(&[line], "Harbour"), line);
+        assert_eq!(super::search_excerpt(&["```", line], "Pier"), line);
+    }
 
     #[test]
     fn preview_clicks_never_activate_but_double_click_and_keyboard_do() {

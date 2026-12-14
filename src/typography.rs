@@ -39,6 +39,10 @@ impl Fonts {
     fn resolve(&self, overrides: &Typography) -> Typography {
         let mut t = self.defaults.clone();
         merge_typography(&mut t, overrides);
+        self.resolve_families(t)
+    }
+
+    fn resolve_families(&self, mut t: Typography) -> Typography {
         let body = self.choose(&t.body_font, &t.body_fallback, &self.theme);
         let mono = resolve_editor_font("SF Mono", &self.installed);
         t.heading_font = Some(self.choose(&t.heading_font, &t.heading_fallback, &body));
@@ -166,13 +170,62 @@ impl Typography {
     }
 }
 
-fn reset(target: &mut Settings, source: &Settings) {
-    target.typography = source.typography.clone();
-    target.column_width = source.column_width;
-    target.readable_width = source.readable_width;
-    target.editor_font_family = source.editor_font_family.clone();
-    target.editor_font_size = source.editor_font_size;
-    target.ui_font_size = source.ui_font_size;
+// The four tabs share one undo point. Keep unrelated preferences out of
+// both the snapshot and the write, even when another window changes them.
+#[derive(Clone, PartialEq)]
+struct Choices {
+    typography: Typography,
+    column_width: Option<f32>,
+    readable_width: bool,
+    editor_font_family: String,
+    editor_font_size: f32,
+    ui_font_size: f32,
+}
+
+impl From<&Settings> for Choices {
+    fn from(s: &Settings) -> Self {
+        Self {
+            typography: s.typography.clone(),
+            column_width: s.column_width,
+            readable_width: s.readable_width,
+            editor_font_family: s.editor_font_family.clone(),
+            editor_font_size: s.editor_font_size,
+            ui_font_size: s.ui_font_size,
+        }
+    }
+}
+
+impl Choices {
+    fn apply(&self, s: &mut Settings) {
+        s.typography = self.typography.clone();
+        s.column_width = self.column_width;
+        s.readable_width = self.readable_width;
+        s.editor_font_family = self.editor_font_family.clone();
+        s.editor_font_size = self.editor_font_size;
+        s.ui_font_size = self.ui_font_size;
+    }
+}
+
+#[derive(Default)]
+struct Session(Option<(Choices, Choices)>);
+
+impl Session {
+    fn record(&mut self, before: Choices, next: Choices) {
+        let original = self
+            .0
+            .take()
+            .filter(|(_, last)| *last == before)
+            .map_or(before, |(original, _)| original);
+        self.0 = (next != original).then_some((original, next));
+    }
+
+    fn undo(&mut self, current: &Choices) -> Option<Choices> {
+        // Never overwrite a newer typography change from a second window.
+        if self.0.as_ref().is_some_and(|(_, last)| last != current) {
+            self.0 = None;
+        }
+        self.0.as_ref().map(|(original, _)| original.clone())
+    }
 }
 
 fn snippet(settings: &Settings) -> style_snippets::SnippetFile {
@@ -209,7 +262,9 @@ fn save_snippet(settings: &Settings, dir: &std::path::Path) -> anyhow::Result<St
 
 #[cfg(test)]
 mod tests {
-    use super::{reset, save_snippet, style_snippets, Fonts, ResolvedStyle, Settings, Typography};
+    use super::{
+        save_snippet, style_snippets, Choices, Fonts, ResolvedStyle, Session, Settings, Typography,
+    };
 
     fn profile() -> Settings {
         serde_json::from_str(
@@ -253,6 +308,10 @@ mod tests {
             theme: "System".into(),
             defaults: profile().typography,
         };
+        // The app preview must not inherit the active vault's explicit fonts.
+        let app_preview = fonts.resolve_families(Typography::default());
+        assert_eq!(app_preview.body_font.as_deref(), Some("System"));
+        assert_eq!(app_preview.heading_sizes, None);
         let fallback = fonts.resolve(&Typography::default());
         assert_eq!(fallback.body_font.as_deref(), Some("Times"));
         assert_eq!(fallback.heading_font, fallback.body_font);
@@ -302,13 +361,38 @@ mod tests {
             saved.page(&style, &["narrow".into(), "wide".into()]).width,
             None
         );
-        reset(&mut saved, &Settings::default());
+        Choices::from(&Settings::default()).apply(&mut saved);
         assert!(!saved.soft_wrap);
         assert_eq!(saved.editor_font_size, 14.);
         assert_eq!(saved.typography, Typography::default());
-        reset(&mut saved, &s);
+        Choices::from(&s).apply(&mut saved);
         assert_eq!(saved.column_width, Some(680.));
         assert_eq!(saved.typography, s.typography);
+    }
+
+    #[test]
+    fn session_undo_spans_tabs_including_reset_and_expires_on_other_window_edits() {
+        let mut session = Session::default();
+        let mut s = profile();
+        let original = Choices::from(&s);
+        assert!(session.undo(&original).is_none());
+
+        s.typography.code_size = Some(18.);
+        let edited = Choices::from(&s);
+        session.record(original.clone(), edited.clone());
+        s.soft_wrap = true;
+        let defaults = Choices::from(&Settings::default());
+        defaults.apply(&mut s);
+        session.record(edited.clone(), Choices::from(&s));
+        session.undo(&defaults).unwrap().apply(&mut s);
+        assert!(s.soft_wrap);
+        assert!(Choices::from(&s) == original);
+        session.record(defaults.clone(), Choices::from(&s));
+        assert!(session.undo(&original).is_none());
+
+        session.record(original, edited.clone());
+        assert!(session.undo(&defaults).is_none());
+        assert!(session.undo(&edited).is_none());
     }
 
     #[test]

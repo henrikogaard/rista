@@ -5,11 +5,12 @@ more lines on screen, **Comfortable** for a little more separation or
 **Spacious** for the largest controls and margins. You can tab to a choice,
 press Space to select it and press Escape to close Settings.
 
-Density applies across windows. Changing it keeps the note text size,
-interface size, readable width, palettes and style snippets you chose.
-Rísta stores the choice in the app settings under `density`. Older profiles
-and unrecognized density names open in Compact. The choice adds nothing to
-the Markdown or its frontmatter.
+Choose **This vault** to change density for the open vault or **App defaults**
+for windows that inherit it. **Use app value** restores inheritance.
+Changing density keeps the note text size, interface size, readable width,
+palettes and style snippets you chose. Older profiles and unrecognized
+density names open in Compact. The choice adds nothing to the Markdown or
+its frontmatter.
 
 ## Work in a small window
 
@@ -131,8 +132,10 @@ readable column at a given pane width.
   state and ignore activation.
 - **Navigation beside the page** uses short marks for subheadings and
   longer marks for higher levels. Each mark has the heading's accessible
-  name and a 24px wide target in the outer margin. The height follows
-  the workspace tool size.
+  name and a 36 × 26 px target in the outer margin. Hover brings a mark
+  forward and shows the heading. The current section has the thickest mark.
+- **Task lists** use the same 16 px check mark inside a 24 px target in
+  Live and Preview. The space around the mark is clickable too.
 - **Status** keeps unsaved changes, disk conflicts and the missing-link
   count visible even when every optional item is hidden. Activate the
   warning to open Links. The default order starts with the file path,
@@ -142,9 +145,11 @@ readable column at a given pane width.
   Split use the Markdown selection. Compact windows keep the selection
   totals, omit cursor details and group actions under **More status bar actions**.
 - **Toolbars** give Local graph and Agent a single home in the title bar.
-  Compact windows keep the first two workspace buttons and put the
-  rest under **More workspace actions**, beside Settings. The tab strip
-  scrolls horizontally, keeping **New note** in view beside the tabs.
+  Narrow windows keep the first two pinned workspace buttons, medium
+  windows keep three. **More workspace actions** holds the rest when at
+  least two actions would move. Pin order stays the same. Inactive tabs
+  shorten first. Opening a note or resizing the window brings the selected
+  tab into view. You can still scroll sideways while **New note** stays put.
   Document actions belong to their own pane.
   Change their order and visibility in
   [Settings](settings.md#customize-the-toolbars-and-status-bar).

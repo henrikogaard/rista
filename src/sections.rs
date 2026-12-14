@@ -451,6 +451,7 @@ impl Workspace {
                 let focused = keyboard == Some(ix);
                 h_flex()
                     .id(("heading-tick", ix))
+                    .group("heading-tick")
                     .role(Role::ListBoxOption)
                     .aria_label(name.clone())
                     .aria_selected(active)
@@ -465,19 +466,23 @@ impl Workspace {
                     .flex_shrink_0()
                     .rounded(px(4.))
                     .justify_end()
-                    .pr(px(6.))
+                    // Keep right edges aligned inside the keyboard ring.
+                    .pr(px(if focused { 5. } else { 7. }))
                     .cursor_pointer()
                     .hover(|row| row.bg(theme.muted))
-                    .when(active, |row| row.bg(theme.accent))
                     .child(
                         div()
                             .rounded_full()
-                            .w(px(26. - 3. * level as f32))
-                            .h(px(if active { 5. } else { 2. }))
-                            .bg(if active {
-                                theme.accent_foreground
+                            .w(px(20. - 2. * level as f32))
+                            .h(px(if active { 4. } else { 1. }))
+                            .bg(if active || focused {
+                                theme.foreground
                             } else {
-                                theme.muted_foreground
+                                theme.muted_foreground.opacity(0.8)
+                            })
+                            .group_hover("heading-tick", |tick| {
+                                tick.bg(theme.foreground)
+                                    .h(px(if active { 4. } else { 2. }))
                             }),
                     )
                     .on_click(cx.listener(move |ws, _, window, cx| {

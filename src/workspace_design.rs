@@ -5,6 +5,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{h_flex, ActiveTheme, Icon, Sizable};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 
@@ -52,10 +53,64 @@ impl Density {
     }
 }
 
+/// The outer square reserves a full pointer and focus target. Only the
+/// centred mark participates in the line of text, in both Live and Preview.
+pub(crate) fn task_checkbox(
+    id: impl Into<ElementId>,
+    checked: bool,
+    interactive: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let theme = cx.theme();
+    let mark = div()
+        .size(px(16.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .border_1()
+        .rounded(px(3.))
+        .border_color(theme.muted_foreground)
+        .when(checked, |mark| {
+            mark.border_color(theme.accent).bg(theme.accent).child(
+                Icon::new(IconName::Check)
+                    .size_3()
+                    .text_color(theme.accent_foreground),
+            )
+        });
+    div()
+        .id(id)
+        .role(Role::CheckBox)
+        .aria_toggled(checked.into())
+        .size(px(24.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(theme.radius)
+        .when(interactive, |target| {
+            target
+                .tab_index(0)
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.muted_foreground.opacity(0.12)))
+                .active(|s| s.bg(theme.muted_foreground.opacity(0.22)))
+                .focus_visible(|s| s.border_2().border_color(theme.ring))
+        })
+        .child(mark)
+}
+
 impl Metrics {
     pub fn get(cx: &App) -> Self {
+        // WindowTheme installs the resolved vault values before each render.
+        if let Some(window) = cx.try_global::<crate::theme::Snapshot>() {
+            return window.metrics;
+        }
         let settings = &cx.global::<crate::windows::SharedPreferences>().settings;
         settings.density.metrics(settings.ui_font_size)
+    }
+
+    pub fn title_height(self) -> Pixels {
+        self.header - px(2.)
     }
 
     pub fn header(self) -> Div {
@@ -113,17 +168,14 @@ impl Metrics {
 
     pub fn choice(self, button: Button, active: bool, cx: &App) -> Button {
         use gpui_kit::base::Selectable;
-        use gpui_kit::prelude::FluentBuilder;
         button
             .min_h(self.target)
             .selected(active)
             .toggled(active)
             .when(active, |button| {
                 button
-                    .bg(cx.theme().muted)
+                    .bg(cx.theme().muted_foreground.opacity(0.20))
                     .text_color(cx.theme().foreground)
-                    .border_1()
-                    .border_color(cx.theme().muted_foreground.opacity(0.45))
                     .font_medium()
             })
     }
@@ -149,6 +201,7 @@ impl Metrics {
             .rounded(cx.theme().radius)
             .cursor_pointer()
             .hover(move |style| style.bg(theme.muted))
+            .active(move |style| style.bg(theme.muted_foreground.opacity(0.2)))
             .child(
                 Icon::new(if open {
                     IconName::ChevronDown

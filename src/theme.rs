@@ -487,7 +487,7 @@ pub fn note_color(role: &str, cx: &App) -> Option<Hsla> {
     use gpui_kit::component::{ActiveTheme, Colorize};
     let variant = cx
         .try_global::<Snapshot>()
-        .and_then(|snapshot| snapshot.1.as_deref())
+        .and_then(|snapshot| snapshot.preview.as_deref())
         .or_else(|| {
             cx.try_global::<ThemeCatalog>()?
                 .sources
@@ -549,21 +549,30 @@ pub(crate) fn selected_theme(
 // would refresh every window recursively, so swap cached snapshots only.
 struct WindowTheme;
 #[derive(Clone)]
-pub(crate) struct Snapshot(std::rc::Rc<Theme>, Option<std::rc::Rc<serde_json::Value>>);
+pub(crate) struct Snapshot {
+    theme: std::rc::Rc<Theme>,
+    preview: Option<std::rc::Rc<serde_json::Value>>,
+    pub(crate) metrics: crate::workspace_design::Metrics,
+}
 impl Global for Snapshot {}
 
 impl Snapshot {
     pub(crate) fn capture(settings: &crate::settings::Settings, cx: &mut App) -> Self {
         apply(settings, cx);
         crate::apply_ui_settings(settings, cx);
-        Self::current(None, cx)
+        Self::current(None, settings, cx)
     }
 
-    fn current(preview: Option<serde_json::Value>, cx: &mut App) -> Self {
-        let snapshot = Self(
-            std::rc::Rc::new(Theme::global(cx).clone()),
-            preview.map(std::rc::Rc::new),
-        );
+    fn current(
+        preview: Option<serde_json::Value>,
+        settings: &crate::settings::Settings,
+        cx: &mut App,
+    ) -> Self {
+        let snapshot = Self {
+            theme: std::rc::Rc::new(Theme::global(cx).clone()),
+            preview: preview.map(std::rc::Rc::new),
+            metrics: settings.density.metrics(settings.ui_font_size),
+        };
         cx.set_global(snapshot.clone());
         snapshot
     }
@@ -571,11 +580,11 @@ impl Snapshot {
     pub(crate) fn install(&self, cx: &mut App) {
         if cx
             .try_global::<Self>()
-            .is_some_and(|other| std::rc::Rc::ptr_eq(&self.0, &other.0))
+            .is_some_and(|other| std::rc::Rc::ptr_eq(&self.theme, &other.theme))
         {
             return;
         }
-        *Theme::global_mut(cx) = self.0.as_ref().clone();
+        *Theme::global_mut(cx) = self.theme.as_ref().clone();
         Theme::sync_base(cx);
         cx.set_global(self.clone());
     }

@@ -137,6 +137,7 @@ impl Workspace {
             icon,
             tool.tip(self.settings.language, cx),
         )
+        .text_color(cx.theme().muted_foreground)
         .when_some(active, |button, on| ui.choice(button, on, cx))
         .on_click(cx.listener(move |this, _, window, cx| this.activate_tool(tool, window, cx)))
     }
@@ -217,16 +218,18 @@ impl Workspace {
             .toolbar_layout
             .visible(Bar::Workspace)
             .collect();
-        // Leave room for note titles and the active close button before scrolling.
-        let overflow = tools.split_off(if width < px(840.) {
-            tools.len().min(2)
-        } else {
-            tools.len()
-        });
+        let overflow = tools.split_off(workspace_tool_count(width, tools.len()));
+        let ui = Metrics::get(cx);
+        let mut previous = None;
         h_flex()
             .items_center()
             .gap_0p5()
-            .children(tools.into_iter().map(|tool| self.tool_button(tool, cx)))
+            .children(tools.into_iter().map(|tool| {
+                let panel = matches!(tool, Tool::Graph | Tool::Agent | Tool::Inspector);
+                let boundary = previous.replace(panel).is_some_and(|last| last != panel);
+                self.tool_button(tool, cx)
+                    .when(boundary, |button| button.ml(ui.gap - px(2.)))
+            }))
             .when(!overflow.is_empty(), |row| {
                 row.child(self.more_tools(Bar::Workspace, overflow, None, cx))
             })
@@ -345,6 +348,7 @@ impl Workspace {
             }
             row = row.child(
                 ui.tool((id, group.value()), icon, label)
+                    .text_color(cx.theme().muted_foreground)
                     .when_some(active, |button, on| ui.choice(button, on, cx))
                     .when(new_group, |button| button.ml(ui.gap - px(2.)))
                     .when(tool == Tool::Backlinks && mentions > 0, |button| {
@@ -580,6 +584,22 @@ impl Workspace {
     }
 }
 
+// Reserve space for tabs first. A menu replacing a single icon saves no space.
+fn workspace_tool_count(width: Pixels, pinned: usize) -> usize {
+    let limit = if width < px(840.) {
+        2
+    } else if width < px(1040.) {
+        3
+    } else {
+        return pinned;
+    };
+    if pinned > limit + 1 {
+        limit
+    } else {
+        pinned
+    }
+}
+
 /// Reserve one full hit target for overflow. Keep the user's pin order
 /// even when the visible actions include several separated mode groups.
 fn visible_tools(tools: &[Tool], ui: Metrics, width: Pixels, mentions: usize) -> usize {
@@ -687,5 +707,16 @@ mod tests {
                 "note.md"
             );
         }
+    }
+
+    #[test]
+    fn workspace_overflow_frees_space_without_hiding_a_single_pin() {
+        use super::{px, workspace_tool_count};
+        assert_eq!(workspace_tool_count(px(780.), 6), 2);
+        assert_eq!(workspace_tool_count(px(780.), 3), 3);
+        assert_eq!(workspace_tool_count(px(900.), 6), 3);
+        assert_eq!(workspace_tool_count(px(900.), 4), 4);
+        assert_eq!(workspace_tool_count(px(1280.), 6), 6);
+        assert_eq!(workspace_tool_count(px(780.), 0), 0);
     }
 }

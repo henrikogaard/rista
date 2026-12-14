@@ -1,9 +1,10 @@
 # Writing typography
 
 Choose **Settings → Writing typography** or press **⌘K** and search for
-**Writing typography**. Changes apply as you choose them. The sample shows
-the app defaults, while the open note also reflects its style snippets.
-Scroll to see the whole sample. No setting writes to the Markdown file.
+**Writing typography**. Changes save immediately in the scope shown under the
+tabs, **App defaults** or **This vault**. The preview uses that scope. An open
+note can also reflect vault overrides and style snippets. Scroll to see the
+whole sample. No setting writes to the Markdown file.
 
 ## A reading page in four steps
 
@@ -48,13 +49,18 @@ restore the cap. A snippet width takes priority over the app width.
 
 ## Restore or reuse a style
 
-**Revert** restores the typography from when you opened the sheet.
-**Reset** restores app defaults. Both keep unrelated preferences, saved
-snippets and note overrides. Closing the sheet keeps the current choices.
+**Undo session changes** undoes edits across all four tabs since opening
+Writing typography. **Reset all typography** restores the current app values
+for this vault, or the built-in values when editing app defaults. You can
+undo a reset in the same session. An action is disabled when it would change
+nothing. A newer typography edit from another window ends the undo session.
+
+Both actions keep unrelated preferences, saved snippets and note overrides.
+Closing the sheet keeps the current choices.
 
 **Save as snippet** creates a new numbered file such as `typography-1.json`
-in the local [snippets folder](style-snippets.md). It records the app
-choices, including the current prose size and any active width cap. It
+in the local [snippets folder](style-snippets.md). It records the selected
+scope’s choices, including the current prose size and any active width cap. It
 leaves existing files alone. Enable the file in Settings for all notes or
 add its name without the extension to a note's `cssclasses`. Only globally
 enabled snippets can change the interface. An explicit snippet size keeps

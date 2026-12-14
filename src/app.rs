@@ -271,6 +271,13 @@ struct SettingsDetail {
     back: bool,
 }
 
+#[derive(Clone, Default)]
+struct TabViewport {
+    scroll: ScrollHandle,
+    width: Pixels,
+    selected: Option<(TabToken, Pixels, Pixels)>,
+}
+
 pub struct Workspace {
     window_id: u64,
     vault: Entity<Vault>,
@@ -280,6 +287,7 @@ pub struct Workspace {
     doc_tokens: Vec<TabToken>,
     layout: EditorLayout,
     document_widths: HashMap<GroupId, Pixels>,
+    tab_viewports: HashMap<GroupId, TabViewport>,
     layout_epoch: u64,
     restoring_session: bool,
     active: Option<usize>,
@@ -526,71 +534,62 @@ pub(super) fn note_preview_snippet(path: &Path) -> Option<String> {
 }
 
 fn extract_note_preview_snippet(raw: &str, note_stem: Option<&str>) -> Option<String> {
-    let body = match crate::properties::frontmatter_span(raw) {
-        Some(span) => &raw[span.end..],
-        None => raw,
-    };
-    let mut first_heading_fallback: Option<String> = None;
-    for line in body.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty()
-            || trimmed.starts_with("---")
-            || trimmed.starts_with("```")
-            || trimmed.starts_with("![[")
-            || trimmed.starts_with("![")
+    let mut line = preview_lines(raw, note_stem, 1).pop()?;
+    if let Some((end, _)) = line.char_indices().nth(85) {
+        if line[end..].chars().nth(1).is_some() {
+            line.truncate(end);
+            line.push('…');
+        }
+    }
+    Some(line)
+}
+
+fn table_divider(line: &str) -> bool {
+    let row = line.trim().trim_matches('|');
+    !row.is_empty()
+        && line.contains('|')
+        && row.split('|').all(|cell| {
+            let dashes = cell.trim().trim_matches(':');
+            !dashes.is_empty() && dashes.bytes().all(|b| b == b'-')
+        })
+}
+
+/// Share the first readable lines between the picker and hover card.
+fn preview_lines(raw: &str, note_stem: Option<&str>, limit: usize) -> Vec<String> {
+    let mut lines = crate::folder::body(raw).lines().peekable();
+    let mut fences = crate::properties::FenceTracker::default();
+    let mut heading = None;
+    let mut excerpt = Vec::new();
+    while let Some(line) = lines.next() {
+        let line = line.trim();
+        if fences.in_fence(line)
+            || line.is_empty()
+            || line.starts_with("![")
+            || line.trim_start_matches('>').trim_start().starts_with("[!")
+            || table_divider(line)
+            || (line.contains('|') && lines.peek().is_some_and(|next| table_divider(next)))
         {
             continue;
         }
-        // Skip callout header lines like `> [!info] Title` so we pick the actual body text below.
-        if let Some(after_gt) = trimmed.strip_prefix('>') {
-            let after_gt = after_gt.trim_start();
-            if after_gt.starts_with("[!") && after_gt.contains(']') {
-                continue;
+        let text = crate::folder::reading_line(line);
+        if text.is_empty() {
+            continue;
+        }
+        if line.trim_start_matches('#').starts_with(' ') && line.starts_with('#') {
+            if !note_stem.is_some_and(|stem| text.eq_ignore_ascii_case(stem.trim())) {
+                heading.get_or_insert(text);
             }
-        }
-        let is_heading = trimmed.starts_with('#');
-        let cleaned = trimmed
-            .trim_start_matches('#')
-            .trim_start_matches('>')
-            .trim()
-            .trim_start_matches("- [ ] ")
-            .trim_start_matches("- [x] ")
-            .trim_start_matches("- [X] ")
-            .trim_start_matches("- ")
-            .trim_start_matches("* ")
-            .trim()
-            .replace("**", "")
-            .replace("~~", "")
-            .replace("[[", "")
-            .replace("]]", "");
-        let cleaned = cleaned.trim();
-        if cleaned.is_empty() {
             continue;
         }
-        // Skip a leading heading that simply repeats the note's own title.
-        if is_heading && note_stem.is_some_and(|stem| cleaned.eq_ignore_ascii_case(stem.trim())) {
-            continue;
+        excerpt.push(text);
+        if excerpt.len() == limit {
+            break;
         }
-        if is_heading && first_heading_fallback.is_none() {
-            first_heading_fallback = Some(cleaned.to_string());
-            continue;
-        }
-        if cleaned.chars().count() > 86 {
-            let mut out: String = cleaned.chars().take(85).collect();
-            out.push('…');
-            return Some(out);
-        }
-        return Some(cleaned.to_string());
     }
-    first_heading_fallback.map(|s| {
-        if s.chars().count() > 86 {
-            let mut out: String = s.chars().take(85).collect();
-            out.push('…');
-            out
-        } else {
-            s
-        }
-    })
+    if excerpt.is_empty() {
+        excerpt.extend(heading);
+    }
+    excerpt
 }
 
 /// Build Command Palette search keywords so both direct queries (`local graph`)
@@ -1991,8 +1990,10 @@ impl Workspace {
                     this.settings_baseline = settings.clone();
                     this.apply_settings_inner(settings, window, cx, false);
                 } else {
-                    // Shortcut-only changes are not part of the projection.
-                    this.settings_view.update(cx, |_, cx| cx.notify());
+                    // A default can change behind an explicit vault override.
+                    this.settings_view.update(cx, |view, cx| {
+                        view.sync_external_settings(&this.settings, window, cx)
+                    });
                     cx.notify();
                 }
             },
@@ -2096,6 +2097,7 @@ impl Workspace {
             doc_tokens: Vec::new(),
             layout: EditorLayout::empty(),
             document_widths: HashMap::new(),
+            tab_viewports: HashMap::new(),
             layout_epoch: 0,
             restoring_session: false,
             active: None,
@@ -9301,7 +9303,11 @@ impl Workspace {
             .aria_label(title)
             .absolute()
             .occlude()
-            .top(cx.theme().sheet.margin_top)
+            .top(if self.zen {
+                cx.theme().sheet.margin_top
+            } else {
+                Metrics::get(cx).title_height()
+            })
             .right_0()
             .bottom_0()
             .w(px(Self::SETTINGS_SHEET_WIDTH))
@@ -9872,12 +9878,48 @@ impl Workspace {
         self.apply_settings_inner(settings, window, cx, true);
     }
 
-    pub(crate) fn apply_typography(
+    pub(crate) fn editing_app_defaults(&self, cx: &App) -> bool {
+        self.vault.read(cx).root.is_none()
+            || (self.settings_sheet.is_some()
+                && self
+                    .settings_detail
+                    .as_ref()
+                    .is_none_or(|detail| detail.back)
+                && self.settings_view.read(cx).app_defaults)
+    }
+
+    pub(crate) fn preference_settings<'a>(&'a self, cx: &'a App) -> &'a Settings {
+        if self.editing_app_defaults(cx) {
+            &cx.global::<crate::windows::WindowManager>().settings
+        } else {
+            &self.settings
+        }
+    }
+
+    pub(crate) fn save_app_defaults(&mut self, settings: Settings, cx: &mut Context<Self>) -> bool {
+        if crate::windows::save_preferences(settings, cx).is_ok() {
+            return true;
+        }
+        self.note_status(
+            self.tr(
+                "Could not save preferences.",
+                "Kunne ikke lagre innstillingene.",
+            ),
+            cx,
+        );
+        false
+    }
+
+    pub(crate) fn apply_preference_settings(
         &mut self,
         settings: Settings,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.editing_app_defaults(cx) {
+            self.save_app_defaults(settings, cx);
+            return;
+        }
         self.settings_view.update(cx, |view, cx| {
             view.sync_external_settings(&settings, window, cx)
         });
@@ -10992,7 +11034,11 @@ impl Workspace {
         let links = vault.backlinks_to(&target);
         let link_contexts = links
             .iter()
-            .map(|path| vault.backlink_context(path, &target))
+            .map(|path| {
+                vault
+                    .backlink_context(path, &target)
+                    .map(|line| crate::folder::reading_line(&line))
+            })
             .collect();
         let mut unlinked = Vec::new();
         let mut unlinked_contexts = Vec::new();
@@ -11009,7 +11055,9 @@ impl Workspace {
                     if needle.is_empty() {
                         None
                     } else {
-                        vault.unlinked_context(path, &needle)
+                        vault
+                            .unlinked_context(path, &needle)
+                            .map(|line| crate::folder::reading_line(&line))
                     }
                 })
                 .collect();
@@ -11990,6 +12038,7 @@ impl Workspace {
             .unwrap_or_else(|| "Rísta".to_string());
         let monogram = vault_monogram(&vault_name);
         let collapsed = !sidebar_visible;
+        let compact_tabs = width < px(840.) && self.single_editor_group() && self.docs.len() > 2;
         let can_back = self.nav_pos > 0;
         let can_forward = self.nav_pos + 1 < self.nav_stack.len();
         let left_pad = if cfg!(target_os = "macos") {
@@ -12035,10 +12084,12 @@ impl Workspace {
             .flex_shrink_0()
             .gap_1()
             .items_center()
-            .when(sidebar_visible, |row| {
-                row.w(px(sidebar_slot_width)).justify_between().pr_2()
+            // In compact windows use the gap between navigation buttons
+            // for tab titles before clipping the first open note.
+            .pr_2()
+            .when(sidebar_visible && !compact_tabs, |row| {
+                row.w(px(sidebar_slot_width)).justify_between()
             })
-            .when(!sidebar_visible, |row| row.pr_2())
             .on_prepaint(move |bounds, _, _| {
                 titlebar_left_x.set(Some(f32::from(bounds.origin.x)));
             })
@@ -12098,15 +12149,26 @@ impl Workspace {
                                         .text_color(theme.secondary_foreground)
                                         .child(monogram),
                                 )
-                                .child(
-                                    div()
-                                        .max_w(px(140.))
-                                        .truncate()
-                                        .text_xs()
-                                        .font_medium()
-                                        .text_color(theme.foreground.opacity(0.88))
-                                        .child(vault_name),
-                                ),
+                                .map(|switcher| {
+                                    if compact_tabs {
+                                        switcher.tooltip(move |window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(
+                                                vault_name.clone(),
+                                            )
+                                            .build(window, cx)
+                                        })
+                                    } else {
+                                        switcher.child(
+                                            div()
+                                                .max_w(px(140.))
+                                                .truncate()
+                                                .text_xs()
+                                                .font_medium()
+                                                .text_color(theme.foreground.opacity(0.88))
+                                                .child(vault_name),
+                                        )
+                                    }
+                                }),
                         )
                     }),
             )
@@ -12155,9 +12217,12 @@ impl Workspace {
             );
 
         let workspace = cx.entity();
+        // The Settings sheet starts below this bar. Only the editor and
+        // status bar should give up width to the sheet.
         TitleBar::new()
             .bg(theme.title_bar)
-            .h(ui.header - px(2.))
+            .w(width)
+            .h(ui.title_height())
             .border_0()
             // Linux client-side decorations: the title bar's close button would
             // otherwise remove the window without saving (see prepare_to_close).
@@ -12345,6 +12410,69 @@ impl Workspace {
             })
     }
 
+    /// Match the reading footer: lead with the title, keep the folder as
+    /// secondary context, and expose the full relative path to accessibility.
+    fn inspector_link(
+        id: impl Into<ElementId>,
+        rel: &str,
+        snippet: Option<String>,
+        cx: &App,
+    ) -> Stateful<Div> {
+        let path = Path::new(rel);
+        let title = match path.extension().and_then(|s| s.to_str()) {
+            Some("md" | "markdown") => path.file_stem(),
+            _ => path.file_name(),
+        };
+        let folder = path.parent().filter(|dir| !dir.as_os_str().is_empty());
+        let ui = Metrics::get(cx);
+        let theme = cx.theme().colors;
+        v_flex()
+            .id(id)
+            .named_action(rel.to_owned(), theme.ring)
+            .w_full()
+            .min_h(ui.row)
+            .justify_center()
+            .px(ui.gap)
+            .py_1()
+            .rounded(cx.theme().radius)
+            .cursor_pointer()
+            .hover(move |s| s.bg(theme.muted.opacity(0.5)))
+            .active(move |s| s.bg(theme.muted_foreground.opacity(0.2)))
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(ui.gap)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(ui.label)
+                            .child(title.unwrap_or_default().to_string_lossy().into_owned()),
+                    )
+                    .when_some(folder, |row, folder| {
+                        row.child(
+                            div()
+                                .max_w(relative(0.4))
+                                .truncate()
+                                .text_size(ui.caption)
+                                .text_color(theme.muted_foreground)
+                                .child(folder.to_string_lossy().into_owned()),
+                        )
+                    }),
+            )
+            .when_some(snippet.filter(|line| !line.is_empty()), |row, line| {
+                row.aria_value(line.clone()).child(
+                    div()
+                        .w_full()
+                        .truncate()
+                        .text_size(ui.caption)
+                        .text_color(theme.muted_foreground)
+                        .child(line),
+                )
+            })
+    }
+
     /// Notes that link to the active document — the linked-
     /// mentions pane, pinned in the sidebar. Click opens the note.
     /// Hover rows get the same peek card as the tree and .base rows.
@@ -12394,29 +12522,7 @@ impl Workspace {
                     let snippet = memo.link_contexts.get(ix).cloned().flatten();
                     let open = path.clone();
                     rows = rows.child(
-                        div()
-                            .id(("backlink-side", ix))
-                            .named_action(rel.clone(), theme.ring)
-                            .w_full()
-                            .px_2()
-                            .py_0p5()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme.muted.opacity(0.5)))
-                            .child(
-                                v_flex()
-                                    .w_full()
-                                    .child(div().text_sm().truncate().child(rel))
-                                    .when_some(snippet, |row, line| {
-                                        row.child(
-                                            div()
-                                                .pl_2()
-                                                .text_xs()
-                                                .truncate()
-                                                .text_color(theme.muted_foreground)
-                                                .child(line),
-                                        )
-                                    }),
-                            )
+                        Self::inspector_link(("backlink-side", ix), &rel, snippet, cx)
                             .on_click(cx.listener(
                                 move |this, ev: &gpui::ClickEvent, window, cx| {
                                     if ev.modifiers().secondary() {
@@ -12476,28 +12582,7 @@ impl Workspace {
                         let open = path.clone();
                         let link_note = path.clone();
                         rows = rows.child(
-                            div()
-                                .id(("unlinked-side", ix))
-                                .w_full()
-                                .px_2()
-                                .py_0p5()
-                                .cursor_pointer()
-                                .hover(|s| s.bg(theme.muted.opacity(0.5)))
-                                .child(
-                                    v_flex()
-                                        .w_full()
-                                        .child(div().text_sm().truncate().child(rel))
-                                        .when_some(snippet, |row, line| {
-                                            row.child(
-                                                div()
-                                                    .pl_2()
-                                                    .text_xs()
-                                                    .truncate()
-                                                    .text_color(theme.muted_foreground)
-                                                    .child(line),
-                                            )
-                                        }),
-                                )
+                            Self::inspector_link(("unlinked-side", ix), &rel, snippet, cx)
                                 .on_click(cx.listener(
                                     move |this, ev: &gpui::ClickEvent, window, cx| {
                                         if ev.modifiers().secondary() {
@@ -12535,20 +12620,21 @@ impl Workspace {
                                     }
                                 }),
                         );
+                        let link = self.tr("Link this mention", "Lenk denne omtalen");
                         rows = rows.child(
                             div()
                                 .id(("unlinked-link", ix))
+                                .named_action(format!("{link} · {rel}"), theme.ring)
                                 .w_full()
-                                .pl(px(24.))
-                                .pr_2()
-                                .pb_0p5()
+                                .px(Metrics::get(cx).gap)
+                                .rounded(theme.radius)
                                 .cursor_pointer()
                                 .hover(|s| s.bg(theme.muted.opacity(0.5)))
                                 .child(
                                     div()
                                         .text_xs()
-                                        .text_color(theme.accent)
-                                        .child("→ Link this mention"),
+                                        .text_color(theme.foreground)
+                                        .child(format!("→ {link}")),
                                 )
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.link_up_mention(link_note.clone(), window, cx);
@@ -12615,14 +12701,7 @@ impl Workspace {
                         .unwrap_or_else(|_| path.to_string_lossy().to_string());
                     let open = path.clone();
                     rows = rows.child(
-                        div()
-                            .id(("outgoing-side", ix))
-                            .w_full()
-                            .px_2()
-                            .py_0p5()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme.muted.opacity(0.5)))
-                            .child(div().text_sm().truncate().child(rel))
+                        Self::inspector_link(("outgoing-side", ix), &rel, None, cx)
                             .on_click(cx.listener(
                                 move |this, ev: &gpui::ClickEvent, window, cx| {
                                     if ev.modifiers().secondary() {
@@ -13059,6 +13138,7 @@ impl Workspace {
     /// the task's line.
     fn render_tasks(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let ui = Metrics::get(cx);
         let tasks = self.vault.read(cx).tasks.clone();
 
         v_flex()
@@ -13101,10 +13181,17 @@ impl Workspace {
                                 .map(|s| s.to_string_lossy().to_string())
                                 .unwrap_or_default();
                             let line = task.line;
+                            let mut title = crate::daily_carryover::display_text(&task.text);
+                            if title.is_empty() {
+                                title = self.tr("Empty task", "Tom oppgave").into();
+                            }
                             div()
                                 .id(("task-row", ix))
+                                .named_action(format!("{title} · {note}"), theme.ring)
                                 .w_full()
-                                .px_2()
+                                .rounded(theme.radius)
+                                .cursor_pointer()
+                                .px(ui.gap)
                                 .py_0p5()
                                 .child(
                                     h_flex()
@@ -13114,6 +13201,20 @@ impl Workspace {
                                         .child(
                                             div()
                                                 .id(("task-check", ix))
+                                                .named_action(
+                                                    format!(
+                                                        "{} · {title}",
+                                                        self.tr("Complete task", "Fullfør oppgave")
+                                                    ),
+                                                    theme.ring,
+                                                )
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .size(ui.target)
+                                                .flex_shrink_0()
+                                                .rounded(theme.radius)
+                                                .hover(|s| s.bg(theme.muted))
                                                 .cursor_pointer()
                                                 .child(
                                                     Icon::new(assets::IconName::Square)
@@ -13131,22 +13232,21 @@ impl Workspace {
                                         .child(
                                             div()
                                                 .flex_1()
-                                                .text_sm()
+                                                .min_w_0()
+                                                .text_size(ui.label)
                                                 .truncate()
                                                 .text_color(if task.text.is_empty() {
                                                     theme.muted_foreground
                                                 } else {
                                                     theme.foreground
                                                 })
-                                                .child(if task.text.is_empty() {
-                                                    "(empty task)".to_string()
-                                                } else {
-                                                    task.text.clone()
-                                                }),
+                                                .child(title),
                                         )
                                         .child(
                                             div()
-                                                .text_xs()
+                                                .max_w(relative(0.35))
+                                                .truncate()
+                                                .text_size(ui.caption)
                                                 .text_color(theme.muted_foreground)
                                                 .child(note),
                                         ),
@@ -14528,6 +14628,13 @@ impl Workspace {
             *title_counts.entry(title).or_insert(0usize) += 1;
         }
         let view = cx.entity();
+        let viewport = self.tab_viewports.get(&group).cloned().unwrap_or_default();
+        let active = tabs.iter().position(|(token, _)| Some(*token) == selected);
+        let tab_limit = if viewport.width > px(0.) {
+            viewport.width.clamp(px(88.), px(208.))
+        } else {
+            px(208.)
+        };
         let tab_items = tabs.into_iter().enumerate().map(|(index, (token, ix))| {
             let (mut title, dirty, icon) = {
                 let doc = self.docs[ix].entity.read(cx);
@@ -14592,12 +14699,13 @@ impl Workspace {
                 .role(Role::Tab)
                 .aria_selected(is_selected)
                 .h(ui.target + px(2.))
-                .max_w(px(208.))
+                .max_w(tab_limit)
                 .min_w(px(88.))
+                .when(is_selected, |tab| tab.flex_shrink_0())
                 .items_center()
                 .map(|tab| {
                     if floating_in_title_bar {
-                        tab.flex_shrink_0().gap_1().pl_2p5()
+                        tab.gap_1().pl_2p5()
                     } else {
                         tab.gap_0p5().pl_1()
                     }
@@ -14620,6 +14728,7 @@ impl Workspace {
                 .cursor_pointer()
                 .when(!is_selected, |el| {
                     el.hover(|s| s.bg(theme.muted.opacity(0.55)).text_color(theme.foreground))
+                        .active(|s| s.bg(theme.muted))
                 })
                 .when_some(icon, |tab, (icon, tint)| {
                     tab.child(
@@ -14673,6 +14782,7 @@ impl Workspace {
                         })
                         .text_color(theme.muted_foreground)
                         .hover(|s| s.bg(theme.border).text_color(theme.foreground))
+                        .active(|s| s.bg(theme.muted_foreground.opacity(0.25)))
                         .child(Icon::new(assets::IconName::Close).size_3())
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
@@ -14749,6 +14859,7 @@ impl Workspace {
             .cursor_pointer()
             .text_color(theme.muted_foreground)
             .hover(|s| s.bg(theme.muted.opacity(0.6)).text_color(theme.foreground))
+            .active(|s| s.bg(theme.muted))
             .child(Icon::new(assets::IconName::Plus).with_size(ui.icon))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -14773,9 +14884,43 @@ impl Workspace {
                     .gap_0p5()
                     .items_center()
                     .overflow_x_scroll()
+                    .track_scroll(&viewport.scroll)
                     .children(tab_items),
             )
             .child(new_tab_btn)
+            .on_prepaint({
+                let ws = cx.weak_entity();
+                move |bounds, window, _| {
+                    // Compare unscrolled tab geometry. A wheel gesture alone must
+                    // never pull the reader back to the selected tab.
+                    let width = bounds.size.width - ui.target - px(2.);
+                    let scroll = viewport.scroll;
+                    let position = active.and_then(|i| scroll.bounds_for_item(i));
+                    let selected = selected.zip(position).map(|(token, rect)| {
+                        (token, rect.left() - scroll.bounds().left(), rect.size.width)
+                    });
+                    if let Some(index) = active.filter(|_| {
+                        width > px(0.) && (viewport.width != width || viewport.selected != selected)
+                    }) {
+                        scroll.scroll_to_item(index);
+                        window.on_next_frame(move |_, cx| {
+                            let _ = ws.update(cx, |ws, cx| {
+                                ws.tab_viewports.insert(
+                                    group,
+                                    TabViewport {
+                                        scroll,
+                                        width,
+                                        selected,
+                                    },
+                                );
+                                ws.tab_viewports
+                                    .retain(|g, _| ws.layout.selected(*g).is_some());
+                                cx.notify();
+                            });
+                        });
+                    }
+                }
+            })
             .drag_over::<PathBuf>(|style, _, _, cx| style.bg(cx.theme().accent.opacity(0.15)))
             .on_drop::<PathBuf>({
                 let view = view.clone();
@@ -16623,7 +16768,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_check_for_updates))
             .when(!self.zen || self.hotkey_warning.is_some(), |this| {
                 this.child(self.render_title_bar(
-                    window.viewport_size().width - sheet_width,
+                    window.viewport_size().width,
                     sidebar_visible,
                     window,
                     cx,
@@ -16936,13 +17081,7 @@ impl Workspace {
     ) -> impl IntoElement {
         let theme = cx.theme();
         let (title, excerpt): (String, Vec<String>) = match kind {
-            PeekKind::Footnote(label, body) => (
-                format!("[{label}]"),
-                vec![body.clone()]
-                    .into_iter()
-                    .filter(|l| !l.is_empty())
-                    .collect(),
-            ),
+            PeekKind::Footnote(label, body) => (format!("[{label}]"), preview_lines(body, None, 4)),
             PeekKind::Note(path) | PeekKind::Wikilink(path) => {
                 let title = path
                     .file_stem()
@@ -16950,24 +17089,7 @@ impl Workspace {
                     .unwrap_or_default();
                 let excerpt: Vec<String> = std::fs::read_to_string(path)
                     .ok()
-                    .map(|text| {
-                        let body = match crate::properties::frontmatter_span(&text) {
-                            Some(span) => &text[span.end..],
-                            None => text.as_str(),
-                        };
-                        body.lines()
-                            .map(str::trim)
-                            .filter(|l| !l.is_empty())
-                            .take(4)
-                            .map(|l| {
-                                l.trim_start_matches(|c: char| {
-                                    c == '#' || c == '>' || c == '-' || c == '*' || c == ' '
-                                })
-                                .to_string()
-                            })
-                            .filter(|l| !l.is_empty())
-                            .collect()
-                    })
+                    .map(|text| preview_lines(&text, Some(&title), 4))
                     .unwrap_or_default();
                 (title, excerpt)
             }
@@ -17689,6 +17811,33 @@ mod standalone_fs_check_tests {
         let snippet = super::note_preview_snippet(&path);
         std::fs::remove_file(path).unwrap();
         assert_eq!(snippet.as_deref(), Some(first.trim()));
+    }
+
+    #[test]
+    fn previews_share_clean_table_rows_tasks_and_links() {
+        let raw = "# Sound map\n| Take | Place | Listen for |\n| :--- | --- | ---: |\n| 01 | [[Sound#Pier|Jetty]] | *Halyards* |\n> 1. [x] See [logs](notes.md) and `[[raw]]`.";
+        assert_eq!(
+            super::extract_note_preview_snippet(raw, Some("Sound map")).as_deref(),
+            Some("01 · Jetty · Halyards")
+        );
+        assert_eq!(
+            super::preview_lines(raw, Some("Sound map"), 4),
+            ["01 · Jetty · Halyards", "See logs and [[raw]]."]
+        );
+    }
+
+    #[test]
+    fn preview_skips_examples_and_empty_tables_and_limits_unicode() {
+        let raw = "~~~md\n- [x] skip\n~~~\nName | Count\n:--- | ---:\n\n+ [ ] [[Notes|Read this]]";
+        assert_eq!(
+            super::extract_note_preview_snippet(raw, None).as_deref(),
+            Some("Read this")
+        );
+        let long = "å".repeat(87);
+        assert_eq!(
+            super::extract_note_preview_snippet(&long, None).unwrap(),
+            format!("{}…", "å".repeat(85))
+        );
     }
 
     #[test]

@@ -20,6 +20,19 @@ The command palette (⌘K) also has a **Settings** group. Choose a setting
 there to go straight to its control. For example, **Editor · Soft wrap**
 opens the switch.
 
+## Choose where changes apply
+
+Settings opens on **This vault** when a vault is open. Check the vault name
+beside the selector. Choose **App defaults** to edit shared values without
+closing the vault or leaving the current page. The selection stays in place
+as you search, open Writing typography and return to Settings.
+
+App defaults update every vault that inherits the setting. If the open note
+still looks the same, check **This vault** for an override. **Use app value**
+removes that override. **General → Vault preferences** lists the sources of
+all vault settings. See [inheritance and reset](vault-settings-import.md#inheritance-and-reset).
+With no vault open, Settings edits app defaults directly.
+
 ## Try a change
 
 Keep a note open while you adjust its appearance. Settings makes room for
@@ -29,17 +42,18 @@ size, or **Workspace** for density. A note with its own
 [style snippet](style-snippets.md) can override an app font or text size.
 
 Changes save immediately. When a control differs from its built-in default,
-**Reset** appears below it with the value it will restore. **Cancel preview** restores the visual choices you changed since
-opening Settings or choosing **Keep changes**. It leaves other changes,
+**Reset** in App defaults shows the value it will restore. **Cancel preview**
+restores visual choices in the selected scope since opening Settings or
+choosing **Keep changes** there. Each scope has its own preview. Cancelling
+a vault change restores inheritance if the value originally came from the
+app, even if that default has since changed. It leaves other changes,
 such as a new shortcut or attachment folder, in place. Closing Settings
 with Escape or the close button keeps your choices and returns focus to
 the workspace.
 
-View mode applies to the active pane. With a vault open, appearance and
-shortcut changes apply to that vault. **Vault preferences** shows the source
-of each value. Choose **Use app value** to remove a vault override.
-Use the back arrow or Escape to return to the same search. See [inheritance and reset](vault-settings-import.md#inheritance-and-reset)
-for app defaults and vault overrides. Language applies across vaults.
+View mode applies to the active pane. Toolbars and panel layout stay with
+the window. Language, Vim mode, spelling, extraction and terminal settings
+apply across vaults. Changes to app shortcuts preserve active vault bindings.
 
 **Files and attachments** and **Daily notes and templates** use
 paths relative to each vault. Leave a note folder empty to use the vault

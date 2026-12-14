@@ -104,7 +104,7 @@ impl Overrides {
     }
 }
 
-fn reset(settings: &mut Settings, root: Option<&Path>, key: &str) {
+pub(crate) fn reset(settings: &mut Settings, root: Option<&Path>, key: &str) {
     if !FIELDS.iter().any(|field| field.0 == key) {
         return;
     }

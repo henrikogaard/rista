@@ -7,17 +7,18 @@ mod toolbars;
 pub(crate) use catalog::{entries, key_label, Target};
 use catalog::{Category, Setting};
 use navigation::{search_prompt, Navigation};
-use preview::{sync_text, Preview};
+use preview::{Preview, Refresh};
 
 use crate::app::Workspace;
 use crate::hotkeys::{self, CommandSpec, HotkeyNotice};
-use crate::scoped_preferences::Bindings;
+use crate::scoped_preferences::{Bindings, Overrides};
 use crate::settings::{
     Appearance, GraphColors, Language, Period, PropertiesVisibility, Settings, ViewMode,
     EDITOR_FONTS,
 };
 use crate::spellcheck;
 use crate::theme;
+use crate::windows::WindowManager;
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -35,7 +36,9 @@ use gpui_kit::*;
 
 pub struct SettingsView {
     nav: Navigation,
+    pub(crate) app_defaults: bool,
     preview: Preview,
+    other_preview: Preview,
     terminal_font_input: Entity<InputState>,
     terminal_size_input: Entity<InputState>,
     terminal_shell_input: Entity<InputState>,
@@ -493,7 +496,9 @@ impl SettingsView {
 
         Self {
             nav: Navigation::new(search),
+            app_defaults: false,
             preview: Preview::default(),
+            other_preview: Preview::default(),
             terminal_font_input,
             terminal_size_input,
             terminal_shell_input,
@@ -532,13 +537,27 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.sync_settings(settings, true, window, cx);
+        let app = &cx.global::<WindowManager>().settings;
+        let defaults = app_controls(app, settings);
+        let (active, other) = if self.app_defaults {
+            (&defaults, settings)
+        } else {
+            (settings, &defaults)
+        };
+        self.other_preview.reconcile(other);
+        let overrides = settings
+            .last_vault
+            .as_deref()
+            .and_then(|root| app.vault_preferences.get(root));
+        self.preview.reconcile_vault(overrides);
+        self.other_preview.reconcile_vault(overrides);
+        self.sync_settings(active, Refresh::Update, window, cx);
     }
 
     fn sync_settings(
         &mut self,
         settings: &Settings,
-        preserve_edits: bool,
+        refresh: Refresh,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -586,17 +605,16 @@ impl SettingsView {
                 settings.unique_note_format.as_str(),
             ),
         ] {
-            if sync_text(old, new, input.read(cx).value().as_ref(), preserve_edits) {
+            if refresh.sync_text(old, new, input.read(cx).value().as_ref()) {
                 input.update(cx, |input, cx| input.set_value(new.to_string(), window, cx));
             }
         }
         let old_terminal_size = previous.terminal_font_size.to_string();
         let new_terminal_size = settings.terminal_font_size.to_string();
-        if sync_text(
+        if refresh.sync_text(
             &old_terminal_size,
             &new_terminal_size,
             self.terminal_size_input.read(cx).value().as_ref(),
-            preserve_edits,
         ) {
             self.terminal_size_input.update(cx, |input, cx| {
                 input.set_value(new_terminal_size, window, cx)
@@ -609,7 +627,7 @@ impl SettingsView {
                 (directory, old_directory, new_directory),
                 (format, old_format, new_format),
             ] {
-                if sync_text(old, new, input.read(cx).value().as_ref(), preserve_edits) {
+                if refresh.sync_text(old, new, input.read(cx).value().as_ref()) {
                     input.update(cx, |input, cx| input.set_value(new.to_string(), window, cx));
                 }
             }
@@ -752,7 +770,16 @@ impl SettingsView {
     }
 
     pub(crate) fn studio_settings(&self, cx: &App) -> Option<Settings> {
-        Some(self.workspace.upgrade()?.read(cx).settings().clone())
+        let ws = self.workspace.upgrade()?;
+        Some(self.control_values(ws.read(cx).settings(), cx))
+    }
+
+    fn control_values(&self, effective: &Settings, cx: &App) -> Settings {
+        if self.app_defaults {
+            app_controls(&cx.global::<WindowManager>().settings, effective)
+        } else {
+            effective.clone()
+        }
     }
 
     pub(crate) fn use_pair(
@@ -783,7 +810,7 @@ impl SettingsView {
         let Some(ws) = self.workspace.upgrade() else {
             return;
         };
-        let settings = ws.read(cx).settings().clone();
+        let settings = self.control_values(ws.read(cx).settings(), cx);
         for (select, mode, name) in [
             (
                 &self.dark_theme_select,
@@ -806,17 +833,18 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn shortcut_root(&self, cx: &App) -> Option<std::path::PathBuf> {
-        self.workspace
-            .upgrade()?
-            .read(cx)
-            .vault_entity()
-            .read(cx)
-            .root
-            .clone()
+    fn shortcut_root(&self) -> Option<std::path::PathBuf> {
+        if self.app_defaults {
+            return None;
+        }
+        self.settings_cache.last_vault.clone()
     }
 
     fn apply_hotkey_result(&mut self, result: Result<(), HotkeyNotice>, cx: &mut Context<Self>) {
+        if result.is_ok() && self.app_defaults {
+            // Editing the app keymap must not switch dispatch away from this vault.
+            hotkeys::activate(self.settings_cache.last_vault.as_deref(), cx);
+        }
         self.hotkey_notice = result.err();
         self.sync_hotkey_warning(cx);
         cx.notify();
@@ -887,7 +915,7 @@ impl SettingsView {
             return;
         }
         let shortcut = event.keystroke.unparse();
-        let root = self.shortcut_root(cx);
+        let root = self.shortcut_root();
         let result = hotkeys::set_binding(cx, root.as_deref(), &id, Some(shortcut));
         self.recording = None;
         self.apply_hotkey_result(result, cx);
@@ -913,7 +941,7 @@ impl SettingsView {
 
     fn matching_shortcuts(&self, cx: &App) -> Vec<CommandSpec> {
         let query = self.hotkey_search.read(cx).value().to_lowercase();
-        let root = self.shortcut_root(cx);
+        let root = self.shortcut_root();
         hotkeys::commands()
             .into_iter()
             .filter(|spec| self.settings_cache.toolbar_layout.allows_command(spec.id))
@@ -939,7 +967,7 @@ impl SettingsView {
             _ => None,
         };
         let commands = single.map_or_else(|| self.matching_shortcuts(cx), |spec| vec![spec]);
-        let root = self.shortcut_root(cx);
+        let root = self.shortcut_root();
         let has_commands = !commands.is_empty();
         let unbound = language.text("Unbound", "Ikke tilordnet");
         let mut rows = v_flex().gap_1();
@@ -1012,7 +1040,7 @@ impl SettingsView {
     }
 
     fn shortcut_footer(&self, language: Language, cx: &mut Context<Self>) -> gpui_kit::Div {
-        let root = self.shortcut_root(cx);
+        let root = self.shortcut_root();
         let count = Self::shortcut_overrides(root.as_deref(), cx).map_or(0, Bindings::len);
         let scope = match &root {
             Some(path) => format!(
@@ -1047,7 +1075,7 @@ impl SettingsView {
                     .ghost()
                     .on_click(cx.listener(|this, _, _, cx| {
                         hotkeys::reload(cx);
-                        hotkeys::activate(this.shortcut_root(cx).as_deref(), cx);
+                        hotkeys::activate(this.settings_cache.last_vault.as_deref(), cx);
                         this.hotkey_notice = None;
                         this.sync_hotkey_warning(cx);
                         cx.notify();
@@ -1063,7 +1091,7 @@ impl SettingsView {
                         .small()
                         .ghost()
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            if this.shortcut_root(cx) == root {
+                            if this.shortcut_root() == root {
                                 this.confirm_shortcut_reset(language, &scope, window, cx);
                             }
                         })),
@@ -1078,7 +1106,7 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let root = self.shortcut_root(cx);
+        let root = self.shortcut_root();
         let Some(before) = Self::shortcut_overrides(root.as_deref(), cx).cloned() else {
             return;
         };
@@ -1108,7 +1136,7 @@ impl SettingsView {
                 )
                 .on_ok(move |_, window, cx| {
                     view.update(cx, |this, cx| {
-                        if this.shortcut_root(cx) == root
+                        if this.shortcut_root() == root
                             && Self::shortcut_overrides(root.as_deref(), cx) == Some(&before)
                         {
                             let result = hotkeys::reset_all(cx, root.as_deref());
@@ -1130,7 +1158,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> gpui_kit::Div {
         let id = spec.id.to_string();
-        let root = self.shortcut_root(cx);
+        let root = self.shortcut_root();
         let current = hotkeys::shortcut_for(cx, root.as_deref(), spec.id);
         let custom = Self::shortcut_overrides(root.as_deref(), cx)
             .is_some_and(|bindings| bindings.contains_key(spec.id));
@@ -1243,7 +1271,7 @@ impl SettingsView {
                                 .small()
                                 .ghost()
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    let root = this.shortcut_root(cx);
+                                    let root = this.shortcut_root();
                                     let result =
                                         hotkeys::set_binding(cx, root.as_deref(), &unbind_id, None);
                                     this.apply_hotkey_result(result, cx);
@@ -1264,7 +1292,7 @@ impl SettingsView {
                                 .small()
                                 .ghost()
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    let root = this.shortcut_root(cx);
+                                    let root = this.shortcut_root();
                                     let result =
                                         hotkeys::reset_command(cx, root.as_deref(), &reset_id);
                                     this.apply_hotkey_result(result, cx);
@@ -1305,19 +1333,78 @@ impl SettingsView {
         let Some(ws) = self.workspace.upgrade() else {
             return;
         };
-        let before = ws.read(cx).settings().clone();
+        let before = self.control_values(ws.read(cx).settings(), cx);
         let mut settings = before.clone();
         patch(&mut settings);
-        self.preview.record(&before, &settings);
-        ws.update(cx, |ws, cx| {
-            if preserve_edits && before.toolbar_layout != settings.toolbar_layout {
-                ws.apply_toolbar_layout(settings.toolbar_layout, cx);
-            } else {
-                ws.apply_settings(settings, window, cx);
+        let overrides = self.overrides(cx).cloned();
+        if self.app_defaults {
+            let app = &cx.global::<WindowManager>().settings;
+            let (merged, changed) = crate::windows::merge_shared_settings(&before, &settings, app);
+            if changed && !ws.update(cx, |ws, cx| ws.save_app_defaults(merged, cx)) {
+                return;
             }
-        });
-        let applied = ws.read(cx).settings().clone();
-        self.sync_settings(&applied, preserve_edits, window, cx);
+        }
+        if !self.app_defaults
+            || before.view_mode != settings.view_mode
+            || before.properties_visibility != settings.properties_visibility
+            || before.toolbar_layout != settings.toolbar_layout
+        {
+            let values = if self.app_defaults {
+                app_controls(ws.read(cx).settings(), &settings)
+            } else {
+                settings
+            };
+            ws.update(cx, |ws, cx| {
+                if preserve_edits && before.toolbar_layout != values.toolbar_layout {
+                    ws.apply_toolbar_layout(values.toolbar_layout, cx);
+                } else {
+                    ws.apply_settings(values, window, cx);
+                }
+            });
+        }
+        let applied = self.control_values(ws.read(cx).settings(), cx);
+        self.preview.record(&before, &applied);
+        let current = self.overrides(cx);
+        self.preview.record_vault(overrides.as_ref(), current);
+        let refresh = if preserve_edits {
+            Refresh::Update
+        } else {
+            Refresh::Reset
+        };
+        self.sync_settings(&applied, refresh, window, cx);
+    }
+
+    fn overrides<'a>(&self, cx: &'a App) -> Option<&'a Overrides> {
+        let root = self.shortcut_root()?;
+        cx.global::<WindowManager>()
+            .settings
+            .vault_preferences
+            .get(&root)
+    }
+
+    fn reset_setting(
+        &mut self,
+        id: Setting,
+        inherit: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !inherit {
+            self.apply_patch(cx, |s| id.reset(s), window, false);
+            return;
+        }
+        let (Some(root), Some(ws)) = (self.shortcut_root(), self.workspace.upgrade()) else {
+            return;
+        };
+        let mut app = cx.global::<WindowManager>().settings.clone();
+        let before = app.vault_preferences.get(&root).cloned();
+        for key in id.fields() {
+            crate::scoped_preferences::reset(&mut app, Some(&root), key);
+        }
+        if ws.update(cx, |ws, cx| ws.save_app_defaults(app, cx)) {
+            self.preview
+                .record_vault(before.as_ref(), self.overrides(cx));
+        }
     }
 
     fn density_row(&self, settings: &Settings, cx: &mut Context<Self>) -> gpui_kit::Div {
@@ -1426,6 +1513,7 @@ impl SettingsView {
         };
         let defaults = Settings::default();
         let language = settings.language;
+        let editing_vault = self.shortcut_root().is_some();
         let mut rows = v_flex()
             .id("settings-scroll")
             .flex_1()
@@ -1509,10 +1597,9 @@ impl SettingsView {
                                     .ghost()
                                     .label(settings.language.text("Create theme…", "Lag tema…"))
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        let Some(ws) = this.workspace.upgrade() else {
+                                        let Some(settings) = this.studio_settings(cx) else {
                                             return;
                                         };
-                                        let settings = ws.read(cx).settings().clone();
                                         match theme::create_custom(&settings, cx) {
                                             Ok(path) => {
                                                 this.theme_write_failed = false;
@@ -2205,11 +2292,56 @@ impl SettingsView {
                         }))
                 }
             };
-            let block = control.flex_shrink_0().when_some(
+            let inheritable = id != Setting::Properties
+                && editing_vault
+                && id.fields().iter().any(|key| {
+                    crate::scoped_preferences::FIELDS
+                        .iter()
+                        .any(|field| field.0 == *key)
+                });
+            let reset_label = if inheritable {
+                self.overrides(cx)
+                    .filter(|prefs| {
+                        id.fields()
+                            .iter()
+                            .any(|key| prefs.values.contains_key(*key))
+                    })
+                    .map(|_| {
+                        language
+                            .text("Vault override", "Eget valg for hvelvet")
+                            .to_owned()
+                    })
+            } else {
                 id.default_label(&defaults, language)
-                    .filter(|_| !id.is_default(settings, &defaults)),
-                |block, value| {
-                    let reset = language.text("Reset", "Tilbakestill");
+                    .filter(|_| !id.is_default(settings, &defaults))
+                    .map(|value| format!("{} · {value}", language.text("Default", "Standard")))
+            };
+            let scope = match id {
+                Setting::View => Some(language.text("Active pane only", "Bare aktiv rute")),
+                Setting::Properties => {
+                    Some(language.text("This window only", "Bare dette vinduet"))
+                }
+                _ if editing_vault && !inheritable && !id.fields().is_empty() => {
+                    Some(language.text("All vaults", "Alle hvelv"))
+                }
+                _ => None,
+            };
+            let block = control
+                .flex_shrink_0()
+                .when_some(scope, |block, text| {
+                    block.child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(text),
+                    )
+                })
+                .when_some(reset_label, |block, value| {
+                    let reset = if inheritable {
+                        language.text("Use app value", "Bruk appverdi")
+                    } else {
+                        language.text("Reset", "Tilbakestill")
+                    };
                     block.child(
                         h_flex()
                             .w_full()
@@ -2219,10 +2351,7 @@ impl SettingsView {
                                 div()
                                     .text_xs()
                                     .text_color(cx.theme().muted_foreground)
-                                    .child(format!(
-                                        "{} · {value}",
-                                        language.text("Default", "Standard")
-                                    )),
+                                    .child(value),
                             )
                             .child(
                                 Button::new(("setting-reset", id as usize))
@@ -2232,7 +2361,7 @@ impl SettingsView {
                                     .label(reset)
                                     .accessibility_label(format!("{reset} {label}"))
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.apply_patch(cx, |s| id.reset(s), window, false);
+                                        this.reset_setting(id, inheritable, window, cx);
                                         // Reset disappears. Keep Tab and Escape in the sheet.
                                         this.nav
                                             .search
@@ -2240,12 +2369,22 @@ impl SettingsView {
                                     })),
                             ),
                     )
-                },
-            );
+                });
             rows = rows.child(block);
         }
         rows
     }
+}
+
+// Editing defaults must never replace the active pane, panel or toolbar layout.
+// Apply the same projection in reverse for local edits made on the defaults page.
+fn app_controls(app: &Settings, window: &Settings) -> Settings {
+    let mut values = app.clone();
+    values.last_vault.clone_from(&window.last_vault);
+    values.toolbar_layout.clone_from(&window.toolbar_layout);
+    values.view_mode = window.view_mode;
+    values.properties_visibility = window.properties_visibility;
+    values
 }
 
 /// A folder setting must stay inside the vault — `C:\x`, `\\server`,
@@ -2259,7 +2398,38 @@ fn valid_folder(dir: &str, required: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{valid_folder, FONT_SIZES};
+    use super::{app_controls, valid_folder, Settings, ViewMode, FONT_SIZES};
+
+    #[test]
+    fn editing_app_defaults_preserves_explicit_overrides_and_window_values() {
+        let root = std::path::Path::new("Work");
+        let mut app = Settings::default();
+        app.vault_preferences
+            .entry(root.to_owned())
+            .or_default()
+            .values
+            .insert("editor_font_size".into(), 22.into());
+        let mut window = app.clone().for_vault(Some(root));
+        window.last_vault = Some(root.to_owned());
+        window.view_mode = ViewMode::Source;
+        let before = app_controls(&app, &window);
+        assert_eq!(before.view_mode, ViewMode::Source);
+        assert_eq!(before.editor_font_size, app.editor_font_size);
+        let mut edited = before.clone();
+        edited.editor_font_size = 18.;
+        edited.view_mode = ViewMode::Preview;
+        let (saved, changed) = crate::windows::merge_shared_settings(&before, &edited, &app);
+        assert!(changed);
+        assert_eq!(saved.view_mode, app.view_mode);
+        assert_eq!(saved.last_vault, app.last_vault);
+        assert_eq!(saved.clone().for_vault(Some(root)).editor_font_size, 22.);
+        assert_eq!(
+            saved
+                .for_vault(Some(std::path::Path::new("Home")))
+                .editor_font_size,
+            18.
+        );
+    }
 
     #[test]
     fn relative_folder_fields_allow_the_root_only_for_optional_paths() {

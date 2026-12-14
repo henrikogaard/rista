@@ -155,19 +155,15 @@ impl Workspace {
                     }),
             )
             .children(properties.into_iter().map(|(key, value)| {
-                let value = match value {
-                    serde_yaml::Value::String(s) => s,
-                    value => serde_yaml::to_string(&value)
-                        .unwrap_or_default()
-                        .trim()
-                        .to_string(),
-                };
+                let value = properties::display_value(&value);
                 h_flex()
                     .gap(ui.gap)
                     .text_size(ui.label)
                     .child(
                         div()
-                            .w(px(88.))
+                            .w(relative(0.36))
+                            .flex_shrink_0()
+                            .text_size(ui.caption)
                             .truncate()
                             .text_color(cx.theme().muted_foreground)
                             .child(key),

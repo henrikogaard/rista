@@ -68,8 +68,10 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.sync_external_settings(settings, window, cx);
+        self.app_defaults = false;
         self.preview = Default::default();
+        self.other_preview = Default::default();
+        self.sync_settings(settings, Refresh::Scope, window, cx);
         self.nav
             .search
             .update(cx, |input, cx| input.set_value("", window, cx));
@@ -130,7 +132,10 @@ impl SettingsView {
         self.nav.results = if query.trim().is_empty() {
             Navigation::categories()
         } else {
-            let index = entries(self.settings_cache.language, |id| hotkeys::shortcut(cx, id));
+            let root = self.shortcut_root();
+            let index = entries(self.settings_cache.language, |id| {
+                hotkeys::shortcut_for(cx, root.as_deref(), id)
+            });
             catalog::search(&index, &query)
         };
         self.nav
@@ -173,6 +178,7 @@ impl SettingsView {
     }
 
     fn results(&self, language: Language, cx: &mut Context<Self>) -> impl IntoElement {
+        let root = self.shortcut_root();
         let colors = cx.theme().colors;
         let metrics = crate::workspace_design::Metrics::get(cx);
         v_flex()
@@ -205,9 +211,11 @@ impl SettingsView {
                         let name = target.label(language);
                         let group = target.category().label(language);
                         let hint = match target {
-                            Target::Shortcut(spec) => hotkeys::shortcut(cx, spec.id)
-                                .map(|key| catalog::key_label(&key))
-                                .unwrap_or_else(|| group.into()),
+                            Target::Shortcut(spec) => {
+                                hotkeys::shortcut_for(cx, root.as_deref(), spec.id)
+                                    .map(|key| catalog::key_label(&key))
+                                    .unwrap_or_else(|| group.into())
+                            }
                             _ if group == name => String::new(),
                             _ => group.to_string(),
                         };
@@ -257,6 +265,77 @@ impl SettingsView {
             )
     }
 
+    fn scope_bar(&self, language: Language, cx: &mut Context<Self>) -> impl IntoElement {
+        let app = language.text("App defaults", "Standardvalg");
+        let mut bar = h_flex().w_full().flex_none().gap_2().px_1();
+        let Some(root) = &self.settings_cache.last_vault else {
+            return bar.child(div().text_sm().font_semibold().child(app));
+        };
+        let name = root
+            .file_name()
+            .unwrap_or(root.as_os_str())
+            .to_string_lossy();
+        let vault = language.text("This vault", "Dette hvelvet");
+        let ring = cx.theme().ring;
+        let target = if self.app_defaults {
+            language
+                .text("Overrides stay in place", "Egne valg beholdes")
+                .to_owned()
+        } else {
+            name.to_string()
+        };
+        bar = bar.child(
+            TabBar::new("settings-scope")
+                .segmented()
+                .selected_index(usize::from(self.app_defaults))
+                .children([vault, app].into_iter().enumerate().map(|(ix, label)| {
+                    Tab::new()
+                        .label(label)
+                        .aria_label(if ix == 0 {
+                            format!("{vault} · {name}")
+                        } else {
+                            app.to_string()
+                        })
+                        .tab_index(0)
+                        .when(ix == usize::from(self.app_defaults), |tab| {
+                            tab.font_semibold()
+                        })
+                        .focus_visible(move |style| style.border_2().border_color(ring))
+                }))
+                .on_click(cx.listener(|this, &ix: &usize, window, cx| {
+                    if this.app_defaults == (ix == 1) {
+                        return;
+                    }
+                    // Commit a focused folder field in its original scope before switching.
+                    this.active_search()
+                        .update(cx, |input, cx| input.focus(window, cx));
+                    cx.defer_in(window, move |this, window, cx| {
+                        let Some(ws) = this.workspace.upgrade() else {
+                            return;
+                        };
+                        this.app_defaults = ix == 1;
+                        std::mem::swap(&mut this.preview, &mut this.other_preview);
+                        this.recording = None;
+                        this.hotkey_notice = None;
+                        let values = this.control_values(ws.read(cx).settings(), cx);
+                        this.sync_settings(&values, Refresh::Scope, window, cx);
+                        if this.nav.page.is_none() {
+                            this.refresh_results(cx);
+                        }
+                    });
+                })),
+        );
+        bar.child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(target),
+        )
+    }
+
     fn preview_bar(&self, language: Language, cx: &mut Context<Self>) -> impl IntoElement {
         h_flex()
             .w_full()
@@ -272,6 +351,16 @@ impl SettingsView {
                     .ghost()
                     .label(language.text("Cancel preview", "Avbryt forhåndsvisning"))
                     .on_click(cx.listener(|this, _, window, cx| {
+                        if let (Some(root), Some(ws)) =
+                            (this.shortcut_root(), this.workspace.upgrade())
+                        {
+                            let mut app = cx.global::<WindowManager>().settings.clone();
+                            if this.preview.restore_vault(&mut app, &root)
+                                && !ws.update(cx, |ws, cx| ws.save_app_defaults(app, cx))
+                            {
+                                return;
+                            }
+                        }
                         let preview = std::mem::take(&mut this.preview);
                         this.apply_patch(cx, |s| preview.restore(s), window, false);
                         this.preview = Default::default();
@@ -296,11 +385,7 @@ impl SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let settings = self
-            .workspace
-            .upgrade()
-            .map(|ws| ws.read(cx).settings().clone())
-            .unwrap_or_default();
+        let settings = self.studio_settings(cx).unwrap_or_default();
         let language = settings.language;
         if std::mem::take(&mut self.nav.focus_control) {
             // The input immediately precedes the controls in tab order. Wait
@@ -316,6 +401,7 @@ impl Render for SettingsView {
             .size_full()
             .gap_2()
             .pb_2()
+            .child(self.scope_bar(language, cx))
             .when(self.nav.page.is_none(), |view| {
                 view.child(
                     h_flex()
