@@ -148,7 +148,7 @@ impl Workspace {
     }
 
     /// The `Inbox/` folder page: oldest capture first, each row with
-    /// Open, Move to… and Done.
+    /// Open a capture by title, move it, or send it to the vault trash.
     pub(super) fn render_inbox_page(
         &self,
         page: &folder_dashboard::FolderPage,
@@ -168,7 +168,7 @@ impl Workspace {
         entries
             .sort_by_cached_key(|entry| crate::inbox::capture_order_of(&entry.path, &entry.name));
         let ui = Metrics::get(cx);
-        let mut rows = v_flex().w_full().max_w(px(440.));
+        let mut rows = v_flex().w_full().max_w(px(600.));
         if entries.is_empty() {
             rows = rows.child(
                 div()
@@ -200,14 +200,25 @@ impl Workspace {
                     .items_center()
                     .text_sm()
                     .hover(|row| row.bg(cx.theme().muted))
-                    .child(div().flex_1().min_w_0().truncate().child(label.clone()))
                     .child(
-                        Button::new(("inbox-open", ix))
-                            .ghost()
-                            .xsmall()
+                        h_flex()
+                            .id(("inbox-open", ix))
+                            .named_action(
+                                format!("{} · {label}", self.tr("Open", "Åpne")),
+                                cx.theme().ring,
+                            )
+                            .flex_1()
+                            .min_w_0()
                             .min_h(ui.target)
-                            .accessibility_label(format!("{} · {label}", self.tr("Open", "Åpne")))
-                            .label(self.tr("Open", "Åpne"))
+                            .cursor_pointer()
+                            .child(div().w_full().truncate().child(label.clone()))
+                            .tooltip({
+                                let label = label.clone();
+                                move |window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(label.clone())
+                                        .build(window, cx)
+                                }
+                            })
                             .on_click(cx.listener({
                                 let path = path.clone();
                                 move |this, _, window, cx| {
@@ -237,8 +248,11 @@ impl Workspace {
                             .ghost()
                             .xsmall()
                             .min_h(ui.target)
-                            .accessibility_label(format!("{} · {label}", self.tr("Done", "Ferdig")))
-                            .label(self.tr("Done", "Ferdig"))
+                            .accessibility_label(format!(
+                                "{} · {label}",
+                                self.tr("Move to trash", "Flytt til papirkurven")
+                            ))
+                            .label(self.tr("Move to trash", "Flytt til papirkurven"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.inbox_done(path.clone(), window, cx)
                             })),
@@ -342,9 +356,7 @@ impl Workspace {
         }
     }
 
-    /// Done sends the note to the vault trash; it never hard-deletes. An
-    /// open copy is saved first, and a conflicted one blocks Done, so the
-    /// tab closes with no unsaved edits.
+    /// Save an open copy before moving it to the vault trash. Block the move on conflict.
     fn inbox_done(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.vault.read(cx).root.clone() else {
             return;

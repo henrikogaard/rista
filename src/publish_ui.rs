@@ -242,15 +242,15 @@ impl Publication {
                 "Bare dette øyeblikksbildet, også ulagrede endringer. Ingen egenskaper, historikk eller lenkede notater. Bilder bygges inn uten opprinnelige metadata.",
             )));
         if page.omitted_links + page.omitted_embeds > 0 {
-            let links = l.text("Links omitted", "Utelatte lenker");
+            let links = page.omission_summary(l);
             let embeds = l.text(
                 "Missing or unsupported embeds omitted",
                 "Manglende eller ustøttede innebygginger utelatt",
             );
             let warning = match (page.omitted_links, page.omitted_embeds) {
-                (n, 0) => format!("{links} · {n}"),
+                (_, 0) => links,
                 (0, n) => format!("{embeds} · {n}"),
-                (n, m) => format!("{links} · {n}\n{embeds} · {m}"),
+                (_, m) => format!("{links}\n{embeds} · {m}"),
             };
             body = body.child(
                 div()
@@ -287,7 +287,7 @@ impl Publication {
                             .child(item.reason.heading(l)),
                     );
                 }
-                item.target.clone()
+                item.review_label(l)
             };
             body = body.child(
                 div()

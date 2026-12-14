@@ -997,14 +997,28 @@ impl Render for PropertiesPanel {
                     );
                 }
             }
+            if row.kind == PropKind::List {
+                value_cell =
+                    value_cell.child(div().text_xs().text_color(theme.muted_foreground).child(
+                        language.text("Separate items with commas.", "Skill elementer med komma."),
+                    ));
+            }
             if !select_suggestions.is_empty() {
                 let target = row.value.clone();
                 value_cell = value_cell.child(
-                    h_flex().w_full().flex_wrap().gap_1().children(
-                        select_suggestions
-                            .into_iter()
-                            .enumerate()
-                            .map(move |(chip_ix, value)| {
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .flex_wrap()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(language.text("Suggestions", "Forslag")),
+                        )
+                        .children(select_suggestions.into_iter().enumerate().map(
+                            move |(chip_ix, value)| {
                                 let target = target.clone();
                                 let picked = value.clone();
                                 Button::new(("prop-value-chip", ix * 100 + chip_ix))
@@ -1017,8 +1031,8 @@ impl Render for PropertiesPanel {
                                         });
                                     })
                                     .into_any_element()
-                            }),
-                    ),
+                            },
+                        )),
                 );
             }
 
@@ -1128,15 +1142,6 @@ impl Render for PropertiesPanel {
                                 }
                             }),
                     ),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(language.text(
-                        "Toggle yes or no, pick dates and separate list items with commas.",
-                        "Velg ja eller nei, bruk datovelgeren og skill listeelementer med komma.",
-                    )),
             )
     }
 }

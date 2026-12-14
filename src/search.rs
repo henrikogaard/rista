@@ -485,7 +485,7 @@ impl Render for ProjectSearch {
             font_weight: Some(FontWeight::SEMIBOLD),
             ..Default::default()
         };
-        let results_height = (window.viewport_size().height - px(355.)).clamp(px(140.), px(360.));
+        let results_height = (window.viewport_size().height - px(331.)).clamp(px(140.), px(384.));
         let list_width = (window.viewport_size().width * 0.40).min(px(320.));
         let this = cx.entity();
         let norwegian = self.workspace.upgrade().is_some_and(|workspace| {
@@ -909,32 +909,44 @@ impl Render for ProjectSearch {
                         .child(status.to_string()),
                 )
             })
-            .when(self.total > 0, |this| {
+            .when(self.total > 0 || explanation.is_some(), |this| {
                 this.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(if self.more {
-                            if norwegian {
-                                format!("Viser {} av {} treff", results.len(), self.total)
-                            } else {
-                                format!("Showing {} of {} results", results.len(), self.total)
-                            }
-                        } else if norwegian {
-                            format!("{} treff", self.total)
-                        } else if self.total == 1 {
-                            "1 result".to_string()
-                        } else {
-                            format!("{} results", self.total)
-                        }),
-                )
-            })
-            .when_some(explanation, |this, explanation| {
-                this.child(
-                    v_flex()
-                        .gap_1()
-                        .child(
-                            h_flex().child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .flex_wrap()
+                        .justify_between()
+                        .gap_2()
+                        .when(self.total > 0, |row| {
+                            row.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(if self.more {
+                                        if norwegian {
+                                            format!(
+                                                "Viser {} av {} treff",
+                                                results.len(),
+                                                self.total
+                                            )
+                                        } else {
+                                            format!(
+                                                "Showing {} of {} results",
+                                                results.len(),
+                                                self.total
+                                            )
+                                        }
+                                    } else if norwegian {
+                                        format!("{} treff", self.total)
+                                    } else if self.total == 1 {
+                                        "1 result".to_string()
+                                    } else {
+                                        format!("{} results", self.total)
+                                    }),
+                            )
+                        })
+                        .when(explanation.is_some(), |row| {
+                            row.child(
                                 Button::new("search-explain")
                                     .toggled(explanation_open)
                                     .ghost()
@@ -954,18 +966,21 @@ impl Render for ProjectSearch {
                                         this.explanation_open = !this.explanation_open;
                                         cx.notify();
                                     })),
-                            ),
-                        )
-                        .when(explanation_open, |this| {
-                            this.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(explanation),
                             )
                         }),
                 )
             })
+            .when_some(
+                explanation.filter(|_| explanation_open),
+                |this, explanation| {
+                    this.child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(explanation),
+                    )
+                },
+            )
             .child({
                 let selected_hit = results.get(selected_index).cloned();
                 let preview_pane = selected_hit.as_ref().map(|hit| {

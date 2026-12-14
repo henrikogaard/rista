@@ -38,6 +38,21 @@ pub(crate) enum Reason {
 pub(crate) struct OmittedTarget {
     pub target: String,
     pub reason: Reason,
+    occurrences: usize,
+}
+
+impl OmittedTarget {
+    pub fn review_label(&self, language: Language) -> String {
+        if self.occurrences == 1 {
+            return self.target.clone();
+        }
+        format!(
+            "{} · {} {}",
+            self.target,
+            self.occurrences,
+            language.text("links", "lenker")
+        )
+    }
 }
 
 impl Reason {
@@ -65,6 +80,33 @@ pub(crate) struct Page {
     pub anchors: Vec<String>,
     pub links: Vec<String>,
     pub external_links: Vec<String>,
+}
+
+impl Page {
+    pub(crate) fn omission_summary(&self, language: Language) -> String {
+        let links = self.omitted_links;
+        let targets = self.omitted_targets.len();
+        if links == targets {
+            return format!(
+                "{} · {links}",
+                language.text("Links omitted", "Utelatte lenker")
+            );
+        }
+        let notes = self
+            .omitted_targets
+            .iter()
+            .all(|item| item.reason == Reason::Excluded);
+        let unit = match (notes, targets) {
+            (true, 1) => language.text("note", "notat"),
+            (true, _) => language.text("notes", "notater"),
+            (false, 1) => language.text("destination", "mål"),
+            (false, _) => language.text("destinations", "mål"),
+        };
+        match language {
+            Language::English => format!("{links} links to {targets} {unit} omitted"),
+            Language::Norwegian => format!("{links} lenker til {targets} {unit} utelatt"),
+        }
+    }
 }
 
 /// Files are the visible vault inventory, including excluded notes for ambiguity checks.
@@ -132,7 +174,7 @@ impl<'a> Inventory<'a> {
             inventory: self,
             wiki: Vec::new(),
             link_bytes: 0,
-            omitted: HashSet::new(),
+            omitted: HashMap::new(),
         };
         let options = Options {
             format: Format::Html,
@@ -162,7 +204,7 @@ pub(crate) struct Review<'a> {
     path: &'a Path,
     inventory: &'a Inventory<'a>,
     link_bytes: usize,
-    omitted: HashSet<OmittedTarget>,
+    omitted: HashMap<(Reason, String), usize>,
     pub wiki: Vec<String>,
 }
 
@@ -235,7 +277,7 @@ impl Review<'_> {
         )
     }
 
-    fn internal(&self, target: &str, wiki: bool) -> Result<String, OmittedTarget> {
+    fn internal(&self, target: &str, wiki: bool) -> Result<String, (Reason, String)> {
         let omit = |reason| {
             let decoded = percent_decode(target);
             let target = if decoded.chars().any(char::is_control) || decoded.contains('�') {
@@ -243,7 +285,7 @@ impl Review<'_> {
             } else {
                 decoded
             };
-            OmittedTarget { target, reason }
+            (reason, target)
         };
         let (file, fragment) = target
             .split_once('#')
@@ -266,18 +308,15 @@ impl Review<'_> {
             };
             // A wiki name and a relative Markdown URL can refer to one
             // excluded file. Group by its vault-relative path in the review.
-            let name = self
-                .inventory
-                .included
-                .get(path)
-                .ok_or_else(|| OmittedTarget {
-                    target: path
-                        .strip_prefix(root)
+            let name = self.inventory.included.get(path).ok_or_else(|| {
+                (
+                    Reason::Excluded,
+                    path.strip_prefix(root)
                         .expect("indexed in vault")
                         .to_string_lossy()
                         .replace('\\', "/"),
-                    reason: Reason::Excluded,
-                })?;
+                )
+            })?;
             if name.starts_with('.')
                 || name.contains(['/', '\\', ':', '?', '#'])
                 || !name.ends_with(".html")
@@ -310,11 +349,21 @@ impl Review<'_> {
                 self.page.links.push(href.clone());
                 Ok(Some(href))
             }
-            Err(item) => {
+            Err((reason, target)) => {
                 self.page.omitted_links += 1;
-                if self.omitted.insert(item.clone()) {
-                    self.page.omitted_targets.push(item);
-                }
+                let index =
+                    self.omitted
+                        .entry((reason, target))
+                        .or_insert_with_key(|(_, target)| {
+                            let index = self.page.omitted_targets.len();
+                            self.page.omitted_targets.push(OmittedTarget {
+                                target: target.clone(),
+                                reason,
+                                occurrences: 0,
+                            });
+                            index
+                        });
+                self.page.omitted_targets[*index].occurrences += 1;
                 Ok(None)
             }
         }
