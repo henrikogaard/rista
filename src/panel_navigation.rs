@@ -490,8 +490,8 @@ impl Workspace {
             .text_size(ui.label)
             .child(tabs)
             .child(div().text_color(cx.theme().muted_foreground).child(self.tr(
-                "Drag a name or use the arrows to change the order.",
-                "Dra et navn eller bruk pilene for å endre rekkefølgen.",
+                "Drag a name or hover over a row to reorder. Tab reaches the arrows.",
+                "Dra et navn eller pek på en rad for å endre rekkefølgen. Tab går til pilene.",
             )));
         for (index, &row) in rows.iter().enumerate() {
             body = body.child(self.panel_row(row, &rows, index, cx));
@@ -662,6 +662,7 @@ impl Workspace {
         };
         let mut line = h_flex()
             .id(key("row"))
+            .group("panel-item")
             .w_full()
             .items_center()
             .gap_1()
@@ -792,14 +793,27 @@ impl Workspace {
                 self.tr("Move down", "Flytt ned"),
             ),
         ] {
-            let to = target.and_then(|ix| rows.get(ix)).copied();
+            let Some(ix) = target.filter(|&ix| ix < rows.len()) else {
+                line = line.child(div().size(ui.target));
+                continue;
+            };
+            let to = rows[ix];
+            let last = rows.len() - 1;
             line = line.child(
                 ui.tool(key(action), icon, format!("{name} · {action}"))
-                    .disabled(to.is_none())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(to) = to {
-                            this.change_panels(cx, |layout| layout.move_row(row, to));
+                    .opacity(0.)
+                    .group_hover("panel-item", |s| s.opacity(1.))
+                    .focus(|s| s.opacity(1.))
+                    .on_click(cx.listener(move |this, event, window, cx| {
+                        // The arrow at the new edge will no longer be a tab stop.
+                        if matches!(event, ClickEvent::Keyboard(_)) {
+                            if ix == 0 {
+                                window.focus_next(cx);
+                            } else if ix == last {
+                                window.focus_prev(cx);
+                            }
                         }
+                        this.change_panels(cx, |layout| layout.move_row(row, to));
                     })),
             );
         }

@@ -9,10 +9,12 @@ use lsp_types::{
     Range, TextEdit,
 };
 
+use crate::settings::Language;
 use crate::vault::Vault;
 
 struct SlashItem {
     label: &'static str,
+    norwegian: &'static str,
     detail: &'static str,
     keywords: &'static str,
     text: &'static str,
@@ -21,90 +23,105 @@ struct SlashItem {
 const ITEMS: &[SlashItem] = &[
     SlashItem {
         label: "Heading 1",
+        norwegian: "Overskrift 1",
         detail: "#",
         keywords: "h1 title",
         text: "# ",
     },
     SlashItem {
         label: "Heading 2",
+        norwegian: "Overskrift 2",
         detail: "##",
         keywords: "h2 section",
         text: "## ",
     },
     SlashItem {
         label: "Heading 3",
+        norwegian: "Overskrift 3",
         detail: "###",
         keywords: "h3 subsection",
         text: "### ",
     },
     SlashItem {
         label: "Bulleted list",
+        norwegian: "Punktliste",
         detail: "-",
         keywords: "ul unordered",
         text: "- ",
     },
     SlashItem {
         label: "Numbered list",
+        norwegian: "Nummerert liste",
         detail: "1.",
         keywords: "ol ordered",
         text: "1. ",
     },
     SlashItem {
         label: "To-do",
+        norwegian: "Oppgave",
         detail: "- [ ]",
         keywords: "task checkbox check",
         text: "- [ ] ",
     },
     SlashItem {
         label: "Quote",
+        norwegian: "Sitat",
         detail: ">",
         keywords: "blockquote",
         text: "> ",
     },
     SlashItem {
         label: "Callout",
+        norwegian: "Merknad",
         detail: "> [!note]",
         keywords: "note warning tip",
         text: "> [!note] Title\n> ",
     },
     SlashItem {
         label: "Divider",
+        norwegian: "Skillelinje",
         detail: "---",
         keywords: "hr rule line",
         text: "---\n",
     },
     SlashItem {
         label: "Code block",
+        norwegian: "Kodeblokk",
         detail: "```",
         keywords: "fence pre",
         text: "```\n\n```\n",
     },
     SlashItem {
         label: "Table",
+        norwegian: "Tabell",
         detail: "| |",
         keywords: "grid columns",
         text: "| Column 1 | Column 2 |\n| --- | --- |\n|  |  |\n",
     },
     SlashItem {
         label: "Image",
+        norwegian: "Bilde",
         detail: "![[image]]",
         keywords: "picture photo embed",
         text: "![[]]",
     },
     SlashItem {
         label: "Wiki link",
+        norwegian: "Wikilenke",
         detail: "[[note]]",
         keywords: "link internal",
         text: "[[]]",
     },
     SlashItem {
         label: "Math block",
+        norwegian: "Formelblokk",
         detail: "$$",
         keywords: "latex equation tex",
         text: "$$\n\n$$\n",
     },
     SlashItem {
         label: "Base",
+        norwegian: "Database",
         detail: "```base",
         keywords: "database query table cards",
         text: "```base\nfilters:\n  and:\n    - 'file.ext == \"md\"'\nviews:\n  - type: table\n    name: Table\n```\n",
@@ -137,7 +154,7 @@ impl CompletionProvider for VaultCompletions {
         // keeps updating as the user types `/word` or `[[wor`. `[` is
         // allowed so a batched insert like `[[s` still triggers.
         new_text.chars().all(|c| {
-            c.is_ascii_alphanumeric()
+            c.is_alphanumeric()
                 || matches!(c, '-' | '_' | ' ' | '/' | '[' | '!' | '.' | '#' | '^' | ':')
         })
     }
@@ -182,7 +199,12 @@ impl CompletionProvider for VaultCompletions {
                 .collect()
         };
         Task::ready(Ok(safe_completion_labels(slash_items(
-            text, offset, templates,
+            text,
+            offset,
+            cx.global::<crate::windows::WindowManager>()
+                .settings
+                .language,
+            templates,
         ))))
     }
 }
@@ -625,6 +647,7 @@ fn emoji_items(text: &Rope, offset: usize) -> Option<CompletionResponse> {
 fn slash_items(
     text: &Rope,
     offset: usize,
+    language: Language,
     templates: impl FnOnce() -> Vec<(String, String)>,
 ) -> CompletionResponse {
     let point = text.offset_to_point(offset);
@@ -637,7 +660,7 @@ fn slash_items(
     };
     if !query
         .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == ' ')
+        .all(|c| c.is_alphanumeric() || c == '-' || c == '_' || c == ' ')
     {
         return CompletionResponse::Array(vec![]);
     }
@@ -653,13 +676,17 @@ fn slash_items(
             .filter(|item| {
                 q.is_empty()
                     || item.label.to_lowercase().contains(&q)
+                    || (language == Language::Norwegian
+                        && item.norwegian.to_lowercase().contains(&q))
                     || item.keywords.contains(q.as_str())
             })
             .map(|item| CompletionItem {
-                label: item.label.to_string(),
+                label: language.text(item.label, item.norwegian).to_owned(),
                 detail: Some(item.detail.to_string()),
                 kind: Some(CompletionItemKind::SNIPPET),
-                filter_text: Some(format!("{} {}", item.label, item.keywords)),
+                // Already filtered above. The component paints the entire
+                // filter length as a prefix, including on an empty query.
+                filter_text: Some(String::new()),
                 text_edit: Some(CompletionTextEdit::Edit(TextEdit {
                     range,
                     new_text: item.text.to_string(),
@@ -673,11 +700,12 @@ fn slash_items(
                         q.is_empty()
                             || name.to_lowercase().contains(&q)
                             || "template".contains(q.as_str())
+                            || (language == Language::Norwegian && "mal".contains(q.as_str()))
                     })
                     .map(|(name, text)| CompletionItem {
-                        filter_text: Some(format!("{name} template")),
+                        filter_text: Some(String::new()),
                         label: name,
-                        detail: Some("Template".to_string()),
+                        detail: Some(language.text("Template", "Mal").to_owned()),
                         kind: Some(CompletionItemKind::FILE),
                         text_edit: Some(CompletionTextEdit::Edit(TextEdit {
                             range,
@@ -695,6 +723,26 @@ mod tests {
     use super::{highlight_color_items, safe_completion_labels};
     use gpui_kit::component::input::Rope;
     use lsp_types::CompletionResponse;
+
+    #[test]
+    fn localized_slash_menu_keeps_english_aliases_and_markdown_edits() {
+        for query in ["/overskrift", "/h1", "/heading"] {
+            let CompletionResponse::Array(items) = super::slash_items(
+                &Rope::from(query),
+                query.len(),
+                super::Language::Norwegian,
+                Vec::new,
+            ) else {
+                panic!("expected slash menu")
+            };
+            assert_eq!(items[0].label, "Overskrift 1");
+            assert_eq!(items[0].filter_text.as_deref(), Some(""));
+            let Some(lsp_types::CompletionTextEdit::Edit(edit)) = &items[0].text_edit else {
+                panic!("expected edit")
+            };
+            assert_eq!(edit.new_text, "# ");
+        }
+    }
 
     fn labels(text: &str) -> Vec<String> {
         match highlight_color_items(&Rope::from(text), text.len()) {

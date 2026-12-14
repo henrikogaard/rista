@@ -120,6 +120,8 @@ pub(crate) enum Target {
 }
 
 impl Target {
+    pub(crate) const TEMPLATES: Self = Self::Setting(Setting::Templates);
+
     pub(crate) fn available(self, settings: &Settings) -> bool {
         let layout = &settings.toolbar_layout;
         match self {

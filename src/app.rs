@@ -5664,42 +5664,42 @@ impl Workspace {
             self.note_status("Open a folder first", cx);
             return;
         };
-        let prompt = self.tr("Text to append", "Tekst som skal legges til");
+        let language = self.settings.language;
+        let prompt = language.text("Text to append", "Tekst som skal legges til");
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(prompt));
         let focus = input.clone();
         let view = cx.entity();
-
-        let language = self.settings.language;
-        window.open_dialog(cx, move |dialog, _window, _cx| {
+        let confirm: DialogConfirm = Rc::new({
+            let input = input.clone();
+            move |_, window, cx| {
+                let text = input.read(cx).value().trim().to_owned();
+                if text.is_empty() {
+                    input.update(cx, |input, cx| input.focus(window, cx));
+                    return false;
+                }
+                view.update(cx, |this, cx| {
+                    this.append_daily(&path, &text, window, cx);
+                    this.refocus(window, cx);
+                });
+                true
+            }
+        });
+        window.open_dialog(cx, move |dialog, _, _| {
             dialog
                 .named_dialog(
                     language.text("Append to daily note", "Legg til i dagsnotat"),
                     language,
                 )
                 .w(px(400.))
-                .child(
-                    div().w_full().child(
-                        Input::new(&input)
-                            .aria_label(
-                                language.text("Text to append", "Tekst som skal legges til"),
-                            )
-                            .appearance(true),
-                    ),
-                )
+                .child(Input::new(&input).aria_label(prompt).appearance(true))
+                .footer(dialog_footer(
+                    language.text("Cancel", "Avbryt"),
+                    ("daily-append", language.text("Append ↵", "Legg til ↵")),
+                    confirm.clone(),
+                ))
                 .on_ok({
-                    let view = view.clone();
-                    let input = input.clone();
-                    let path = path.clone();
-                    move |_, window, cx| {
-                        view.update(cx, |this, cx| {
-                            let text = input.read(cx).value().trim().to_string();
-                            if !text.is_empty() {
-                                this.append_daily(&path, &text, window, cx);
-                            }
-                            this.refocus(window, cx);
-                        });
-                        true
-                    }
+                    let confirm = confirm.clone();
+                    move |event, window, cx| confirm(event, window, cx)
                 })
         });
 
@@ -8086,16 +8086,37 @@ impl Workspace {
         self.cycle_pane(-1, window, cx);
     }
 
-    fn narrow_dock(&self, window: &Window) -> bool {
-        window.viewport_size().width < px(900.)
-            && (self.settings.inspector_open
-                || self.settings.graph_dock_open
-                || (self.settings.toolbar_layout.show_developer_tools && self.settings.agent_open))
+    fn should_fold_sidebar(&self, window: &Window) -> bool {
+        let width = f32::from(window.viewport_size().width);
+        let dock = self.settings.inspector_open
+            || self.settings.graph_dock_open
+            || (self.settings.toolbar_layout.show_developer_tools && self.settings.agent_open);
+        if dock && width < 900. {
+            return true;
+        }
+        if self.folder.is_some() || self.graph.is_some() {
+            return false;
+        }
+        let columns = self.layout.columns();
+        let right = if self.settings_sheet.is_some() {
+            Self::SETTINGS_SHEET_WIDTH
+        } else if dock {
+            self.settings
+                .dock_width
+                .filter(|w| crate::settings::valid_dock_width(*w))
+                .unwrap_or(320.)
+        } else {
+            0.
+        };
+        // Use the preferred widths even while folded so the extra room
+        // gained by hiding the sidebar doesn't immediately bring it back.
+        let minimum = (self.settings.editor_font_size * 15.).max(288.);
+        columns > 1 && width - self.effective_sidebar_width() - right < minimum * columns as f32
     }
 
     fn sidebar_hidden(&self, window: &Window) -> bool {
         self.settings.sidebar_collapsed
-            || (self.narrow_dock(window) && !self.narrow_sidebar_requested)
+            || (self.should_fold_sidebar(window) && !self.narrow_sidebar_requested)
     }
 
     fn on_toggle_sidebar(
@@ -8105,13 +8126,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.peek = None;
-        // Temporarily make room for the inspector. Cmd-B can still show both,
-        // without changing the saved sidebar preference on an automatic resize.
-        if self.narrow_dock(window) && !self.settings.sidebar_collapsed {
+        // A manual reveal during automatic folding lasts until the layout has room.
+        if self.should_fold_sidebar(window) && !self.settings.sidebar_collapsed {
             self.narrow_sidebar_requested = !self.narrow_sidebar_requested;
         } else {
             self.settings.sidebar_collapsed = !self.settings.sidebar_collapsed;
-            self.narrow_sidebar_requested = self.narrow_dock(window);
+            self.narrow_sidebar_requested = self.should_fold_sidebar(window);
             self.persist_settings(cx);
         }
         cx.notify();
@@ -11136,14 +11156,47 @@ impl Workspace {
         };
         let language = self.settings.language;
         let files = template_files(&root, &self.settings.templates_dir);
+        let folder = template_folder(&root, &self.settings.templates_dir).filter(|p| p.is_dir());
         let view = cx.entity();
         window.open_dialog(cx, move |dialog, _, _| {
             let mut list = v_flex().w_full().py_1();
             if files.is_empty() {
-                list = list.child(language.text(
-                    "Add Markdown files to the templates folder.",
-                    "Legg Markdown-filer i malmappen.",
-                ));
+                let folder = folder.clone();
+                let view = view.clone();
+                let action = if folder.is_some() {
+                    language.text("Open templates folder", "Åpne malmappen")
+                } else {
+                    language.text("Choose template folder…", "Velg malmappe…")
+                };
+                list = list
+                    .gap_3()
+                    .child(language.text(
+                        "Add Markdown files to the templates folder.",
+                        "Legg Markdown-filer i malmappen.",
+                    ))
+                    .child(
+                        Button::new("template-folder")
+                            .small()
+                            .self_start()
+                            .label(action)
+                            .on_click(move |_, window, cx| {
+                                window.close_dialog(cx);
+                                let (view, folder) = (view.clone(), folder.clone());
+                                window.defer(cx, move |window, cx| {
+                                    view.update(cx, |this, cx| {
+                                        if let Some(path) = folder {
+                                            this.open_folder_page(path, window, cx);
+                                        } else {
+                                            this.open_settings_at(
+                                                Some(crate::settings_panel::Target::TEMPLATES),
+                                                window,
+                                                cx,
+                                            );
+                                        }
+                                    })
+                                });
+                            }),
+                    );
             }
             for (ix, file) in files.iter().enumerate() {
                 let (view, doc, file) = (view.clone(), doc.clone(), file.clone());
@@ -11163,7 +11216,7 @@ impl Workspace {
                 );
             }
             dialog
-                .title(language.text("Insert template", "Sett inn mal"))
+                .named_dialog(language.text("Insert template", "Sett inn mal"), language)
                 .w(px(440.))
                 .child(list.max_h(px(360.)).overflow_y_scrollbar())
         });
@@ -16583,7 +16636,7 @@ impl Render for Workspace {
             && (self.settings.graph_dock_open
                 || (self.settings.toolbar_layout.show_developer_tools && self.settings.agent_open)
                 || self.settings.inspector_open);
-        if !self.narrow_dock(window) {
+        if !self.should_fold_sidebar(window) {
             self.narrow_sidebar_requested = false;
         }
         let sidebar_visible = vault_open
@@ -17530,15 +17583,18 @@ pub(crate) fn template_snippet(
     Some(expand_bounded(&text, &ctx, MAX_EXPANSION_BYTES).ok()?.text)
 }
 
+fn template_folder(root: &Path, dir: &str) -> Option<PathBuf> {
+    if dir.is_empty() || dir == "." {
+        Some(root.to_owned())
+    } else {
+        crate::vault_settings_import::checked_vault_path(root, dir)
+    }
+}
+
 /// `<templates_dir>/**/*.md` under the vault root, sorted for a stable dialog list.
 pub(crate) fn template_files(root: &std::path::Path, templates_dir: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    let folder = if templates_dir.is_empty() || templates_dir == "." {
-        root.to_owned()
-    } else if let Some(dir) = crate::vault_settings_import::checked_vault_path(root, templates_dir)
-    {
-        dir
-    } else {
+    let Some(folder) = template_folder(root, templates_dir) else {
         return out;
     };
     let mut stack = vec![folder];

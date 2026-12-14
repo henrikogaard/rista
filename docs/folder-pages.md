@@ -7,8 +7,10 @@ the same tools scoped to that folder and its descendants. The file and card
 groups show direct children. Inbox retains its own capture workflow.
 
 - **Continue writing** opens the most recently visited Markdown note in scope
-  for editing. **Recent notes** shows up to five more. Hiding Continue writing
-  puts the newest note back in the recent list. Rísta remembers up to 48 paths
+  for editing. If that note has a visible pinned card, **Continue writing**
+  appears on the card. **Recent notes** shows up to five other notes, skipping
+  visible pins. Hiding Continue writing puts the newest unpinned note back in
+  the recent list. Rísta remembers up to 48 paths
   per vault on this device. In-app moves update them. A missing or ignored path
   is skipped, so an external rename never opens a same-named substitute.
 - **Favourites** shows up to five bookmarked Markdown files in sidebar order.
@@ -68,7 +70,9 @@ creating the file if needed. Shared edits can reformat YAML. Pin direct child
 Markdown notes by filename. They keep their configured order independently of
 sorting, bookmarks and tab pins.
 
-Search is temporary. Search and shared filters narrow the object groups,
+Search is temporary. Choose **Sort and filter** beside the search field to
+reveal the shared controls. The number beside the button counts active tag
+and status filters. Search and shared filters narrow the object groups,
 including pinned pages, and hide personal links and task lists. Clear the search
 field and use **Clear filters** to restore the full dashboard.
 

@@ -153,7 +153,8 @@ impl Workspace {
             .unwrap_or_default();
         entries
             .sort_by_cached_key(|entry| crate::inbox::capture_order_of(&entry.path, &entry.name));
-        let mut rows = v_flex().w_full();
+        let ui = Metrics::get(cx);
+        let mut rows = v_flex().w_full().max_w(px(440.));
         if entries.is_empty() {
             rows = rows.child(
                 div()
@@ -179,16 +180,19 @@ impl Workspace {
                     .id(("inbox-row", ix))
                     .w_full()
                     .px_2()
-                    .h_8()
-                    .gap_2()
+                    .min_h(ui.row)
+                    .gap(ui.gap)
+                    .rounded(cx.theme().radius)
                     .items_center()
                     .text_sm()
                     .hover(|row| row.bg(cx.theme().muted))
-                    .child(div().flex_1().min_w_0().truncate().child(label))
+                    .child(div().flex_1().min_w_0().truncate().child(label.clone()))
                     .child(
                         Button::new(("inbox-open", ix))
                             .ghost()
                             .xsmall()
+                            .min_h(ui.target)
+                            .accessibility_label(format!("{} · {label}", self.tr("Open", "Åpne")))
                             .label(self.tr("Open", "Åpne"))
                             .on_click(cx.listener({
                                 let path = path.clone();
@@ -201,6 +205,11 @@ impl Workspace {
                         Button::new(("inbox-move", ix))
                             .ghost()
                             .xsmall()
+                            .min_h(ui.target)
+                            .accessibility_label(format!(
+                                "{} · {label}",
+                                self.tr("Move to…", "Flytt til…")
+                            ))
                             .label(self.tr("Move to…", "Flytt til…"))
                             .on_click(cx.listener({
                                 let path = path.clone();
@@ -213,6 +222,8 @@ impl Workspace {
                         Button::new(("inbox-done", ix))
                             .ghost()
                             .xsmall()
+                            .min_h(ui.target)
+                            .accessibility_label(format!("{} · {label}", self.tr("Done", "Ferdig")))
                             .label(self.tr("Done", "Ferdig"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.inbox_done(path.clone(), window, cx)
@@ -222,6 +233,7 @@ impl Workspace {
         }
         v_flex()
             .size_full()
+            .tab_group()
             .child(
                 h_flex()
                     .w_full()

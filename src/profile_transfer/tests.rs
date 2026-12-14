@@ -280,3 +280,20 @@ fn unrecognized_forms_cannot_hide_paths_or_override_the_destination() {
     assert!(rows.iter().all(|r| !r.enabled()));
     assert_eq!(selection(&rows), envelope());
 }
+
+#[test]
+fn export_names_the_resolved_source_font_without_repeating_the_requested_family() {
+    let mut local = envelope();
+    local["app"] = json!({"editor_font_family": "SF Mono"});
+    let fonts = ["Menlo".to_owned(), "Courier".to_owned()];
+    for expected in ["Menlo", "Courier"] {
+        let rows = review(&local, &local, true, &fonts, Language::English, true);
+        let row = rows
+            .iter()
+            .find(|row| row.name == "editor_font_family")
+            .unwrap();
+        assert_eq!(row.value, "SF Mono");
+        assert_eq!(row.note, format!("Unavailable here. Using {expected}"));
+        local["app"]["typography"] = json!({"editor_fallback": "Courier"});
+    }
+}

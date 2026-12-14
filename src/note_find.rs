@@ -384,18 +384,29 @@ impl Workspace {
                 .accessibility_label(label)
         };
         let row = || h_flex().w_full().gap_1().flex_wrap().items_center();
-        let actions = row()
-            .child(field(
-                &find.query,
-                format!("{} · {count}", self.tr("Find in note", "Finn i notat")),
-            ))
+        let query = field(
+            &find.query,
+            format!("{} · {count}", self.tr("Find in note", "Finn i notat")),
+        );
+        // Reserve one shared column for both rows. Keep a complete group
+        // together when a narrow pane wraps it below the input.
+        let width = px(if editable { 168. } else { 285. })
+            .max(cx.theme().font_size * if editable { 11. } else { 20. })
+            + cx.theme().font_size * (count.len().saturating_sub(5) as f32 * 0.65);
+        let controls = || row().w(width).max_w_full().flex_none().justify_end();
+        let actions = controls()
             .child(
                 div()
                     .id("note-find-count")
                     .role(Role::Status)
                     .aria_label(count.clone())
                     .text_sm()
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(if empty {
+                        cx.theme().muted_foreground
+                    } else {
+                        cx.theme().foreground
+                    })
+                    .font_medium()
                     .px_1()
                     .child(count),
             )
@@ -500,7 +511,7 @@ impl Workspace {
                 }
             }))
             .capture_action::<input::Undo>(cx.listener(Self::undo_note_replacement))
-            .child(actions)
+            .child(row().child(query).child(actions))
             .when(editable, |bar| {
                 bar.child(
                     row()
@@ -509,24 +520,27 @@ impl Workspace {
                             self.tr("Replace with", "Erstatt med").to_owned(),
                         ))
                         .child(
-                            Button::new("note-replace")
-                                .small()
-                                .ghost()
-                                .disabled(empty)
-                                .label(self.tr("Replace", "Erstatt"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.replace_note_match(false, window, cx)
-                                })),
-                        )
-                        .child(
-                            Button::new("note-replace-all")
-                                .small()
-                                .ghost()
-                                .disabled(empty)
-                                .label(self.tr("Replace all", "Erstatt alle"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.replace_note_match(true, window, cx)
-                                })),
+                            controls()
+                                .child(
+                                    Button::new("note-replace")
+                                        .small()
+                                        .ghost()
+                                        .disabled(empty)
+                                        .label(self.tr("Replace", "Erstatt"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.replace_note_match(false, window, cx)
+                                        })),
+                                )
+                                .child(
+                                    Button::new("note-replace-all")
+                                        .small()
+                                        .ghost()
+                                        .disabled(empty)
+                                        .label(self.tr("Replace all", "Erstatt alle"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.replace_note_match(true, window, cx)
+                                        })),
+                                ),
                         ),
                 )
             })

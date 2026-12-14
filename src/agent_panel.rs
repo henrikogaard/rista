@@ -243,22 +243,37 @@ impl AgentPanel {
         max + self.transcript_scroll.offset().y <= px(24.)
     }
 
+    fn needs_setup(&self, cx: &App) -> bool {
+        self.selected.is_none()
+            && self.process.is_none()
+            && self
+                .discovery
+                .as_ref()
+                .is_some_and(|d| d.installed.is_empty())
+            && self.update.transcript.is_empty()
+            && self.pending_permissions.is_empty()
+            && self.pending_writes.is_empty()
+            && self.error.is_none()
+            && self.explicit_context.is_empty()
+            && self.composer.read(cx).value().is_empty()
+    }
+
     pub(super) fn focus_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Every path that opens the panel focuses the composer, so detect
-        // agents here to pick up tools installed while Rísta runs. Callers
-        // run inside a Workspace update, and the refresh reads the Workspace,
-        // so it waits until that update ends.
+        // Discovery reads the Workspace. Wait until its opening update finishes.
         let panel = cx.weak_entity();
-        cx.defer(move |cx| {
-            panel
-                .update(cx, |panel, cx| {
-                    panel.refresh_agents(cx);
-                    cx.notify();
-                })
-                .ok();
+        window.defer(cx, move |window, cx| {
+            let _ = panel.update(cx, |panel, cx| {
+                panel.refresh_agents(cx);
+                if panel.needs_setup(cx) {
+                    panel.focus_handle.focus(window, cx);
+                } else {
+                    panel
+                        .composer
+                        .update(cx, |composer, cx| composer.focus(window, cx));
+                }
+                cx.notify();
+            });
         });
-        self.composer
-            .update(cx, |composer, cx| composer.focus(window, cx));
     }
 
     pub(super) fn prefill_prompt(
@@ -1605,7 +1620,9 @@ impl Render for AgentPanel {
             .filter(|active| !self.context.contains(*active))
             .cloned();
 
-        let picker_drawer = show_picker.then(|| {
+        let setup_only = self.needs_setup(cx);
+        let show_setup = setup_only && !self.picker_open && errors.is_empty();
+        let picker_drawer = (show_picker && !show_setup).then(|| {
             let mut content = v_flex()
                 .gap_1p5()
                 .px_3()
@@ -1619,8 +1636,8 @@ impl Render for AgentPanel {
                             .text_color(theme.muted_foreground)
                             .child(self.tr(
                                 cx,
-                                "No installed agents were found. See setup for other agents below.",
-                                "Fant ingen installerte agenter. Se oppsett for andre agenter nedenfor.",
+                                "No installed agents found.",
+                                "Fant ingen installerte agenter.",
                             )),
                     )
                 })
@@ -1703,11 +1720,11 @@ impl Render for AgentPanel {
                             .ghost()
                             .xsmall()
                             .self_start()
-                            .label(self.tr(
-                                cx,
-                                "Show setup for other agents",
-                                "Vis oppsett for andre agenter",
-                            ))
+                            .label(if installed.is_empty() {
+                                language.text("View setup instructions", "Vis installasjonsveiledning")
+                            } else {
+                                language.text("Show setup for other agents", "Vis oppsett for andre agenter")
+                            })
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.show_other_setup(window, cx)
                             })),
@@ -1813,21 +1830,13 @@ impl Render for AgentPanel {
                 })
         });
 
-        v_flex()
+        let panel = v_flex()
             .size_full()
             .bg(theme.group_box)
             .rounded(cx.theme().radius_lg)
             .overflow_hidden()
             .track_focus(&self.focus_handle)
             .key_context("RistaAgent")
-            .capture_action::<input::Enter>(cx.listener(
-                |this, enter: &input::Enter, window, cx| {
-                    if !enter.shift {
-                        this.send_from_composer(window, cx);
-                        cx.stop_propagation();
-                    }
-                },
-            ))
             // ── Header ──
             .child(
                 h_flex()
@@ -1851,23 +1860,26 @@ impl Render for AgentPanel {
                             .text_color(theme.foreground)
                             .child(self.tr(cx, "Agent", "Agent")),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground.opacity(0.8))
-                            .child(self.render_status(cx)),
-                    )
-                    .child(
-                        Button::new("agent-new-conversation")
-                            .ghost()
-                            .xsmall()
-                            .icon(assets::IconName::Plus)
-                            .tooltip(self.tr(cx, "New conversation", "Ny samtale"))
-                            .disabled(!can_start_conversation)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.start_new_conversation(window, cx)
-                            })),
-                    )
+                    .when(!setup_only, |header| {
+                        header
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground.opacity(0.8))
+                                    .child(self.render_status(cx)),
+                            )
+                            .child(
+                                Button::new("agent-new-conversation")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(assets::IconName::Plus)
+                                    .tooltip(self.tr(cx, "New conversation", "Ny samtale"))
+                                    .disabled(!can_start_conversation)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.start_new_conversation(window, cx)
+                                    })),
+                            )
+                    })
                     .when(self.process.is_some(), |header| {
                         header.child(
                             Button::new("agent-stop")
@@ -1898,7 +1910,34 @@ impl Render for AgentPanel {
                     ),
             )
             // ── Collapsible Agent Picker Drawer ──
-            .when_some(picker_drawer, |panel, drawer| panel.child(drawer))
+            .when_some(picker_drawer, |panel, drawer| panel.child(drawer));
+        if setup_only {
+            return panel.when(show_setup, |panel| {
+                panel.child(
+                    v_flex().gap_2().px_3().py_2()
+                        .child(div().text_sm().font_semibold().child(language.text(
+                            "No agents installed", "Ingen agenter installert")))
+                        .child(div().text_xs().text_color(theme.muted_foreground).child(language.text(
+                            "Install a supported command-line tool or add a custom agent.",
+                            "Installer et støttet kommandolinjeverktøy eller legg til en egen agent.")))
+                        .child(Button::new("agent-setup").small().self_start()
+                            .label(language.text("Set up an agent…", "Sett opp en agent…"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.picker_open = true;
+                                this.focus_composer(window, cx);
+                            }))),
+                )
+            });
+        }
+        panel
+            .capture_action::<input::Enter>(cx.listener(
+                |this, enter: &input::Enter, window, cx| {
+                    if !enter.shift {
+                        this.send_from_composer(window, cx);
+                        cx.stop_propagation();
+                    }
+                },
+            ))
             // ── Context References Row (when notes are attached) ──
             .when(!self.context.is_empty(), |panel| {
                 panel.child(

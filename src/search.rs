@@ -2,7 +2,8 @@
 //! A single click previews a hit. Double-click or Return opens the matching line.
 
 use crate::accessibility::{ActionExt, DialogExt};
-use crate::search_service::{ReplacePlan, SearchOptions, SearchService, SearchSort};
+use crate::search_query::{Query, Term};
+use crate::search_service::{ReplacePlan, SearchOptions, SearchResult, SearchService, SearchSort};
 use crate::vault::VaultEvent;
 use crate::{
     actions::{SearchNextResult, SearchPreviousResult},
@@ -15,11 +16,13 @@ use gpui_kit::component::list::ListItem;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Disableable, Sizable, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc,
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone)]
 pub struct SearchHit {
@@ -27,7 +30,109 @@ pub struct SearchHit {
     pub count: usize,
     pub sample: String,
     pub first_line: Option<usize>,
-    pub snippet: Option<String>,
+    subtitle: String,
+    span: Option<Range<usize>>,
+}
+
+/// Highlight positive search terms only. File and path filters describe the
+/// location, never a coincidental word in a note.
+#[derive(Default)]
+struct MatchTerms {
+    body: Vec<regex::Regex>,
+    path: Vec<regex::Regex>,
+    file: Vec<regex::Regex>,
+}
+
+impl MatchTerms {
+    fn new(input: &str, match_case: bool) -> Self {
+        let mut terms = Self::default();
+        if let Ok(query) = crate::search_query::parse_query(input) {
+            terms.collect(&query, match_case);
+        }
+        terms
+    }
+
+    fn path_span(&self, path: &str) -> Option<Range<usize>> {
+        let start = path.rfind('/').map_or(0, |i| i + 1);
+        first_span(&path[start..], &self.file)
+            .map(|r| r.start + start..r.end + start)
+            .or_else(|| first_span(path, &self.path))
+    }
+
+    fn collect(&mut self, query: &Query, match_case: bool) {
+        match query {
+            Query::And(nodes) | Query::Or(nodes) => {
+                for node in nodes {
+                    self.collect(node, match_case);
+                }
+            }
+            Query::Case { match_case, query } => self.collect(query, *match_case),
+            Query::Scope { query, .. } | Query::TaskState { query, .. } => {
+                self.collect(query, match_case)
+            }
+            Query::Term(term) => {
+                let (terms, pattern) = match term {
+                    Term::Path(text) => (&mut self.path, regex::escape(text)),
+                    Term::File(text) => (&mut self.file, regex::escape(text)),
+                    Term::Regex(pattern) => (&mut self.body, pattern.clone()),
+                    Term::Content(text) | Term::Phrase(text) | Term::Tag(text) => {
+                        (&mut self.body, regex::escape(text))
+                    }
+                };
+                if let Ok(pattern) = regex::RegexBuilder::new(&pattern)
+                    .case_insensitive(!match_case)
+                    .build()
+                {
+                    terms.push(pattern);
+                }
+            }
+            Query::Not(_) | Query::Property(_) => {}
+        }
+    }
+}
+
+/// Keep offsets in the original UTF-8 text, including when case folding
+/// changes the byte length. A clipped label should still start near the hit.
+fn first_span(text: &str, terms: &[regex::Regex]) -> Option<Range<usize>> {
+    terms
+        .iter()
+        .filter_map(|re| re.find(text))
+        .filter(|m| !m.is_empty())
+        .min_by_key(|m| m.start())
+        .map(|m| m.range())
+}
+
+fn windowed(text: &str, span: &mut Option<Range<usize>>) -> String {
+    if text.graphemes(true).nth(30).is_none() {
+        return text.to_owned();
+    }
+    let offset = span.as_ref().map_or(0, |r| r.start);
+    let prefix_text = &text[..offset];
+    let start = if prefix_text.graphemes(true).nth(21).is_none() {
+        0
+    } else {
+        let left = prefix_text.grapheme_indices(true).rev().nth(11).unwrap().0;
+        let context = &prefix_text[left..];
+        // Avoid starting mid-word unless there is no nearby boundary.
+        left + context
+            .find(char::is_whitespace)
+            .filter(|i| *i <= context.len() / 2)
+            .unwrap_or(0)
+    };
+    let end = text[start..]
+        .grapheme_indices(true)
+        .nth(96)
+        .map_or(text.len(), |(i, _)| start + i);
+    let prefix = if start == 0 { "" } else { "…" };
+    let suffix = if end == text.len() { "" } else { "…" };
+    if let Some(r) = span {
+        *r = r.start - start + prefix.len()..r.end.min(end) - start + prefix.len();
+    }
+    format!("{prefix}{}{suffix}", &text[start..end])
+}
+
+fn emphasize(text: String, range: Option<Range<usize>>, style: HighlightStyle) -> StyledText {
+    StyledText::new(text).with_highlights(range.map(|r| (r, style)))
 }
 
 // The first hit is preselected. Selection alone never implies activation.
@@ -35,7 +140,7 @@ fn opens_result(event: &ClickEvent) -> bool {
     event.is_keyboard() || event.click_count() >= 2
 }
 
-/// The preview pane always shows source. Only clean a result subtitle if
+/// Only clean a result subtitle if
 /// the match remains visible, so searching a destination still makes sense.
 fn search_excerpt(through_hit: &[&str], query: &str) -> String {
     let line = through_hit.last().copied().unwrap_or_default().trim();
@@ -51,48 +156,86 @@ fn search_excerpt(through_hit: &[&str], query: &str) -> String {
     }
 }
 
-/// Read a compact snippet around `line` (1-based) plus context lines for the
-/// right-hand search preview pane.
-fn load_hit_context(
-    path: &std::path::Path,
-    focus_line: Option<usize>,
-    query: Option<&str>,
-) -> (Option<String>, Vec<(usize, String)>) {
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return (None, Vec::new());
-    };
-    let lines: Vec<&str> = raw.lines().collect();
-    if lines.is_empty() {
-        return (None, Vec::new());
-    }
-    let target_ix = focus_line
-        .map(|l| l.saturating_sub(1).min(lines.len().saturating_sub(1)))
-        .unwrap_or(0);
-    let snippet = lines
-        .get(target_ix)
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .map(|s| match query {
-            Some(q) if crate::cli::is_markdown(path) => search_excerpt(&lines[..=target_ix], q),
-            _ => s.to_owned(),
-        })
-        .map(|s| {
-            if s.chars().count() > 96 {
-                let mut out: String = s.chars().take(95).collect();
-                out.push('…');
-                out
-            } else {
-                s
+fn hit_row(hit: SearchResult, terms: &MatchTerms) -> SearchHit {
+    let mut span = None;
+    let subtitle = hit
+        .first_line
+        .and_then(|line_no| {
+            let raw = std::fs::read_to_string(&hit.path).ok()?;
+            let lines: Vec<_> = raw.lines().take(line_no).collect();
+            let line = lines.get(line_no.checked_sub(1)?)?.trim();
+            if line.is_empty() {
+                return None;
             }
+            span = first_span(line, &terms.body);
+            let mut text = line.to_owned();
+            if let Some(found) = span.as_ref().filter(|_| crate::cli::is_markdown(&hit.path)) {
+                let readable = search_excerpt(&lines, &line[found.clone()]);
+                if let Some(visible) = first_span(&readable, &terms.body) {
+                    text = readable;
+                    span = Some(visible);
+                }
+            }
+            let excerpt = windowed(&text, &mut span);
+            let prefix = format!("L{line_no} · ");
+            if let Some(r) = &mut span {
+                r.start += prefix.len();
+                r.end += prefix.len();
+            }
+            Some(format!("{prefix}{excerpt}"))
+        })
+        .unwrap_or_else(|| {
+            span = terms.path_span(&hit.relative_path);
+            windowed(&hit.relative_path, &mut span)
         });
-    let start = target_ix.saturating_sub(4);
-    let end = (target_ix + 10).min(lines.len());
-    let context = lines[start..end]
-        .iter()
+    SearchHit {
+        sample: hit.relative_path,
+        path: hit.path,
+        count: hit.count,
+        first_line: hit.first_line,
+        subtitle,
+        span,
+    }
+}
+
+fn load_hit_context(hit: &SearchHit, terms: &MatchTerms, replacing: bool) -> Vec<(usize, String)> {
+    if hit.first_line.is_none()
+        && !crate::cli::is_markdown(&hit.path)
+        && crate::file_preview::extension(&hit.path) != "base"
+    {
+        return Vec::new();
+    }
+    let Ok(raw) = std::fs::read_to_string(&hit.path) else {
+        return Vec::new();
+    };
+    let target = hit.first_line.unwrap_or(1).saturating_sub(1);
+    let start = target.saturating_sub(4);
+    let reading = !replacing && crate::cli::is_markdown(&hit.path);
+    let mut fences = crate::properties::FenceTracker::default();
+    raw.lines()
         .enumerate()
-        .map(|(offset, line)| (start + offset + 1, (*line).to_string()))
-        .collect();
-    (snippet, context)
+        .take(target + 10)
+        .filter_map(|(offset, line)| {
+            let fenced = reading && fences.in_fence(line);
+            if offset < start {
+                return None;
+            }
+            let trimmed = line.trim();
+            if reading && !fenced && trimmed.starts_with('|') && trimmed.ends_with('|') {
+                let clean = crate::folder::reading_line(trimmed);
+                // Keep exact source for syntax, hidden link targets and property hits.
+                if offset != target || first_span(&clean, &terms.body).is_some() {
+                    if offset != target
+                        && trimmed.chars().all(|c| matches!(c, '|' | '-' | ':' | ' '))
+                    {
+                        return None;
+                    }
+                    return Some((offset + 1, clean));
+                }
+            }
+            Some((offset + 1, line.to_owned()))
+        })
+        .collect()
 }
 
 pub struct ProjectSearch {
@@ -105,11 +248,13 @@ pub struct ProjectSearch {
     busy: bool,
     error: Option<String>,
     match_case: bool,
+    terms: MatchTerms,
     sort: SearchSort,
     total: usize,
     more: bool,
     explanation: Option<String>,
     explanation_open: bool,
+    filters_open: bool,
     replace_input: Entity<InputState>,
     replace_open: bool,
     pending_replace: Option<ReplacePlan>,
@@ -177,11 +322,13 @@ impl ProjectSearch {
             busy: false,
             error: None,
             match_case: false,
+            terms: MatchTerms::default(),
             sort: SearchSort::Relevance,
             total: 0,
             more: false,
             explanation: None,
             explanation_open: false,
+            filters_open: false,
             replace_input,
             replace_open: false,
             pending_replace: None,
@@ -229,17 +376,30 @@ impl ProjectSearch {
         let task = cx.background_executor().spawn(async move {
             smol::Timer::after(std::time::Duration::from_millis(100)).await;
             smol::unblock(move || {
-                service.search_cancellable(
-                    &root,
-                    paths.as_slice(),
-                    &query,
-                    SearchOptions {
-                        match_case,
-                        sort,
-                        limit: 100,
-                    },
-                    Some((cancellation, cancellation_generation)),
-                )
+                service
+                    .search_cancellable(
+                        &root,
+                        paths.as_slice(),
+                        &query,
+                        SearchOptions {
+                            match_case,
+                            sort,
+                            limit: 100,
+                        },
+                        Some((cancellation.clone(), cancellation_generation)),
+                    )
+                    .map(|mut response| {
+                        let terms = MatchTerms::new(&query, match_case);
+                        let rows = response
+                            .results
+                            .drain(..)
+                            .take_while(|_| {
+                                cancellation.load(Ordering::Relaxed) == cancellation_generation
+                            })
+                            .map(|hit| hit_row(hit, &terms))
+                            .collect::<Vec<_>>();
+                        (response, terms, rows)
+                    })
             })
             .await
         });
@@ -251,23 +411,9 @@ impl ProjectSearch {
                 }
                 search.busy = false;
                 match result {
-                    Ok(response) => {
-                        let query = search.query_input.read(cx).value();
-                        search.results = response
-                            .results
-                            .into_iter()
-                            .map(|hit| {
-                                let (snippet, _) =
-                                    load_hit_context(&hit.path, hit.first_line, Some(query.trim()));
-                                SearchHit {
-                                    sample: hit.relative_path.clone(),
-                                    path: hit.path,
-                                    count: hit.count,
-                                    first_line: hit.first_line,
-                                    snippet,
-                                }
-                            })
-                            .collect();
+                    Ok((response, terms, rows)) => {
+                        search.terms = terms;
+                        search.results = rows;
                         search.total = response.total;
                         search.more = response.more;
                         search.explanation =
@@ -333,6 +479,12 @@ impl ProjectSearch {
 impl Render for ProjectSearch {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let results = self.results.clone();
+        let mark = HighlightStyle {
+            color: Some(cx.theme().foreground),
+            background_color: Some(cx.theme().selection),
+            font_weight: Some(FontWeight::SEMIBOLD),
+            ..Default::default()
+        };
         let results_height = (window.viewport_size().height - px(355.)).clamp(px(140.), px(360.));
         let list_width = (window.viewport_size().width * 0.40).min(px(320.));
         let this = cx.entity();
@@ -404,9 +556,7 @@ impl Render for ProjectSearch {
                     })
                     .appearance(true),
             )
-            .child(
-                // One-click search operator filter chips — styled as tactile mineral
-                // pills distinct from the action bar below.
+            .children(self.filters_open.then(|| {
                 h_flex()
                     .w_full()
                     .flex_wrap()
@@ -486,11 +636,23 @@ impl Render for ProjectSearch {
                                     this.schedule_search(cx);
                                 }))
                         }),
-                    ),
-            )
+                    )
+            }))
             .child(
                 h_flex()
                     .gap_1()
+                    .flex_wrap()
+                    .child(
+                        Button::new("search-filters")
+                            .ghost()
+                            .xsmall()
+                            .selected(self.filters_open)
+                            .label(if norwegian { "Filtre" } else { "Filters" })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.filters_open = !this.filters_open;
+                                cx.notify();
+                            })),
+                    )
                     .child(
                         Button::new("bookmark-search")
                             .ghost()
@@ -807,7 +969,7 @@ impl Render for ProjectSearch {
             .child({
                 let selected_hit = results.get(selected_index).cloned();
                 let preview_pane = selected_hit.as_ref().map(|hit| {
-                    let (_, ctx_lines) = load_hit_context(&hit.path, hit.first_line, None);
+                    let ctx_lines = load_hit_context(hit, &self.terms, replace_open);
                     let focus_line = hit.first_line;
                     let note_title = hit
                         .path
@@ -852,7 +1014,11 @@ impl Render for ProjectSearch {
                                                 .text_xs()
                                                 .truncate()
                                                 .text_color(theme.muted_foreground)
-                                                .child(hit.sample.clone()),
+                                                .child(emphasize(
+                                                    hit.sample.clone(),
+                                                    self.terms.path_span(&hit.sample),
+                                                    mark,
+                                                )),
                                         ),
                                 )
                                 .child(
@@ -887,13 +1053,25 @@ impl Render for ProjectSearch {
                                 .gap_0p5()
                                 .children(ctx_lines.into_iter().map(|(line_no, line_text)| {
                                     let is_match = focus_line == Some(line_no);
+                                    let mut span = is_match
+                                        .then(|| first_span(&line_text, &self.terms.body))
+                                        .flatten();
+                                    let text = if line_text.is_empty() {
+                                        " ".to_string()
+                                    } else if is_match
+                                        && line_text.graphemes(true).nth(96).is_some()
+                                    {
+                                        windowed(&line_text, &mut span)
+                                    } else {
+                                        line_text
+                                    };
                                     h_flex()
                                         .w_full()
                                         .px_2()
                                         .py_0p5()
                                         .gap_2()
                                         .rounded(px(4.))
-                                        .when(is_match, |row| row.bg(theme.accent.opacity(0.24)))
+                                        .when(is_match, |row| row.bg(theme.secondary))
                                         .child(
                                             div()
                                                 .w(px(28.))
@@ -907,16 +1085,13 @@ impl Render for ProjectSearch {
                                                 .flex_1()
                                                 .min_w_0()
                                                 .text_xs()
+                                                .when(!is_match, |row| row.truncate())
                                                 .text_color(if is_match {
                                                     theme.foreground
                                                 } else {
                                                     theme.muted_foreground
                                                 })
-                                                .child(if line_text.is_empty() {
-                                                    " ".to_string()
-                                                } else {
-                                                    line_text
-                                                }),
+                                                .child(emphasize(text, span, mark)),
                                         )
                                 })),
                         )
@@ -948,24 +1123,19 @@ impl Render for ProjectSearch {
                                     .map(|n| n.to_string_lossy().to_string())
                                     .unwrap_or_default();
                                 let theme = cx.theme();
-                                let subtitle = match (&hit.snippet, hit.first_line) {
-                                    (Some(snip), Some(line)) => format!("L{line} · {snip}"),
-                                    (Some(snip), None) => snip.clone(),
-                                    (None, _) => hit.sample.clone(),
-                                };
                                 let folder = std::path::Path::new(&hit.sample)
                                     .parent()
                                     .filter(|dir| {
-                                        hit.snippet.is_some() && !dir.as_os_str().is_empty()
+                                        hit.first_line.is_some() && !dir.as_os_str().is_empty()
                                     })
                                     .map(|dir| dir.display().to_string());
                                 ListItem::new(ix)
                                     .role(Role::ListBoxOption)
                                     .aria_selected(ix == selected_index)
-                                    .accessibility_label(if hit.snippet.is_some() {
+                                    .accessibility_label(if hit.first_line.is_some() {
                                         format!(
-                                            "{name}, {}, {subtitle} · {}",
-                                            hit.count, hit.sample
+                                            "{name}, {}, {} · {}",
+                                            hit.count, hit.subtitle, hit.sample
                                         )
                                     } else {
                                         format!("{name}, {}, {}", hit.count, hit.sample)
@@ -1022,7 +1192,11 @@ impl Render for ProjectSearch {
                                                     .text_xs()
                                                     .text_color(theme.muted_foreground)
                                                     .truncate()
-                                                    .child(subtitle),
+                                                    .child(emphasize(
+                                                        hit.subtitle.clone(),
+                                                        hit.span.clone(),
+                                                        mark,
+                                                    )),
                                             ),
                                     )
                                     .on_click({
@@ -1143,6 +1317,63 @@ mod tests {
         assert_eq!(super::search_excerpt(&[line], "pier"), "See Pier");
         assert_eq!(super::search_excerpt(&[line], "Harbour"), line);
         assert_eq!(super::search_excerpt(&["```", line], "Pier"), line);
+    }
+
+    #[test]
+    fn long_utf8_subtitles_retain_the_matched_graphemes_and_byte_range() {
+        let line = format!(
+            "{}Halyards {}",
+            "ø🎧e\u{301} ".repeat(22),
+            "aft ".repeat(40)
+        );
+        let terms = super::MatchTerms::new("path:Logbook halyards -deck", false);
+        let mut hit = super::first_span(&line, &terms.body);
+        let subtitle = super::windowed(&line, &mut hit);
+        assert!(subtitle.starts_with('…') && subtitle.ends_with('…'));
+        assert_eq!(&subtitle[hit.unwrap()], "Halyards");
+        assert_eq!(super::first_span("Logbook deck", &terms.body), None);
+        assert_eq!(
+            super::first_span("Logbook/deck.md", &terms.path),
+            Some(0..7)
+        );
+    }
+
+    #[test]
+    fn table_preview_keeps_line_numbers_and_preserves_source_for_replace_and_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("note.md");
+        let line = "| [[Port|Pier]] | Halyards |";
+        std::fs::write(
+            &path,
+            format!("|Place|Sound|\n|---|---|\n{line}\n```\n{line}\n```"),
+        )
+        .unwrap();
+        let hit = super::SearchHit {
+            path,
+            count: 2,
+            first_line: Some(3),
+            sample: String::new(),
+            subtitle: String::new(),
+            span: None,
+        };
+        let terms = super::MatchTerms::new("halyards", false);
+        let preview = super::load_hit_context(&hit, &terms, false);
+        assert_eq!(preview[1], (3, "Pier · Halyards".into()));
+        assert_eq!(preview[3], (5, line.into()));
+        assert_eq!(super::load_hit_context(&hit, &terms, true)[2].1, line);
+        let hidden = super::MatchTerms::new("Port", false);
+        assert_eq!(super::load_hit_context(&hit, &hidden, false)[1].1, line);
+    }
+
+    #[test]
+    fn excerpts_respect_phrases_explicit_case_and_regex() {
+        let line = "sail ON. Sail on.";
+        let file = super::MatchTerms::new("file:deck", false);
+        assert_eq!(file.path_span("deck/Deck.md"), Some(5..9));
+        let terms = super::MatchTerms::new(r#"match-case:"Sail on""#, false);
+        assert_eq!(super::first_span(line, &terms.body), Some(9..16));
+        let terms = super::MatchTerms::new("ignore-case:/sail +on/", true);
+        assert_eq!(super::first_span(line, &terms.body), Some(0..7));
     }
 
     #[test]
