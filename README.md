@@ -170,8 +170,14 @@ Writing and searching work offline without an account. An adapter you launch
 can send attached context to its provider. Check its configuration before
 sharing a note.
 
-- Open the Agent panel next to your note. The active note is attached as context
-  automatically; add more files or folders when you need them.
+- Open the Agent panel and choose an adapter. You can draft a message before
+  selecting **Start chat**. Review the executable, arguments and working
+  directory before confirming. Starting a chat leaves the draft unsent.
+  Switching vaults ends the conversation. Returning to a vault in the same
+  window restores its unsent draft from memory.
+- The file list above your message shows the active note automatically. Remove
+  it with **×** or use **+** to attach more files. Enter sends the message and
+  file links. Shift-Enter inserts a line break.
 - Responses stream in as they are written, with clear steps for each action.
 - ACP-requested file writes arrive as a diff you **Accept** or **Reject**.
   Accepted edits to open notes go through the editor, so autosave and conflict
@@ -179,8 +185,8 @@ sharing a note.
   agent or its tools. **Accept all** and **Reject all** settle several files at
   once, and **Undo agent changes** reverts everything accepted in the last turn
   unless a file changed since.
-- Context chips show each attached file's size, and a failed start shows one
-  short line with the fix, with the raw output behind **Details**.
+- The list shows vault-relative paths and file sizes. If a start fails,
+  check **Details** when available, then **Try again**.
 - Five presets launch ACP adapters: Vibe (`vibe-acp`), Codex (`codex-acp`),
   Claude (`claude-agent-acp`), OpenCode (`opencode acp`), and Grok via OpenCode.
   Install tools separately: Vibe uses `uv tool install mistral-vibe`; Codex
