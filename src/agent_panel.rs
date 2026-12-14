@@ -597,6 +597,7 @@ impl AgentPanel {
                     review_notice(language)
                 ))
                 .show_cancel(true)
+                .cancel_text(language.text("Cancel", "Avbryt"))
                 .ok_text(language.text("Start agent", "Start agent"))
                 .on_ok(move |_, window, cx| {
                     window.close_dialog(cx);
