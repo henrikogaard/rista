@@ -180,7 +180,8 @@ impl LiveView {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::find_delta;
+    use gpui_kit::{point, px, size, Bounds, Pixels};
 
     fn row(top: f32, height: f32) -> Bounds<Pixels> {
         Bounds::new(point(px(0.), px(top)), size(px(360.), px(height)))
