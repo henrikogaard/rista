@@ -5,6 +5,7 @@ use crate::properties::frontmatter_cssclasses;
 use crate::settings::{Language, Settings};
 use crate::style_snippets::StyleSnippetCatalog;
 use crate::windows::{save_preferences, WindowManager};
+use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Disableable, Selectable, Sizable};
 use gpui_kit::prelude::FluentBuilder;
@@ -185,13 +186,26 @@ impl Panel {
             .gap_2()
             .flex_none()
             .child(
-                div().text_sm().truncate().child(
-                    doc.path
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned(),
-                ),
+                h_flex()
+                    .gap_2()
+                    .child(heading(
+                        "note-style",
+                        language.text("Note style", "Notatstil"),
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(
+                                doc.path
+                                    .file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                                    .into_owned(),
+                            ),
+                    ),
             )
             .child(
                 div()
@@ -202,6 +216,7 @@ impl Panel {
             .child(choices)
             .child(
                 h_flex()
+                    .flex_wrap()
                     .gap_2()
                     .child(
                         Button::new("reset-note-style")
@@ -331,6 +346,16 @@ fn typography_summary(
     }
 }
 
+fn heading(id: &'static str, label: &'static str) -> impl IntoElement {
+    div()
+        .id(id)
+        .role(Role::Heading)
+        .aria_label(label)
+        .flex_none()
+        .font_semibold()
+        .child(label)
+}
+
 impl Render for Panel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let app = &cx.global::<WindowManager>().settings;
@@ -342,72 +367,41 @@ impl Render for Panel {
                 "Hvelvet er endret. Åpne innstillingene på nytt.",
             ));
         }
-        let mut list = v_flex().gap_1().w_full();
         if let Some(path) = &self.root {
-            let vault = language.text("This vault", "Dette hvelvet");
+            let name = path
+                .file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy();
             view = view.child(
                 h_flex()
                     .gap_2()
                     .child(
-                        Button::new("show-vault")
-                            .small()
-                            .label(vault)
-                            .selected(!self.show_app)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_app = false;
+                        crate::settings_panel::scope_tabs(language, &name, self.show_app, cx)
+                            .on_click(cx.listener(|this, &index, _, cx| {
+                                this.show_app = index == 1;
                                 cx.notify();
                             })),
                     )
-                    .child(
-                        Button::new("show-defaults")
-                            .small()
-                            .label(language.text("App defaults", "Standardvalg"))
-                            .selected(self.show_app)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_app = true;
-                                cx.notify();
-                            })),
-                    ),
+                    .when(!self.show_app, |bar| {
+                        bar.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(name.into_owned()),
+                        )
+                    }),
             );
-            if !self.show_app {
-                view = view.child(
-                    div().truncate().text_sm().child(
-                        path.file_name()
-                            .unwrap_or(path.as_os_str())
-                            .to_string_lossy()
-                            .into_owned(),
-                    ),
-                );
-            }
-        }
-        if !self.show_app || self.root.is_none() {
-            if let Some(doc) = &self.document {
-                list = list.child(self.style_section(doc.read(cx), language, cx));
-            }
         }
         let target = if self.show_app {
             None
         } else {
             self.root.as_deref()
         };
-        let hint = if target.is_some() {
-            language.text(
-                "Settings marked App follow your app defaults.",
-                "Valg merket App følger standardvalgene i appen.",
-            )
-        } else {
-            language.text(
-                "Choose App defaults in Settings to edit values shared across vaults.",
-                "Velg Standardvalg i innstillingene for å endre verdier som deles av flere hvelv.",
-            )
-        };
-        list = list.child(
-            div()
-                .flex_none()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(hint),
-        );
+        let mut vault_rows = Vec::new();
+        let mut app_rows = Vec::new();
         let overrides = target
             .and_then(|p| app.vault_preferences.get(p))
             .cloned()
@@ -441,18 +435,17 @@ impl Render for Panel {
                 None => (&row.value, &default.value),
             };
             let value = if key == "typography" {
-                if !self.show_app && !row.overridden {
-                    language
-                        .text("Inherited from App", "Arvet fra appen")
-                        .to_owned()
-                } else {
-                    typography_summary(changed, base, language)
-                }
+                typography_summary(changed, base, language)
             } else {
                 choice_label(&row, language)
             };
             let name = format!("{reset_label} {} · {source} · {value}", row.label);
-            list = list.child(
+            let rows = if row.overridden {
+                &mut vault_rows
+            } else {
+                &mut app_rows
+            };
+            rows.push(
                 h_flex()
                     .gap_2()
                     .flex_none()
@@ -486,14 +479,6 @@ impl Render for Panel {
                                 .into_any_element()
                         },
                     ))
-                    .when(!enabled && !self.show_app && key != "typography", |line| {
-                        line.child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(source),
-                        )
-                    })
                     .when(enabled, |line| {
                         line.child(
                             Button::new(format!("reset-{key}"))
@@ -523,7 +508,7 @@ impl Render for Panel {
             );
             if key == "typography" && self.expanded && enabled {
                 for (key, value) in typography_changes(changed, base) {
-                    list = list.child(
+                    rows.push(
                         h_flex()
                             .pl_3()
                             .gap_2()
@@ -537,7 +522,45 @@ impl Render for Panel {
         if let Some(error) = self.error {
             view = view.child(div().text_color(cx.theme().danger).child(error));
         }
-        view.child(list)
+        let section = || {
+            v_flex()
+                .gap_1()
+                .w_full()
+                .flex_none()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .pt_3()
+        };
+        if !vault_rows.is_empty() {
+            view = view.child(
+                section()
+                    .child(heading(
+                        "vault-overrides",
+                        language.text("Vault overrides", "Egne valg for hvelvet"),
+                    ))
+                    .children(vault_rows),
+            );
+        }
+        if !self.show_app || self.root.is_none() {
+            if let Some(doc) = &self.document {
+                view = view.child(section().child(self.style_section(doc.read(cx), language, cx)));
+            }
+        }
+        if !app_rows.is_empty() {
+            let label = if target.is_some() {
+                language.text("From app defaults", "Fra standardvalgene i appen")
+            } else {
+                language.text("App defaults", "Standardvalg")
+            };
+            view = view.child(
+                section()
+                    .when(target.is_some() || self.root.is_none(), |section| {
+                        section.child(heading("app-defaults", label))
+                    })
+                    .children(app_rows),
+            );
+        }
+        view
     }
 }
 

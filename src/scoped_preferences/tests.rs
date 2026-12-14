@@ -326,6 +326,14 @@ fn explicit_import_matching_an_app_value_is_distinct_from_reset() {
     let (saved, _) = merge(&app, &local, &app, Some(root));
     let (mut saved, _) =
         crate::windows::merge_preferences(&local, &app, &saved, Some(Change::Import(root)));
+    let rows = saved.vault_preferences[root].rows(&app, Language::English);
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.overridden)
+            .map(|row| row.key)
+            .collect::<Vec<_>>(),
+        ["daily_dir"]
+    );
     saved.daily_dir = "New default".into();
     assert_eq!(saved.clone().for_vault(Some(root)).daily_dir, app.daily_dir);
     reset(&mut saved, Some(root), "daily_dir");

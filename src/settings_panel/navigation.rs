@@ -45,6 +45,27 @@ pub(super) fn search_prompt(language: Language) -> &'static str {
     )
 }
 
+pub(crate) fn scope_tabs(language: Language, name: &str, show_app: bool, cx: &App) -> TabBar {
+    let app = language.text("App defaults", "Standardvalg");
+    let vault = language.text("This vault", "Dette hvelvet");
+    let ring = cx.theme().ring;
+    TabBar::new("settings-scope")
+        .segmented()
+        .selected_index(usize::from(show_app))
+        .children([vault, app].into_iter().enumerate().map(|(ix, label)| {
+            Tab::new()
+                .label(label)
+                .aria_label(if ix == 0 {
+                    format!("{vault} · {name}")
+                } else {
+                    app.to_string()
+                })
+                .tab_index(0)
+                .when(ix == usize::from(show_app), |tab| tab.font_semibold())
+                .focus_visible(move |style| style.border_2().border_color(ring))
+        }))
+}
+
 impl SettingsView {
     fn filtering_shortcuts(&self) -> bool {
         matches!(
@@ -82,6 +103,11 @@ impl SettingsView {
     fn navigate(&mut self, page: Option<Target>, window: &mut Window, cx: &mut Context<Self>) {
         self.recording = None;
         self.expanded_shortcut = None;
+        self.choosing_spell_languages = false;
+        if !self.spell_language_search.read(cx).value().is_empty() {
+            self.spell_language_search
+                .update(cx, |input, cx| input.set_value("", window, cx));
+        }
         if let Some(Target::Setting(
             id @ (Setting::Gallery | Setting::WritingTypography | Setting::Vault),
         )) = page
@@ -309,8 +335,6 @@ impl SettingsView {
             .file_name()
             .unwrap_or(root.as_os_str())
             .to_string_lossy();
-        let vault = language.text("This vault", "Dette hvelvet");
-        let ring = cx.theme().ring;
         let target = if self.app_defaults {
             language
                 .text("Overrides stay in place", "Egne valg beholdes")
@@ -319,24 +343,8 @@ impl SettingsView {
             name.to_string()
         };
         bar = bar.child(
-            TabBar::new("settings-scope")
-                .segmented()
-                .selected_index(usize::from(self.app_defaults))
-                .children([vault, app].into_iter().enumerate().map(|(ix, label)| {
-                    Tab::new()
-                        .label(label)
-                        .aria_label(if ix == 0 {
-                            format!("{vault} · {name}")
-                        } else {
-                            app.to_string()
-                        })
-                        .tab_index(0)
-                        .when(ix == usize::from(self.app_defaults), |tab| {
-                            tab.font_semibold()
-                        })
-                        .focus_visible(move |style| style.border_2().border_color(ring))
-                }))
-                .on_click(cx.listener(|this, &ix: &usize, window, cx| {
+            scope_tabs(language, &name, self.app_defaults, cx).on_click(cx.listener(
+                |this, &ix: &usize, window, cx| {
                     if this.app_defaults == (ix == 1) {
                         return;
                     }
@@ -357,7 +365,8 @@ impl SettingsView {
                             this.refresh_results(cx);
                         }
                     });
-                })),
+                },
+            )),
         );
         bar.child(
             div()
