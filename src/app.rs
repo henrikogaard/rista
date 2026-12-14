@@ -128,8 +128,17 @@ type DialogConfirm = Rc<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App) -> bool
 /// confirmation callback as the primary button.
 fn dialog_footer(
     cancel: &'static str,
+    action: (&'static str, &'static str),
+    confirm: DialogConfirm,
+) -> DialogFooter {
+    dialog_footer_enabled(cancel, action, confirm, true)
+}
+
+fn dialog_footer_enabled(
+    cancel: &'static str,
     (confirm_id, confirm_label): (&'static str, &'static str),
     confirm: DialogConfirm,
+    enabled: bool,
 ) -> DialogFooter {
     DialogFooter::new()
         .child(
@@ -141,12 +150,37 @@ fn dialog_footer(
             Button::new(confirm_id)
                 .label(confirm_label)
                 .primary()
+                .disabled(!enabled)
                 .on_click(move |event, window, cx| {
                     if confirm(event, window, cx) {
                         window.close_dialog(cx);
                     }
                 }),
         )
+}
+
+/// A typed path wins over substring matches. Never choose between two
+/// possible destinations just because one happens to sort first.
+fn merge_destination<'a>(targets: &'a [String], input: &str) -> Option<&'a str> {
+    if input.trim().is_empty() {
+        return None;
+    }
+    if let Some(path) = targets.iter().find(|path| path.as_str() == input) {
+        return Some(path);
+    }
+    let input = input.trim();
+    if let Some(path) = targets
+        .iter()
+        .find(|path| path.strip_suffix(".md") == Some(input))
+    {
+        return Some(path);
+    }
+    let query = input.to_lowercase();
+    let mut matches = targets
+        .iter()
+        .filter(|path| path.to_lowercase().contains(&query));
+    let path = matches.next()?;
+    matches.next().is_none().then_some(path.as_str())
 }
 
 fn tab_label(title: &str, dirty: bool, pinned: bool, preview: bool, language: Language) -> String {
@@ -269,6 +303,23 @@ struct SettingsDetail {
     title: &'static str,
     panel: AnyView,
     back: bool,
+}
+
+/// The viewport excludes New note. Reserve the picker only when the titles
+/// would have less than about eight em each beside their close targets.
+fn crowded_tabs(width: Pixels, count: usize, ui: Metrics) -> Option<(Pixels, Pixels)> {
+    let stride = ui.target + ui.label * 8.5 + px(2.);
+    if count < 2 || width <= px(0.) || width + px(2.) >= stride * count {
+        return None;
+    }
+    let digits = count.ilog10() as usize + 1;
+    let picker = ui.icon + ui.label * digits + px(12.);
+    // Whole slots keep both neighbours legible on selection and resize.
+    // The gap before the picker is the last slot's trailing gap.
+    let available = width - picker;
+    let slots = (available / stride).floor().max(1.);
+    let tab = (available * slots.recip() - px(2.)).max(px(88.));
+    Some((tab, picker))
 }
 
 #[derive(Clone, Default)]
@@ -4719,6 +4770,7 @@ impl Workspace {
                 self.tr("Saving failed or the file changed on disk. Cancel to keep your edits.", "Lagring mislyktes eller filen ble endret på disken. Avbryt for å beholde endringene dine.")
             };
             let discard = self.tr("Close without saving", "Lukk uten å lagre");
+            let cancel = self.tr("Cancel", "Avbryt");
             window.open_alert_dialog(cx, move |dialog, _window, _cx| {
                 let target = target.clone();
                 let view = view.clone();
@@ -4726,6 +4778,7 @@ impl Workspace {
                     .title(heading.clone())
                     .description(description)
                     .show_cancel(true)
+                    .cancel_text(cancel)
                     .ok_text(discard)
                     .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
                     .on_ok(move |_, window, cx| {
@@ -6642,8 +6695,9 @@ impl Workspace {
         let language = self.settings.language;
         let order = Rc::new(RefCell::new(crate::note_composer::MergeOrder::Append));
         let tab_order = order.clone();
-        let input = self.rename_input.clone();
-        let target_input = input.clone();
+        let prompt = language.text("Search by name or path", "Søk etter navn eller sti");
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(prompt));
+        let focus_input = input.clone();
         let source_path = source.read(cx).path.clone();
         let root = self.vault.read(cx).root.clone();
         let targets = self
@@ -6660,35 +6714,38 @@ impl Workspace {
                     .and_then(|root| path.strip_prefix(root).ok())
                     .map(|relative| relative.to_string_lossy().replace('\\', "/"))
             })
-            .take(100)
             .collect::<Vec<_>>();
-        input.update(cx, |input, cx| {
-            input.set_placeholder(language.text("Name", "Navn"), window, cx);
-            input.set_value("", window, cx);
+        let targets = Rc::new(targets);
+        let refresh = cx.subscribe_in(&input, window, |_, _, event, window, _| {
+            if matches!(event, input::InputEvent::Change) {
+                window.refresh();
+            }
         });
         let view = cx.entity();
         let confirm: DialogConfirm = Rc::new({
             let view = view.clone();
             let dialog_input = input.clone();
             let dialog_source = source.clone();
+            let targets = targets.clone();
             let order = order.clone();
             move |_, window, cx| {
-                let target = dialog_input.read(cx).value().to_string();
-                if target.trim().is_empty() {
+                let Some(target) = merge_destination(&targets, &dialog_input.read(cx).value())
+                else {
+                    dialog_input.update(cx, |input, cx| input.focus(window, cx));
                     return false;
-                }
+                };
                 let order = *order.borrow();
-                let title = language.text(
-                    "Merge this note into the selected target?",
-                    "Slå sammen dette notatet med det valgte målet?",
-                );
+                let title = match language {
+                    Language::English => format!("Merge this note into “{target}”?"),
+                    Language::Norwegian => format!("Slå sammen dette notatet med «{target}»?"),
+                };
                 let description = language.text(
                     "The source note will be moved to the vault trash.",
                     "Kildenotatet flyttes til hvelvets papirkurv.",
                 );
                 let deferred_view = view.clone();
                 let deferred_source = dialog_source.clone();
-                let deferred_target = target.clone();
+                let deferred_target = target.to_owned();
                 window.close_dialog(cx);
                 window.defer(cx, move |window, cx| {
                     deferred_view.update(cx, |this, cx| this.refocus(window, cx));
@@ -6697,7 +6754,7 @@ impl Workspace {
                         let dialog_source = deferred_source.clone();
                         let target = deferred_target.clone();
                         dialog
-                            .title(title)
+                            .title(title.clone())
                             .description(description)
                             .show_cancel(true)
                             .cancel_text(language.text("Cancel", "Avbryt"))
@@ -6728,25 +6785,57 @@ impl Workspace {
                 false
             }
         });
-        window.open_dialog(cx, move |dialog, _window, _cx| {
-            let target_rows = targets
-                .iter()
-                .enumerate()
-                .map(|(index, target)| {
-                    let value = target.clone();
-                    let input = target_input.clone();
-                    Button::new(format!("composer-merge-target-{index}"))
-                        .label(target.clone())
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let _refresh = &refresh;
+            let value = input.read(cx).value();
+            let destination = merge_destination(&targets, &value);
+            let query = value.trim().to_lowercase();
+            let theme = cx.theme();
+            // Keep the resolved destination visible even beyond the row limit.
+            let others = targets.iter().map(String::as_str).filter(|target| {
+                Some(*target) != destination
+                    && (query.is_empty() || target.to_lowercase().contains(&query))
+            });
+            let target_rows = destination
+                .into_iter()
+                .chain(others)
+                .take(100)
+                .map(|target| {
+                    let selected = destination == Some(target);
+                    let value = target.to_owned();
+                    let input = input.clone();
+                    h_flex()
+                        .id(format!("composer-merge-target-{target}"))
+                        .named_action(target.to_owned(), theme.ring)
+                        .aria_selected(selected)
+                        .h(Metrics::get(cx).row)
+                        .flex_none()
+                        .px_2()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .hover(|row| row.bg(theme.muted))
+                        .when(selected, |row| {
+                            row.bg(theme.accent)
+                                .text_color(theme.accent_foreground)
+                                .font_semibold()
+                        })
+                        .child(div().text_sm().truncate().child(target.to_owned()))
                         .on_click(move |_, window, cx| {
-                            input.update(cx, |input, cx| input.set_value(value.clone(), window, cx))
+                            input.update(cx, |input, cx| {
+                                input.set_value(value.clone(), window, cx);
+                                input.focus(window, cx);
+                            })
                         })
                 })
                 .collect::<Vec<_>>();
             dialog
-                .title(language.text(
-                    "Merge current note into…",
-                    "Slå sammen gjeldende notat med…",
-                ))
+                .named_dialog(
+                    language.text(
+                        "Merge current note into…",
+                        "Slå sammen gjeldende notat med…",
+                    ),
+                    language,
+                )
                 .w(px(440.))
                 .child(
                     v_flex()
@@ -6757,25 +6846,19 @@ impl Workspace {
                                 .appearance(true),
                         )
                         .child(
-                            div()
-                                .text_xs()
-                                .text_color(_cx.theme().muted_foreground)
-                                .child(language.text(
-                                    "Enter an existing Markdown path relative to the vault.",
-                                    "Skriv inn en eksisterende Markdown-sti relativt til hvelvet.",
-                                )),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(_cx.theme().muted_foreground)
-                                .child(language.text("Choose a target", "Velg et mål")),
-                        )
-                        .child(
                             v_flex()
-                                .max_h(px(160.))
+                                .h(Metrics::get(cx).row * 5.)
                                 .overflow_y_scrollbar()
-                                .gap_1()
+                                .when(target_rows.is_empty(), |list| {
+                                    list.child(
+                                        div().text_sm().text_color(theme.muted_foreground).child(
+                                            language.text(
+                                                "No matching notes",
+                                                "Ingen samsvarende notater",
+                                            ),
+                                        ),
+                                    )
+                                })
                                 .children(target_rows),
                         )
                         .child(
@@ -6809,22 +6892,22 @@ impl Workspace {
                                 }),
                         ),
                 )
-                .footer(dialog_footer(
+                .footer(dialog_footer_enabled(
                     language.text("Cancel", "Avbryt"),
                     (
                         "composer-merge-confirm",
                         language.text("Merge", "Slå sammen"),
                     ),
                     confirm.clone(),
+                    destination.is_some(),
                 ))
                 .on_ok({
                     let confirm = confirm.clone();
                     move |event, window, cx| confirm(event, window, cx)
                 })
         });
-        let input = self.rename_input.clone();
         window.defer(cx, move |window, cx| {
-            input.update(cx, |input, cx| input.focus(window, cx))
+            focus_input.update(cx, |input, cx| input.focus(window, cx))
         });
     }
 
@@ -6854,7 +6937,6 @@ impl Workspace {
             .path
             .canonicalize()
             .unwrap_or_else(|_| source.read(cx).path.clone());
-        let target_name = target_name.trim();
         let mut target_relative = PathBuf::from(target_name);
         if target_relative.extension().is_none() {
             target_relative.set_extension("md");
@@ -10725,16 +10807,24 @@ impl Workspace {
 
     fn show_delete_confirm(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.entity();
+        let language = self.settings.language;
         let title = path
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
         window.open_alert_dialog(cx, move |dialog, _window, _cx| {
             dialog
-                .title(format!("Move “{}” to trash?", title))
-                .description("Moves it to the vault trash (.rista/trash) — restorable from the command palette.")
+                .title(match language {
+                    Language::English => format!("Move “{title}” to trash?"),
+                    Language::Norwegian => format!("Flytt «{title}» til papirkurven?"),
+                })
+                .description(language.text(
+                    "You can restore it from the vault trash (.rista/trash) using the command palette.",
+                    "Du kan gjenopprette filen fra hvelvets papirkurv (.rista/trash) via kommandopaletten.",
+                ))
                 .show_cancel(true)
-                .ok_text("Trash")
+                .cancel_text(language.text("Cancel", "Avbryt"))
+                .ok_text(language.text("Trash", "Flytt til papirkurven"))
                 .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
                 .on_ok({
                     let view = view.clone();
@@ -14610,6 +14700,68 @@ impl Workspace {
             .into_any_element()
     }
 
+    fn open_tabs_button(
+        &self,
+        group: GroupId,
+        entries: Vec<(TabToken, String)>,
+        width: Pixels,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let ui = Metrics::get(cx);
+        let count = entries.len();
+        let name = format!("{} ({count})", self.tr("Open notes", "Åpne notater"));
+        h_flex()
+            .id(("pane-tab-picker", group.value()))
+            .named_action(name.clone(), cx.theme().ring)
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(name.clone()).build(window, cx)
+            })
+            .flex_none()
+            .h(ui.target)
+            .w(width)
+            .gap_0p5()
+            .items_center()
+            .justify_center()
+            .rounded(cx.theme().radius)
+            .cursor_pointer()
+            .text_size(ui.label)
+            .text_color(cx.theme().muted_foreground)
+            .hover(|s| s.bg(cx.theme().muted).text_color(cx.theme().foreground))
+            .child(count.to_string())
+            .child(Icon::new(assets::IconName::ChevronDown).with_size(ui.icon))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(
+                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                    let origin = window
+                        .focused(cx)
+                        .unwrap_or_else(|| this.focus_handle.clone());
+                    let view = cx.weak_entity();
+                    let selected = this.layout.selected(group);
+                    let menu = PopupMenu::build(window, cx, |menu, _, _| {
+                        let mut menu = menu.action_context(origin).scrollable(true);
+                        for (token, label) in &entries {
+                            let token = *token;
+                            let view = view.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(label.clone())
+                                    .checked(selected == Some(token))
+                                    .on_click(move |_, window, _| {
+                                        let view = view.clone();
+                                        window.on_next_frame(move |window, cx| {
+                                            let _ = view.update(cx, |ws, cx| {
+                                                ws.activate_pane(group, token, window, cx)
+                                            });
+                                        });
+                                    }),
+                            );
+                        }
+                        menu
+                    });
+                    this.present_workspace_menu(menu, event.position(), window, cx);
+                }),
+            )
+    }
+
     fn render_tab_strip(
         &self,
         group: GroupId,
@@ -14645,10 +14797,14 @@ impl Workspace {
         let viewport = self.tab_viewports.get(&group).cloned().unwrap_or_default();
         let active = tabs.iter().position(|(token, _)| Some(*token) == selected);
         let tab_limit = if viewport.width > px(0.) {
-            viewport.width.clamp(px(88.), px(208.))
+            // The selected tab cannot shrink. Leave every sibling its 88px
+            // minimum and a gap before allowing the active title extra space.
+            (viewport.width - px(90.) * tabs.len().saturating_sub(1)).clamp(px(88.), px(208.))
         } else {
             px(208.)
         };
+        let crowded = crowded_tabs(viewport.width, tabs.len(), ui);
+        let mut entries = Vec::new();
         let tab_items = tabs.into_iter().enumerate().map(|(index, (token, ix))| {
             let (mut title, dirty, icon) = {
                 let doc = self.docs[ix].entity.read(cx);
@@ -14703,19 +14859,24 @@ impl Workspace {
             let is_selected = !showing_overlay && Some(token) == selected;
             let active_pane = group == self.layout.focused();
             let close_visible = is_selected && active_pane;
+            let label = tab_label(&title, dirty, pinned, preview, self.settings.language);
+            if crowded.is_some() {
+                entries.push((token, label.clone()));
+            }
             h_flex()
                 .id(("pane-tab", token.value()))
                 .group("note-tab")
-                .named_action(
-                    tab_label(&title, dirty, pinned, preview, self.settings.language),
-                    theme.ring,
-                )
+                .named_action(label, theme.ring)
                 .role(Role::Tab)
                 .aria_selected(is_selected)
                 .h(ui.target + px(2.))
-                .max_w(tab_limit)
-                .min_w(px(88.))
-                .when(is_selected, |tab| tab.flex_shrink_0())
+                .map(|tab| match crowded {
+                    Some((width, _)) => tab.w(width).flex_none(),
+                    None => tab
+                        .max_w(tab_limit)
+                        .min_w(px(88.))
+                        .when(is_selected, |tab| tab.flex_shrink_0()),
+                })
                 .items_center()
                 .map(|tab| {
                     if floating_in_title_bar {
@@ -14887,7 +15048,7 @@ impl Workspace {
             .id(("pane-tab-strip", group.value()))
             .w_full()
             .h_full()
-            .gap_0p5()
+            .gap(px(2.))
             .items_center()
             // Only the tabs scroll. Keep New note fully visible beside them.
             .child(
@@ -14897,12 +15058,15 @@ impl Workspace {
                     .aria_label(self.tr("Open notes", "Åpne notater"))
                     .min_w_0()
                     .h_full()
-                    .gap_0p5()
+                    .gap(px(2.))
                     .items_center()
                     .overflow_x_scroll()
                     .track_scroll(&viewport.scroll)
                     .children(tab_items),
             )
+            .when_some(crowded, |strip, (_, width)| {
+                strip.child(self.open_tabs_button(group, entries, width, cx))
+            })
             .child(new_tab_btn)
             .on_prepaint({
                 let ws = cx.weak_entity();
@@ -17153,13 +17317,9 @@ impl Workspace {
     }
 }
 
-/// The frontmatter banner rendered above the preview: a 160px cover strip
-/// cropped to `banner_y`, with an optional `banner_icon` overlay.
-pub(crate) fn render_banner_pub(banner: &preview::BannerSpec) -> Div {
-    render_banner(banner)
-}
-
-fn render_banner(banner: &preview::BannerSpec) -> Div {
+/// Leave room for actual text in short panes. The crop follows the rendered
+/// height, including when a split or the Find bar reduces the available space.
+pub(crate) fn render_banner(banner: &preview::BannerSpec) -> Div {
     let source: ImageSource = match &banner.source {
         preview::BannerSource::File(path) => path.clone().into(),
         preview::BannerSource::Remote(url) => url.clone().into(),
@@ -17168,15 +17328,17 @@ fn render_banner(banner: &preview::BannerSpec) -> Div {
     div()
         .w_full()
         .h(px(160.))
+        .max_h(relative(0.25))
         .flex_none()
         .overflow_hidden()
         .relative()
         .child(
             img(source)
+                .absolute()
                 .w_full()
-                .h(px(320.))
+                .h(relative(2.))
                 .object_fit(ObjectFit::Cover)
-                .mt(px(-160. * y)),
+                .top(relative(-y)),
         )
         .when_some(banner.icon.clone(), |this, icon| {
             this.child(
@@ -17933,7 +18095,23 @@ mod hover_preview_tests {
 
 #[cfg(test)]
 mod preview_tab_tests {
-    use super::{preview_tab_is_replaceable, tab_label, Language};
+    use super::{crowded_tabs, preview_tab_is_replaceable, px, tab_label, Language};
+    use crate::workspace_design::Density;
+
+    #[test]
+    fn crowded_strip_fits_whole_tabs_and_a_picker_without_changing_roomy_tabs() {
+        let ui = Density::Compact.metrics(13.);
+        let width = px(505.);
+        assert!(crowded_tabs(width, 3, ui).is_none());
+        assert!(crowded_tabs(px(0.), 6, ui).is_none());
+        assert!(crowded_tabs(px(90.), 1, ui).is_none());
+        let (tab, picker) = crowded_tabs(width, 6, ui).unwrap();
+        assert!(tab > px(140.));
+        assert!(((tab + px(2.)) * 3. + picker - width).abs() < px(0.01));
+        let (single, larger_picker) = crowded_tabs(px(182.), 12, ui).unwrap();
+        assert!(larger_picker > picker);
+        assert_eq!(single + px(2.) + larger_picker, px(182.));
+    }
 
     #[test]
     fn tab_names_keep_disambiguation_and_localize_only_present_states() {
@@ -17968,8 +18146,23 @@ mod preview_tab_tests {
 
 #[cfg(test)]
 mod composer_path_reference_tests {
-    use super::apply_composer_path_list;
+    use super::{apply_composer_path_list, merge_destination};
     use crate::document::{ComposerHistoryDirection, ComposerPathValueChange};
+
+    #[test]
+    fn merge_requires_an_unambiguous_destination_even_outside_the_visible_rows() {
+        let mut paths = vec!["A/Plan.md".to_string(), "B/Blå.md".to_string()];
+        paths.extend((0..100).map(|n| format!("Log/{n}.md")));
+        paths.push("Plan.md".into());
+        assert_eq!(merge_destination(&paths, ""), None);
+        assert_eq!(merge_destination(&paths, "pla"), None);
+        assert_eq!(merge_destination(&paths, "404"), None);
+        assert_eq!(merge_destination(&paths, "Plan"), Some("Plan.md"));
+        assert_eq!(merge_destination(&paths, "A/Plan.md"), Some("A/Plan.md"));
+        assert_eq!(merge_destination(&paths, "BLÅ"), Some("B/Blå.md"));
+        paths.insert(0, "Plan.md.md".into());
+        assert_eq!(merge_destination(&paths, "Plan.md"), Some("Plan.md"));
+    }
 
     #[test]
     fn note_composer_path_history_only_changes_the_captured_unchanged_slot() {

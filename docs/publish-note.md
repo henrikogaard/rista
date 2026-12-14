@@ -5,6 +5,8 @@ Rísta takes a snapshot of this editor, including unsaved changes. You can keep
 writing without publishing or creating an account.
 
 1. Review the page title, size, embedded PNGs, outgoing links and omissions.
+   The count includes every omitted link. The list shows each affected
+   destination once and explains why it was left out.
    **Preview in browser** opens the exact HTML in a temporary local file.
    Look through the text, code, pictures and links for anything personal.
    Keep the dialog open while reading the preview.
@@ -53,7 +55,9 @@ and retry. Nothing publishes automatically.
 Åpne et lagret Markdown-notat, trykk **⌘K** og velg **Publiser notat lokalt…**.
 Forhåndsvisningen tar med ulagrede endringer fra dette øyeblikket.
 
-1. Kontroller sidetittel, bilder, eksterne lenker og utelatelser. Velg
+1. Kontroller sidetittel, bilder, eksterne lenker og utelatelser.
+   Alle utelatte lenker telles. Listen viser hvert mål én gang og forklarer
+   hvorfor det ble utelatt. Velg
    **Vis i nettleser** for å lese den nøyaktige HTML-filen. La dialogen
    stå åpen mens du leser gjennom teksten og ser på bildene.
 2. Velg **Velg lokal mappe…** og bruk en egen mappe utenfor hvelvet.

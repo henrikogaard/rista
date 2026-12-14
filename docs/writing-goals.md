@@ -20,7 +20,7 @@ Escape cancels. Reaching a target leaves the editor in focus.
 ## Choose what you see
 
 Open **Settings → Toolbars and status bar** (⌘,). Under **Status bar**, use
-**Pin** or **Hide** for words, characters, reading time, the selection and
+the switches to show or hide words, characters, reading time, the selection and
 each goal. **Zen** beside each figure controls it separately in Zen mode
 (⌘⇧Enter). Zen starts empty. To hide all figures, hide each one and turn
 off its Zen button. This preserves the goals. The status bar still reports
@@ -58,7 +58,7 @@ Escape avbryter. Du kan fortsette å skrive når du når målet.
   å starte på nytt. Økten slutter når du lukker fanen eller avslutter appen.
 
 Åpne **Innstillinger → Verktøylinjer og statuslinje** (⌘,). Under
-**Statuslinje** velger du **Fest** eller **Skjul** for ord, tegn, lesetid,
+**Statuslinje** bruker du bryterne til å vise eller skjule ord, tegn, lesetid,
 markert tekst og hvert mål. Velg **Zen** ved siden av hvert tall du vil se
 i Zen-modus (⌘⇧Enter). Som standard er alle tall skjult der. Du kan skjule
 alle tall begge steder uten å miste målene. Statuslinjen viser fortsatt

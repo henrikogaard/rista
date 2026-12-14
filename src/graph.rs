@@ -1358,13 +1358,34 @@ impl Render for GraphView {
             },
         );
 
-        // Prioritize the hovered, then the center label; cull overlapping
-        // titles before layout. Local graphs label every visible note.
-        let mut labels = crate::graph_layout::LabelGrid::new(LABEL_SIZE);
         let pane = [
             last_bounds.size.width.into(),
             last_bounds.size.height.into(),
         ];
+        let mut labels = crate::graph_layout::LabelGrid::new(LABEL_SIZE);
+        // Reserve the dots before placing inspector labels. Even
+        // nodes without a visible title can sit under the active name.
+        let label_radius = |ix: usize| {
+            let r = self.node_radius(ix) * scale;
+            if !self.docked {
+                return r;
+            }
+            let r = if self.nodes[ix].attachment {
+                r * 0.8
+            } else {
+                r
+            };
+            r.max(2.5) + if focus == Some(ix) { 3. } else { 0. }
+        };
+        if self.docked {
+            for (ix, n) in self.nodes.iter().enumerate().filter(|(i, _)| shown[*i]) {
+                let c = self.to_screen(n.pos, last_bounds) - last_bounds.origin;
+                labels.reserve_node([c.x.into(), c.y.into()], label_radius(ix));
+            }
+        }
+        // Hover and centre get first choice. In a packed inspector,
+        // keep the first obstructed priority title in the caption.
+        let mut caption_label = None;
         let first = self
             .hovered
             .into_iter()
@@ -1390,13 +1411,15 @@ impl Render for GraphView {
             })
             .filter_map(|(ix, n)| {
                 let c = self.to_screen(n.pos, last_bounds) - last_bounds.origin;
-                labels
-                    .place(
-                        [c.x.into(), c.y.into()],
-                        self.node_radius(ix) * self.scale,
-                        pane,
-                    )
-                    .map(|position| (ix, n, position))
+                let position = labels.place([c.x.into(), c.y.into()], label_radius(ix), pane);
+                if self.docked
+                    && position.is_none()
+                    && (Some(ix) == hovered || Some(ix) == focus)
+                    && caption_label.is_none()
+                {
+                    caption_label = Some(n.label.clone());
+                }
+                position.map(|origin| (ix, n, origin))
             })
             .map(|(ix, n, [left, top])| {
                 let lift = self.hovered == Some(ix) || focus == Some(ix);
@@ -1609,6 +1632,10 @@ impl Render for GraphView {
                     "Rull for å zoome, dra for å flytte"
                 )
             )
+        };
+        let caption = match caption_label {
+            Some(label) => format!("{label} · {caption}"),
+            None => caption,
         };
         let canvas_view = canvas_view.child(canvas.size_full()).children(label_layer);
         let caption = div()

@@ -232,12 +232,16 @@ impl Workspace {
                     .icon(assets::IconName::AppWindow)
             })
             .collect::<Vec<_>>();
-        let commands = [
-            PaletteCmd::WorkspacePresets,
-            PaletteCmd::SaveWorkspace,
-            PaletteCmd::RenameWorkspace,
-            PaletteCmd::DeleteWorkspace,
-        ];
+        let commands: &[PaletteCmd] = if names.is_empty() {
+            &[PaletteCmd::SaveWorkspace, PaletteCmd::WorkspacePresets]
+        } else {
+            &[
+                PaletteCmd::WorkspacePresets,
+                PaletteCmd::SaveWorkspace,
+                PaletteCmd::RenameWorkspace,
+                PaletteCmd::DeleteWorkspace,
+            ]
+        };
         let management = commands
             .iter()
             .map(|command| {
@@ -250,9 +254,17 @@ impl Workspace {
             })
             .collect::<Vec<_>>();
         let state = cx.new(|cx| CommandState::new(window, cx));
-        let focus_state = state.clone();
+        let focus_once = std::cell::Cell::new(true);
         let view = cx.entity();
         window.open_dialog(cx, move |dialog, window, _| {
+            // The first render chooses the list or the search field as the
+            // focus target. Focusing earlier can land on a hidden input.
+            if focus_once.take() {
+                let state = state.downgrade();
+                window.on_next_frame(move |window, cx| {
+                    let _ = state.update(cx, |state, cx| state.focus(window, cx));
+                });
+            }
             dialog
                 .w(window.rem_size() * 30.)
                 .title(match language {
@@ -263,7 +275,7 @@ impl Workspace {
                 .child(
                     Command::new(&state)
                         .placeholder(language.text("Find a layout…", "Finn et oppsett…"))
-                        .searchable(true)
+                        .searchable(!names.is_empty())
                         .filterable(true)
                         .max_h(rems(24.))
                         .group(
@@ -274,7 +286,14 @@ impl Workspace {
                         .when(manage, |picker| {
                             picker.group(
                                 CommandGroup::new()
-                                    .label(language.text("Manage layouts", "Administrer oppsett"))
+                                    .label(if names.is_empty() {
+                                        language.text(
+                                            "No saved layouts yet",
+                                            "Ingen lagrede oppsett ennå",
+                                        )
+                                    } else {
+                                        language.text("Manage layouts", "Administrer oppsett")
+                                    })
                                     .items(management.clone()),
                             )
                         })
@@ -320,9 +339,6 @@ impl Workspace {
                         })
                     }
                 })
-        });
-        window.defer(cx, move |window, cx| {
-            focus_state.update(cx, |state, cx| state.focus(window, cx))
         });
     }
 

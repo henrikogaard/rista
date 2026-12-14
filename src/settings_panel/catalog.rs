@@ -177,12 +177,13 @@ pub(super) fn search(index: &[Entry], query: &str) -> Vec<Target> {
         .filter(|entry| entry.matches(&query))
         .map(|entry| entry.target)
         .collect();
-    // For example, "line" should reach Line numbers before the "long lines"
-    // keyword for Soft wrap. Keep catalogue order within each rank.
+    // Keep keyboard traversal in display order. Within each group, a label
+    // prefix (e.g. Line numbers) outranks a keyword (Soft wrap's "long lines").
     matches.sort_by_cached_key(|target| {
-        ![Language::English, Language::Norwegian]
+        let prefix = [Language::English, Language::Norwegian]
             .iter()
-            .any(|&language| target.label(language).to_lowercase().starts_with(&query))
+            .any(|&language| target.label(language).to_lowercase().starts_with(&query));
+        (matches!(target, Target::Shortcut(_)), !prefix)
     });
     matches
 }
@@ -399,6 +400,27 @@ mod tests {
                 matches!(search(&index, query).first(), Some(Target::Setting(id)) if *id == expected),
                 "{query}"
             );
+        }
+    }
+
+    #[test]
+    fn mixed_search_keeps_setting_matches_together_before_shortcut_editors() {
+        let index = entries(Language::Norwegian, |_| None);
+        for query in ["theme", "tema"] {
+            let found = search(&index, query);
+            let split = found
+                .iter()
+                .position(|target| matches!(target, Target::Shortcut(_)))
+                .unwrap();
+            assert!(found[..split]
+                .iter()
+                .any(|target| matches!(target, Target::Setting(Setting::Dark))));
+            assert!(found[split..]
+                .iter()
+                .all(|target| matches!(target, Target::Shortcut(_))));
+            assert!(found[split..].iter().any(
+                |target| matches!(target, Target::Shortcut(spec) if spec.id == "theme_gallery")
+            ));
         }
     }
 

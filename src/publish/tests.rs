@@ -3,6 +3,27 @@ use crate::export::tests::style;
 use std::fs;
 
 #[test]
+fn review_groups_a_private_note_across_link_spellings_but_counts_every_link() {
+    let root = Path::new("/vault");
+    let page = render(
+        "[[Missing]] [[Sound map]] [listen](Sound%20map.md) [[Missing]]",
+        &root.join("Logbook/Here.md"),
+        Some(root),
+        &[root.join("Logbook/Sound map.md")],
+        &style(),
+        &HashMap::new(),
+    )
+    .unwrap();
+    assert_eq!(page.omitted_links, 4);
+    assert_eq!(page.omitted_targets.len(), 2);
+    assert_eq!(page.omitted_targets[0].target, "Logbook/Sound map.md");
+    assert_eq!(page.omitted_targets[0].reason, Reason::Excluded);
+    assert_eq!(page.omitted_targets[1].reason, Reason::Unresolved);
+    assert!(!page.html.contains("Sound%20map.md"));
+    assert!(!page.html.contains("/vault"));
+}
+
+#[test]
 fn publish_only_the_selected_body_and_reviewed_pixels() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -115,7 +136,9 @@ fn publish_maps_only_unambiguous_included_links_and_tracks_anchors() {
         ["blue.html#siste-år", "blue.html#siste-år", "#åpent-hav"]
     );
     assert_eq!(page.omitted_links, 1);
-    assert_eq!(page.omitted_targets, ["Blå"]);
+    assert_eq!(page.omitted_targets.len(), 1);
+    assert_eq!(page.omitted_targets[0].target, "Blå");
+    assert_eq!(page.omitted_targets[0].reason, Reason::Ambiguous);
     assert_eq!(page.html.matches(r#"href="blue.html#siste-år""#).count(), 2);
     assert!(!page.html.contains("/vault"));
 }

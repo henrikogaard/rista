@@ -1,10 +1,11 @@
 //! Force approximation, viewport fitting and label spacing, independent of rendering.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub struct LabelGrid {
     size: [f32; 2],
     occupied: HashSet<(i32, i32)>,
+    nodes: HashMap<(i32, i32), Vec<[f32; 3]>>,
 }
 
 impl LabelGrid {
@@ -12,6 +13,19 @@ impl LabelGrid {
         Self {
             size,
             occupied: HashSet::new(),
+            nodes: HashMap::new(),
+        }
+    }
+
+    /// Index the painted dot (including any halo) with two pixels of
+    /// breathing room. Only nearby dots need testing for each title.
+    pub fn reserve_node(&mut self, [x, y]: [f32; 2], radius: f32) {
+        let r = radius + 2.;
+        let [w, h] = self.size;
+        for row in ((y - r) / h).floor() as i32..=((y + r) / h).floor() as i32 {
+            for col in ((x - r) / w).floor() as i32..=((x + r) / w).floor() as i32 {
+                self.nodes.entry((col, row)).or_default().push([x, y, r]);
+            }
         }
     }
 
@@ -36,6 +50,15 @@ impl LabelGrid {
         let cells = [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)];
         if cells.iter().any(|cell| self.occupied.contains(cell)) {
             return false;
+        }
+        let [left, top] = origin;
+        let [w, h] = self.size;
+        for nodes in cells.iter().filter_map(|cell| self.nodes.get(cell)) {
+            for &[x, y, r] in nodes {
+                if x + r > left && x - r < left + w && y + r > top && y - r < top + h {
+                    return false;
+                }
+            }
         }
         self.occupied.extend(cells);
         true
@@ -215,6 +238,26 @@ mod tests {
         assert_eq!(labels.place([180., 150.], 7., pane), Some([120., 160.]));
         assert_eq!(labels.place([190., 150.], 7., pane), Some([130., 120.]));
         assert_eq!(labels.place([-1., 140.], 7., pane), None);
+    }
+
+    #[test]
+    fn inspector_titles_avoid_neighbouring_dots_and_halos() {
+        // Coast Journal at 2×, expressed in logical pixels. Two neighbours
+        // flank the centre just below, leaving room for its title above.
+        let pane = [280., 196.];
+        let mut labels = LabelGrid::new([120., 20.]);
+        labels.reserve_node([130., 89.], 6.);
+        labels.reserve_node([98., 103.], 3.);
+        labels.reserve_node([158., 99.], 3.);
+        labels.reserve_node([130., 54.], 3.);
+        assert_eq!(labels.place([130., 89.], 6., pane), Some([70., 60.]));
+        // A lower-priority title can't cover the centre's ring, or the
+        // title already placed immediately above it.
+        assert_eq!(labels.place([130., 54.], 3., pane), Some([70., 28.]));
+        let mut dense = LabelGrid::new([120., 20.]);
+        dense.reserve_node([130., 75.], 3.);
+        dense.reserve_node([191., 103.], 3.);
+        assert_eq!(dense.place([130., 89.], 6., pane), None);
     }
 
     #[test]

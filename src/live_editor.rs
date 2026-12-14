@@ -2564,6 +2564,7 @@ impl Render for LiveView {
             .line_height(relative(metrics.line_height))
             .w_full()
             .min_h_full()
+            .flex_shrink_0()
             .map(|el| page.column(el))
             .map(|el| style.typography.spaced(el))
             .pt_4()
@@ -3033,7 +3034,6 @@ impl Render for LiveView {
                 cx.stop_propagation();
             }))
             .when_some(style.colors.get("background").copied(), |el, bg| el.bg(bg))
-            .when_some(banner, |el, b| el.child(crate::app::render_banner_pub(&b)))
             .child(
                 div()
                     .relative()
@@ -3044,6 +3044,7 @@ impl Render for LiveView {
                         div()
                             .id("live-preview-scroll")
                             .size_full()
+                            .v_flex()
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll)
                             .on_mouse_up_out(
@@ -3059,6 +3060,7 @@ impl Render for LiveView {
                                     this.deactivate_block(window, cx);
                                 }
                             }))
+                            .when_some(banner, |el, b| el.child(crate::app::render_banner(&b)))
                             .child(column),
                     )
                     .vertical_scrollbar(&self.scroll),

@@ -4949,23 +4949,21 @@ impl BaseView {
                 if !in_month {
                     cell = cell.bg(theme.secondary.opacity(0.4));
                 }
-                if is_today {
-                    cell = cell.border_color(theme.accent);
-                }
                 let num = div()
-                    .w_full()
-                    .text_right()
+                    .px_1()
                     .text_xs()
                     .text_color(if is_today {
-                        theme.accent
+                        theme.accent_foreground
                     } else if in_month {
                         theme.foreground
                     } else {
                         theme.muted_foreground
                     })
-                    .when(is_today, |d| d.font_semibold())
+                    .when(is_today, |d| {
+                        d.font_semibold().rounded_sm().bg(theme.accent)
+                    })
                     .child(format!("{}", day.day()));
-                cell = cell.child(num);
+                cell = cell.child(h_flex().w_full().justify_end().child(num));
                 for (k, (title, path)) in items.iter().take(2).enumerate() {
                     let path = path.clone();
                     let workspace = self.workspace.clone();
@@ -7193,7 +7191,7 @@ impl Render for BaseView {
                                             .child(
                                                 div()
                                                     .text_sm()
-                                                    .text_color(theme.accent)
+                                                    .text_color(theme.foreground)
                                                     .child("New formula…"),
                                             )
                                             .on_click(move |_, window, cx| {
