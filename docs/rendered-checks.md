@@ -69,7 +69,10 @@ list unchecked in the repository and put results in the run's evidence folder.
 - [ ] **Search.** Press `⌘⇧F` and enter `halyards`. Expect **Sound map**
   and **The last ferry**. Check that the preview shows the selected match.
   Press Escape, open **The last ferry** in Source and use `⌘F` to find
-  `granite` within the note. Verify where keyboard focus returns.
+  `granite` within the note. Verify where keyboard focus returns. Repeat
+  in Live, press Escape, type `x` and save. Only `granite` should change
+  to `granitex`. Check the opening YAML delimiter and the space above
+  the first heading. Undo and save to restore the original bytes.
 - [ ] **Folder and database.** Click **Logbook**. Expect two pinned cards,
   three other note cards and **Index**. Open **Index.base** and check that
   the Journal table lists six Markdown files, including the introduction.
