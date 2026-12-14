@@ -285,8 +285,11 @@ impl Workspace {
                             .when(height.is_none(), |el| {
                                 el.max_h(match panel {
                                     Panel::Links => ui.row * 18.,
-                                    // A task has a title and a source line.
-                                    Panel::Tasks => (ui.label + ui.caption + px(18.)) * 6.,
+                                    // Allow the heading plus six tasks, including wrapped
+                                    // two-line titles, their source and vertical padding.
+                                    Panel::Tasks => {
+                                        ui.row + (ui.label * 2. + ui.caption + px(22.)) * 6.
+                                    }
                                     _ => ui.row * 9.,
                                 })
                             })
