@@ -130,14 +130,30 @@ impl Workspace {
         let ui = Metrics::get(cx);
         let files = prefs.files.unwrap_or(self.settings.folder_file_list);
         let current = (!files).then_some(prefs.layout.unwrap_or(page.config.layout));
-        let label = self.tr("My view", "Min visning");
+        // Use the label's position for reset so changing the layout never
+        // inserts another action after the view choices.
+        let label = if *prefs == Preferences::default() {
+            ui.section(self.tr("My view", "Min visning"), cx)
+        } else {
+            h_flex().child(
+                Button::new("folder-reset")
+                    .ghost()
+                    .small()
+                    .min_h(ui.target)
+                    .icon(assets::IconName::RotateCcw)
+                    .label(self.tr("Reset my view", "Tilbakestill min visning"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.update_folder_preferences(|prefs| *prefs = Preferences::default(), cx);
+                    })),
+            )
+        };
         let mut picker = h_flex()
             .max_w_full()
             .items_center()
+            .justify_end()
             .gap_x(px(2.))
             .gap_y(px(6.))
-            .flex_wrap()
-            .when(show_path, |row| row.child(ui.section(label, cx).mr(ui.gap)));
+            .flex_wrap();
         for (ix, (layout, en, nb)) in [
             (Some(folder::Layout::List), "List", "Liste"),
             (Some(folder::Layout::Cards), "Cards", "Kort"),
@@ -169,52 +185,43 @@ impl Workspace {
                 })),
             );
         }
-        let picker = picker
-            .when(!files, |picker| {
-                picker.child(
-                    ui.choice(
-                        Button::new("folder-sections")
-                            .ghost()
-                            .small()
-                            .ml(ui.gap - px(2.))
-                            .icon(assets::IconName::SlidersHorizontal)
-                            .label(self.tr("Sections", "Seksjoner")),
-                        page.customizing,
-                        cx,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(page) = &mut this.folder {
-                            page.customizing = !page.customizing;
-                            page.scroll.set_offset(point(px(0.), px(0.)));
-                            cx.notify();
-                        }
-                    })),
-                )
-            })
-            .when(*prefs != Preferences::default(), |picker| {
-                picker.child(
-                    Button::new("folder-reset")
+        if !files {
+            picker = picker.child(
+                ui.choice(
+                    Button::new("folder-sections")
                         .ghost()
                         .small()
-                        .min_h(ui.target)
-                        .icon(assets::IconName::RotateCcw)
-                        .label(self.tr("Reset my view", "Tilbakestill min visning"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.update_folder_preferences(
-                                |prefs| *prefs = Preferences::default(),
-                                cx,
-                            );
-                        })),
+                        .ml(ui.gap - px(2.))
+                        .icon(assets::IconName::SlidersHorizontal)
+                        .label(self.tr("Sections", "Seksjoner")),
+                    page.customizing,
+                    cx,
                 )
-            });
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(page) = &mut this.folder {
+                        page.customizing = !page.customizing;
+                        page.scroll.set_offset(point(px(0.), px(0.)));
+                        cx.notify();
+                    }
+                })),
+            );
+        }
 
-        // The vault home already shows its name in the title below this row.
-        let location = if show_path {
-            self.folder_breadcrumb(&page.path, cx)
-        } else {
-            ui.section(label, cx)
-        };
-        ui.page_header().child(location).child(picker)
+        // A wrapped breadcrumb leaves the same right anchor as vault home.
+        ui.page_header()
+            .when(show_path, |row| {
+                row.child(self.folder_breadcrumb(&page.path, cx))
+            })
+            .child(
+                h_flex()
+                    .max_w_full()
+                    .ml_auto()
+                    .when(!show_path, |row| row.w_full())
+                    .flex_wrap()
+                    .gap(ui.gap)
+                    .child(label)
+                    .child(picker.ml_auto()),
+            )
     }
 
     pub(super) fn edit_sections(&self, prefs: &Preferences, cx: &mut Context<Self>) -> Div {
