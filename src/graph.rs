@@ -96,6 +96,7 @@ pub struct GraphView {
 const REPULSION: f32 = 110.0; // ideal spacing k
 const STEPS_INIT: u32 = 120; // silent warmup before first paint
 const STEPS_LIVE: u32 = 600; // animated settle
+const SMALL_MAP: usize = 48;
 const LABEL_SIZE: [f32; 2] = [120., 20.];
 /// `highlight_palette` length — groups past it keep the default fill.
 const GROUP_COLORS: usize = 6;
@@ -911,13 +912,19 @@ impl GraphView {
             disp[*b].x -= fx;
             disp[*b].y -= fy;
         }
-        // Gentle pull to center keeps stray clusters on screen.
+        // On small maps tighten the pull on all components equally so
+        // isolated nodes don't shrink the linked group when fitting the map.
+        let pull = if ids.len() <= SMALL_MAP { 0.65 } else { 0.04 };
         for (node, dvec) in self.nodes.iter().zip(disp.iter_mut()) {
-            dvec.x -= node.pos.x * 0.04;
-            dvec.y -= node.pos.y * 0.04;
+            dvec.x -= node.pos.x * pull;
+            dvec.y -= node.pos.y * pull;
         }
-        // Cool the temperature; cap displacement by it.
-        let t = (STEPS_LIVE as f32 * 0.5) * (self.steps as f32 / STEPS_LIVE as f32) + 1.0;
+        // Small maps already get a full warm-up. A fresh 300-unit step
+        // would throw their labels across the pane on every frame.
+        if ids.len() <= SMALL_MAP {
+            self.steps = self.steps.min(48);
+        }
+        let t = self.steps as f32 * 0.5 + 1.;
         let mut max_move = 0f32;
         for ((node, dvec), shown) in self.nodes.iter_mut().zip(disp.iter()).zip(shown) {
             if node.pinned || !shown {
@@ -1145,6 +1152,7 @@ impl Render for GraphView {
                     || (self.active.is_some() && n.path.as_ref() == self.active.as_ref())
             })
             .collect();
+        let focus = self.local.or_else(|| ring.iter().position(|ring| *ring));
         let edge_color = theme.border;
         let edge_lit = theme.muted_foreground;
         let node_fill = theme.primary;
@@ -1353,14 +1361,17 @@ impl Render for GraphView {
         // Prioritize the hovered, then the center label; cull overlapping
         // titles before layout. Local graphs label every visible note.
         let mut labels = crate::graph_layout::LabelGrid::new(LABEL_SIZE);
+        let pane = [
+            last_bounds.size.width.into(),
+            last_bounds.size.height.into(),
+        ];
         let first = self
             .hovered
             .into_iter()
-            .chain(self.local.filter(|c| Some(*c) != self.hovered));
+            .chain(focus.filter(|c| Some(*c) != self.hovered));
         let label_layer = first
             .chain(
-                (0..self.nodes.len())
-                    .filter(|ix| Some(*ix) != self.hovered && Some(*ix) != self.local),
+                (0..self.nodes.len()).filter(|ix| Some(*ix) != self.hovered && Some(*ix) != focus),
             )
             .filter(|ix| shown[*ix])
             .map(|ix| (ix, &self.nodes[ix]))
@@ -1368,45 +1379,40 @@ impl Render for GraphView {
                 self.hovered == Some(*ix)
                     || if !self.filter.is_empty() {
                         self.base_fade(*ix) >= 1.0
-                    } else if self.local.is_some() {
+                    } else if self.local.is_some()
+                        || self.nodes.len() <= SMALL_MAP
+                        || focus == Some(*ix)
+                    {
                         !n.ghost
                     } else {
                         n.degree >= 3 && !n.ghost
                     }
             })
-            // Off-pane labels still cost layout — big vaults have thousands.
-            .filter(|(ix, n)| {
+            .filter_map(|(ix, n)| {
                 let c = self.to_screen(n.pos, last_bounds) - last_bounds.origin;
-                let top = c.y + px(self.node_radius(*ix) * self.scale + 2.);
-                c.x > px(-60.)
-                    && c.x < last_bounds.size.width + px(60.)
-                    && top > px(-20.)
-                    && top < last_bounds.size.height
+                labels
+                    .place(
+                        [c.x.into(), c.y.into()],
+                        self.node_radius(ix) * self.scale,
+                        pane,
+                    )
+                    .map(|position| (ix, n, position))
             })
-            .filter(|(ix, n)| {
-                let c = self.to_screen(n.pos, last_bounds) - last_bounds.origin;
-                labels.insert([
-                    f32::from(c.x) - LABEL_SIZE[0] / 2.,
-                    f32::from(c.y) + self.node_radius(*ix) * self.scale + 2.,
-                ])
-            })
-            .map(|(ix, n)| {
-                // to_screen gives window-absolute points; absolute
-                // positioning here is relative to the pane's origin.
-                let c = self.to_screen(n.pos, last_bounds) - last_bounds.origin;
-                let r = px(self.node_radius(ix) * self.scale);
-                let lift = self.hovered == Some(ix);
+            .map(|(ix, n, [left, top])| {
+                let lift = self.hovered == Some(ix) || focus == Some(ix);
                 let fade = self.base_fade(ix);
                 div()
                     .absolute()
-                    .left(c.x - px(LABEL_SIZE[0] / 2.))
-                    .top(c.y + r + px(2.))
+                    .left(px(left))
+                    .top(px(top))
                     .w(px(LABEL_SIZE[0]))
                     .flex()
                     .justify_center()
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(12.))
+                            .line_height(px(LABEL_SIZE[1]))
+                            .when(lift, |d| d.font_medium())
                             .text_color(if lift {
                                 theme.foreground
                             } else {
@@ -1569,40 +1575,50 @@ impl Render for GraphView {
             .iter()
             .filter(|(a, b)| shown[*a] && shown[*b])
             .count();
-        let canvas_view = canvas_view
-            .child(canvas.size_full())
-            .children(label_layer)
-            .child(
-                // Caption — bottom-left, muted.
-                div()
-                    .absolute()
-                    .bottom_3()
-                    .left_4()
-                    .text_xs()
-                    .text_color(theme.muted_foreground.opacity(0.7))
-                    .child(if !self.filter.is_empty() {
-                        let matches = self
-                            .nodes
-                            .iter()
-                            .zip(&shown)
-                            .filter(|(n, shown)| {
-                                **shown && n.label.to_lowercase().contains(self.filter.as_str())
-                            })
-                            .count();
-                        format!("{matches} matching · {notes} notes · {links} links")
-                    } else {
-                        match self.local {
-                            Some(_c) if self.docked => format!("{notes} notes · {links} links"),
-                            Some(c) => format!(
-                                "local graph · {} · {notes} notes · {links} links",
-                                self.nodes[c].label,
-                            ),
-                            None => format!(
-                                "{notes} notes · {links} links · scroll to zoom, drag to pan"
-                            ),
-                        }
-                    }),
-            );
+        let tr = |en, nb| self.localized(cx, en, nb);
+        let counts = format!(
+            "{notes} {} · {links} {}",
+            if notes == 1 {
+                tr("note", "notat")
+            } else {
+                tr("notes", "notater")
+            },
+            if links == 1 {
+                tr("link", "lenke")
+            } else {
+                tr("links", "lenker")
+            }
+        );
+        let caption = if !self.filter.is_empty() {
+            let matches = self
+                .nodes
+                .iter()
+                .zip(&shown)
+                .filter(|(n, shown)| **shown && n.label.to_lowercase().contains(&self.filter))
+                .count();
+            format!("{matches} {} · {counts}", tr("matching", "treff"))
+        } else if self.docked {
+            counts
+        } else if let Some(c) = self.local {
+            format!("{counts} · {}", self.nodes[c].label)
+        } else {
+            format!(
+                "{counts} · {}",
+                tr(
+                    "Scroll to zoom, drag to pan",
+                    "Rull for å zoome, dra for å flytte"
+                )
+            )
+        };
+        let canvas_view = canvas_view.child(canvas.size_full()).children(label_layer);
+        let caption = div()
+            .flex_shrink_0()
+            .px_3()
+            .py_2()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .truncate()
+            .child(caption);
         // Legend — the colored groups on the map, palette order.
         let mut on_map = [false; GROUP_COLORS];
         for slot in self
@@ -1637,7 +1653,10 @@ impl Render for GraphView {
                         }),
                 )
         });
-        root.child(canvas_view).children(legend).into_any_element()
+        root.child(canvas_view)
+            .child(caption)
+            .children(legend)
+            .into_any_element()
     }
 }
 

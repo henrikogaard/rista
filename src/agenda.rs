@@ -88,10 +88,11 @@ impl Workspace {
                 _subscriptions: [files, search],
             }
         });
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, window, _| {
             dialog
-                .title(language.text("Task agenda", "Oppgaveagenda"))
-                .w(px(650.))
+                .named_dialog(language.text("Task agenda", "Oppgaveagenda"), language)
+                .w(px(650.).min(window.viewport_size().width - px(32.)))
+                .on_ok(|_, _, _| false)
                 .child(body.clone())
         });
         window.defer(cx, move |window, cx| {
@@ -258,7 +259,7 @@ impl Workspace {
                 true
             }
         });
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, window, _| {
             let mut footer = dialog_footer(
                 language.text("Cancel", "Avbryt"),
                 ("save-task-date", language.text("Save date", "Lagre frist")),
@@ -277,8 +278,11 @@ impl Workspace {
                 );
             }
             dialog
-                .title(language.text("Edit task due date", "Rediger frist for oppgave"))
-                .w(px(470.))
+                .named_dialog(
+                    language.text("Edit task due date", "Rediger frist for oppgave"),
+                    language,
+                )
+                .w(px(470.).min(window.viewport_size().width - px(32.)))
                 .child(body.clone())
                 .footer(footer)
                 .on_ok({
@@ -355,6 +359,7 @@ fn repeats(language: Language) -> [(Repeat, &'static str); 4] {
 impl Render for PlanForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = self.language;
+        let ui = Metrics::get(cx);
         let due = lang.text("Due date", "Frist");
         let time = lang.text(
             "In-app reminder (optional)",
@@ -402,8 +407,7 @@ impl Render for PlanForm {
                                         .small()
                                         .ghost()
                                         .label(name)
-                                        .selected(self.priority == value)
-                                        .toggled(self.priority == value)
+                                        .map(|b| ui.choice(b, self.priority == value, cx))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.priority = value;
                                             cx.notify();
@@ -425,8 +429,7 @@ impl Render for PlanForm {
                                         .small()
                                         .ghost()
                                         .label(name)
-                                        .selected(self.repeat == value)
-                                        .toggled(self.repeat == value)
+                                        .map(|b| ui.choice(b, self.repeat == value, cx))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.repeat = value;
                                             cx.notify();
@@ -573,6 +576,7 @@ impl Render for Agenda {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         const PAGE: usize = 20;
         let lang = self.language;
+        let ui = Metrics::get(cx);
         let filters = [
             (Filter::Today, lang.text("Today", "I dag")),
             (Filter::Overdue, lang.text("Overdue", "Forfalt")),
@@ -641,8 +645,7 @@ impl Render for Agenda {
                                     .small()
                                     .ghost()
                                     .label(label)
-                                    .selected(filter == self.filter)
-                                    .toggled(filter == self.filter)
+                                    .map(|b| ui.choice(b, filter == self.filter, cx))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.filter = filter;
                                         this.page = 0;
@@ -656,13 +659,47 @@ impl Render for Agenda {
                     .small()
                     .aria_label(search_label(lang)),
             )
-            .child(rows.overflow_y_scrollbar())
+            .when(total > 0, |d| d.child(rows.overflow_y_scrollbar()))
             .when(total == 0, |d| {
+                let empty = vault.tasks.is_empty();
+                let message = if empty {
+                    lang.text(
+                        "No open tasks. Start a line with “- [ ] ” in a note.",
+                        "Ingen åpne oppgaver. Start en linje med «- [ ] » i et notat.",
+                    )
+                } else if query.is_empty() && self.filter == Filter::Today {
+                    lang.text("Nothing due today", "Ingen frister i dag")
+                } else {
+                    lang.text("No matching tasks", "Ingen oppgaver passer")
+                };
                 d.child(
-                    div()
+                    h_flex()
+                        .flex_wrap()
                         .py_3()
+                        .gap_2()
+                        .justify_between()
                         .text_sm()
-                        .child(lang.text("No matching tasks", "Ingen oppgaver passer")),
+                        .child(message)
+                        .when(!empty, |row| {
+                            row.child(
+                                Button::new("agenda-clear-filters")
+                                    .small()
+                                    .label(if query.is_empty() {
+                                        lang.text("View all tasks", "Vis alle oppgaver")
+                                    } else {
+                                        lang.text("Clear filters", "Fjern filtre")
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.filter = Filter::All;
+                                        this.page = 0;
+                                        this.query.update(cx, |input, cx| {
+                                            input.set_value("", window, cx);
+                                            input.focus(window, cx);
+                                        });
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
                 )
             })
             .when(total > PAGE, |d| {
@@ -700,6 +737,7 @@ impl Render for Agenda {
             })
             .child(
                 div()
+                    .when(total == 0, |d| d.hidden())
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(if cfg!(target_os = "macos") {
@@ -709,9 +747,9 @@ impl Render for Agenda {
                         )
                     } else {
                         lang.text(
-                        "Select a date to edit it. Changes open the source note for Undo (Ctrl+Z).",
-                        "Velg en dato for å endre den. Angre endringer i kilden med Ctrl+Z.",
-                    )
+                            "Select a date to edit it. Changes open the source note for Undo (Ctrl+Z).",
+                            "Velg en dato for å endre den. Angre endringer i kilden med Ctrl+Z.",
+                        )
                     }),
             )
     }

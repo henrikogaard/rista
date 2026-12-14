@@ -4,6 +4,10 @@ Choose **Search vault contents** from the sidebar, the Edit menu or either
 picker to search across notes. Use **Find in note** for the active document
 and **Quick switcher** to open a file or folder by name.
 
+Click a result once to preview the matching passage. Double-click, press
+Return or choose **Open at line** to navigate to that match. The file
+filter above the note tree only changes which files appear there.
+
 Vault search accepts independent terms joined with implicit `AND`. Uppercase
 `OR` has lower precedence. Parentheses group terms, and prefix `-` excludes a
 term or group. Double quotes search a phrase (`"planning meeting"`); backslash

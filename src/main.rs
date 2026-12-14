@@ -643,6 +643,11 @@ fn menus(language: settings::Language, developer_tools: bool) -> Vec<Menu> {
             disabled: false,
         });
     }
+    #[cfg(target_os = "macos")]
+    app_items.push(MenuItem::action(
+        language.text("Settings…", "Innstillinger…"),
+        OpenSettings,
+    ));
     app_items.push(MenuItem::separator());
     #[cfg(target_os = "macos")]
     app_items.push(MenuItem::Action {
@@ -772,6 +777,25 @@ fn menus(language: settings::Language, developer_tools: bool) -> Vec<Menu> {
                 checked: false,
                 disabled: false,
             },
+            MenuItem::separator(),
+            MenuItem::action(
+                language.text("Export as PDF…", "Eksporter som PDF…"),
+                RunPaletteCommand {
+                    id: "export_pdf".into(),
+                },
+            ),
+            MenuItem::action(
+                language.text("Export as HTML…", "Eksporter som HTML…"),
+                RunPaletteCommand {
+                    id: "export_html".into(),
+                },
+            ),
+            MenuItem::action(
+                language.text("Export as DOCX…", "Eksporter som DOCX…"),
+                RunPaletteCommand {
+                    id: "export_docx".into(),
+                },
+            ),
             MenuItem::separator(),
             MenuItem::Action {
                 name: "Close Tab".into(),
@@ -1031,13 +1055,8 @@ fn menus(language: settings::Language, developer_tools: bool) -> Vec<Menu> {
                 checked: false,
                 disabled: false,
             },
-            MenuItem::Action {
-                name: "Settings…".into(),
-                action: Box::new(OpenSettings),
-                os_action: None,
-                checked: false,
-                disabled: false,
-            },
+            #[cfg(not(target_os = "macos"))]
+            MenuItem::action(language.text("Settings…", "Innstillinger…"), OpenSettings),
         ]),
         Menu::new("Window"),
     ];

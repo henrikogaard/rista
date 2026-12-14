@@ -422,7 +422,7 @@ impl Workspace {
             )
     }
 
-    fn show_bookmark_actions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_bookmark_actions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_file_menu();
         let view = cx.entity();
         let language = self.settings.language;

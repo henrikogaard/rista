@@ -2,7 +2,7 @@ use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{self, Editor, EditorState, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
-use gpui_kit::component::text::{TextView, TextViewState};
+use gpui_kit::component::text::{TextView, TextViewState, TextViewStyle};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Disableable, Sizable, WindowExt};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::accessibility::IconButtonExt;
 use crate::canvas::{CanvasDocument, CanvasFragment, Geometry};
 use crate::document::Document;
 use crate::settings::Language;
@@ -2467,6 +2468,18 @@ impl CanvasView {
         if self.zoom < 0.25 {
             return card;
         }
+        // Cards have their own compact type scale. Keep their headings
+        // readable without spending the whole card on one note title.
+        let ui = crate::workspace_design::Metrics::get(cx);
+        let card_style = || {
+            TextViewStyle::default()
+                .paragraph_gap(rems(0.4))
+                .heading_font_size(move |level, _| match level {
+                    1 => ui.label + px(4.),
+                    2 => ui.label + px(2.),
+                    _ => ui.label,
+                })
+        };
         if node["type"].as_str() == Some("text") {
             if let Some(editing) = self
                 .editing
@@ -2477,6 +2490,9 @@ impl CanvasView {
             } else if let Some(state) = self.text_views.get(id) {
                 card = card.child(
                     TextView::new(state)
+                        .style(card_style())
+                        .text_size(ui.label)
+                        .line_height(relative(1.4))
                         .markdown_extensions(crate::preview::extensions(
                             &crate::preview::CalloutFolds::default(),
                             Some(&self.preview_context),
@@ -2495,7 +2511,7 @@ impl CanvasView {
             // quiet caption, and only a missing file earns a warning.
             card = card.child(
                 div()
-                    .text_xs()
+                    .text_size(ui.caption)
                     .truncate()
                     .text_color(theme.muted_foreground)
                     .child(file.to_string()),
@@ -2513,6 +2529,9 @@ impl CanvasView {
                 preview_context.doc_path = self.file_paths.get(id).cloned();
                 card = card.child(
                     TextView::new(state)
+                        .style(card_style())
+                        .text_size(ui.label)
+                        .line_height(relative(1.4))
                         .markdown_extensions(crate::preview::extensions(
                             &crate::preview::CalloutFolds::default(),
                             Some(&preview_context),
@@ -2727,9 +2746,11 @@ impl Render for CanvasView {
         let has_selection = !self.selected.is_empty();
         let selection_count = self.selected.len();
         let can_convert = self.selected_text_node().is_some();
+        let ui = crate::workspace_design::Metrics::get(cx);
         let add_menu = Button::new("canvas-add-menu")
             .ghost()
-            .xsmall()
+            .small()
+            .icon(assets::IconName::Plus)
             .label(language.text("Add", "Legg til"))
             .disabled(read_only || self.model.is_none())
             .dropdown_menu(move |menu, _, _| {
@@ -2774,8 +2795,9 @@ impl Render for CanvasView {
             });
         let overflow = Button::new("canvas-commands")
             .ghost()
-            .xsmall()
+            .small()
             .label(language.text("More", "Mer"))
+            .accessibility_label(language.text("Selection actions", "Handlinger for utvalg"))
             .disabled(!has_selection)
             .dropdown_menu(move |menu, _, _| {
                 let view = overflow_view.clone();
@@ -2902,8 +2924,8 @@ impl Render for CanvasView {
             });
         let toolbar = h_flex()
             .w_full()
-            .h(px(34.))
-            .px_2()
+            .min_h(ui.header)
+            .px(ui.inset)
             .gap_1()
             .items_center()
             .border_b_1()
@@ -2912,7 +2934,7 @@ impl Render for CanvasView {
             .child(
                 Button::new("canvas-fit")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .label(language.text("Fit", "Tilpass"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.fit_selection(false, window, cx);
@@ -2930,18 +2952,18 @@ impl Render for CanvasView {
             .child(
                 Button::new("canvas-find")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .icon(assets::IconName::Search)
-                    .tooltip(language.text("Find", "Finn"))
+                    .named_icon(language.text("Find", "Finn"))
                     .on_click(cx.listener(|this, _, window, cx| this.begin_search(window, cx))),
             )
             .child(div().flex_1())
             .child(
                 Button::new("canvas-undo")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .icon(assets::IconName::Undo)
-                    .tooltip(language.text("Undo", "Angre"))
+                    .named_icon(language.text("Undo", "Angre"))
                     .disabled(read_only || !can_undo)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.apply_document_history(false, window, cx)
@@ -2950,9 +2972,9 @@ impl Render for CanvasView {
             .child(
                 Button::new("canvas-redo")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .icon(assets::IconName::Redo)
-                    .tooltip(language.text("Redo", "Gjør om"))
+                    .named_icon(language.text("Redo", "Gjør om"))
                     .disabled(read_only || !can_redo)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.apply_document_history(true, window, cx)
@@ -3022,6 +3044,7 @@ impl Render for CanvasView {
         // Zoomed far out, one canvas paints flat cards and straight edges from
         // a cached plan; no card, label or edge element is built.
         let lod = self.zoom < crate::canvas_lod::LOD_ZOOM;
+        let edge_default = theme.muted_foreground.opacity(0.62);
         let lod_plan = if lod {
             let mut palette = crate::preview::highlight_palette(&theme);
             palette[4] = theme.cyan;
@@ -3029,7 +3052,7 @@ impl Render for CanvasView {
                 palette,
                 border: theme.border,
                 group_box: theme.group_box,
-                edge_default: theme.border,
+                edge_default,
             };
             Some(
                 if matches!(self.drag, Some(Drag::Move { .. } | Drag::Resize { .. })) {
@@ -3105,7 +3128,6 @@ impl Render for CanvasView {
         };
         let mut edge_palette = crate::preview::highlight_palette(&theme);
         edge_palette[4] = theme.cyan;
-        let edge_default = theme.border;
         // A quiet dot grid every 24 board units, so position and motion read
         // while panning; hidden when zoomed out far enough to turn into noise.
         let grid_step = 24. * self.zoom as f32;
@@ -3264,8 +3286,10 @@ impl Render for CanvasView {
                                 .px_1()
                                 .rounded(theme.radius)
                                 .bg(theme.background)
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
+                                .text_size(ui.caption)
+                                .font_medium()
+                                .text_color(theme.foreground)
+                                .truncate()
                                 .child(label.clone()),
                         ),
                 )

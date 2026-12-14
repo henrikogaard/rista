@@ -15,6 +15,20 @@ impl LabelGrid {
         }
     }
 
+    /// Try the usual position below a node, then above it at the bottom
+    /// edge or where another title already occupies the first choice.
+    pub fn place(&mut self, [x, y]: [f32; 2], radius: f32, [w, h]: [f32; 2]) -> Option<[f32; 2]> {
+        if x < 0. || y < 0. || x > w || y > h {
+            return None;
+        }
+        let left = (x - self.size[0] * 0.5).clamp(0., (w - self.size[0]).max(0.));
+        let gap = radius.max(2.5) + 3.;
+        [y + gap, y - gap - self.size[1]]
+            .into_iter()
+            .map(|top| [left, top])
+            .find(|origin| origin[1] >= 0. && origin[1] + self.size[1] <= h && self.insert(*origin))
+    }
+
     /// Reserve the cells touched by a label, keeping dense graphs readable.
     pub fn insert(&mut self, origin: [f32; 2]) -> bool {
         let x = (origin[0] / self.size[0]).floor() as i32;
@@ -191,6 +205,17 @@ pub fn fit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn labels_stay_in_view_at_corners_and_try_both_sides() {
+        let mut labels = LabelGrid::new([120., 20.]);
+        let pane = [400., 300.];
+        assert_eq!(labels.place([20., 10.], 7., pane), Some([0., 20.]));
+        assert_eq!(labels.place([390., 280.], 7., pane), Some([280., 250.]));
+        assert_eq!(labels.place([180., 150.], 7., pane), Some([120., 160.]));
+        assert_eq!(labels.place([190., 150.], 7., pane), Some([130., 120.]));
+        assert_eq!(labels.place([-1., 140.], 7., pane), None);
+    }
 
     #[test]
     fn labels_keep_first_priority_and_cull_overlaps() {

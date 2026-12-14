@@ -86,7 +86,7 @@ impl Workspace {
                 IconName::TableProperties,
                 Some(self.settings.inspector_open),
             ),
-            Tool::Palette => (IconName::Search, None),
+            Tool::Palette => (IconName::Command, None),
             Tool::Layouts => (IconName::LayoutDashboard, None),
             Tool::Appearance => (
                 if self.settings.appearance == Appearance::Dark {
@@ -141,8 +141,16 @@ impl Workspace {
         .on_click(cx.listener(move |this, _, window, cx| this.activate_tool(tool, window, cx)))
     }
 
-    fn more_tools(&self, bar: Bar, tools: Vec<Tool>, cx: &Context<Self>) -> impl IntoElement {
-        let label = if bar == Bar::Status {
+    fn more_tools(
+        &self,
+        bar: Bar,
+        tools: Vec<Tool>,
+        pane: Option<(GroupId, ViewMode)>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let label = if bar == Bar::Document {
+            self.tr("More document actions", "Flere dokumenthandlinger")
+        } else if bar == Bar::Status {
             self.tr(
                 "More status bar actions",
                 "Flere handlinger på statuslinjen",
@@ -155,7 +163,9 @@ impl Workspace {
         };
         Metrics::get(cx)
             .tool(
-                ("more-tools", bar as usize),
+                pane.map_or(("more-tools", bar as u64), |(group, _)| {
+                    ("more-document-tools", group.value())
+                }),
                 assets::IconName::Ellipsis,
                 label,
             )
@@ -167,7 +177,12 @@ impl Workspace {
                         .unwrap_or_else(|| this.focus_handle.clone());
                     let menu = PopupMenu::build(window, cx, |mut menu, _, cx| {
                         for &tool in &tools {
-                            let (icon, active) = this.tool_state(tool);
+                            let (icon, active) = if let Some((_, mode)) = pane {
+                                let (_, icon, active) = this.document_tool_state(tool, mode);
+                                (icon, active)
+                            } else {
+                                this.tool_state(tool)
+                            };
                             let view = workspace.clone();
                             menu = menu.item(
                                 PopupMenuItem::new(tool.tip(this.settings.language, cx))
@@ -177,7 +192,13 @@ impl Workspace {
                                         let view = view.clone();
                                         window.on_next_frame(move |window, cx| {
                                             let _ = view.update(cx, |ws, cx| {
-                                                ws.activate_tool(tool, window, cx)
+                                                if let Some((group, _)) = pane {
+                                                    ws.activate_document_tool(
+                                                        group, tool, window, cx,
+                                                    )
+                                                } else {
+                                                    ws.activate_tool(tool, window, cx)
+                                                }
                                             });
                                         });
                                     }),
@@ -207,8 +228,74 @@ impl Workspace {
             .gap_0p5()
             .children(tools.into_iter().map(|tool| self.tool_button(tool, cx)))
             .when(!overflow.is_empty(), |row| {
-                row.child(self.more_tools(Bar::Workspace, overflow, cx))
+                row.child(self.more_tools(Bar::Workspace, overflow, None, cx))
             })
+    }
+
+    fn document_tool_state(
+        &self,
+        tool: Tool,
+        mode: ViewMode,
+    ) -> (&'static str, assets::IconName, Option<bool>) {
+        use assets::IconName;
+        match tool {
+            Tool::Live => (
+                "doc-mode-live",
+                IconName::SquarePen,
+                Some(mode == ViewMode::Live),
+            ),
+            Tool::Source => (
+                "doc-mode-source",
+                IconName::Code,
+                Some(mode == ViewMode::Source),
+            ),
+            Tool::Split => (
+                "doc-mode-split",
+                IconName::SquareSplitHorizontal,
+                Some(mode == ViewMode::Split),
+            ),
+            Tool::Preview => (
+                "doc-mode-preview",
+                IconName::Eye,
+                Some(mode == ViewMode::Preview),
+            ),
+            Tool::Backlinks => ("doc-backlinks", IconName::Link2, None),
+            Tool::Width => (
+                "doc-width",
+                if self.settings.readable_width {
+                    IconName::Maximize2
+                } else {
+                    IconName::Minimize2
+                },
+                Some(self.settings.readable_width),
+            ),
+            Tool::Properties => ("doc-properties", IconName::SlidersHorizontal, None),
+            _ => unreachable!("not a document action"),
+        }
+    }
+    fn activate_document_tool(
+        &mut self,
+        group: GroupId,
+        tool: Tool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.layout.selected(group).is_none() {
+            return;
+        }
+        self.focus_pane(group, cx);
+        match tool {
+            Tool::Backlinks => {
+                self.show_panel(Panel::Links, cx);
+            }
+            Tool::Properties => self.show_properties(window, cx),
+            Tool::Width => self.run_command(PaletteCmd::ToggleReadable, window, cx),
+            Tool::Live => self.set_view_mode(ViewMode::Live, window, cx),
+            Tool::Source => self.set_view_mode(ViewMode::Source, window, cx),
+            Tool::Split => self.set_view_mode(ViewMode::Split, window, cx),
+            Tool::Preview => self.set_view_mode(ViewMode::Preview, window, cx),
+            _ => unreachable!("not a document action"),
+        }
     }
 
     pub(super) fn document_tools(
@@ -218,16 +305,25 @@ impl Workspace {
         mentions: usize,
         cx: &Context<Self>,
     ) -> Option<Div> {
-        use assets::IconName;
         let ui = Metrics::get(cx);
         let mut tools = self
             .settings
             .toolbar_layout
             .visible(Bar::Document)
-            .peekable();
-        tools.peek()?;
+            .collect::<Vec<_>>();
+        if tools.is_empty() {
+            return None;
+        }
+        let overflow = self
+            .document_widths
+            .get(&group)
+            .map(|&width| {
+                let keep = visible_tools(tools.as_slice(), ui, width, mentions);
+                tools.split_off(keep)
+            })
+            .unwrap_or_default();
         let mut row = h_flex()
-            .flex_wrap()
+            .flex_shrink_0()
             .max_w_full()
             .gap_x(px(2.))
             .gap_y(px(6.))
@@ -242,40 +338,7 @@ impl Workspace {
             let new_group = previous_mode
                 .replace(is_mode)
                 .is_some_and(|prev| prev != is_mode);
-            let (id, icon, active) = match tool {
-                Tool::Live => (
-                    "doc-mode-live",
-                    IconName::SquarePen,
-                    Some(mode == ViewMode::Live),
-                ),
-                Tool::Source => (
-                    "doc-mode-source",
-                    IconName::Code,
-                    Some(mode == ViewMode::Source),
-                ),
-                Tool::Split => (
-                    "doc-mode-split",
-                    IconName::SquareSplitHorizontal,
-                    Some(mode == ViewMode::Split),
-                ),
-                Tool::Preview => (
-                    "doc-mode-preview",
-                    IconName::Eye,
-                    Some(mode == ViewMode::Preview),
-                ),
-                Tool::Backlinks => ("doc-backlinks", IconName::Link2, None),
-                Tool::Width => (
-                    "doc-width",
-                    if self.settings.readable_width {
-                        IconName::Maximize2
-                    } else {
-                        IconName::Minimize2
-                    },
-                    Some(self.settings.readable_width),
-                ),
-                Tool::Properties => ("doc-properties", IconName::SlidersHorizontal, None),
-                _ => unreachable!("not a document action"),
-            };
+            let (id, icon, active) = self.document_tool_state(tool, mode);
             let mut label = tool.tip(self.settings.language, cx);
             if tool == Tool::Backlinks {
                 label = format!("{label} ({mentions})");
@@ -288,23 +351,12 @@ impl Workspace {
                         button.label(mentions.to_string())
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.focus_pane(group, cx);
-                        match tool {
-                            Tool::Backlinks => {
-                                this.backlinks_open = true;
-                                this.settings.panes.backlinks = true;
-                                this.show_panel(Panel::Links, cx);
-                            }
-                            Tool::Properties => this.show_properties(window, cx),
-                            Tool::Width => this.run_command(PaletteCmd::ToggleReadable, window, cx),
-                            Tool::Live => this.set_view_mode(ViewMode::Live, window, cx),
-                            Tool::Source => this.set_view_mode(ViewMode::Source, window, cx),
-                            Tool::Split => this.set_view_mode(ViewMode::Split, window, cx),
-                            Tool::Preview => this.set_view_mode(ViewMode::Preview, window, cx),
-                            _ => unreachable!("not a document action"),
-                        }
+                        this.activate_document_tool(group, tool, window, cx);
                     })),
             );
+        }
+        if !overflow.is_empty() {
+            row = row.child(self.more_tools(Bar::Document, overflow, Some((group, mode)), cx));
         }
         Some(row)
     }
@@ -507,7 +559,7 @@ impl Workspace {
             }
         }
         if !overflow.is_empty() {
-            row = row.child(self.more_tools(Bar::Status, overflow, cx));
+            row = row.child(self.more_tools(Bar::Status, overflow, None, cx));
         }
         if let Some(note) = &self.status_note {
             row = row.child(
@@ -528,9 +580,65 @@ impl Workspace {
     }
 }
 
+/// Reserve one full hit target for overflow. Keep the user's pin order
+/// even when the visible actions include several separated mode groups.
+fn visible_tools(tools: &[Tool], ui: Metrics, width: Pixels, mentions: usize) -> usize {
+    let row = width - ui.inset * 2.;
+    // Let the path and mode controls share a line whenever all four modes
+    // and the menu still fit. Smaller panes get one dedicated tools row.
+    let beside_path = row - px(140.) - ui.gap;
+    let available = if beside_path >= ui.target * 5. + px(8.) {
+        beside_path
+    } else {
+        row
+    };
+    let mut used = px(0.);
+    let mut keep = 0;
+    let mut previous = None;
+    for (i, tool) in tools.iter().enumerate() {
+        let mode = matches!(
+            tool,
+            Tool::Live | Tool::Source | Tool::Split | Tool::Preview
+        );
+        if previous.replace(mode).is_some_and(|last| last != mode) {
+            used += ui.gap - px(2.);
+        }
+        if i > 0 {
+            used += px(2.);
+        }
+        used += ui.target;
+        if *tool == Tool::Backlinks && mentions > 0 {
+            used += px(12.) + ui.label * mentions.to_string().len() as f32;
+        }
+        if used + ui.target + px(2.) <= available {
+            keep = i + 1;
+        }
+    }
+    if used <= available {
+        tools.len()
+    } else {
+        keep
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{selection_label, status_path, word_count, Language, Path};
+
+    #[test]
+    fn document_overflow_preserves_order_and_reserves_the_menu() {
+        use super::{px, visible_tools, Bar, Tool};
+        let ui = crate::workspace_design::Density::Spacious.metrics(13.);
+        let tools = Bar::Document.tools();
+        assert_eq!(visible_tools(tools, ui, px(282.), 4), 5);
+        assert_eq!(visible_tools(tools, ui, px(192.), 4), 3);
+        assert_eq!(visible_tools(tools, ui, px(440.), 4), 5);
+        assert_eq!(visible_tools(tools, ui, px(720.), 4), 7);
+        assert_eq!(
+            visible_tools(&[Tool::Backlinks, Tool::Properties], ui, px(132.), 100),
+            0
+        );
+    }
 
     #[test]
     fn selections_keep_both_figures_at_minimum_width() {

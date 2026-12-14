@@ -72,16 +72,15 @@ impl Workspace {
         }
         let mut layout = self.settings.panel_layout.clone();
         layout.select(panel);
-        if let Some(index) = layout
-            .displayed(
-                self.settings.inspector_open,
-                self.settings.toolbar_layout.show_developer_tools,
-            )
-            .iter()
-            .position(|g| g.active == panel)
-        {
-            self.sidebar_details_scroll.scroll_to_item(index);
+        match panel {
+            Panel::Outline => self.settings.panes.outline = true,
+            Panel::Links => self.settings.panes.backlinks = true,
+            Panel::Tasks => self.settings.panes.tasks = true,
+            Panel::Tags => self.settings.panes.tags = true,
+            _ => {}
         }
+        self.reveal_panel = true;
+        self.panel_focus = Some((panel, cx.focus_handle()));
         self.apply_panel_layout(layout, cx);
     }
 
@@ -213,6 +212,17 @@ impl Workspace {
         v_flex()
             .w_full()
             .flex_none()
+            .id(("inspector-group", panel as usize))
+            .role(Role::Group)
+            .aria_label(panel.label(self.settings.language))
+            .when_some(
+                self.panel_focus.as_ref().filter(|(p, _)| *p == panel),
+                |el, (_, focus)| {
+                    el.track_focus(focus)
+                        .focus(move |s| s.bg(theme.muted.opacity(0.45)))
+                        .focus_visible(move |s| s.border_l_2().border_color(theme.ring))
+                },
+            )
             .when(group.tabs.len() > 1, |row| {
                 row.child(
                     h_flex()
@@ -288,12 +298,30 @@ impl Workspace {
         }
     }
 
-    pub(super) fn render_panel_dock(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_panel_dock(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let ui = Metrics::get(cx);
         let groups = self.settings.panel_layout.displayed(
             self.settings.inspector_open,
             self.settings.toolbar_layout.show_developer_tools,
         );
+        // Wait for the first layout of the newly visible dock. Until then
+        // the scroll handle may refer to an entirely different set of groups.
+        if std::mem::take(&mut self.reveal_panel) {
+            if let Some((panel, focus)) = self.panel_focus.clone() {
+                if let Some(index) = groups.iter().position(|group| group.active == panel) {
+                    let scroll = self.sidebar_details_scroll.clone();
+                    window.on_next_frame(move |window, cx| {
+                        focus.focus(window, cx);
+                        scroll.scroll_to_top_of_item(index);
+                        window.refresh();
+                    });
+                }
+            }
+        }
         v_flex()
             .size_full()
             .bg(cx.theme().group_box)
@@ -367,8 +395,8 @@ impl Workspace {
         let view = cx.entity();
         let page = Rc::new(Cell::new(inspector));
         let lang = self.settings.language;
-        window.open_dialog(cx, move |dialog, _, cx| {
-            let body = view.update(cx, |this, cx| this.panel_controls(page.clone(), cx));
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let body = view.update(cx, |this, cx| this.panel_controls(page.clone(), window, cx));
             dialog
                 .named_dialog(lang.text("Arrange panels", "Ordne paneler"), lang)
                 .w(px(540.))
@@ -376,7 +404,7 @@ impl Workspace {
         });
     }
 
-    fn panel_controls(&self, page: Rc<Cell<bool>>, cx: &mut Context<Self>) -> Div {
+    fn panel_controls(&self, page: Rc<Cell<bool>>, window: &Window, cx: &mut Context<Self>) -> Div {
         let ui = Metrics::get(cx);
         let layout = &self.settings.panel_layout;
         let inspector = page.get();
@@ -419,6 +447,7 @@ impl Workspace {
                     .label(self.tr("Reset layout", "Tilbakestill oppsett"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.settings.sidebar_collapsed = false;
+                        this.narrow_sidebar_requested = true;
                         this.settings.sidebar_width = None;
                         this.settings.dock_width = None;
                         this.settings.dock_heights.clear();
@@ -534,7 +563,7 @@ impl Workspace {
                             match (
                                 inspector,
                                 self.settings.inspector_open,
-                                self.settings.sidebar_collapsed,
+                                self.sidebar_hidden(window),
                             ) {
                                 (true, true, _) => self.tr("Hide inspector", "Skjul inspektør"),
                                 (true, false, _) => self.tr("Show inspector", "Vis inspektør"),
@@ -542,14 +571,14 @@ impl Workspace {
                                 _ => self.tr("Hide sidebar", "Skjul sidepanel"),
                             },
                         )
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(cx.listener(move |this, _, window, cx| {
                             if inspector {
                                 this.settings.inspector_open = !this.settings.inspector_open;
+                                this.persist_settings(cx);
+                                cx.notify();
                             } else {
-                                this.settings.sidebar_collapsed = !this.settings.sidebar_collapsed;
+                                this.on_toggle_sidebar(&ToggleSidebar, window, cx);
                             }
-                            this.persist_settings(cx);
-                            cx.notify();
                         })),
                 )
                 .child(
@@ -573,6 +602,7 @@ impl Workspace {
                                 this.settings.sidebar_width =
                                     Some((width + step).clamp(200., 420.));
                                 this.settings.sidebar_collapsed = false;
+                                this.narrow_sidebar_requested = true;
                             }
                             this.layout_epoch = this.layout_epoch.wrapping_add(1);
                             this.persist_settings(cx);
@@ -636,6 +666,7 @@ impl Workspace {
                 .on_click(cx.listener(move |this, _, _, cx| match row {
                     Row::Sidebar(s) => {
                         this.settings.sidebar_collapsed = false;
+                        this.narrow_sidebar_requested = true;
                         this.change_panels(cx, |layout| layout.set_visible(s, !visible));
                     }
                     Row::Inspector(p) if visible => this.hide_panel(p, cx),

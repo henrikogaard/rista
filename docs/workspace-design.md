@@ -1,6 +1,6 @@
 # Workspace density
 
-Open **Settings → Appearance → Workspace density**. Choose **Compact** for
+Open **Settings → Workspace → Workspace density**. Choose **Compact** for
 more lines on screen, **Comfortable** for a little more separation or
 **Spacious** for the largest controls and margins. You can tab to a choice,
 press Space to select it and press Escape to close Settings.
@@ -10,6 +10,19 @@ interface size, readable width, palettes and style snippets you chose.
 Rísta stores the choice in the app settings under `density`. Older profiles
 and unrecognized density names open in Compact. The choice adds nothing to
 the Markdown or its frontmatter.
+
+## Work in a small window
+
+When the inspector needs room, the sidebar temporarily folds away.
+Press ⌘B to show both or F6 to focus your files. In a short window,
+the current month shows this week. Select the month name to expand it.
+When Pinned is empty, open the **…** menu beside Notes and choose
+**Bookmark actions** to add the first bookmark.
+
+Use the document **…** menu for actions that do not fit beside the note
+title. Your pinned actions keep their order. **Backlinks** opens the
+same inspector section from the toolbar and the command palette.
+The disclosure below the note lets you read the list in place.
 
 ## Arrange panels
 
@@ -101,7 +114,7 @@ readable column at a given pane width.
   the chevron browses its contents. A shared fill and one vertical line
   join the two targets. Long paths scroll horizontally in a note and
   wrap on a folder page.
-- **Linked mentions** line up with Properties in the reading column.
+- **Backlinks** line up with Properties in the reading column.
   Live and Preview share the same disclosure, count and list of notes.
   The list scrolls when it would otherwise cover the editor.
 - **Selection** uses a quiet fill on tabs, modes and folder views and a
@@ -191,7 +204,7 @@ The captures come from GPUI's Metal renderer and omit macOS window controls.
 2. Narrow the window with two editors open. Verify that the controls wrap
    clear of the path and both halves of each folder button stay aligned.
 3. Add six notes linking to `[[The last ferry]]` in the copy. Expand
-   **Linked mentions** and use Tab and Shift-Tab to move past the fourth
+   **Backlinks** and use Tab and Shift-Tab to move past the fourth
    row and back. The focused note should stay visible. Press Enter on a
    note that isn't open yet. It should open in the pane that owns the list.
 
