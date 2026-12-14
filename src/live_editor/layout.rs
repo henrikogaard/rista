@@ -1,6 +1,6 @@
 //! Live editing shares the document's scroll view. Measure the editor at
 //! the width left by the pane, paragraph padding and any list marker.
-use super::{BlockKind, LiveDocument, LiveView, RenderSlot};
+use super::{live_find::FindLayout, BlockKind, LiveDocument, LiveView, RenderSlot};
 use crate::settings::NoteMetrics;
 use crate::style_snippets::Typography;
 use gpui_kit::base::input::{DisplayMap, DisplayPoint, Rope};
@@ -244,6 +244,7 @@ impl LiveView {
         metrics: NoteMetrics,
         parsed: LiveDocument,
         slots: Vec<RenderSlot>,
+        find: Option<Rc<FindLayout>>,
     ) -> impl Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) + 'static {
         let scroll = self.scroll.clone();
         let previous = self.position.clone();
@@ -269,16 +270,20 @@ impl LiveView {
                 anchor: None,
                 offset: offset.y,
             };
-            let Some(last) = previous.replace(Some(position)) else {
-                return;
-            };
+            let last = previous.replace(Some(position)).unwrap_or(position);
             let reflow = last.frame.pane != frame.pane || last.frame.metrics != metrics;
-            let moved = matches!((last.frame.caret, caret), (Some((a, i)), Some((b, j))) if a == b && i != j);
-            if last.frame.caret == caret && last.offset.max(-scroll.max_offset().y) == offset.y {
+            // Expanding Replace requests a fresh reveal even if the caret hasn't
+            // moved. Don't restore a resize anchor over the search result.
+            let follow = find.is_some()
+                || matches!((last.frame.caret, caret), (Some((a, i)), Some((b, j))) if a == b && i != j);
+            if !follow
+                && last.frame.caret == caret
+                && last.offset.max(-scroll.max_offset().y) == offset.y
+            {
                 position.anchor = last.anchor;
                 previous.set(Some(position));
             }
-            if !reflow && !moved {
+            if !reflow && !follow {
                 return;
             }
             // The editor commits new geometry in paint. At prepaint we can
@@ -296,12 +301,12 @@ impl LiveView {
                 });
                 (last.frame, visible)
             });
-            if reflow && !moved {
+            if reflow && !follow {
                 position.anchor = Some((old, pinned));
                 previous.set(Some(position));
             }
             let mut delta = None;
-            if pinned.is_none() && !moved {
+            if pinned.is_none() && !follow {
                 let Some(row) = rows.get(old.first) else {
                     return;
                 };
@@ -348,6 +353,7 @@ impl LiveView {
             let scroll = scroll.clone();
             let previous = previous.clone();
             let editor = editor.clone();
+            let find = find.clone();
             window.on_next_frame(move |window, cx| {
                 if scroll.offset() != offset || previous.get().map(|p| p.frame) != Some(frame) {
                     return;
@@ -357,7 +363,12 @@ impl LiveView {
                 } else if let Some((bounds, line)) = editor.read(cx).cursor_layout() {
                     let y = bounds.top() - viewport.top();
                     let bottom = (viewport.size.height - line).max(px(0.));
-                    pinned.unwrap_or(y).clamp(px(0.), bottom) - y
+                    let dy = pinned.unwrap_or(y).clamp(px(0.), bottom) - y;
+                    if let Some(find) = find {
+                        find.scroll_delta(editor.read(cx), viewport, line, dy)
+                    } else {
+                        dy
+                    }
                 } else {
                     return;
                 };

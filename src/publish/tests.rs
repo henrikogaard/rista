@@ -3,6 +3,39 @@ use crate::export::tests::style;
 use std::fs;
 
 #[test]
+fn omitted_note_count_is_distinct_from_the_number_of_links() {
+    let root = Path::new("/vault");
+    let review = |text| {
+        render(
+            text,
+            &root.join("Here.md"),
+            Some(root),
+            &[root.join("Sound map.md"), root.join("Pier.md")],
+            &style(),
+            &HashMap::new(),
+        )
+        .unwrap()
+    };
+    let pair = review("[[Sound map]] [listen](Sound%20map.md)");
+    assert_eq!(
+        pair.omission_summary(Language::Norwegian),
+        "2 lenker til 1 notat utelatt"
+    );
+    let many = review("[[Sound map]] [[Sound map]] [[Pier]]");
+    assert_eq!(
+        many.omission_summary(Language::English),
+        "3 links to 2 notes omitted"
+    );
+    assert_eq!(
+        many.omitted_targets
+            .iter()
+            .map(|target| target.review_label(Language::English))
+            .collect::<Vec<_>>(),
+        ["Sound map.md · 2 links", "Pier.md"]
+    );
+}
+
+#[test]
 fn review_groups_a_private_note_across_link_spellings_but_counts_every_link() {
     let root = Path::new("/vault");
     let page = render(
@@ -19,6 +52,18 @@ fn review_groups_a_private_note_across_link_spellings_but_counts_every_link() {
     assert_eq!(page.omitted_targets[0].target, "Logbook/Sound map.md");
     assert_eq!(page.omitted_targets[0].reason, Reason::Excluded);
     assert_eq!(page.omitted_targets[1].reason, Reason::Unresolved);
+    assert_eq!(
+        page.omitted_targets[0].review_label(Language::English),
+        "Logbook/Sound map.md · 2 links"
+    );
+    assert_eq!(
+        page.omitted_targets[1].review_label(Language::Norwegian),
+        "Missing · 2 lenker"
+    );
+    assert_eq!(
+        page.omission_summary(Language::English),
+        "4 links to 2 destinations omitted"
+    );
     assert!(!page.html.contains("Sound%20map.md"));
     assert!(!page.html.contains("/vault"));
 }

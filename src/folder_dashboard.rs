@@ -401,9 +401,6 @@ impl Workspace {
         let muted_foreground = cx.theme().muted_foreground;
         let path = page.path.clone();
         let title = page.metadata.title.clone();
-        let filter_count =
-            usize::from(!page.config.tag.is_empty()) + usize::from(!page.config.status.is_empty());
-        let filter_label = self.tr("Sort and filter", "Sorter og filtrer");
         let mut content = v_flex()
             .w_full()
             .max_w(px(1060.))
@@ -509,34 +506,7 @@ impl Workspace {
                         })),
                     )
                     .when(page.contents.is_ok(), |row| {
-                        row.child(
-                            div().w(px(180.)).flex_grow(1.).min_w(px(130.)).child(
-                                Input::new(&self.folder_search)
-                                    .aria_label(self.tr("Search this folder", "Søk i denne mappen"))
-                                    .small(),
-                            ),
-                        )
-                        .child(
-                            ui.choice(
-                                Button::new("folder-filter-toggle")
-                                    .ghost()
-                                    .small()
-                                    .icon(assets::IconName::Funnel)
-                                    .label(if filter_count == 0 {
-                                        filter_label.to_owned()
-                                    } else {
-                                        format!("{filter_label} · {filter_count}")
-                                    }),
-                                page.filters_open,
-                                cx,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(page) = &mut this.folder {
-                                    page.filters_open = !page.filters_open;
-                                    cx.notify();
-                                }
-                            })),
-                        )
+                        row.child(self.folder_search_controls(page, cx))
                     }),
             );
         if page.customizing {
@@ -1111,6 +1081,47 @@ impl Workspace {
             .into_any_element()
     }
 
+    fn folder_search_controls(&self, page: &FolderPage, cx: &mut Context<Self>) -> Div {
+        let ui = Metrics::get(cx);
+        let count =
+            usize::from(!page.config.tag.is_empty()) + usize::from(!page.config.status.is_empty());
+        let label = self.tr("Sort and filter", "Sorter og filtrer");
+        // Wrap the pair together, then let the field take the available width.
+        h_flex()
+            .gap(ui.gap)
+            .max_w_full()
+            .flex_grow(1.)
+            .min_w_0()
+            .child(
+                div().w(px(180.)).flex_grow(1.).min_w_0().child(
+                    Input::new(&self.folder_search)
+                        .aria_label(self.tr("Search this folder", "Søk i denne mappen"))
+                        .small(),
+                ),
+            )
+            .child(
+                ui.choice(
+                    Button::new("folder-filter-toggle")
+                        .ghost()
+                        .small()
+                        .icon(assets::IconName::Funnel)
+                        .label(if count == 0 {
+                            label.to_owned()
+                        } else {
+                            format!("{label} · {count}")
+                        }),
+                    page.filters_open,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(page) = &mut this.folder {
+                        page.filters_open = !page.filters_open;
+                        cx.notify();
+                    }
+                })),
+            )
+    }
+
     fn folder_controls(&self, page: &FolderPage, cx: &mut Context<Self>) -> AnyElement {
         let ui = Metrics::get(cx);
         let mut controls = h_flex().w_full().gap(ui.gap).flex_wrap().child(
@@ -1301,6 +1312,7 @@ impl Workspace {
             Kind::Other => assets::IconName::File,
         };
         let list = layout == folder::Layout::List;
+        let gallery = layout == folder::Layout::Gallery;
         let mut header = h_flex()
             .gap_2()
             .items_center()
@@ -1352,6 +1364,7 @@ impl Workspace {
         let mut body = v_flex()
             .gap(ui.gap)
             .text_size(ui.label)
+            .when(gallery, |d| d.flex_grow(1.))
             .map(|d| if list { d.px_2().py_1() } else { d.p(ui.inset) })
             .child(header);
         if !list && !card.metadata.description.is_empty() {
@@ -1363,6 +1376,19 @@ impl Workspace {
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(card.metadata.description.clone()),
+            );
+        }
+        if let Some(banner) = card.banner.as_ref().filter(|_| gallery) {
+            let source: ImageSource = match &banner.source {
+                preview::BannerSource::File(p) => p.clone().into(),
+                preview::BannerSource::Remote(u) => u.clone().into(),
+            };
+            body = body.child(
+                img(source)
+                    .w_full()
+                    .h(px(110.))
+                    .rounded(cx.theme().radius)
+                    .object_fit(ObjectFit::Cover),
             );
         }
         let details = if kind == Kind::Folder {
@@ -1386,32 +1412,44 @@ impl Workspace {
                 .collect::<Vec<_>>()
                 .join("  ")
         };
-        if !details.is_empty() && !list {
-            body = body.child(
-                div()
-                    .text_xs()
-                    .truncate()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(details),
-            );
-        }
-        if resume {
+        let details = (!list && !details.is_empty()).then(|| {
+            div()
+                .when(gallery, |d| d.flex_1().min_w_0())
+                .text_xs()
+                .truncate()
+                .text_color(cx.theme().muted_foreground)
+                .child(details)
+        });
+        let resume = resume.then(|| {
             let path = target.clone();
             let label = Section::Continue.label(self.settings.language);
+            h_flex().child(
+                Button::new("folder-resume")
+                    .small()
+                    .ghost()
+                    .when(gallery, |button| button.min_h(ui.target))
+                    .icon(assets::IconName::SquarePen)
+                    .label(label)
+                    .accessibility_label(format!("{label} · {}", card.metadata.title))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.continue_writing(&path, window, cx);
+                    })),
+            )
+        });
+        // The row stretches its tiles. Keep the status on a shared baseline
+        // even when only one tile has a cover or a Continue writing action.
+        if gallery && (details.is_some() || resume.is_some()) {
             body = body.child(
-                h_flex().child(
-                    Button::new("folder-resume")
-                        .small()
-                        .ghost()
-                        .icon(assets::IconName::SquarePen)
-                        .label(label)
-                        .accessibility_label(format!("{label} · {}", card.metadata.title))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.continue_writing(&path, window, cx);
-                        })),
-                ),
+                h_flex()
+                    .mt_auto()
+                    .min_h(ui.target)
+                    .gap(ui.gap)
+                    .children(details)
+                    .children(resume),
             );
+        } else {
+            body = body.children(details).children(resume);
         }
         v_flex()
             .id(SharedString::from(format!(
@@ -1432,21 +1470,6 @@ impl Workspace {
             .overflow_hidden()
             .cursor_pointer()
             .hover(|s| s.bg(cx.theme().muted.opacity(0.45)))
-            .when(
-                layout == folder::Layout::Gallery && card.banner.is_some(),
-                |d| {
-                    let source: ImageSource = match &card.banner.as_ref().unwrap().source {
-                        preview::BannerSource::File(p) => p.clone().into(),
-                        preview::BannerSource::Remote(u) => u.clone().into(),
-                    };
-                    d.child(
-                        img(source)
-                            .w_full()
-                            .h(px(110.))
-                            .object_fit(ObjectFit::Cover),
-                    )
-                },
-            )
             .child(body)
             .on_mouse_down(MouseButton::Right, {
                 let path = target.clone();

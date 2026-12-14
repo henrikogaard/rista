@@ -430,9 +430,8 @@ impl SiteDialog {
             }
             if page.omitted_links + page.omitted_embeds > 0 {
                 row = row.child(format!(
-                    "{} · {}    {} · {}",
-                    l.text("Broken or excluded links", "Brutte eller utelatte lenker"),
-                    page.omitted_links,
+                    "{}    {} · {}",
+                    page.omission_summary(l),
                     l.text("Omitted embeds", "Utelatte innebygginger"),
                     page.omitted_embeds
                 ));
@@ -445,7 +444,7 @@ impl SiteDialog {
                             .font_semibold()
                             .child(group[0].reason.heading(l)),
                     )
-                    .children(group.iter().map(|item| item.target.clone()));
+                    .children(group.iter().map(|item| item.review_label(l)));
             }
             for href in &entry.broken {
                 row = row.child(format!(

@@ -69,7 +69,7 @@ catalog! {
         Lines("Line numbers", "Linjenumre", "gutter lines linjenummer") [show_line_numbers];
         Tabs("Tab size", "Tabulatorbredde", "indent spaces innrykk mellomrom") [tab_size];
         Extract("After extracting text", "Etter uttrekk av tekst", "extract link embed nothing lenke bygg inn ingenting") [extract_behavior];
-        Spelling("Spell checking", "Stavekontroll", "spellcheck languages dictionary spelling språk ordbok rettskriving systemspråk") [spellcheck_enabled, spellcheck_languages];
+        Spelling("Spell checking", "Stavekontroll", "spellcheck system languages choose custom dictionary spelling velg språk ordbok rettskriving systemspråk") [spellcheck_enabled, spellcheck_languages];
     }
     Workspace("Workspace", "Arbeidsområde") {
         Density("Workspace density", "Tetthet i arbeidsområdet", "spacing compact comfortable spacious avstand kompakt behagelig romslig") [density];
@@ -395,6 +395,10 @@ mod tests {
             ("Linjenumre", Setting::Lines),
             ("Edit colours", Setting::Themes),
             ("rediger farger", Setting::Themes),
+            ("System languages", Setting::Spelling),
+            ("Choose languages", Setting::Spelling),
+            ("Systemspråk", Setting::Spelling),
+            ("Velg språk", Setting::Spelling),
         ] {
             assert!(
                 matches!(search(&index, query).first(), Some(Target::Setting(id)) if *id == expected),

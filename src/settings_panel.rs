@@ -6,6 +6,7 @@ mod toolbars;
 
 pub(crate) use catalog::{entries, key_label, Target};
 use catalog::{Category, Setting};
+pub(crate) use navigation::scope_tabs;
 use navigation::{search_prompt, Navigation};
 use preview::{Preview, Refresh};
 
@@ -45,6 +46,8 @@ pub struct SettingsView {
     workspace: WeakEntity<Workspace>,
     hotkey_search: Entity<InputState>,
     spell_language_search: Entity<InputState>,
+    choosing_spell_languages: bool,
+    spell_system_focus: FocusHandle,
     installed_spell_languages: Vec<String>,
     capture_focus: FocusHandle,
     recording: Option<String>,
@@ -506,6 +509,8 @@ impl SettingsView {
             workspace,
             hotkey_search,
             spell_language_search,
+            choosing_spell_languages: false,
+            spell_system_focus: cx.focus_handle(),
             installed_spell_languages,
             capture_focus,
             recording: None,
@@ -564,6 +569,9 @@ impl SettingsView {
     ) {
         self.preview.reconcile(settings);
         let previous = &self.settings_cache;
+        if previous.spellcheck_languages != settings.spellcheck_languages {
+            self.choosing_spell_languages = false;
+        }
         for (input, old, new) in [
             (
                 &self.terminal_font_input,
@@ -1391,6 +1399,9 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         if !inherit {
+            if id == Setting::Spelling {
+                self.choosing_spell_languages = false;
+            }
             self.apply_patch(cx, |s| id.reset(s), window, false);
             return;
         }
@@ -1482,6 +1493,165 @@ impl SettingsView {
             ))
     }
 
+    fn spell_languages(&self, settings: &Settings, cx: &Context<Self>) -> Div {
+        let language = settings.language;
+        let muted = cx.theme().muted_foreground;
+        let mut view = v_flex().gap_2();
+        if !spellcheck::is_supported() {
+            return view.child(div().text_xs().text_color(muted).child(language.text(
+                "Spell checking is unavailable on this platform.",
+                "Stavekontroll er ikke tilgjengelig på denne plattformen.",
+            )));
+        }
+
+        // Browsing dictionaries alone must not change the system-language default.
+        let selected = &settings.spellcheck_languages;
+        let choosing = self.choosing_spell_languages || !selected.is_empty();
+        let ring = cx.theme().ring;
+        view = view.child(
+            TabBar::new("spellcheck-languages")
+                .segmented()
+                .selected_index(usize::from(choosing))
+                .children([
+                    Tab::new()
+                        .label(language.text("System languages", "Systemspråk"))
+                        .track_focus(&self.spell_system_focus)
+                        .tab_index(0)
+                        .when(!choosing, |tab| tab.font_semibold())
+                        .focus_visible(move |s| s.border_2().border_color(ring)),
+                    Tab::new()
+                        .label(language.text("Choose languages", "Velg språk"))
+                        .tab_index(0)
+                        .when(choosing, |tab| tab.font_semibold())
+                        .focus_visible(move |s| s.border_2().border_color(ring)),
+                ])
+                .on_click(cx.listener(move |this, &index, window, cx| {
+                    this.choosing_spell_languages = index == 1;
+                    if index == 1 {
+                        this.spell_language_search.update(cx, |input, cx| {
+                            if !choosing {
+                                input.set_value("", window, cx);
+                            }
+                            input.focus(window, cx);
+                            input.select_all(window, cx);
+                        });
+                    } else {
+                        this.spell_system_focus.focus(window, cx);
+                        if !this.settings_cache.spellcheck_languages.is_empty() {
+                            this.update_setting(cx, |s| s.spellcheck_languages.clear(), window);
+                        }
+                    }
+                    cx.notify();
+                })),
+        );
+        if !choosing {
+            return view;
+        }
+        let query = self
+            .spell_language_search
+            .read(cx)
+            .value()
+            .trim()
+            .to_lowercase();
+        view = view.child(
+            Input::new(&self.spell_language_search)
+                .aria_label(language.text("Search installed languages", "Søk i installerte språk"))
+                .cleanable(true)
+                .w_full(),
+        );
+        let matches = self
+            .installed_spell_languages
+            .iter()
+            .map(|code| (code, spell_language_name(code, language)))
+            .filter(|(code, name)| {
+                code.to_lowercase().contains(&query) || name.to_lowercase().contains(&query)
+            })
+            .collect::<Vec<_>>();
+        // A visible switch already lets the user remove that language.
+        // Keep filtered-out and unavailable selections reachable as well.
+        let mut hidden = selected
+            .iter()
+            .filter(|code| !matches.iter().any(|(visible, _)| visible == code))
+            .peekable();
+        if hidden.peek().is_some() {
+            view = view.child(h_flex().gap_1().flex_wrap().children(hidden.map(|code| {
+                let id = code.clone();
+                let installed = self.installed_spell_languages.contains(code);
+                let name = if installed {
+                    spell_language_name(code, language)
+                } else {
+                    format!("{code} · {}", language.text("Unavailable", "Utilgjengelig"))
+                };
+                Button::new(format!("spell-remove-{code}"))
+                    .small()
+                    .ghost()
+                    .icon(gpui_kit::assets::IconName::Close)
+                    .accessibility_label(format!("{} · {name}", language.text("Remove", "Fjern")))
+                    .label(name)
+                    .when(!installed, |button| button.text_color(cx.theme().danger))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.remove_spell_language(&id, window, cx);
+                        if !this.settings_cache.spellcheck_languages.is_empty() {
+                            this.spell_language_search
+                                .update(cx, |input, cx| input.focus(window, cx));
+                        }
+                    }))
+            })));
+        }
+
+        if matches.is_empty() {
+            return view.child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(language.text("No matching languages", "Ingen språk funnet")),
+            );
+        }
+        view.child(
+            div()
+                .id("spellcheck-language-list")
+                .max_h(px(160.))
+                .overflow_y_scrollbar()
+                .children(matches.into_iter().map(|(code, name)| {
+                    let id = code.clone();
+                    Self::row(
+                        cx,
+                        name.clone(),
+                        Switch::new(format!("spell-language-{code}"))
+                            .accessibility_label(name)
+                            .checked(selected.contains(code))
+                            .on_click(cx.listener(move |this, checked, window, cx| {
+                                if *checked {
+                                    this.update_setting(
+                                        cx,
+                                        |s| {
+                                            if !s.spellcheck_languages.contains(&id) {
+                                                s.spellcheck_languages.push(id.clone());
+                                            }
+                                        },
+                                        window,
+                                    );
+                                } else {
+                                    this.remove_spell_language(&id, window, cx);
+                                }
+                            })),
+                    )
+                    .py_1()
+                })),
+        )
+    }
+
+    fn remove_spell_language(&mut self, code: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.update_setting(
+            cx,
+            |s| s.spellcheck_languages.retain(|item| item != code),
+            window,
+        );
+        if self.settings_cache.spellcheck_languages.is_empty() {
+            self.spell_system_focus.focus(window, cx);
+        }
+    }
+
     fn row(cx: &App, label: impl IntoElement, control: impl IntoElement) -> gpui_kit::Div {
         h_flex()
             .w_full()
@@ -1520,16 +1690,6 @@ impl SettingsView {
             ViewMode::Split => 2,
             ViewMode::Preview => 3,
         };
-        let language_query = self
-            .spell_language_search
-            .read(cx)
-            .value()
-            .to_string()
-            .to_lowercase();
-        let has_invalid_spell_language = settings
-            .spellcheck_languages
-            .iter()
-            .any(|language| !self.installed_spell_languages.contains(language));
         let source_font = settings
             .language
             .text("Source font", "Skrifttype i kildevisning");
@@ -2091,159 +2251,7 @@ impl SettingsView {
                                 this.update_setting(cx, |s| s.spellcheck_enabled = checked, window);
                             })),
                     ))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(if !spellcheck::is_supported() {
-                                settings.language.text(
-                                    "Spell checking is unavailable on this platform.",
-                                    "Stavekontroll er ikke tilgjengelig på denne plattformen.",
-                                )
-                            } else {
-                                settings.language.text(
-                                    "Choose installed languages, or leave empty for system languages.",
-                                    "Velg installerte språk, eller la listen stå tom for systemspråk.",
-                                )
-                            }),
-                    )
-                    .when(spellcheck::is_supported(), |view| {
-                        view.child(Input::new(&self.spell_language_search).aria_label(settings.language.text("Search installed languages","Søk i installerte språk")).w_full())
-                    })
-                    .when(
-                        spellcheck::is_supported() && settings.spellcheck_languages.is_empty(),
-                        |view| {
-                        view.child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(settings.language.text(
-                                    "System languages",
-                                    "Systemspråk",
-                                )),
-                        )
-                    })
-                    .when(spellcheck::is_supported(), |view| {
-                        view.children(settings.spellcheck_languages.iter().map(|selected_language| {
-                            let remove_language = selected_language.clone();
-                            let name = if self.installed_spell_languages.contains(selected_language) {
-                                spell_language_name(selected_language, language)
-                            } else {
-                                selected_language.clone()
-                            };
-                            Self::row(
-                                cx,
-                                name.clone(),
-                                Button::new(format!("spell-remove-{selected_language}"))
-                                    .small()
-                                    .ghost()
-                                    .label(language.text("Remove", "Fjern"))
-                                    .accessibility_label(format!("{} · {name}", language.text("Remove", "Fjern")))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        let remove_language = remove_language.clone();
-                                        this.update_setting(
-                                            cx,
-                                            |settings| {
-                                                settings
-                                                    .spellcheck_languages
-                                                    .retain(|item| item != &remove_language);
-                                            },
-                                            window,
-                                        );
-                                    })),
-                            )
-                        }))
-                    })
-                    .when(
-                        spellcheck::is_supported() && !settings.spellcheck_languages.is_empty(),
-                        |view| {
-                            view.child(
-                                Button::new("spellcheck-system-languages")
-                                    .small()
-                                    .ghost()
-                                    .label(settings.language.text(
-                                        "Use system languages",
-                                        "Bruk systemspråk",
-                                    ))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.update_setting(
-                                            cx,
-                                            |settings| settings.spellcheck_languages.clear(),
-                                            window,
-                                        );
-                                    })),
-                            )
-                        },
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().danger)
-                            .when(
-                                spellcheck::is_supported()
-                                    && has_invalid_spell_language,
-                                |view| {
-                                    view.child(settings.language.text(
-                                        "One or more selected languages are unavailable.",
-                                        "Ett eller flere valgte språk er ikke tilgjengelige.",
-                                    ))
-                                },
-                            ),
-                    )
-                    .when(spellcheck::is_supported(), |view| {
-                        view.child(
-                            div()
-                                .id("spellcheck-language-list")
-                                .max_h(px(160.))
-                                .overflow_y_scrollbar()
-                                .children(
-                                    self.installed_spell_languages
-                                        .iter()
-                                        .map(|code| (code, spell_language_name(code, language)))
-                                        .filter(|(code, name)| {
-                                            code.to_lowercase().contains(&language_query)
-                                                || name.to_lowercase().contains(&language_query)
-                                        })
-                                        .map(|(code, name)| {
-                                            let selected = settings.spellcheck_languages.contains(code);
-                                            let language_id = code.clone();
-                                            Self::row(
-                                                cx,
-                                                name.clone(),
-                                                Switch::new(format!(
-                                                    "spell-language-{language_id}"
-                                                ))
-                                                .accessibility_label(name).checked(selected)
-                                                .on_click(cx.listener(
-                                                    move |this, checked, window, cx| {
-                                                        let checked = *checked;
-                                                        let language_id = language_id.clone();
-                                                        this.update_setting(
-                                                            cx,
-                                                            |s| {
-                                                                if checked {
-                                                                    if !s
-                                                                        .spellcheck_languages
-                                                                        .contains(&language_id)
-                                                                    {
-                                                                        s.spellcheck_languages
-                                                                            .push(language_id.clone());
-                                                                    }
-                                                                } else {
-                                                                    s.spellcheck_languages.retain(
-                                                                        |item| item != &language_id,
-                                                                    );
-                                                                }
-                                                            },
-                                                            window,
-                                                        );
-                                                    },
-                                                )),
-                                            ).py_1()
-                                        }),
-                                ),
-                        )
-                    }),
+                    .child(self.spell_languages(settings, cx)),
                 Setting::Colors => v_flex().gap_2()
                 .child(Self::row(cx, label,
                     TabBar::new("graph-colors").segmented()

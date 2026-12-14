@@ -13277,23 +13277,35 @@ impl Workspace {
                                 .map(|s| s.to_string_lossy().to_string())
                                 .unwrap_or_default();
                             let line = task.line;
-                            let mut title = crate::daily_carryover::display_text(&task.text);
+                            let (raw, _) = crate::task_plan::split(&task.text);
+                            let mut title = crate::daily_carryover::display_text(raw);
+                            let due = task
+                                .plan
+                                .map(|plan| format!("{} {}", self.tr("Due", "Frist"), plan.due));
+
                             if title.is_empty() {
                                 title = self.tr("Empty task", "Tom oppgave").into();
                             }
                             div()
                                 .id(("task-row", ix))
-                                .named_action(format!("{title} · {note}"), theme.ring)
+                                .named_action(
+                                    format!(
+                                        "{title} · {} {note}{}",
+                                        self.tr("From", "Fra"),
+                                        due.as_ref().map(|d| format!(" · {d}")).unwrap_or_default()
+                                    ),
+                                    theme.ring,
+                                )
                                 .w_full()
                                 .rounded(theme.radius)
                                 .cursor_pointer()
                                 .px(ui.panel_padding())
-                                .py_0p5()
+                                .py_1()
                                 .child(
                                     h_flex()
                                         .w_full()
                                         .gap_1p5()
-                                        .items_center()
+                                        .items_start()
                                         .child(
                                             crate::workspace_design::task_checkbox(
                                                 ("task-check", ix),
@@ -13316,27 +13328,47 @@ impl Workspace {
                                             ),
                                         )
                                         .child(
-                                            div()
+                                            v_flex()
                                                 .flex_1()
                                                 .min_w_0()
-                                                .text_size(ui.label)
-                                                .line_height(ui.label + px(4.))
-                                                .line_clamp(2)
-                                                .text_ellipsis()
-                                                .text_color(if task.text.is_empty() {
-                                                    theme.muted_foreground
-                                                } else {
-                                                    theme.foreground
-                                                })
-                                                .child(title),
-                                        )
-                                        .child(
-                                            div()
-                                                .max_w(relative(0.35))
-                                                .truncate()
-                                                .text_size(ui.caption)
-                                                .text_color(theme.muted_foreground)
-                                                .child(note),
+                                                .gap_0p5()
+                                                .child(
+                                                    div()
+                                                        .w_full()
+                                                        .text_size(ui.label)
+                                                        .line_height(ui.label + px(4.))
+                                                        .line_clamp(2)
+                                                        .text_ellipsis()
+                                                        .text_color(if task.text.is_empty() {
+                                                            theme.muted_foreground
+                                                        } else {
+                                                            theme.foreground
+                                                        })
+                                                        .child(title),
+                                                )
+                                                .child(
+                                                    h_flex()
+                                                        .items_center()
+                                                        .w_full()
+                                                        .gap_1()
+                                                        .text_size(ui.caption)
+                                                        .text_color(theme.muted_foreground)
+                                                        .child(
+                                                            Icon::new(assets::IconName::FileText)
+                                                                .size_3()
+                                                                .flex_none(),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .truncate()
+                                                                .child(note),
+                                                        )
+                                                        .when_some(due, |row, due| {
+                                                            row.child(div().flex_none().child(due))
+                                                        }),
+                                                ),
                                         ),
                                 )
                                 .hover(|s| s.bg(theme.muted.opacity(0.5)))

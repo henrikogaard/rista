@@ -283,8 +283,15 @@ impl Workspace {
                             // Links contains both Backlinks and Outgoing links. Give
                             // each list the normal allowance before nesting a scroller.
                             .when(height.is_none(), |el| {
-                                let lists = if panel == Panel::Links { 2. } else { 1. };
-                                el.max_h(ui.row * (9. * lists))
+                                el.max_h(match panel {
+                                    Panel::Links => ui.row * 18.,
+                                    // Allow the heading plus six tasks, including wrapped
+                                    // two-line titles, their source and vertical padding.
+                                    Panel::Tasks => {
+                                        ui.row + (ui.label * 2. + ui.caption + px(22.)) * 6.
+                                    }
+                                    _ => ui.row * 9.,
+                                })
                             })
                             .overflow_y_scroll()
                             .child(content),

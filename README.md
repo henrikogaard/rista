@@ -97,8 +97,8 @@ links and tasks are written. Press `⌘1` to return to Live.
 - **Quick capture** (`⌘⇧I`) saves a thought as its own note in `Inbox/`
   without leaving what you are writing; `rista inbox` does the same from the
   terminal, Raycast, or Shortcuts. The **Inbox** view lists captures oldest
-  first, with **Open**, **Move to…** (links follow the note), and **Done**
-  (moves it to the vault trash), each undoable.
+  first. Select a title to open it. **Move to…** updates links and **Move to trash**
+  sends the item to the vault trash. Both moves support **Undo**.
 - The [local web clipper](docs/web-clipper.md) saves a selection, article,
   image or bookmark. Open the download to review Markdown, source, date and
   images before choosing a vault and saving to Inbox or another folder.

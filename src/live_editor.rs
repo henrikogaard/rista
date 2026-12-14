@@ -2733,18 +2733,8 @@ impl Render for LiveView {
                         settings_language,
                         cx,
                     );
-                    let active = row.on_prepaint(self.measure_section(heading_line, true));
-                    column = if reveal_find {
-                        column.child(
-                            div()
-                                .relative()
-                                .w_full()
-                                .on_prepaint(self.scroll_to_find())
-                                .child(active),
-                        )
-                    } else {
-                        column.child(active)
-                    };
+                    column =
+                        column.child(row.on_prepaint(self.measure_section(heading_line, true)));
                     continue;
                 }
                 RenderSlot::EmptyLine { offset } => {
@@ -2882,6 +2872,11 @@ impl Render for LiveView {
                 }));
 
             if is_heading {
+                if matches!(slots.get(slot_ix + 1), Some(RenderSlot::Active { .. })) {
+                    if let Some(find) = reveal_find.clone() {
+                        row = row.on_prepaint(move |bounds, _, _| find.heading.set(Some(bounds)));
+                    }
+                }
                 row = row.on_prepaint(self.measure_section(Some(heading_line), false));
                 row = row.child(
                     div()
@@ -3000,7 +2995,8 @@ impl Render for LiveView {
                 })),
         );
 
-        let column = column.on_children_prepainted(self.keep_position(metrics, parsed, slots));
+        let column =
+            column.on_children_prepainted(self.keep_position(metrics, parsed, slots, reveal_find));
 
         v_flex()
             .size_full()
