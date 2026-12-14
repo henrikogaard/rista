@@ -133,14 +133,8 @@ impl Workspace {
             .unwrap_or_default();
         v_flex()
             .w_full()
-            .gap(ui.gap)
-            .px_2()
-            .pb(ui.inset)
             .child(
-                h_flex()
-                    .justify_between()
-                    .items_center()
-                    .child(ui.section(self.tr("Properties", "Egenskaper"), cx))
+                ui.panel_heading(self.tr("Properties", "Egenskaper"), properties.len(), cx)
                     .when(self.active_doc().is_some(), |row| {
                         row.child(
                             ui.tool(
@@ -154,22 +148,48 @@ impl Workspace {
                         )
                     }),
             )
-            .children(properties.into_iter().map(|(key, value)| {
-                let value = properties::display_value(&value);
-                h_flex()
-                    .gap(ui.gap)
-                    .text_size(ui.label)
-                    .child(
-                        div()
-                            .w(relative(0.36))
-                            .flex_shrink_0()
-                            .text_size(ui.caption)
-                            .truncate()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(key),
-                    )
-                    .child(div().flex_1().min_w_0().truncate().child(value))
-            }))
+            .children(
+                properties
+                    .into_iter()
+                    .enumerate()
+                    .map(|(ix, (key, value))| {
+                        let value = properties::display_value(&value);
+                        let detail = format!("{key} · {value}");
+                        h_flex()
+                            .id(("inspector-property", ix))
+                            .w_full()
+                            .min_h(ui.target)
+                            .px(ui.panel_padding())
+                            .py((ui.target - ui.label - px(5.)) / 2.)
+                            .items_start()
+                            .gap_2()
+                            .text_size(ui.label)
+                            .line_height(ui.label + px(5.))
+                            .tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(detail.clone())
+                                    .build(window, cx)
+                            })
+                            .child(
+                                div()
+                                    .w(relative(0.28))
+                                    .min_w(px(60.))
+                                    .max_w(px(112.))
+                                    .flex_shrink_0()
+                                    .text_size(ui.caption)
+                                    .truncate()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(key),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .line_clamp(3)
+                                    .text_ellipsis()
+                                    .child(value),
+                            )
+                    }),
+            )
     }
 
     fn panel_height(&self, panel: Panel) -> Option<f32> {
@@ -215,7 +235,6 @@ impl Workspace {
                 self.panel_focus.as_ref().filter(|(p, _)| *p == panel),
                 |el, (_, focus)| {
                     el.track_focus(focus)
-                        .focus(move |s| s.bg(theme.muted.opacity(0.45)))
                         .focus_visible(move |s| s.border_l_2().border_color(theme.ring))
                 },
             )
@@ -261,7 +280,12 @@ impl Workspace {
                             .id(SharedString::from(format!("panel-scroll-{}", panel.id())))
                             .w_full()
                             .when_some(height, |el, height| el.h(px(panel.clamp_height(height))))
-                            .when(height.is_none(), |el| el.max_h(px(240.)))
+                            // Links contains both Backlinks and Outgoing links. Give
+                            // each list the normal allowance before nesting a scroller.
+                            .when(height.is_none(), |el| {
+                                let lists = if panel == Panel::Links { 2. } else { 1. };
+                                el.max_h(ui.row * (9. * lists))
+                            })
                             .overflow_y_scroll()
                             .child(content),
                     )
@@ -325,7 +349,15 @@ impl Workspace {
             .overflow_hidden()
             .child(
                 ui.header()
-                    .child(ui.section(self.tr("Inspector", "Inspektør"), cx).flex_1())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(ui.label + px(1.))
+                            .font_semibold()
+                            .child(self.tr("Inspector", "Inspektør")),
+                    )
                     .child(
                         ui.tool(
                             "inspector-arrange",

@@ -12250,6 +12250,7 @@ impl Workspace {
     /// caret to that line, like the palette outline but always visible.
     fn render_outline(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let ui = Metrics::get(cx);
         let headings = self.doc_headings(cx);
         let tab = self.active.and_then(|i| self.docs.get(i));
         let current = tab.and_then(|tab| tab.current_heading(self.settings.view_mode, cx));
@@ -12259,44 +12260,41 @@ impl Workspace {
         v_flex()
             .w_full()
             .child(
-                Metrics::get(cx)
-                    .disclosure(
-                        "outline-toggle",
-                        title,
-                        headings.len(),
-                        self.outline_open,
-                        cx,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.outline_open = !this.outline_open;
-                        this.settings.panes.outline = this.outline_open;
-                        this.persist_settings(cx);
-                        cx.notify();
-                    })),
+                ui.disclosure(
+                    "outline-toggle",
+                    title,
+                    headings.len(),
+                    self.outline_open,
+                    None,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.outline_open = !this.outline_open;
+                    this.settings.panes.outline = this.outline_open;
+                    this.persist_settings(cx);
+                    cx.notify();
+                })),
             )
             .when(self.outline_open, |this| {
-                let can_edit_outline = self
-                    .active_doc()
-                    .is_some_and(|d| !d.read(cx).is_read_only() && !d.read(cx).is_canvas);
-                let up_tip = self.tr("Move section up", "Flytt seksjon opp");
-                let down_tip = self.tr("Move section down", "Flytt seksjon ned");
+                let moves = tab.map(|tab| tab.outline_moves(cx)).unwrap_or_default();
                 let rows = v_flex().w_full().children(headings.iter().enumerate().map(
                     |(ix, (line, level, text))| {
-                        let (line, level, text) = (*line, *level, text.clone());
+                        let (line, level) = (*line, *level);
                         let selected = current == Some(ix);
+                        let [up, down] = moves.get(ix).copied().unwrap_or_default();
                         let name = sections::heading_name(language, &headings[ix], selected);
                         h_flex()
                             .id(("outline-side", ix))
-                            .min_h(px(26.))
+                            .group("outline-row")
+                            .min_h(ui.target)
                             .flex_shrink_0()
                             .when(selected, |row| row.bg(theme.muted))
                             .w_full()
-                            .px_2()
-                            .pl(px(8. + 10. * (level as f32 - 1.)))
-                            .py_0p5()
+                            .pr(ui.panel_padding())
+                            .pl(ui.panel_padding() + px(12. * (level as f32 - 1.)))
                             .gap_1()
                             .items_center()
-                            .rounded(px(4.))
+                            .rounded(theme.radius)
                             .cursor_pointer()
                             .when(!selected, |row| {
                                 row.hover(|s| s.bg(theme.muted.opacity(0.5)))
@@ -12314,7 +12312,7 @@ impl Workspace {
                                     .focus_visible(|s| s.border_2().border_color(theme.ring))
                                     .flex_1()
                                     .min_w_0()
-                                    .text_sm()
+                                    .text_size(ui.label)
                                     .truncate()
                                     .text_color(if selected || level == 1 {
                                         theme.foreground
@@ -12322,67 +12320,29 @@ impl Workspace {
                                         theme.muted_foreground
                                     })
                                     .when(selected, |row| row.font_medium())
-                                    .child(if selected {
-                                        format!("▸ {text}")
-                                    } else {
-                                        text
-                                    })
+                                    .child(text.clone())
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         cx.stop_propagation();
                                         this.jump_section(line, window, cx);
                                     })),
                             )
-                            .when(can_edit_outline && headings.len() > 1, |row| {
-                                row.child(
-                                    h_flex()
-                                        .flex_shrink_0()
-                                        .gap_0p5()
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation();
-                                        })
-                                        .child(
-                                            Button::new(("outline-move-up", ix))
-                                                .ghost()
-                                                .xsmall()
-                                                .icon(assets::IconName::ArrowUp)
-                                                .named_icon(up_tip)
-                                                .on_click(cx.listener(
-                                                    move |this, _, window, cx| {
-                                                        cx.stop_propagation();
-                                                        if let Some(doc) =
-                                                            this.active_doc().cloned()
-                                                        {
-                                                            doc.update(cx, |doc, cx| {
-                                                                doc.move_heading_section_in_editor(
-                                                                    line, false, window, cx,
-                                                                );
-                                                            });
-                                                        }
-                                                    },
-                                                )),
-                                        )
-                                        .child(
-                                            Button::new(("outline-move-down", ix))
-                                                .ghost()
-                                                .xsmall()
-                                                .icon(assets::IconName::ArrowDown)
-                                                .named_icon(down_tip)
-                                                .on_click(cx.listener(
-                                                    move |this, _, window, cx| {
-                                                        cx.stop_propagation();
-                                                        if let Some(doc) =
-                                                            this.active_doc().cloned()
-                                                        {
-                                                            doc.update(cx, |doc, cx| {
-                                                                doc.move_heading_section_in_editor(
-                                                                    line, true, window, cx,
-                                                                );
-                                                            });
-                                                        }
-                                                    },
-                                                )),
-                                        ),
-                                )
+                            .when(up, |row| {
+                                row.child(self.outline_move_button(
+                                    ix,
+                                    &headings[ix],
+                                    false,
+                                    selected,
+                                    cx,
+                                ))
+                            })
+                            .when(down, |row| {
+                                row.child(self.outline_move_button(
+                                    ix,
+                                    &headings[ix],
+                                    true,
+                                    selected,
+                                    cx,
+                                ))
                             })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.jump_section(line, window, cx);
@@ -12397,7 +12357,7 @@ impl Workspace {
             })
             .when(self.outline_open && headings.is_empty(), |this| {
                 this.child(
-                    div().w_full().px_2().pb_1().child(
+                    div().w_full().px(ui.panel_padding()).pb_1().child(
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
@@ -12432,8 +12392,9 @@ impl Workspace {
             .w_full()
             .min_h(ui.row)
             .justify_center()
-            .px(ui.gap)
-            .py_1()
+            .px(ui.panel_padding())
+            .py(ui.gap / 2.)
+            .line_height(ui.label + px(4.))
             .rounded(cx.theme().radius)
             .cursor_pointer()
             .hover(move |s| s.bg(theme.muted.opacity(0.5)))
@@ -12448,6 +12409,7 @@ impl Workspace {
                             .min_w_0()
                             .truncate()
                             .text_size(ui.label)
+                            .font_medium()
                             .child(title.unwrap_or_default().to_string_lossy().into_owned()),
                     )
                     .when_some(folder, |row, folder| {
@@ -12478,6 +12440,7 @@ impl Workspace {
     /// Hover rows get the same peek card as the tree and .base rows.
     fn render_backlinks_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let ws_entity = cx.entity().downgrade();
+        let ui = Metrics::get(cx);
         let theme = cx.theme();
         let memo = self.mentions(cx, self.backlinks_open);
         let root = self.vault.read(cx).root.clone().unwrap_or_default();
@@ -12485,26 +12448,26 @@ impl Workspace {
         v_flex()
             .w_full()
             .child(
-                Metrics::get(cx)
-                    .disclosure(
-                        "backlinks-toggle",
-                        self.tr("Backlinks", "Tilbakelenker"),
-                        memo.links.len(),
-                        self.backlinks_open,
-                        cx,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.backlinks_open = !this.backlinks_open;
-                        this.settings.panes.backlinks = this.backlinks_open;
-                        this.persist_settings(cx);
-                        cx.notify();
-                    })),
+                ui.disclosure(
+                    "backlinks-toggle",
+                    self.tr("Backlinks", "Tilbakelenker"),
+                    memo.links.len(),
+                    self.backlinks_open,
+                    None,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.backlinks_open = !this.backlinks_open;
+                    this.settings.panes.backlinks = this.backlinks_open;
+                    this.persist_settings(cx);
+                    cx.notify();
+                })),
             )
             .when(self.backlinks_open, |this| {
                 let mut rows = v_flex().w_full();
                 if memo.links.is_empty() && memo.unlinked.is_empty() {
                     return this.child(
-                        div().w_full().px_2().pb_1().child(
+                        div().w_full().px(ui.panel_padding()).pb_1().child(
                             div()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
@@ -12558,18 +12521,11 @@ impl Workspace {
                     );
                 }
                 if !memo.unlinked.is_empty() {
-                    rows = rows.child(
-                        div().w_full().px_2().pt_1().child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(format!(
-                                    "{} · {}",
-                                    self.tr("Unlinked mentions", "Omtaler uten lenke"),
-                                    memo.unlinked.len()
-                                )),
-                        ),
-                    );
+                    rows = rows.child(ui.panel_heading(
+                        self.tr("Unlinked mentions", "Omtaler uten lenke"),
+                        memo.unlinked.len(),
+                        cx,
+                    ));
                     // The plain-text needle is the active note's stem —
                     // `unlinked_context` finds the line it's on; the
                     // snippets are cached in the memo.
@@ -12622,20 +12578,17 @@ impl Workspace {
                         );
                         let link = self.tr("Link this mention", "Lenk denne omtalen");
                         rows = rows.child(
-                            div()
+                            h_flex()
                                 .id(("unlinked-link", ix))
                                 .named_action(format!("{link} · {rel}"), theme.ring)
                                 .w_full()
-                                .px(Metrics::get(cx).gap)
+                                .gap_1p5()
+                                .px(ui.panel_padding())
                                 .rounded(theme.radius)
                                 .cursor_pointer()
                                 .hover(|s| s.bg(theme.muted.opacity(0.5)))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.foreground)
-                                        .child(format!("→ {link}")),
-                                )
+                                .child(Icon::new(assets::IconName::Link).size_3())
+                                .child(div().text_size(ui.caption).child(link))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.link_up_mention(link_note.clone(), window, cx);
                                 })),
@@ -12651,6 +12604,7 @@ impl Workspace {
     /// list dimmed below. Refreshes on the preview debounce.
     fn render_outgoing_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let ws_entity = cx.entity().downgrade();
+        let ui = Metrics::get(cx);
         let theme = cx.theme();
         let (links, unresolved) = self
             .active_doc()
@@ -12664,26 +12618,26 @@ impl Workspace {
         v_flex()
             .w_full()
             .child(
-                Metrics::get(cx)
-                    .disclosure(
-                        "outgoing-toggle",
-                        self.tr("Outgoing links", "Utgående lenker"),
-                        links.len() + unresolved.len(),
-                        self.outgoing_open,
-                        cx,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.outgoing_open = !this.outgoing_open;
-                        this.settings.panes.outgoing = this.outgoing_open;
-                        this.persist_settings(cx);
-                        cx.notify();
-                    })),
+                ui.disclosure(
+                    "outgoing-toggle",
+                    self.tr("Outgoing links", "Utgående lenker"),
+                    links.len() + unresolved.len(),
+                    self.outgoing_open,
+                    None,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.outgoing_open = !this.outgoing_open;
+                    this.settings.panes.outgoing = this.outgoing_open;
+                    this.persist_settings(cx);
+                    cx.notify();
+                })),
             )
             .when(self.outgoing_open, |this| {
                 let mut rows = v_flex().w_full();
                 if links.is_empty() && unresolved.is_empty() {
                     return this.child(
-                        div().w_full().px_2().pb_1().child(
+                        div().w_full().px(ui.panel_padding()).pb_1().child(
                             div()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
@@ -12742,7 +12696,7 @@ impl Workspace {
                             div()
                                 .id(("outgoing-miss", ix))
                                 .w_full()
-                                .px_2()
+                                .px(ui.panel_padding())
                                 .py_0p5()
                                 .child(
                                     div().text_sm().truncate().text_color(theme.warning).child(
@@ -13144,15 +13098,12 @@ impl Workspace {
         v_flex()
             .w_full()
             .child(
-                Metrics::get(cx)
-                    .disclosure(
-                        "tasks-toggle",
-                        self.tr("Tasks", "Oppgaver"),
-                        tasks.len(),
-                        self.tasks_open,
-                        cx,
-                    )
-                    .child(
+                ui.disclosure(
+                    "tasks-toggle",
+                    self.tr("Tasks", "Oppgaver"),
+                    tasks.len(),
+                    self.tasks_open,
+                    Some(
                         Button::new("tasks-agenda")
                             .ghost()
                             .xsmall()
@@ -13161,13 +13112,15 @@ impl Workspace {
                                 cx.stop_propagation();
                                 this.show_agenda(window, cx);
                             })),
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.tasks_open = !this.tasks_open;
-                        this.settings.panes.tasks = this.tasks_open;
-                        this.persist_settings(cx);
-                        cx.notify();
-                    })),
+                    ),
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.tasks_open = !this.tasks_open;
+                    this.settings.panes.tasks = this.tasks_open;
+                    this.persist_settings(cx);
+                    cx.notify();
+                })),
             )
             .when(self.tasks_open, |this| {
                 let rows =
@@ -13191,7 +13144,7 @@ impl Workspace {
                                 .w_full()
                                 .rounded(theme.radius)
                                 .cursor_pointer()
-                                .px(ui.gap)
+                                .px(ui.panel_padding())
                                 .py_0p5()
                                 .child(
                                     h_flex()
@@ -13199,42 +13152,34 @@ impl Workspace {
                                         .gap_1p5()
                                         .items_center()
                                         .child(
-                                            div()
-                                                .id(("task-check", ix))
-                                                .named_action(
-                                                    format!(
-                                                        "{} · {title}",
-                                                        self.tr("Complete task", "Fullfør oppgave")
-                                                    ),
-                                                    theme.ring,
-                                                )
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .size(ui.target)
-                                                .flex_shrink_0()
-                                                .rounded(theme.radius)
-                                                .hover(|s| s.bg(theme.muted))
-                                                .cursor_pointer()
-                                                .child(
-                                                    Icon::new(assets::IconName::Square)
-                                                        .size_3()
-                                                        .text_color(theme.muted_foreground),
-                                                )
-                                                .on_click(cx.listener({
+                                            crate::workspace_design::task_checkbox(
+                                                ("task-check", ix),
+                                                false,
+                                                true,
+                                                cx,
+                                            )
+                                            .aria_label(format!(
+                                                "{} · {title}",
+                                                self.tr("Complete task", "Fullfør oppgave")
+                                            ))
+                                            .on_click(
+                                                cx.listener({
                                                     let task = task.clone();
                                                     move |this, _, window, cx| {
                                                         cx.stop_propagation();
                                                         this.complete_task(&task, window, cx);
                                                     }
-                                                })),
+                                                }),
+                                            ),
                                         )
                                         .child(
                                             div()
                                                 .flex_1()
                                                 .min_w_0()
                                                 .text_size(ui.label)
-                                                .truncate()
+                                                .line_height(ui.label + px(4.))
+                                                .line_clamp(2)
+                                                .text_ellipsis()
                                                 .text_color(if task.text.is_empty() {
                                                     theme.muted_foreground
                                                 } else {
@@ -13272,7 +13217,7 @@ impl Workspace {
             })
             .when(self.tasks_open && tasks.is_empty(), |this| {
                 this.child(
-                    div().w_full().px_2().pb_1().child(
+                    div().w_full().px(ui.panel_padding()).pb_1().child(
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
@@ -13287,25 +13232,26 @@ impl Workspace {
     /// pre-filled with `#tag`.
     fn render_tags(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let ui = Metrics::get(cx);
         let tags = self.vault.read(cx).tags.clone();
 
         v_flex()
             .w_full()
             .child(
-                Metrics::get(cx)
-                    .disclosure(
-                        "tags-toggle",
-                        self.tr("Tags", "Emneknagger"),
-                        tags.len(),
-                        self.tags_open,
-                        cx,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.tags_open = !this.tags_open;
-                        this.settings.panes.tags = this.tags_open;
-                        this.persist_settings(cx);
-                        cx.notify();
-                    })),
+                ui.disclosure(
+                    "tags-toggle",
+                    self.tr("Tags", "Emneknagger"),
+                    tags.len(),
+                    self.tags_open,
+                    None,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.tags_open = !this.tags_open;
+                    this.settings.panes.tags = this.tags_open;
+                    this.persist_settings(cx);
+                    cx.notify();
+                })),
             )
             .when(self.tags_open, |this| {
                 // Nest `a/b` under `a` — parents aggregate descendant
@@ -13350,57 +13296,71 @@ impl Workspace {
                 }
                 flatten(&tree, 0, String::new(), &self.tags_expanded, &mut flat);
 
+                let nested = flat.iter().any(|row| row.4);
                 let rows = v_flex().w_full().children(flat.into_iter().enumerate().map(
                     |(ix, (depth, full, seg, total, has_kids, open))| {
                         let query = format!("#{full}");
                         let full_for_toggle = full.clone();
                         div()
                             .id(("tag-row", ix))
+                            .named_action(query.clone(), theme.ring)
                             .w_full()
-                            .pr_2()
-                            .pl(px(8. + depth as f32 * 14.))
+                            .rounded(theme.radius)
+                            .pr(ui.panel_padding())
+                            .pl(ui.panel_padding() + px(depth as f32 * 14.))
                             .py_0p5()
                             .child(
                                 h_flex()
                                     .w_full()
                                     .justify_between()
+                                    .min_h(ui.target)
                                     .items_center()
                                     .child(
                                         h_flex()
+                                            .flex_1()
+                                            .min_w_0()
                                             .gap_1()
                                             .items_center()
-                                            .child(if has_kids {
-                                                div()
-                                                    .id(("tag-toggle", ix))
-                                                    .cursor_pointer()
-                                                    .child(
-                                                        Icon::new(if open {
-                                                            assets::IconName::ChevronDown
-                                                        } else {
-                                                            assets::IconName::ChevronRight
-                                                        })
-                                                        .size_3()
-                                                        .text_color(theme.muted_foreground),
-                                                    )
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        cx.stop_propagation();
-                                                        if open {
-                                                            this.tags_expanded
-                                                                .remove(&full_for_toggle);
-                                                        } else {
-                                                            this.tags_expanded
-                                                                .insert(full_for_toggle.clone());
-                                                        }
-                                                        cx.notify();
-                                                    }))
-                                                    .into_any_element()
-                                            } else {
-                                                // Keep leaf labels aligned
-                                                // with siblings' chevrons.
-                                                div().w(px(12.)).into_any_element()
+                                            .when(nested, |row| {
+                                                row.child(if has_kids {
+                                                    div()
+                                                        .id(("tag-toggle", ix))
+                                                        .cursor_pointer()
+                                                        .child(
+                                                            Icon::new(if open {
+                                                                assets::IconName::ChevronDown
+                                                            } else {
+                                                                assets::IconName::ChevronRight
+                                                            })
+                                                            .size_3()
+                                                            .text_color(theme.muted_foreground),
+                                                        )
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                cx.stop_propagation();
+                                                                if open {
+                                                                    this.tags_expanded
+                                                                        .remove(&full_for_toggle);
+                                                                } else {
+                                                                    this.tags_expanded.insert(
+                                                                        full_for_toggle.clone(),
+                                                                    );
+                                                                }
+                                                                cx.notify();
+                                                            },
+                                                        ))
+                                                        .into_any_element()
+                                                } else {
+                                                    // Keep leaf labels aligned
+                                                    // with siblings' chevrons.
+                                                    div().w(px(12.)).into_any_element()
+                                                })
                                             })
                                             .child(
-                                                div().text_sm().truncate().child(format!("#{seg}")),
+                                                div()
+                                                    .text_size(ui.label)
+                                                    .truncate()
+                                                    .child(format!("#{seg}")),
                                             ),
                                     )
                                     .child(
@@ -13447,7 +13407,7 @@ impl Workspace {
                 this.child(rows)
             })
             .when(self.tags_open && tags.is_empty(), |this| {
-                this.child(div().w_full().px_2().pb_1().child(
+                this.child(div().w_full().px(ui.panel_padding()).pb_1().child(
                     div().text_xs().text_color(theme.muted_foreground).child(
                         self.tr("No tags in this vault", "Ingen emneknagger i dette hvelvet"),
                     ),

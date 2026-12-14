@@ -1717,13 +1717,9 @@ impl Document {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<usize> {
-        let raw = self.editor.read(cx).value().to_string();
+        let raw = self.editor.read(cx).value();
         let (updated, next_line) = move_heading_section(&raw, heading_line, down)?;
-        self.editor.update(cx, |editor, cx| {
-            editor.set_selected_range(0..raw.len(), cx);
-            editor.replace(updated, window, cx);
-        });
-        self.jump_to_line(next_line, window, cx);
+        self.replace_live_range(0..raw.len(), &updated, window, cx);
         Some(next_line)
     }
 
@@ -5006,6 +5002,59 @@ fn markdown_heading_level(line: &str) -> Option<usize> {
     }
 }
 
+fn section_starts(text: &str) -> Vec<(usize, usize)> {
+    // Ignore frontmatter and fenced code blocks when locating headings.
+    let fm_end_line = crate::properties::frontmatter_span(text)
+        .map(|span| text[..span.end].bytes().filter(|&b| b == b'\n').count())
+        .unwrap_or(0);
+    let mut headings: Vec<(usize, usize)> = Vec::new();
+    let mut in_fence = false;
+    for (idx, line) in text.lines().enumerate() {
+        if idx < fm_end_line {
+            continue;
+        }
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if !in_fence {
+            if let Some(level) = markdown_heading_level(line) {
+                headings.push((idx, level));
+            }
+        }
+    }
+
+    headings
+}
+
+// A shallower heading ends this sibling group. Skip descendants, which
+// travel with their parent when the two sections swap.
+fn section_sibling(headings: &[(usize, usize)], pos: usize, down: bool) -> Option<usize> {
+    let level = headings[pos].1;
+    let adjacent = if down {
+        (pos + 1..headings.len()).find(|&i| headings[i].1 <= level)
+    } else {
+        (0..pos).rev().find(|&i| headings[i].1 <= level)
+    }?;
+    (headings[adjacent].1 == level).then_some(adjacent)
+}
+
+/// Match the outline's 1-based source lines to the sections we can actually
+/// reorder. The navigation index also includes e.g. headings inside quotes.
+pub(crate) fn outline_moves(text: &str, outline: &[(usize, usize, String)]) -> Vec<[bool; 2]> {
+    let starts = section_starts(text);
+    outline
+        .iter()
+        .map(|&(line, _, _)| {
+            let Ok(pos) = starts.binary_search_by_key(&line, |&(idx, _)| idx + 1) else {
+                return [false; 2];
+            };
+            [false, true].map(|down| section_sibling(&starts, pos, down).is_some())
+        })
+        .collect()
+}
+
 /// Reorder a Markdown heading section (heading + all body & child subheadings
 /// until the next heading of equal or shallower level) past its adjacent
 /// sibling heading section at the same level within the same parent scope.
@@ -5026,90 +5075,26 @@ pub fn move_heading_section(
         return None;
     }
 
-    // Ignore frontmatter and fenced code blocks when locating headings.
-    let fm_end_line = crate::properties::frontmatter_span(text)
-        .map(|span| text[..span.end].bytes().filter(|&b| b == b'\n').count())
-        .unwrap_or(0);
-    let mut headings: Vec<(usize, usize)> = Vec::new();
-    let mut in_fence = false;
-    for (idx, line) in lines.iter().enumerate() {
-        if idx < fm_end_line {
-            continue;
-        }
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_fence = !in_fence;
-            continue;
-        }
-        if !in_fence {
-            if let Some(level) = markdown_heading_level(line) {
-                headings.push((idx, level));
-            }
-        }
-    }
-
+    let headings = section_starts(text);
     let pos = headings.iter().position(|(idx, _)| *idx == target_idx)?;
-    let target_level = headings[pos].1;
-
-    let section_end = |h_pos: usize| -> usize {
-        let level = headings[h_pos].1;
-        for &(next_idx, next_level) in &headings[h_pos + 1..] {
-            if next_level <= level {
-                return next_idx;
-            }
-        }
-        lines.len()
-    };
-
-    let (first_start, first_end, second_start, second_end, moved_start_after) = if down {
-        // Find immediate next sibling at the same level without crossing a shallower heading.
-        let mut next_pos = None;
-        for (i, &(_, lvl)) in headings.iter().enumerate().skip(pos + 1) {
-            if lvl < target_level {
-                break;
-            }
-            if lvl == target_level {
-                next_pos = Some(i);
-                break;
-            }
-        }
-        let next_pos = next_pos?;
-        let s1 = headings[pos].0;
-        let e1 = section_end(pos);
-        let s2 = headings[next_pos].0;
-        let e2 = section_end(next_pos);
-        if e1 != s2 {
-            return None;
-        }
-        (s1, e1, s2, e2, s1 + (e2 - s2))
+    let sibling = section_sibling(&headings, pos, down)?;
+    let first_start = headings[pos.min(sibling)].0;
+    let second = pos.max(sibling);
+    let (second_start, level) = headings[second];
+    let second_end = headings[second + 1..]
+        .iter()
+        .find(|(_, depth)| *depth <= level)
+        .map_or(lines.len(), |(idx, _)| *idx);
+    let moved_start_after = if down {
+        first_start + (second_end - second_start)
     } else {
-        // Find immediate preceding sibling at the same level without crossing a shallower heading.
-        let mut prev_pos = None;
-        for i in (0..pos).rev() {
-            let lvl = headings[i].1;
-            if lvl < target_level {
-                break;
-            }
-            if lvl == target_level {
-                prev_pos = Some(i);
-                break;
-            }
-        }
-        let prev_pos = prev_pos?;
-        let s1 = headings[prev_pos].0;
-        let e1 = section_end(prev_pos);
-        let s2 = headings[pos].0;
-        let e2 = section_end(pos);
-        if e1 != s2 {
-            return None;
-        }
-        (s1, e1, s2, e2, s1)
+        first_start
     };
 
     let mut reordered: Vec<&str> = Vec::with_capacity(lines.len());
     reordered.extend_from_slice(&lines[..first_start]);
     reordered.extend_from_slice(&lines[second_start..second_end]);
-    reordered.extend_from_slice(&lines[first_start..first_end]);
+    reordered.extend_from_slice(&lines[first_start..second_start]);
     reordered.extend_from_slice(&lines[second_end..]);
 
     let mut out = reordered.join("\n");
@@ -5595,6 +5580,33 @@ mod tests {
                 (String::new(), "two".to_string())
             ]
         );
+    }
+
+    #[test]
+    fn outline_only_offers_moves_that_have_a_sibling_in_the_same_section() {
+        let text =
+            "# Trip\n## West\n### Pier\n## East\n## North\n> ## Quote\n\n```\n## Code\n```\n";
+        let headings = crate::preview::headings(text);
+        let moves = super::outline_moves(text, &headings);
+        assert_eq!(
+            moves,
+            [
+                [false, false],
+                [false, true],
+                [false, false],
+                [true, true],
+                [true, false],
+                [false, false],
+            ]
+        );
+        for ((line, _, _), allowed) in headings.iter().zip(moves) {
+            for down in [false, true] {
+                assert_eq!(
+                    allowed[down as usize],
+                    super::move_heading_section(text, *line, down).is_some()
+                );
+            }
+        }
     }
 
     #[test]

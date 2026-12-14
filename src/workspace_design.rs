@@ -180,43 +180,67 @@ impl Metrics {
             })
     }
 
+    // The scrolling dock already has a gutter. Keep its text and trailing
+    // controls on the same two edges as the Inspector header in every density.
+    pub fn panel_padding(self) -> Pixels {
+        self.inset - self.gap
+    }
+
+    pub fn panel_heading(self, title: &'static str, count: usize, cx: &App) -> Div {
+        h_flex()
+            .w_full()
+            .min_h(self.row)
+            .px(self.panel_padding())
+            .gap_1p5()
+            .items_center()
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(self.label)
+                    .font_semibold()
+                    .text_color(cx.theme().foreground)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(self.caption)
+                    .text_color(cx.theme().muted_foreground)
+                    .child(count.to_string()),
+            )
+    }
+
     pub fn disclosure(
         self,
         id: &'static str,
         title: &'static str,
         count: usize,
         open: bool,
+        action: Option<Button>,
         cx: &App,
     ) -> Stateful<Div> {
         let theme = cx.theme().colors;
-        h_flex()
+        self.panel_heading(title, count, cx)
             .id(id)
             .named_action(title, theme.ring)
-            .aria_expanded(open)
-            .w_full()
             .min_h(self.row)
-            .px(self.gap)
-            .gap(self.gap)
-            .items_center()
+            .aria_expanded(open)
             .rounded(cx.theme().radius)
             .cursor_pointer()
             .hover(move |style| style.bg(theme.muted))
             .active(move |style| style.bg(theme.muted_foreground.opacity(0.2)))
+            .children(action)
             .child(
-                Icon::new(if open {
-                    IconName::ChevronDown
-                } else {
-                    IconName::ChevronRight
-                })
-                .with_size(self.icon)
-                .text_color(theme.muted_foreground),
-            )
-            .child(self.section(title, cx).flex_1())
-            .child(
-                div()
-                    .text_size(self.caption)
-                    .text_color(theme.muted_foreground)
-                    .child(count.to_string()),
+                h_flex().w(self.target).flex_none().justify_center().child(
+                    Icon::new(if open {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .with_size(self.icon)
+                    .text_color(theme.muted_foreground),
+                ),
             )
     }
 }

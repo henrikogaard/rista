@@ -118,6 +118,11 @@ readable column at a given pane width.
 - **Backlinks** line up with Properties in the reading column.
   Live and Preview share the same disclosure, count and list of notes.
   The list scrolls when it would otherwise cover the editor.
+- **Inspector** shows counts beside section names. Use the chevron on the
+  right to fold a list or the pencil to edit properties. In Outline, hover
+  over a heading or use Tab to reveal the available moves. An arrow moves
+  the whole section, including its subheadings, past a sibling under the
+  same parent. The current section keeps its arrows visible.
 - **Selection** uses a quiet fill on tabs, modes and folder views and a
   heavier label for the open file. A one-pixel separator divides adjacent
   editors. The selected tab in the focused pane has a stronger fill and
