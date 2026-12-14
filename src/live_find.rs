@@ -1,11 +1,72 @@
 //! Resolve a document search hit in the Live block layout, without moving focus.
 
 use super::*;
+use std::cell::Cell;
 
 pub(super) enum FindReveal {
     Pending(Range<usize>, FocusHandle),
     Selected,
     Source(String),
+}
+
+pub(super) struct FindLayout {
+    selection: Range<usize>,
+    pub(super) heading: Cell<Option<Bounds<Pixels>>>,
+}
+
+impl FindLayout {
+    pub(super) fn scroll_delta(
+        &self,
+        editor: &EditorState,
+        viewport: Bounds<Pixels>,
+        line: Pixels,
+        caret_delta: Pixels,
+    ) -> Pixels {
+        if editor.selected_range() != self.selection {
+            return px(0.);
+        }
+        let block = editor.input_bounds();
+        let hit = editor.range_to_bounds(&self.selection).unwrap_or(block);
+        find_delta(viewport, block, hit, line, self.heading.get(), caret_delta)
+    }
+}
+
+fn find_delta(
+    viewport: Bounds<Pixels>,
+    block: Bounds<Pixels>,
+    hit: Bounds<Pixels>,
+    line: Pixels,
+    heading: Option<Bounds<Pixels>>,
+    caret_delta: Pixels,
+) -> Pixels {
+    let height = viewport.size.height;
+    let bottom = if hit.size.height <= height {
+        hit.bottom()
+    } else {
+        hit.top() + line.min(height)
+    };
+    // The match sets the limits. Keep the preceding heading entirely in or
+    // entirely out, even if only the first line of a long hit fits.
+    let mut min = viewport.top() - hit.top();
+    let mut max = (viewport.bottom() - bottom).max(min);
+    if let Some(heading) = heading {
+        let show = viewport.top() - heading.top();
+        if show <= max {
+            min = min.max(show);
+        } else {
+            max = max.min(viewport.top() - heading.bottom()).max(min);
+        }
+    }
+    // Keep visible matches still. Center a new result on its paragraph when
+    // possible, or on the matched lines in a paragraph taller than the pane.
+    let delta = if hit.top() >= viewport.top() && bottom <= viewport.bottom() {
+        caret_delta
+    } else if block.size.height <= height {
+        viewport.center().y - block.center().y
+    } else {
+        viewport.center().y - (hit.top() + bottom) / 2.
+    };
+    delta.clamp(min, max)
 }
 
 /// Map through the same Markdown prefixes the editor strips. Each quote
@@ -87,16 +148,16 @@ impl LiveView {
         parsed: &LiveDocument,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) -> Option<Rc<FindLayout>> {
         let Some(FindReveal::Pending(hit, focus)) = &self.find_reveal else {
-            return false;
+            return None;
         };
         let focus = focus.clone();
         let Some((block, body, selection)) = live_match(parsed, hit) else {
             let hint = self.doc.read(cx).find_source_hint(hit, cx);
             self.request_find(None, focus, cx);
             self.find_reveal = Some(FindReveal::Source(hint));
-            return false;
+            return None;
         };
         self.find_reveal = Some(FindReveal::Selected);
         self.active_kind = Some(block.kind.clone());
@@ -107,25 +168,69 @@ impl LiveView {
                 editor.set_value(body, window, cx);
             }
             editor.set_selection_focus(Some(focus), cx);
-            editor.set_selected_range(selection, cx);
+            editor.set_selected_range(selection.clone(), cx);
         });
         self.refresh_block_decorations(cx);
-        true
+        Some(Rc::new(FindLayout {
+            selection,
+            heading: Cell::new(None),
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(top: f32, height: f32) -> Bounds<Pixels> {
+        Bounds::new(point(px(0.), px(top)), size(px(360.), px(height)))
     }
 
-    pub(super) fn scroll_to_find(
-        &self,
-    ) -> impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) + 'static {
-        let scroll = self.scroll.clone();
-        move |bounds, window, _| {
-            let viewport = scroll.bounds();
-            if bounds.top() < viewport.top() || bounds.bottom() > viewport.bottom() {
-                let margin = ((viewport.size.height - bounds.size.height) / 2.).max(px(0.));
-                let mut offset = scroll.offset();
-                offset.y += viewport.top() + margin - bounds.top();
-                scroll.set_offset(offset);
-                window.refresh();
-            }
+    #[test]
+    fn short_split_keeps_the_heading_with_the_first_matching_line() {
+        // The four-line paragraph fits the Find pane alone. Centering it
+        // would cut through the heading immediately above it.
+        for viewport in [row(406., 123.), row(429., 100.)] {
+            let heading = row(600., 32.);
+            let hit = row(632., 24.);
+            let dy = find_delta(
+                viewport,
+                row(632., 96.),
+                hit,
+                px(24.),
+                Some(heading),
+                px(0.),
+            );
+            assert_eq!(heading.top() + dy, viewport.top());
+            assert!(hit.bottom() + dy <= viewport.bottom());
         }
+    }
+
+    #[test]
+    fn replace_only_corrects_the_clipped_part_of_a_visible_result() {
+        let heading = row(448., 32.);
+        let block = row(480., 72.);
+        let hit = row(480., 24.);
+        let delta =
+            |viewport, shift| find_delta(viewport, block, hit, px(24.), Some(heading), px(shift));
+        assert_eq!(delta(row(438., 155.), 0.), px(0.));
+        assert_eq!(delta(row(461., 132.), -23.), px(13.));
+        assert_eq!(delta(row(400., 220.), -23.), px(-23.));
+        // With too little room for both, clear the heading above the line.
+        assert_eq!(delta(row(468., 40.), 0.), px(-12.));
+    }
+
+    #[test]
+    fn long_wrapped_matches_reveal_the_first_complete_line() {
+        let viewport = row(100., 40.);
+        let block = row(20., 600.);
+        let hit = row(500., 72.);
+        let dy = find_delta(viewport, block, hit, px(24.), Some(row(0., 20.)), px(0.));
+        assert!(hit.top() + dy >= viewport.top());
+        assert!(hit.top() + dy + px(24.) <= viewport.bottom());
+        assert_eq!(
+            find_delta(viewport, block, row(110., 24.), px(24.), None, px(0.)),
+            px(0.)
+        );
     }
 }
