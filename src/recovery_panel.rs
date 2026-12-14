@@ -171,7 +171,7 @@ impl Workspace {
                 actions = actions.child(
                     Button::new(("resolve", index))
                         .small()
-                        .when(choice == Choice::Local, |b| b.danger())
+                        .when(choice == Choice::Local, |b| b.with_variant(crate::theme::destructive_action(cx)))
                         .when(matches!(choice, Choice::Both(_)), |b| b.primary())
                         .label(label)
                         .on_click(move |_, window, cx| {

@@ -4777,7 +4777,7 @@ impl Workspace {
             };
             let discard = self.tr("Close without saving", "Lukk uten å lagre");
             let cancel = self.tr("Cancel", "Avbryt");
-            window.open_alert_dialog(cx, move |dialog, _window, _cx| {
+            window.open_alert_dialog(cx, move |dialog, _window, cx| {
                 let target = target.clone();
                 let view = view.clone();
                 dialog
@@ -4786,7 +4786,7 @@ impl Workspace {
                     .show_cancel(true)
                     .cancel_text(cancel)
                     .ok_text(discard)
-                    .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
+                    .ok_variant(crate::theme::destructive_action(cx))
                     .on_ok(move |_, window, cx| {
                         let target_id = target.entity_id();
                         view.update(cx, |this, cx| {
@@ -10811,7 +10811,7 @@ impl Workspace {
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
-        window.open_alert_dialog(cx, move |dialog, _window, _cx| {
+        window.open_alert_dialog(cx, move |dialog, _window, cx| {
             dialog
                 .title(match language {
                     Language::English => format!("Move “{title}” to trash?"),
@@ -10824,7 +10824,7 @@ impl Workspace {
                 .show_cancel(true)
                 .cancel_text(language.text("Cancel", "Avbryt"))
                 .ok_text(language.text("Trash", "Flytt til papirkurven"))
-                .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
+                .ok_variant(crate::theme::destructive_action(cx))
                 .on_ok({
                     let view = view.clone();
                     let path = path.clone();
@@ -10911,11 +10911,61 @@ impl Workspace {
 
     /// Scan the vault for broken links and orphans and present the report.
     fn show_link_health(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let health = self.vault.read(cx).link_health();
+        let vault = self.vault.read(cx);
+        let health = vault.link_health();
+        let root = vault.root.clone();
         let language = self.settings.language;
         let view = cx.entity();
         window.open_dialog(cx, move |dialog, _window, cx| {
             let theme = cx.theme();
+            let row = |id: (&'static str, usize), path: &Path, target: Option<&str>| {
+                let source = root
+                    .as_deref()
+                    .and_then(|root| path.strip_prefix(root).ok())
+                    .unwrap_or(path);
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let folder = source.parent().filter(|dir| !dir.as_os_str().is_empty());
+                let suffix = target
+                    .map(|target| format!(" → {target}"))
+                    .unwrap_or_default();
+                let view = view.clone();
+                let path = path.to_owned();
+                h_flex()
+                    .id(id)
+                    .named_action(format!("{}{suffix}", source.display()), theme.ring)
+                    .w_full()
+                    .px_3()
+                    .py_1p5()
+                    .gap_2()
+                    .rounded(theme.radius)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.muted))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .text_color(theme.foreground)
+                            .truncate()
+                            .child(format!("{name}{suffix}")),
+                    )
+                    .when_some(folder, |row, folder| {
+                        row.child(
+                            div()
+                                .max_w(relative(0.5))
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .truncate()
+                                .child(folder.display().to_string()),
+                        )
+                    })
+                    .on_click(move |_, window, cx| {
+                        window.close_dialog(cx);
+                        view.update(cx, |this, cx| {
+                            this.open_path(path.clone(), window, cx);
+                        });
+                    })
+            };
             let mut list = v_flex().w_full().py_1().gap_1();
             if health.is_empty() {
                 list = list.child(
@@ -10944,37 +10994,11 @@ impl Workspace {
                         )),
                 );
                 for (index, broken) in health.broken.iter().enumerate() {
-                    let label = broken
-                        .source
-                        .file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    let label = format!("{label} → {}", broken.target);
-                    let view = view.clone();
-                    let source = broken.source.clone();
-                    list = list.child(
-                        div()
-                            .id(("broken-link", index))
-                            .w_full()
-                            .px_3()
-                            .py_1p5()
-                            .rounded(theme.radius)
-                            .cursor_pointer()
-                            .hover(|style| style.bg(theme.muted))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(theme.foreground)
-                                    .truncate()
-                                    .child(label),
-                            )
-                            .on_click(move |_, window, cx| {
-                                window.close_dialog(cx);
-                                view.update(cx, |this, cx| {
-                                    this.open_path(source.clone(), window, cx);
-                                });
-                            }),
-                    );
+                    list = list.child(row(
+                        ("broken-link", index),
+                        &broken.source,
+                        Some(&broken.target),
+                    ));
                 }
             }
             if !health.orphans.is_empty() {
@@ -10991,35 +11015,7 @@ impl Workspace {
                         )),
                 );
                 for (index, orphan) in health.orphans.iter().enumerate() {
-                    let label = orphan
-                        .file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    let view = view.clone();
-                    let path = orphan.clone();
-                    list = list.child(
-                        div()
-                            .id(("orphan-note", index))
-                            .w_full()
-                            .px_3()
-                            .py_1p5()
-                            .rounded(theme.radius)
-                            .cursor_pointer()
-                            .hover(|style| style.bg(theme.muted))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(theme.foreground)
-                                    .truncate()
-                                    .child(label),
-                            )
-                            .on_click(move |_, window, cx| {
-                                window.close_dialog(cx);
-                                view.update(cx, |this, cx| {
-                                    this.open_path(path.clone(), window, cx);
-                                });
-                            }),
-                    );
+                    list = list.child(row(("orphan-note", index), orphan, None));
                 }
             }
             dialog
@@ -14812,18 +14808,26 @@ impl Workspace {
                     .map(|index| (*token, index))
             })
             .collect::<Vec<_>>();
-        let mut title_counts = HashMap::new();
-        for (_, ix) in &tabs {
-            let doc = self.docs[*ix].entity.read(cx);
-            let title = if doc.is_read_only()
-                || doc.path.extension().and_then(|ext| ext.to_str()) == Some("base")
-            {
-                doc.file_name()
-            } else {
-                doc.title()
-            };
-            *title_counts.entry(title).or_insert(0usize) += 1;
-        }
+        let root = self.vault.read(cx).root.as_deref();
+        let titles = discovery::tab_titles(
+            self.docs
+                .iter()
+                .map(|tab| {
+                    let doc = tab.entity.read(cx);
+                    let title = if doc.is_read_only()
+                        || doc.path.extension().is_some_and(|ext| ext == "base")
+                    {
+                        doc.file_name()
+                    } else {
+                        doc.title()
+                    };
+                    let path = root
+                        .and_then(|root| doc.path.strip_prefix(root).ok())
+                        .unwrap_or(&doc.path);
+                    (title, path)
+                })
+                .collect(),
+        );
         let view = cx.entity();
         let viewport = self.tab_viewports.get(&group).cloned().unwrap_or_default();
         let active = tabs.iter().position(|(token, _)| Some(*token) == selected);
@@ -14837,15 +14841,10 @@ impl Workspace {
         let crowded = crowded_tabs(viewport.width, tabs.len(), ui);
         let mut entries = Vec::new();
         let tab_items = tabs.into_iter().enumerate().map(|(index, (token, ix))| {
-            let (mut title, dirty, icon) = {
+            let tab_title = &titles[ix];
+            let title = tab_title.label();
+            let (dirty, icon) = {
                 let doc = self.docs[ix].entity.read(cx);
-                let title = if doc.is_read_only()
-                    || doc.path.extension().and_then(|ext| ext.to_str()) == Some("base")
-                {
-                    doc.file_name()
-                } else {
-                    doc.title()
-                };
                 let stem = doc
                     .path
                     .file_stem()
@@ -14870,20 +14869,8 @@ impl Workspace {
                         _ => None,
                     }
                 };
-                (title, doc.dirty, icon)
+                (doc.dirty, icon)
             };
-            if title_counts.get(&title).copied().unwrap_or(0) > 1 {
-                if let Some(parent) = self.docs[ix]
-                    .entity
-                    .read(cx)
-                    .path
-                    .parent()
-                    .and_then(Path::file_name)
-                    .map(|name| name.to_string_lossy().to_string())
-                {
-                    title = format!("{title} · {parent}");
-                }
-            }
             let preview = self.docs[ix].preview;
             let pinned_path = self.docs[ix].entity.read(cx).path.display().to_string();
             let pinned = self.settings.pinned_tabs.contains(&pinned_path);
@@ -14944,7 +14931,23 @@ impl Workspace {
                             .text_color(tint),
                     )
                 })
-                .child(div().flex_1().min_w_0().truncate().child(title.clone()))
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .child(div().min_w_0().truncate().child(tab_title.name.clone()))
+                        .when_some(tab_title.folder.clone(), |row, folder| {
+                            row.child(
+                                div()
+                                    .min_w_0()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .truncate()
+                                    .child(format!(" · {folder}")),
+                            )
+                        }),
+                )
                 .when(dirty, |row| {
                     row.child(
                         div()

@@ -111,6 +111,22 @@ fn review_notice(language: crate::settings::Language) -> &'static str {
     )
 }
 
+fn markdown_style(cx: &App) -> gpui_kit::base::TextViewStyle {
+    let theme = cx.theme();
+    gpui_kit::base::TextViewStyle::default()
+        .with_foreground(theme.foreground)
+        .with_muted_foreground(theme.muted_foreground)
+        .with_link(theme.link)
+        .with_selection(theme.selection)
+        .with_code_background(theme.muted)
+        .with_inline_code(gpui_kit::HighlightStyle {
+            background_color: Some(theme.muted),
+            ..Default::default()
+        })
+        .with_border(theme.border)
+        .with_dark(theme.is_dark())
+}
+
 fn setup_help_text(choice: &AgentChoice, language: crate::settings::Language) -> String {
     if let Some(help) = extensions::builtin_setup_help(&choice.agent.id) {
         return help.text(language).to_string();
@@ -151,6 +167,31 @@ enum AgentStatus {
     Working,
     Stopping,
     Error,
+}
+
+impl AgentStatus {
+    // A prompt can finish before the last permission or file request is answered.
+    fn after_reply(self, prompt: Option<u64>, permissions: usize, writes: usize) -> Self {
+        if self == Self::Working && prompt.is_none() && permissions == 0 && writes == 0 {
+            Self::Ready
+        } else {
+            self
+        }
+    }
+
+    fn label(self, language: Language, permissions: usize, writes: usize) -> &'static str {
+        match self {
+            Self::Idle => language.text("Not connected", "Ikke tilkoblet"),
+            Self::Connecting => language.text("Connecting…", "Kobler til…"),
+            Self::Ready => language.text("Ready", "Klar"),
+            Self::Working if permissions > 0 => language.text("Review request", "Se forespørsel"),
+            Self::Working if writes > 1 => language.text("Review changes", "Se endringer"),
+            Self::Working if writes == 1 => language.text("Review change", "Se endring"),
+            Self::Working => language.text("Working…", "Arbeider…"),
+            Self::Stopping => language.text("Stopping…", "Stopper…"),
+            Self::Error => language.text("Error", "Feil"),
+        }
+    }
 }
 
 pub(super) struct AgentPanel {
@@ -514,6 +555,12 @@ impl AgentPanel {
     }
 
     fn show_setup(&self, choices: &[AgentChoice], window: &mut Window, cx: &mut Context<Self>) {
+        let selected = Rc::new(std::cell::Cell::new(
+            self.selected
+                .as_ref()
+                .and_then(|current| choices.iter().position(|choice| choice.same_agent(current)))
+                .unwrap_or(0),
+        ));
         let language = self.language(cx);
         let choices = choices
             .iter()
@@ -525,42 +572,60 @@ impl AgentPanel {
             })
             .collect::<Vec<_>>();
         window.open_dialog(cx, move |dialog, _, cx| {
+            let ui = Metrics::get(cx);
+            let index = selected.get();
+            let mut body = v_flex().w_full().gap_3();
+            if choices.len() > 1 {
+                body = body.child(h_flex().w_full().flex_wrap().gap_1().children(
+                    choices.iter().enumerate().map(|(ix, (name, _))| {
+                        let selected = selected.clone();
+                        ui.choice(
+                            Button::new(("setup-provider", ix))
+                                .ghost()
+                                .small()
+                                .max_w_full()
+                                .label(name.clone()),
+                            index == ix,
+                            cx,
+                        )
+                        .on_click(move |_, window, _| {
+                            selected.set(ix);
+                            window.refresh();
+                        })
+                    }),
+                ));
+            }
+            if let Some((name, text)) = choices.get(index) {
+                body = body
+                    .when(choices.len() == 1, |body| {
+                        body.child(div().text_sm().font_semibold().child(name.clone()))
+                    })
+                    .child(
+                        gpui_kit::base::TextView::markdown(("agent-help", index), text.clone())
+                            .style(markdown_style(cx))
+                            .text_sm()
+                            .selectable(true),
+                    );
+            }
             dialog
                 .named_dialog(language.text("Agent setup", "Agentoppsett"), language)
                 .w(px(520.))
-                .child(div().text_sm().child(language.text(
-                    "Install and sign in with each tool separately. Rísta does not store your credentials.",
-                    "Installer og logg inn i hvert verktøy for seg. Rísta lagrer ikke påloggingsopplysningene dine.",
+                .child(body.max_h(px(360.)).overflow_y_scrollbar())
+                .child(div().text_xs().text_color(cx.theme().muted_foreground).child(language.text(
+                    "Sign in with the tool itself. Rísta does not store your credentials.",
+                    "Logg inn i selve verktøyet. Rísta lagrer ikke påloggingsopplysningene dine.",
                 )))
-                .child(
-                    v_flex()
-                        .w_full()
-                        .gap_3()
-                        .max_h(px(360.))
-                        .overflow_y_scrollbar()
-                        .children(choices.iter().enumerate().map(|(ix, (name, text))| {
-                            v_flex()
-                                .flex_none()
-                                .gap_1()
-                                .child(div().text_sm().font_semibold().child(name.clone()))
-                                .child(
-                                    gpui_kit::base::TextView::markdown(("agent-help", ix), text.clone())
-                                        .style(gpui_kit::base::TextViewStyle::default()
-                                            .with_foreground(cx.theme().muted_foreground)
-                                            .with_code_background(cx.theme().muted)
-                                            .with_selection(cx.theme().selection)
-                                            .with_dark(cx.theme().is_dark()))
-                                        .text_sm()
-                                        .selectable(true),
-                                )
-                        })),
-                )
         });
     }
 
     fn show_missing_setup(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(discovery) = &self.discovery {
-            self.show_setup(&discovery.missing, window, cx);
+            let choices = if discovery.missing.is_empty() {
+                &discovery.installed
+            } else {
+                &discovery.missing
+            };
+            self.show_setup(choices, window, cx);
         }
     }
 
@@ -886,8 +951,7 @@ impl AgentPanel {
             } else if let Some(error) = message.get("error") {
                 self.set_protocol_error(error, false, cx);
             } else {
-                self.status = AgentStatus::Ready;
-                cx.notify();
+                self.finish_reply(cx);
             }
         }
     }
@@ -926,7 +990,11 @@ impl AgentPanel {
                             kind: option.get("kind")?.as_str()?.to_string(),
                         })
                     })
-                    .collect();
+                    .collect::<Vec<_>>();
+                if options.is_empty() {
+                    self.respond_result(id, json!({"outcome":{"outcome":"cancelled"}}));
+                    return;
+                }
                 let title = params
                     .get("toolCall")
                     .and_then(|tool| tool.get("title"))
@@ -1225,6 +1293,15 @@ impl AgentPanel {
         cx.notify();
     }
 
+    fn finish_reply(&mut self, cx: &mut Context<Self>) {
+        self.status = self.status.after_reply(
+            self.prompt_id,
+            self.pending_permissions.len(),
+            self.pending_writes.len(),
+        );
+        cx.notify();
+    }
+
     fn answer_permission(&mut self, request: &Value, option: Option<&str>, cx: &mut Context<Self>) {
         let Some(index) = self
             .pending_permissions
@@ -1239,10 +1316,7 @@ impl AgentPanel {
             None => json!({"outcome":"cancelled"}),
         };
         self.respond_result(&pending.id, json!({"outcome":outcome}));
-        if self.pending_permissions.is_empty() && self.pending_writes.is_empty() {
-            self.status = AgentStatus::Working;
-        }
-        cx.notify();
+        self.finish_reply(cx);
     }
 
     fn answer_write(
@@ -1261,7 +1335,7 @@ impl AgentPanel {
         };
         let pending = self.pending_writes.remove(index);
         self.resolve_write(pending, accept, window, cx);
-        cx.notify();
+        self.finish_reply(cx);
     }
 
     /// Accepts or rejects every pending file in order. Each accepted file
@@ -1270,7 +1344,7 @@ impl AgentPanel {
         for pending in std::mem::take(&mut self.pending_writes) {
             self.resolve_write(pending, accept, window, cx);
         }
-        cx.notify();
+        self.finish_reply(cx);
     }
 
     fn resolve_write(
@@ -1487,17 +1561,6 @@ impl AgentPanel {
             }
         })
         .detach();
-    }
-
-    fn render_status(&self, cx: &App) -> String {
-        match self.status {
-            AgentStatus::Idle => self.tr(cx, "Not connected", "Ikke tilkoblet").into(),
-            AgentStatus::Connecting => self.tr(cx, "Connecting…", "Kobler til…").into(),
-            AgentStatus::Ready => self.tr(cx, "Ready", "Klar").into(),
-            AgentStatus::Working => self.tr(cx, "Working…", "Arbeider…").into(),
-            AgentStatus::Stopping => self.tr(cx, "Stopping…", "Stopper…").into(),
-            AgentStatus::Error => self.tr(cx, "Error", "Feil").into(),
-        }
     }
 }
 
@@ -1721,6 +1784,11 @@ impl Render for AgentPanel {
             && self.error.is_none();
         // Shown while the agent thinks or runs tools, so a quiet stretch
         // does not look like a stall.
+        let status_label = self.status.label(
+            language,
+            self.pending_permissions.len(),
+            self.pending_writes.len(),
+        );
         let show_working = self.status == AgentStatus::Working
             && self.pending_permissions.is_empty()
             && self.pending_writes.is_empty()
@@ -1998,7 +2066,7 @@ impl Render for AgentPanel {
                                     .role(Role::Status)
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child(self.render_status(cx)),
+                                    .child(status_label),
                             )
                         },
                     )
@@ -2134,14 +2202,8 @@ impl Render for AgentPanel {
                                             .into_any_element(),
                                         TranscriptItem::Message(text) => {
                                             let copy_text = text.clone();
-                                            let md_style = gpui_kit::base::TextViewStyle::default()
-                                                .with_foreground(theme.foreground.opacity(0.92))
-                                                .with_muted_foreground(theme.muted_foreground)
-                                                .with_link(theme.link)
-                                                .with_selection(theme.selection)
-                                                .with_code_background(theme.muted)
-                                                .with_border(theme.border)
-                                                .with_dark(cx.theme().is_dark());
+                                            let md_style = markdown_style(cx)
+                                                .with_foreground(theme.foreground.opacity(0.92));
                                             v_flex()
                                                 .w_full()
                                                 .gap_1()
@@ -2489,7 +2551,7 @@ impl Render for AgentPanel {
                                             div()
                                                 .text_xs()
                                                 .text_color(theme.muted_foreground)
-                                                .child(self.tr(cx, "Working…", "Arbeider…")),
+                                                .child(status_label),
                                         ),
                                 )
                             }),
@@ -2929,6 +2991,31 @@ mod tests {
     use crate::settings::Language;
     use std::collections::HashSet;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn file_review_waits_for_both_prompt_and_decision_in_either_order() {
+        use AgentStatus::*;
+        assert!(Working.after_reply(Some(1), 0, 0) == Working);
+        assert!(Working.after_reply(None, 0, 1) == Working);
+        assert!(Working.after_reply(None, 1, 0) == Working);
+        assert!(Working.after_reply(None, 0, 0) == Ready);
+        assert!(Stopping.after_reply(None, 0, 0) == Stopping);
+        assert!(Error.after_reply(None, 0, 0) == Error);
+    }
+
+    #[test]
+    fn file_review_status_tracks_the_next_decision_and_resumes_work() {
+        use AgentStatus::*;
+        use Language::*;
+        assert_eq!(Working.label(English, 1, 1), "Review request");
+        assert_eq!(Working.label(English, 0, 2), "Review changes");
+        assert_eq!(Working.label(English, 0, 1), "Review change");
+        assert_eq!(Working.label(Norwegian, 0, 1), "Se endring");
+        assert_eq!(Working.label(Norwegian, 1, 0), "Se forespørsel");
+        assert_eq!(Working.label(English, 0, 0), "Working…");
+        assert_eq!(Stopping.label(English, 1, 0), "Stopping…");
+        assert_eq!(Error.label(English, 0, 1), "Error");
+    }
 
     #[test]
     fn available_agent_clears_only_its_missing_notice() {

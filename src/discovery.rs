@@ -3,6 +3,78 @@
 use super::*;
 use crate::hotkeys;
 
+pub(super) struct TabTitle {
+    pub name: String,
+    pub folder: Option<String>,
+}
+
+impl TabTitle {
+    pub fn label(&self) -> String {
+        match &self.folder {
+            Some(folder) => format!("{} · {folder}", self.name),
+            None => self.name.clone(),
+        }
+    }
+}
+
+/// Qualify only collisions, using the shortest distinguishing directory suffix.
+/// A document mirrored in another pane is still the same file.
+pub(super) fn tab_titles(docs: Vec<(String, &Path)>) -> Vec<TabTitle> {
+    let mut peers = HashMap::new();
+    let mut filenames = HashSet::new();
+    for (title, path) in &docs {
+        if let Some(name) = path.file_name() {
+            filenames.insert(name);
+        }
+        peers
+            .entry(title.as_str())
+            .or_insert_with(Vec::new)
+            .push(*path);
+    }
+    docs.iter()
+        .map(|(title, path)| {
+            let parent = path.parent().unwrap_or(Path::new(""));
+            let mut depth = 0;
+            // An expanded "Map.canvas" can itself be the title of "Map.canvas.md".
+            let mut show_extension = filenames.contains(std::ffi::OsStr::new(title));
+            for other in &peers[title.as_str()] {
+                if other == path {
+                    continue;
+                }
+                let folder = other.parent().unwrap_or(Path::new(""));
+                if folder == parent {
+                    show_extension = true;
+                } else {
+                    let shared = parent
+                        .iter()
+                        .rev()
+                        .zip(folder.iter().rev())
+                        .take_while(|(a, b)| a == b)
+                        .count();
+                    depth = depth.max(shared + 1);
+                }
+            }
+            let folder = (depth > 0 && !parent.as_os_str().is_empty()).then(|| {
+                let mut parts = parent
+                    .iter()
+                    .rev()
+                    .take(depth)
+                    .map(|part| part.to_string_lossy())
+                    .collect::<Vec<_>>();
+                parts.reverse();
+                parts.join("/")
+            });
+            let name = path
+                .file_name()
+                .and_then(|file| file.to_str())
+                .filter(|_| show_extension)
+                .unwrap_or(title)
+                .to_owned();
+            TabTitle { name, folder }
+        })
+        .collect()
+}
+
 /// Promote useful actions without duplicating them or changing their IDs.
 pub(super) fn prioritize(available: &[PaletteCmd], vault: bool, note: bool) -> Vec<PaletteCmd> {
     use PaletteCmd::*;
@@ -308,6 +380,47 @@ fn can_create_note(query: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{can_create_note, content_query, prioritize, HashSet, PaletteCmd};
+
+    #[test]
+    fn file_review_distinguishes_nested_duplicates_and_ignores_mirrored_tabs() {
+        use std::path::Path;
+        let tabs = super::tab_titles(vec![
+            ("Report".into(), Path::new("Trips/A/Notes/Report.md")),
+            ("Report".into(), Path::new("Trips/B/Notes/Report.md")),
+            ("Report".into(), Path::new("Trips/Ås/Report.md")),
+            ("Log".into(), Path::new("Trips/Log.md")),
+            ("Log".into(), Path::new("Trips/Log.md")),
+            ("Untitled".into(), Path::new("")),
+        ]);
+        let labels = tabs.iter().map(super::TabTitle::label).collect::<Vec<_>>();
+        assert_eq!(
+            labels,
+            [
+                "Report · A/Notes",
+                "Report · B/Notes",
+                "Report · Ås",
+                "Log",
+                "Log",
+                "Untitled"
+            ]
+        );
+    }
+
+    #[test]
+    fn file_review_keeps_root_notes_and_same_folder_extensions_distinct() {
+        use std::path::Path;
+        let tabs = super::tab_titles(vec![
+            ("Map".into(), Path::new("Map.md")),
+            ("Map".into(), Path::new("Map.canvas")),
+            ("Map".into(), Path::new("Sea/Map.md")),
+            ("Map.canvas".into(), Path::new("Map.canvas.md")),
+        ]);
+        let labels = tabs.iter().map(super::TabTitle::label).collect::<Vec<_>>();
+        assert_eq!(
+            labels,
+            ["Map.md", "Map.canvas", "Map · Sea", "Map.canvas.md"]
+        );
+    }
 
     #[test]
     fn commands_follow_context_without_reintroducing_hidden_actions() {

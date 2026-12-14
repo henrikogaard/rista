@@ -453,7 +453,7 @@ impl Render for Publication {
                 )
                 .child(
                     Button::new("publish-withdraw")
-                        .danger()
+                        .with_variant(crate::theme::destructive_action(cx))
                         .label(l.text("Remove local copy", "Fjern lokal kopi"))
                         .disabled(self.busy)
                         .on_click(cx.listener(|this, _, _, cx| this.apply(true, cx))),
