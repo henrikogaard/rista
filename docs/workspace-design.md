@@ -14,8 +14,9 @@ its frontmatter.
 
 ## Work in a small window
 
-When the inspector needs room, the sidebar temporarily folds away.
-Press ⌘B to show both or F6 to focus your files. In a short window,
+When the inspector, Split mode or side-by-side editors need room, the
+sidebar temporarily folds away. Press ⌘B to show it or F6 to focus your
+files. When there is room again, the saved layout returns. In a short window,
 the current month shows this week. Select the month name to expand it.
 When Pinned is empty, open the **…** menu beside Notes and choose
 **Bookmark actions** to add the first bookmark.
@@ -33,7 +34,8 @@ Tab and Shift-Tab move between controls. Space activates the focused control.
 Escape closes the dialog. Changes take effect immediately.
 
 - **Sidebar** controls Navigation (the workspace shortcuts), Pinned, Notes
-  and Calendar. Drag a name onto a row or use the up and down arrows.
+  and Calendar. Drag a name onto a row to reorder it. In either panel list,
+  hover over a row or press Tab to reveal the available move arrows.
   Choose **Shown** to hide a section and **Hidden** to restore it. F6 reveals
   and focuses Notes even when the sidebar is closed. Folder icons, folder
   colours and file tree density can differ from the rest of the workspace.

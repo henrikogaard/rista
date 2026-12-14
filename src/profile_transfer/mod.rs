@@ -206,22 +206,51 @@ fn review(
                 };
                 if status != Status::Skip {
                     if let Some(missing) = portable::missing_fonts(name, &value, fonts) {
-                        let warning = if !export
+                        note = if export
+                            && name == "editor_font_family"
+                            && matches!(group, "app" | "vault")
+                        {
+                            // Match the Source font resolution for this scope. The requested
+                            // family is already shown in the export row.
+                            let fallback = local[group]["typography"]["editor_fallback"]
+                                .as_str()
+                                .or_else(|| local["app"]["typography"]["editor_fallback"].as_str())
+                                .filter(|name| fonts.iter().any(|font| font == name))
+                                .unwrap_or_else(|| {
+                                    crate::settings::resolve_editor_font("SF Mono", fonts)
+                                });
+                            if fonts.iter().any(|font| font == fallback) {
+                                format!(
+                                    "{} {fallback}",
+                                    l.text(
+                                        "Unavailable here. Using",
+                                        "Ikke tilgjengelig her. Bruker"
+                                    )
+                                )
+                            } else {
+                                l.text("Unavailable here", "Ikke tilgjengelig her").into()
+                            }
+                        } else if !export
                             && matches!(group, "app" | "vault")
                             && name == "editor_font_family"
                         {
                             status = Status::Skip;
-                            l.text(
-                                "Missing font. Keeping local font.",
-                                "Skrift mangler. Beholder lokal skrift.",
+                            format!(
+                                "{missing} · {}",
+                                l.text(
+                                    "Missing font. Keeping local font.",
+                                    "Skrift mangler. Beholder lokal skrift.",
+                                )
                             )
                         } else {
-                            l.text(
-                                "Missing font. Uses local fallback",
-                                "Skrift mangler. Bruker lokal reserve",
+                            format!(
+                                "{missing} · {}",
+                                l.text(
+                                    "Missing font. Uses local fallback",
+                                    "Skrift mangler. Bruker lokal reserve",
+                                )
                             )
                         };
-                        note = format!("{warning} · {missing}");
                     }
                 }
                 (status, value)

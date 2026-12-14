@@ -1445,8 +1445,7 @@ impl SettingsView {
         )
     }
 
-    fn row(cx: &App, label: impl Into<SharedString>, control: impl IntoElement) -> gpui_kit::Div {
-        let label = label.into();
+    fn row(cx: &App, label: impl IntoElement, control: impl IntoElement) -> gpui_kit::Div {
         h_flex()
             .w_full()
             .flex_wrap()
@@ -1527,6 +1526,49 @@ impl SettingsView {
             .filter(|id| page.shows(**id) && Target::Setting(**id).available(settings))
         {
             let label = id.label(language);
+            let inheritable = id != Setting::Properties
+                && editing_vault
+                && id.fields().iter().any(|key| {
+                    crate::scoped_preferences::FIELDS
+                        .iter()
+                        .any(|field| field.0 == *key)
+                });
+            let scope = match id {
+                Setting::View => Some(language.text("Active pane only", "Bare aktiv rute")),
+                Setting::Properties => {
+                    Some(language.text("This window only", "Bare dette vinduet"))
+                }
+                _ if editing_vault && !inheritable && !id.fields().is_empty() => {
+                    Some(language.text("All vaults", "Alle hvelv"))
+                }
+                _ => None,
+            };
+            let muted = cx.theme().muted_foreground;
+            let scoped_label = |name: &'static str| {
+                h_flex()
+                    .w_full()
+                    .flex_wrap()
+                    .gap_x_2()
+                    .text_sm()
+                    .text_color(muted)
+                    .child(name)
+                    .when_some(scope, |row, text| {
+                        row.child(div().text_xs().child(format!("· {text}")))
+                    })
+            };
+            // Keep one scope heading for the contiguous terminal fields. A direct
+            // search result shows the same scope beside its own label.
+            let grouped_terminal = matches!(page, Target::Category(Category::Terminal));
+            if grouped_terminal && id == Setting::TerminalFont {
+                rows = rows.child(scoped_label("Terminal").mt_2());
+            }
+            let terminal_label = |text: &'static str| {
+                if grouped_terminal {
+                    div().child(text)
+                } else {
+                    scoped_label(text)
+                }
+            };
             let folder_error = |input: &Entity<InputState>, cx: &App| {
                 let required = matches!(id, Setting::Attachments | Setting::Templates);
                 (!valid_folder(input.read(cx).value().trim(), required)).then(|| {
@@ -1842,9 +1884,7 @@ impl SettingsView {
                 Setting::Language => v_flex().gap_2()
                     .child(Self::row(
                         cx,
-                        settings
-                            .language
-                            .text("Navigation language", "Navigasjonsspråk"),
+                        scoped_label(label),
                         TabBar::new("navigation-language")
                             .segmented()
                             .selected_index(usize::from(settings.language == Language::Norwegian))
@@ -1877,10 +1917,9 @@ impl SettingsView {
                         interface_size,
                         Select::new(&self.ui_size_select).accessibility_label(interface_size).w(px(90.)),
                     )),
-                Setting::View => v_flex().gap_2()
-                    .child(Self::row(
-                        cx,
-                        settings.language.text("Default view", "Standardvisning"),
+                Setting::View => v_flex().gap_1()
+                    .child(scoped_label(label))
+                    .child(
                         TabBar::new("view-mode")
                             .segmented()
                             .selected_index(mode_ix)
@@ -1904,7 +1943,7 @@ impl SettingsView {
                                     window,
                                 );
                             })),
-                    )),
+                    ),
                 Setting::Wrap => v_flex().gap_2()
                     .child(Self::row(
                         cx,
@@ -1919,7 +1958,7 @@ impl SettingsView {
                 Setting::Vim => v_flex().gap_2()
                     .child(Self::row(
                         cx,
-                        settings.language.text("Vim mode", "Vim-modus"),
+                        scoped_label(label),
                         Switch::new("vim-mode").accessibility_label(settings.language.text("Vim mode", "Vim-modus"))
                             .checked(settings.vim_mode)
                             .on_click(cx.listener(|this, checked, window, cx| {
@@ -1935,8 +1974,9 @@ impl SettingsView {
                                 let checked = *checked;
                                 this.update_setting(cx, |s| s.show_other_files = checked, window);
                             })))),
-                Setting::Properties => v_flex().gap_2()
-                    .child(Self::row(cx, settings.language.text("Properties", "Egenskaper"),
+                Setting::Properties => v_flex().gap_1()
+                    .child(scoped_label(label))
+                    .child(
                         TabBar::new("properties-default").segmented()
                             .selected_index(match settings.properties_visibility {
                                 PropertiesVisibility::Expanded => 0,
@@ -1954,7 +1994,7 @@ impl SettingsView {
                                     2 => PropertiesVisibility::Hidden,
                                     _ => PropertiesVisibility::Expanded,
                                 };
-                            }, window))))),
+                            }, window)))),
                 Setting::Lines => v_flex().gap_2()
                     .child(Self::row(
                         cx,
@@ -1975,8 +2015,7 @@ impl SettingsView {
                 Setting::Extract => v_flex().gap_2()
                     .child(
                         v_flex().w_full().gap_1()
-                        .child(div().text_sm().text_color(cx.theme().muted_foreground)
-                            .child(settings.language.text("After extracting text", "Etter uttrekk av tekst")))
+                        .child(scoped_label(label))
                         .child(TabBar::new("extract-behavior")
                             .segmented()
                             .selected_index(match settings.extract_behavior {
@@ -2006,7 +2045,7 @@ impl SettingsView {
                 Setting::Spelling => v_flex().gap_2()
                     .child(Self::row(
                         cx,
-                        settings.language.text("Spell checking", "Stavekontroll"),
+                        scoped_label(label),
                         Switch::new("spellcheck-enabled").accessibility_label(settings.language.text("Spell checking", "Stavekontroll"))
                             .disabled(!spellcheck::is_supported())
                             .checked(settings.spellcheck_enabled)
@@ -2049,15 +2088,20 @@ impl SettingsView {
                     })
                     .when(spellcheck::is_supported(), |view| {
                         view.children(settings.spellcheck_languages.iter().map(|selected_language| {
-                            let selected_language = selected_language.clone();
                             let remove_language = selected_language.clone();
+                            let name = if self.installed_spell_languages.contains(selected_language) {
+                                spell_language_name(selected_language, language)
+                            } else {
+                                selected_language.clone()
+                            };
                             Self::row(
                                 cx,
-                                selected_language.clone(),
+                                name.clone(),
                                 Button::new(format!("spell-remove-{selected_language}"))
                                     .small()
                                     .ghost()
-                                    .label(settings.language.text("Remove", "Fjern"))
+                                    .label(language.text("Remove", "Fjern"))
+                                    .accessibility_label(format!("{} · {name}", language.text("Remove", "Fjern")))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         let remove_language = remove_language.clone();
                                         this.update_setting(
@@ -2118,22 +2162,21 @@ impl SettingsView {
                                 .children(
                                     self.installed_spell_languages
                                         .iter()
-                                        .filter(|language| {
-                                            language.to_lowercase().contains(&language_query)
+                                        .map(|code| (code, spell_language_name(code, language)))
+                                        .filter(|(code, name)| {
+                                            code.to_lowercase().contains(&language_query)
+                                                || name.to_lowercase().contains(&language_query)
                                         })
-                                        .map(|language| {
-                                            let language = language.to_string();
-                                            let selected = settings
-                                                .spellcheck_languages
-                                                .contains(&language);
-                                            let language_id = language.clone();
+                                        .map(|(code, name)| {
+                                            let selected = settings.spellcheck_languages.contains(code);
+                                            let language_id = code.clone();
                                             Self::row(
                                                 cx,
-                                                language,
+                                                name.clone(),
                                                 Switch::new(format!(
                                                     "spell-language-{language_id}"
                                                 ))
-                                                .accessibility_label(language_id.clone()).checked(selected)
+                                                .accessibility_label(name).checked(selected)
                                                 .on_click(cx.listener(
                                                     move |this, checked, window, cx| {
                                                         let checked = *checked;
@@ -2193,11 +2236,11 @@ impl SettingsView {
                             s.local_graph_depth = index + 1;
                         }, window))))),
                 Setting::TerminalFont => v_flex().gap_2()
-                .child(Self::row(cx, settings.language.text("Font", "Skrifttype"), Input::new(&self.terminal_font_input).aria_label(settings.language.text("Font", "Skrifttype")).w(px(180.)))),
+                .child(Self::row(cx, terminal_label(language.text("Font", "Skrifttype")), Input::new(&self.terminal_font_input).aria_label(settings.language.text("Font", "Skrifttype")).w(px(180.)))),
                 Setting::TerminalSize => v_flex().gap_2()
-                .child(Self::row(cx, settings.language.text("Font size", "Skriftstørrelse"), Input::new(&self.terminal_size_input).aria_label(settings.language.text("Font size", "Skriftstørrelse")).w(px(90.)))),
+                .child(Self::row(cx, terminal_label(language.text("Font size", "Skriftstørrelse")), Input::new(&self.terminal_size_input).aria_label(settings.language.text("Font size", "Skriftstørrelse")).w(px(90.)))),
                 Setting::Shell => v_flex().gap_2()
-                .child(Self::row(cx, settings.language.text("Shell", "Kommandotolk"), Input::new(&self.terminal_shell_input).aria_label(settings.language.text("Shell", "Kommandotolk")).w(px(180.))))
+                .child(Self::row(cx, terminal_label(language.text("Shell", "Kommandotolk")), Input::new(&self.terminal_shell_input).aria_label(settings.language.text("Shell", "Kommandotolk")).w(px(180.))))
                 .child(div().text_xs().text_color(cx.theme().muted_foreground).child(if cfg!(windows) {
                     settings.language.text(
                         "Leave the shell blank for Windows PowerShell. Changes apply to new tabs.",
@@ -2246,21 +2289,17 @@ impl SettingsView {
                         Input::new(&self.unique_format_input).aria_label(settings.language.text("Unique note format", "Format for unike notater")).w(px(180.)),
                     )),
                 Setting::Week | Setting::Month | Setting::Quarter | Setting::Year => {
-                    let (_, dir, format) = &self.periodic_inputs[match id {
-                        Setting::Week => 0,
-                        Setting::Month => 1,
-                        Setting::Quarter => 2,
-                        _ => 3,
-                    }];
-                    v_flex().child(Self::row(
-                            cx,
-                            label,
-                            h_flex()
-                                .gap_1()
-                                .child(Input::new(dir).aria_label(format!("{} {label}", settings.language.text("Folder","Mappe"))).w(px(88.)))
-                                .child(Input::new(format).aria_label(format!("{} {label}", settings.language.text("Format","Format"))).w(px(88.))),
-                        ))
+                    let (index, folder_label, format_label) = match id {
+                        Setting::Week => (0, language.text("Weekly note folder", "Mappe for ukesnotater"), language.text("Weekly note format", "Format for ukesnotater")),
+                        Setting::Month => (1, language.text("Monthly note folder", "Mappe for månedsnotater"), language.text("Monthly note format", "Format for månedsnotater")),
+                        Setting::Quarter => (2, language.text("Quarterly note folder", "Mappe for kvartalsnotater"), language.text("Quarterly note format", "Format for kvartalsnotater")),
+                        _ => (3, language.text("Yearly note folder", "Mappe for årsnotater"), language.text("Yearly note format", "Format for årsnotater")),
+                    };
+                    let (_, dir, format) = &self.periodic_inputs[index];
+                    v_flex().gap_3()
+                        .child(Self::row(cx, folder_label, Input::new(dir).aria_label(folder_label).w(px(180.))))
                         .children(folder_error(dir, cx))
+                        .child(Self::row(cx, format_label, Input::new(format).aria_label(format_label).w(px(180.))))
                 }
                 Setting::Hotkeys => v_flex().child(self.hotkeys_section(language, window, cx)),
                 Setting::Agents => v_flex().child(
@@ -2292,13 +2331,6 @@ impl SettingsView {
                         }))
                 }
             };
-            let inheritable = id != Setting::Properties
-                && editing_vault
-                && id.fields().iter().any(|key| {
-                    crate::scoped_preferences::FIELDS
-                        .iter()
-                        .any(|field| field.0 == *key)
-                });
             let reset_label = if inheritable {
                 self.overrides(cx)
                     .filter(|prefs| {
@@ -2316,26 +2348,8 @@ impl SettingsView {
                     .filter(|_| !id.is_default(settings, &defaults))
                     .map(|value| format!("{} · {value}", language.text("Default", "Standard")))
             };
-            let scope = match id {
-                Setting::View => Some(language.text("Active pane only", "Bare aktiv rute")),
-                Setting::Properties => {
-                    Some(language.text("This window only", "Bare dette vinduet"))
-                }
-                _ if editing_vault && !inheritable && !id.fields().is_empty() => {
-                    Some(language.text("All vaults", "Alle hvelv"))
-                }
-                _ => None,
-            };
             let block = control
                 .flex_shrink_0()
-                .when_some(scope, |block, text| {
-                    block.child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(text),
-                    )
-                })
                 .when_some(reset_label, |block, value| {
                     let reset = if inheritable {
                         language.text("Use app value", "Bruk appverdi")
@@ -2376,6 +2390,24 @@ impl SettingsView {
     }
 }
 
+// Use the app language even when it differs from the system locale.
+// Only installed spell-check identifiers reach Foundation.
+fn spell_language_name(code: &str, language: Language) -> String {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_foundation::{NSLocale, NSString};
+        let locale =
+            NSLocale::localeWithLocaleIdentifier(&NSString::from_str(language.text("en", "nb")));
+        let name = locale
+            .localizedStringForLocaleIdentifier(&NSString::from_str(code))
+            .to_string();
+        if !name.is_empty() && name != code {
+            return name;
+        }
+    }
+    crate::prose::language_name(code, language)
+}
+
 // Editing defaults must never replace the active pane, panel or toolbar layout.
 // Apply the same projection in reverse for local edits made on the defaults page.
 fn app_controls(app: &Settings, window: &Settings) -> Settings {
@@ -2399,6 +2431,18 @@ fn valid_folder(dir: &str, required: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{app_controls, valid_folder, Settings, ViewMode, FONT_SIZES};
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn installed_languages_use_the_current_ui_language_and_keep_region_names() {
+        use crate::settings::Language::{English, Norwegian};
+        let name = |id, ui| super::spell_language_name(id, ui).to_lowercase();
+        assert!(name("nb", English).contains("norwegian"));
+        assert!(name("nn", Norwegian).contains("nynorsk"));
+        assert!(name("en_CA", Norwegian).contains("engelsk"));
+        assert!(name("en_CA", English).contains("canada"));
+        assert_ne!(name("en_US", English), name("en_CA", English));
+    }
 
     #[test]
     fn editing_app_defaults_preserves_explicit_overrides_and_window_values() {

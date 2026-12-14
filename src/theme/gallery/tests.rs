@@ -5,14 +5,12 @@ const UPDATE: &str = include_str!("../../../docs/fixtures/theme-gallery/tidepool
 const BROKEN: &str = include_str!("../../../docs/fixtures/theme-gallery/broken.json");
 
 fn profile() -> PathBuf {
-    let path = std::env::temp_dir().join(format!(
-        "rista-gallery-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    // Parallel tests can observe the same system clock tick.
+    let path = tempfile::Builder::new()
+        .prefix("rista-gallery-")
+        .tempdir()
+        .unwrap()
+        .keep();
     fs::create_dir_all(path.join("theme-gallery")).unwrap();
     path
 }

@@ -23,7 +23,72 @@ impl Section {
     }
 }
 
+/// A visible pin owns the shortcut. Hidden or paginated pins never suppress it.
+#[derive(Default)]
+pub(super) struct Visits {
+    resume: Option<PathBuf>,
+    pub(super) resume_on_pin: Option<PathBuf>,
+    recent: Vec<PathBuf>,
+}
+
+impl Visits {
+    fn new<'a>(
+        mut history: impl Iterator<Item = &'a Path>,
+        show_continue: bool,
+        pins: &[&Path],
+    ) -> Self {
+        let resume = if show_continue { history.next() } else { None };
+        Self {
+            resume: resume.filter(|p| !pins.contains(p)).map(Path::to_owned),
+            resume_on_pin: resume.filter(|p| pins.contains(p)).map(Path::to_owned),
+            recent: history
+                .filter(|p| !pins.contains(p))
+                .take(5)
+                .map(Path::to_owned)
+                .collect(),
+        }
+    }
+}
+
 impl Workspace {
+    pub(super) fn visits(&self, page: &FolderPage, prefs: &Preferences, cx: &App) -> Visits {
+        let Some(home) = self.home(cx) else {
+            return Visits::default();
+        };
+        let vault = self.vault.read(cx);
+        let recent = in_scope(home.recent.iter().map(PathBuf::as_path), &page.path, |p| {
+            vault.contains_file(p)
+        });
+        let mut pins: Vec<&FolderCard> = Vec::new();
+        if prefs.visible(Section::Pinned) && !page.config.pinned.is_empty() {
+            pins.extend(
+                page.cards
+                    .iter()
+                    .filter(|c| c.kind == Kind::Note && c.pin_order.is_some()),
+            );
+        }
+        let range = folder::page_range(pins.len(), page.pages[0]);
+        if range.len() < pins.len() {
+            pins.sort_by_key(|c| c.pin_order);
+        }
+        let paths: Vec<_> = pins[range].iter().map(|c| c.path.as_path()).collect();
+        Visits::new(recent, prefs.visible(Section::Continue), &paths)
+    }
+
+    pub(super) fn continue_writing(
+        &mut self,
+        target: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_document(target.to_owned(), window, cx);
+        if self.active_doc().is_some_and(|d| d.read(cx).path == target)
+            && self.settings.view_mode == ViewMode::Preview
+        {
+            self.set_view_mode(ViewMode::Source, window, cx);
+        }
+    }
+
     fn home(&self, cx: &App) -> Option<&Home> {
         self.settings.homes.get(self.vault.read(cx).root.as_ref()?)
     }
@@ -246,6 +311,7 @@ impl Workspace {
         page: &FolderPage,
         prefs: &Preferences,
         section: Section,
+        visits: &Visits,
         today: Option<&Path>,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
@@ -254,25 +320,13 @@ impl Workspace {
         let mut rows = Vec::new();
         let indexed = |p: &Path| vault.contains_file(p);
         let icon = match section {
-            Section::Continue | Section::Recent => {
-                let skip =
-                    usize::from(section == Section::Recent && prefs.visible(Section::Continue));
-                let count = if section == Section::Continue { 1 } else { 5 };
-                rows.extend(
-                    in_scope(
-                        self.home(cx)?.recent.iter().map(PathBuf::as_path),
-                        path,
-                        indexed,
-                    )
-                    .skip(skip)
-                    .take(count)
-                    .map(|p| (p.to_owned(), None)),
-                );
-                if section == Section::Continue {
-                    assets::IconName::SquarePen
-                } else {
-                    assets::IconName::Clock
-                }
+            Section::Continue => {
+                rows.push((visits.resume.clone()?, None));
+                assets::IconName::SquarePen
+            }
+            Section::Recent => {
+                rows.extend(visits.recent.iter().cloned().map(|path| (path, None)));
+                assets::IconName::Clock
             }
             Section::Favourites => {
                 rows.extend(
@@ -366,19 +420,47 @@ impl Workspace {
                             ),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        if section == Section::Continue {
+                            this.continue_writing(&target, window, cx);
+                            return;
+                        }
                         this.open_document(target.clone(), window, cx);
-                        if let Some(doc) = this.active_doc().filter(|d| d.read(cx).path == target) {
-                            if let Some(line) = line {
-                                doc.update(cx, |doc, cx| doc.jump_to_line(line, window, cx));
-                            } else if section == Section::Continue
-                                && this.settings.view_mode == ViewMode::Preview
-                            {
-                                this.set_view_mode(ViewMode::Source, window, cx);
-                            }
+                        if let (Some(line), Some(doc)) = (
+                            line,
+                            this.active_doc().filter(|d| d.read(cx).path == target),
+                        ) {
+                            doc.update(cx, |doc, cx| doc.jump_to_line(line, window, cx));
                         }
                     })),
             );
         }
         Some(group)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Visits;
+    use std::path::Path;
+
+    #[test]
+    fn visible_pins_share_resume_and_leave_room_for_older_visits() {
+        let paths = ["Ferry.md", "Sound.md", "Day.md"].map(Path::new);
+        let visits = Visits::new(paths.into_iter(), true, &paths[..2]);
+        assert_eq!(visits.resume, None);
+        assert_eq!(visits.resume_on_pin.as_deref(), Some(paths[0]));
+        assert_eq!(visits.recent, [paths[2].to_owned()]);
+    }
+
+    #[test]
+    fn hidden_or_off_page_pins_keep_their_shortcuts() {
+        let paths = ["Ferry.md", "Sound.md"].map(Path::new);
+        let visits = Visits::new(paths.into_iter(), true, &[]);
+        assert_eq!(visits.resume.as_deref(), Some(paths[0]));
+        assert_eq!(visits.resume_on_pin, None);
+        assert_eq!(visits.recent, [paths[1].to_owned()]);
+        let visits = Visits::new(paths.into_iter(), false, &paths[1..]);
+        assert_eq!(visits.resume_on_pin, None);
+        assert_eq!(visits.recent, [paths[0].to_owned()]);
     }
 }

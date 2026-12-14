@@ -28,6 +28,7 @@ pub(super) struct FolderPage {
     metadata: folder::Metadata,
     config: folder::Dashboard,
     customizing: bool,
+    filters_open: bool,
     cards: Vec<FolderCard>,
     pub pages: [usize; 7],
 }
@@ -263,6 +264,10 @@ impl Workspace {
             })
             .unwrap_or_default();
         FolderPage {
+            filters_open: self
+                .folder
+                .as_ref()
+                .is_some_and(|p| p.path == path && p.filters_open),
             customizing: self
                 .folder
                 .as_ref()
@@ -396,6 +401,9 @@ impl Workspace {
         let muted_foreground = cx.theme().muted_foreground;
         let path = page.path.clone();
         let title = page.metadata.title.clone();
+        let filter_count =
+            usize::from(!page.config.tag.is_empty()) + usize::from(!page.config.status.is_empty());
+        let filter_label = self.tr("Sort and filter", "Sorter og filtrer");
         let mut content = v_flex()
             .w_full()
             .max_w(px(1060.))
@@ -488,21 +496,48 @@ impl Workspace {
                             })),
                     )
                     .child(
-                        Button::new("folder-introduction")
-                            .ghost()
-                            .min_h(ui.target)
-                            .small()
-                            .icon(assets::IconName::SquarePen)
-                            .label(
-                                self.tr("Edit shared introduction", "Rediger felles introduksjon"),
+                        ui.tool(
+                            "folder-introduction",
+                            assets::IconName::SquarePen,
+                            self.tr("Edit shared introduction", "Rediger felles introduksjon"),
+                        )
+                        .on_click(cx.listener({
+                            let path = path.clone();
+                            move |this, _, window, cx| {
+                                this.edit_folder_introduction(path.clone(), window, cx);
+                            }
+                        })),
+                    )
+                    .when(page.contents.is_ok(), |row| {
+                        row.child(
+                            div().w(px(180.)).flex_grow(1.).min_w(px(130.)).child(
+                                Input::new(&self.folder_search)
+                                    .aria_label(self.tr("Search this folder", "Søk i denne mappen"))
+                                    .small(),
+                            ),
+                        )
+                        .child(
+                            ui.choice(
+                                Button::new("folder-filter-toggle")
+                                    .ghost()
+                                    .small()
+                                    .icon(assets::IconName::Funnel)
+                                    .label(if filter_count == 0 {
+                                        filter_label.to_owned()
+                                    } else {
+                                        format!("{filter_label} · {filter_count}")
+                                    }),
+                                page.filters_open,
+                                cx,
                             )
-                            .on_click(cx.listener({
-                                let path = path.clone();
-                                move |this, _, window, cx| {
-                                    this.edit_folder_introduction(path.clone(), window, cx);
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(page) = &mut this.folder {
+                                    page.filters_open = !page.filters_open;
+                                    cx.notify();
                                 }
                             })),
-                    ),
+                        )
+                    }),
             );
         if page.customizing {
             content = content.child(self.edit_sections(&prefs, cx));
@@ -580,7 +615,9 @@ impl Workspace {
                 )))
             }
             Ok(contents) => {
-                content = content.child(self.folder_controls(page, cx));
+                if page.filters_open {
+                    content = content.child(self.folder_controls(page, cx));
+                }
                 if contents.entries.is_empty() {
                     content = content.child(
                         v_flex()
@@ -611,6 +648,11 @@ impl Workspace {
                     self.period_relative(Period::Day, chrono::Local::now().date_naive())
                         .map(|name| root.join(name))
                 });
+                let visits = if filtered {
+                    personal::Visits::default()
+                } else {
+                    self.visits(page, &prefs, cx)
+                };
                 for item in prefs.sections().into_iter().filter(|s| prefs.visible(*s)) {
                     let (section, kind, is_pinned) = match item {
                         Section::Pinned => (0, Kind::Note, true),
@@ -629,6 +671,7 @@ impl Workspace {
                                     page,
                                     &prefs,
                                     item,
+                                    &visits,
                                     today.as_deref(),
                                     cx,
                                 ));
@@ -680,7 +723,14 @@ impl Workspace {
                     );
                     let mut rows = h_flex().w_full().items_stretch().flex_wrap().gap(ui.gap);
                     for entry in &entries[range] {
-                        rows = rows.child(self.folder_card(entry, page, is_pinned, layout, cx));
+                        rows = rows.child(self.folder_card(
+                            entry,
+                            page,
+                            is_pinned,
+                            visits.resume_on_pin.as_ref() == Some(&entry.path),
+                            layout,
+                            cx,
+                        ));
                     }
                     group = group.child(rows);
                     content = content.child(group);
@@ -1064,13 +1114,6 @@ impl Workspace {
     fn folder_controls(&self, page: &FolderPage, cx: &mut Context<Self>) -> AnyElement {
         let ui = Metrics::get(cx);
         let mut controls = h_flex().w_full().gap(ui.gap).flex_wrap().child(
-            div().w(px(220.)).min_w(px(150.)).flex_grow(1.).child(
-                Input::new(&self.folder_search)
-                    .aria_label(self.tr("Search this folder", "Søk i denne mappen"))
-                    .small(),
-            ),
-        );
-        controls = controls.child(
             div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
@@ -1115,7 +1158,7 @@ impl Workspace {
             || !statuses.is_empty()
             || !page.config.tag.is_empty()
             || !page.config.status.is_empty();
-        let mut filters = h_flex().gap_1().flex_wrap();
+        let mut filters = h_flex().max_w_full().gap_1().flex_wrap();
         for (ix, (value, is_tag)) in tags
             .into_iter()
             .map(|v| (v, true))
@@ -1175,9 +1218,7 @@ impl Workspace {
                     })),
             );
         }
-        v_flex()
-            .gap(ui.gap)
-            .child(controls)
+        controls
             .when(has_filters, |group| group.child(filters))
             .into_any_element()
     }
@@ -1245,6 +1286,7 @@ impl Workspace {
         card: &FolderCard,
         page: &FolderPage,
         pinned: bool,
+        resume: bool,
         layout: folder::Layout,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1351,6 +1393,24 @@ impl Workspace {
                     .truncate()
                     .text_color(cx.theme().muted_foreground)
                     .child(details),
+            );
+        }
+        if resume {
+            let path = target.clone();
+            let label = Section::Continue.label(self.settings.language);
+            body = body.child(
+                h_flex().child(
+                    Button::new("folder-resume")
+                        .small()
+                        .ghost()
+                        .icon(assets::IconName::SquarePen)
+                        .label(label)
+                        .accessibility_label(format!("{label} · {}", card.metadata.title))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.continue_writing(&path, window, cx);
+                        })),
+                ),
             );
         }
         v_flex()

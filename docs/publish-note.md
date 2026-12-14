@@ -8,10 +8,11 @@ writing without publishing or creating an account.
    **Preview in browser** opens the exact HTML in a temporary local file.
    Look through the text, code, pictures and links for anything personal.
    Keep the dialog open while reading the preview.
-2. Choose **Choose local folder…** and select a folder outside your vault.
+2. Use **Choose local folder…** to select a folder outside your vault.
    Use a separate folder for each page. For a private test, avoid shared,
    synced and web-hosted folders. Check the destination before continuing.
-3. Choose **Publish locally** to write only `index.html`. Close the dialog
+3. **Publish locally** appears once you have previewed the page and selected
+   a new destination. It writes only `index.html`. Close the dialog
    or press **Esc** before confirming to leave the destination unchanged.
    **Copy local link** copies a file URL that includes your local folder
    path. It works on your device. Share the HTML file itself with readers.

@@ -660,6 +660,9 @@ pub fn apply(settings: &crate::settings::Settings, cx: &mut App) {
         })
         .unwrap_or(light);
     Theme::update(cx, |theme| {
+        // Dialog bodies clip the outer halo. Keep focus on the control's
+        // own border (or GPUI's inner outline for borderless controls).
+        theme.focus_ring = false;
         theme.dark_theme = dark;
         theme.light_theme = light;
     });

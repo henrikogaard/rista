@@ -122,6 +122,13 @@ fallback such as Menlo.
 
 ## Components
 
+- **Selection and focus** — never add a decorative stripe to one edge of a
+  row, card, callout or drop target. Use a flat fill and a heavier title for
+  selection. Preserve the text inset when the selection moves. Use one
+  continuous focus outline inside the control bounds. Check all four edges
+  in both appearances, especially on fields inside scrolling dialogs.
+  Keep structural dividers and the neutral rules for ordinary Markdown
+  quotes and embedded passages.
 - **Window** — the tab strip shares the title bar with navigation and
   workspace actions, including the command palette. The open vault's name
   sits at the top of the sidebar.

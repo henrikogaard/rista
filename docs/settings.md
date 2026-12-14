@@ -53,7 +53,9 @@ the workspace.
 
 View mode applies to the active pane. Toolbars and panel layout stay with
 the window. Language, Vim mode, spelling, extraction and terminal settings
-apply across vaults. Changes to app shortcuts preserve active vault bindings.
+apply across vaults. Search spell-check languages by the name shown in
+your interface language or the language code, such as `en_CA`.
+Changes to app shortcuts preserve active vault bindings.
 
 **Files and attachments** and **Daily notes and templates** use
 paths relative to each vault. Leave a note folder empty to use the vault
@@ -67,7 +69,8 @@ Each window remembers its own choices, including when you save a workspace.
 
 - Choose **Hide** to remove a button or a status item. Its shortcut still
   works. Choose **Pin** at the end of its group to put it back.
-- Use **Move up** and **Move down** to move a pinned item left or right.
+- Hover over a pinned item or press Tab to reveal **Move up** and
+  **Move down**. These actions move the item left or right.
   You can adjust each view mode, readable width, backlinks and properties
   independently. The Settings button stays available.
 - **Reset toolbars and status bar** restores the original pins and order.

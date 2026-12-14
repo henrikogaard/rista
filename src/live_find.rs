@@ -70,6 +70,11 @@ impl LiveView {
                 let cursor = editor.cursor();
                 editor.set_selected_range(cursor..cursor, cx);
             });
+            // Escape refocuses Live before the selection observer runs. Publish
+            // the collapsed caret now so refocus cannot restore a stale offset.
+            if matches!(self.find_reveal, Some(FindReveal::Selected)) {
+                self.sync_selection(cx);
+            }
         }
         self.find_reveal = hit.map(|range| FindReveal::Pending(range, focus));
         cx.notify();

@@ -2357,6 +2357,28 @@ impl LiveView {
             .child(layout::WrappedRows(
                 self.block_editor.read(cx).text().clone(),
             ))
+            .when(
+                self.active_range
+                    .as_ref()
+                    .is_some_and(|range| range.is_empty())
+                    && self.doc.read(cx).editor.read(cx).text().len() == 0
+                    && self.block_editor.read(cx).text().len() == 0,
+                |row| {
+                    row.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left(px(3.))
+                            .right_0()
+                            .truncate()
+                            .text_color(theme.muted_foreground)
+                            .child(language.text(
+                                "Start writing, or type / for commands…",
+                                "Begynn å skrive, eller skriv / for kommandoer…",
+                            )),
+                    )
+                },
+            )
             // The Medium editor adds 6 + 10 px padding and reserves another
             // 6 + 10 px for its gutter and cursor, even with numbers off.
             .child(
@@ -2400,7 +2422,7 @@ impl LiveView {
                 box_el
                     .pl_3()
                     .py_0p5()
-                    .border_l_2()
+                    .border_l_2() // Markdown content rule for a blockquote.
                     .border_color(theme.border.opacity(0.85))
             })
             .when_some(list_gutter, |row, g| row.child(g))

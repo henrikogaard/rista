@@ -276,11 +276,14 @@ impl Publication {
             } else if i < outgoing {
                 page.external_links[i - page.assets.len()].clone()
             } else {
-                format!(
-                    "{} · {}",
-                    l.text("Omitted", "Utelatt"),
-                    page.omitted_targets[i - outgoing]
-                )
+                let raw = &page.omitted_targets[i - outgoing];
+                let name = crate::vault::percent_decode(raw);
+                let label = if name.chars().any(char::is_control) || name.contains('�') {
+                    raw
+                } else {
+                    &name
+                };
+                format!("{} · {label}", l.text("Omitted", "Utelatt"))
             };
             body = body.child(
                 div()
@@ -353,32 +356,6 @@ impl Render for Publication {
                 Ok(snapshot) => body = body.child(self.manifest(snapshot, cx)),
                 Err(error) => body = body.child(alert("publish-render-error", error, cx)),
             }
-            body = body.child(
-                h_flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .pt_2()
-                    .child(
-                        Button::new("publish-preview")
-                            .small()
-                            .when(needs_preview, |button| button.primary())
-                            .label(l.text("Preview in browser", "Vis i nettleser"))
-                            .disabled(self.busy || self.snapshot.is_err())
-                            .on_click(cx.listener(Self::preview)),
-                    )
-                    .child(
-                        Button::new("publish-choose")
-                            .small()
-                            .when(self.previewed && self.destination.is_none(), |button| {
-                                button.primary()
-                            })
-                            .label(l.text("Choose local folder…", "Velg lokal mappe…"))
-                            .disabled(self.busy)
-                            .on_click(cx.listener(Self::choose)),
-                    ),
-            );
         }
         if let Some(dest) = &self.destination {
             let url = dest.url().map(|url| url.to_string()).unwrap_or_default();
@@ -447,7 +424,14 @@ impl Render for Publication {
                 );
             }
         }
-        let mut actions = h_flex().w_full().gap_2().flex_wrap().justify_end();
+        let mut actions = h_flex()
+            .w_full()
+            .gap_2()
+            .flex_wrap()
+            .justify_end()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .pt_2();
         if self.confirming_removal {
             body = body.child(l.text(
                 "Remove only this published page? Your note stays in place.",
@@ -476,20 +460,45 @@ impl Render for Publication {
             } else {
                 l.text("Publish locally", "Publiser lokalt")
             };
+            let preview = Button::new("publish-preview")
+                .small()
+                .when(needs_preview, |button| button.primary())
+                .label(l.text("Preview in browser", "Vis i nettleser"))
+                .disabled(self.busy || self.snapshot.is_err())
+                .on_click(cx.listener(Self::preview));
+            let choose = Button::new("publish-choose")
+                .small()
+                .when(self.previewed && self.destination.is_none(), |button| {
+                    button.primary()
+                })
+                .label(l.text("Choose local folder…", "Velg lokal mappe…"))
+                .disabled(self.busy)
+                .on_click(cx.listener(Self::choose));
+            let steps = if needs_preview {
+                [choose, preview]
+            } else {
+                [preview, choose]
+            };
             actions = actions
                 .child(
                     Button::new("publish-close")
+                        .small()
+                        .ghost()
                         .label(l.text("Close", "Lukk"))
                         .disabled(self.busy)
                         .on_click(|_, window, cx| window.close_dialog(cx)),
                 )
-                .child(
-                    Button::new("publish-confirm")
-                        .when(can_publish, |button| button.primary())
-                        .label(confirm)
-                        .disabled(self.busy || !can_publish)
-                        .on_click(cx.listener(|this, _, _, cx| this.apply(false, cx))),
-                );
+                .children(steps)
+                .when(can_publish, |row| {
+                    row.child(
+                        Button::new("publish-confirm")
+                            .small()
+                            .primary()
+                            .label(confirm)
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.apply(false, cx))),
+                    )
+                });
         }
         let max_height = (window.viewport_size().height - px(225.)).clamp(px(100.), px(500.));
         let mut content = v_flex()

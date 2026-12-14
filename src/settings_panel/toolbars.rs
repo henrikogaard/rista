@@ -68,15 +68,29 @@ impl SettingsView {
                             index + 1 == count,
                         ),
                     ] {
+                        if disabled {
+                            controls = controls.child(div().size(ui.target));
+                            continue;
+                        }
                         controls = controls.child(
                             ui.tool(
                                 format!("move-{tool:?}-{delta}"),
                                 icon,
                                 format!("{verb} · {name}"),
                             )
-                            .disabled(disabled)
+                            .opacity(0.)
+                            .group_hover("toolbar-item", |s| s.opacity(1.))
+                            .focus(|s| s.opacity(1.))
                             .on_click(cx.listener(
-                                move |this, _, window, cx| {
+                                move |this, event, window, cx| {
+                                    // At the edge this arrow disappears. Keep a tab stop in this row.
+                                    if matches!(event, ClickEvent::Keyboard(_)) {
+                                        if count == 2 || (delta == -1 && index == 1) {
+                                            window.focus_next(cx);
+                                        } else if delta == 1 && index + 2 == count {
+                                            window.focus_prev(cx);
+                                        }
+                                    }
                                     this.update_setting(
                                         cx,
                                         |s| s.toolbar_layout.move_by(bar, tool, delta),
@@ -111,25 +125,28 @@ impl SettingsView {
                             })),
                     );
                 }
-                rows = rows.child(Self::row(
-                    cx,
-                    name,
-                    controls.child(
-                        Button::new(("pin-tool", tool as usize))
-                            .small()
-                            .ghost()
-                            .min_w(px(56.))
-                            .label(action)
-                            .accessibility_label(format!("{action} · {name}"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.update_setting(
-                                    cx,
-                                    |s| s.toolbar_layout.set_pinned(tool, !visible),
-                                    window,
-                                );
-                            })),
-                    ),
-                ));
+                rows = rows.child(
+                    Self::row(
+                        cx,
+                        name,
+                        controls.child(
+                            Button::new(("pin-tool", tool as usize))
+                                .small()
+                                .ghost()
+                                .min_w(px(56.))
+                                .label(action)
+                                .accessibility_label(format!("{action} · {name}"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.update_setting(
+                                        cx,
+                                        |s| s.toolbar_layout.set_pinned(tool, !visible),
+                                        window,
+                                    );
+                                })),
+                        ),
+                    )
+                    .group("toolbar-item"),
+                );
             }
         }
         rows

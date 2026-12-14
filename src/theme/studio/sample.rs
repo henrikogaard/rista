@@ -118,9 +118,8 @@ pub fn note(
                         )
                         .child(
                             div()
-                                .border_l_2()
-                                .border_color(note)
-                                .pl_2()
+                                .rounded(cx.theme().radius)
+                                .px_2()
                                 .py_1()
                                 .bg(note.opacity(0.10))
                                 .child(t("Note · Pack a windbreaker.", "Merk · Ta med vindjakke.")),

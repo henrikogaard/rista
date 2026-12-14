@@ -4,7 +4,10 @@ Choose **Search vault contents** from the sidebar, the Edit menu or either
 picker to search across notes. Use **Find in note** for the active document
 and **Quick switcher** to open a file or folder by name.
 
-Click a result once to preview the matching passage. Double-click, press
+Use **Filters** to insert a search operator. Click a result once to preview
+the matching passage. Long excerpts start near the match. Table rows show
+readable cell text unless the matching text needs the original Markdown.
+Opening **Replace** shows the source lines. Double-click, press
 Return or choose **Open at line** to navigate to that match. The file
 filter above the note tree only changes which files appear there.
 

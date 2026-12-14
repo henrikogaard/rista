@@ -513,7 +513,12 @@ impl Workspace {
         for tool in self.settings.toolbar_layout.visible(Bar::Status) {
             match tool {
                 Tool::Path => {
+                    // A dirty untitled draft already has an Unsaved status.
                     if let Some(doc) = doc {
+                        if doc.path.as_os_str().is_empty() && (doc.dirty || doc.conflict) {
+                            row = row.child(div().flex_1());
+                            continue;
+                        }
                         let path = status_path(
                             &doc.path,
                             self.vault.read(cx).root.as_deref(),
@@ -604,10 +609,10 @@ fn workspace_tool_count(width: Pixels, pinned: usize) -> usize {
 /// even when the visible actions include several separated mode groups.
 fn visible_tools(tools: &[Tool], ui: Metrics, width: Pixels, mentions: usize) -> usize {
     let row = width - ui.inset * 2.;
-    // Let the path and mode controls share a line whenever all four modes
-    // and the menu still fit. Smaller panes get one dedicated tools row.
-    let beside_path = row - px(140.) - ui.gap;
-    let available = if beside_path >= ui.target * 5. + px(8.) {
+    // Reserve a folder button and a readable title before placing secondary
+    // actions. In the narrowest groups the header wraps the tools as one row.
+    let beside_path = row - (px(132.) + ui.label * 6.) - ui.gap;
+    let available = if beside_path >= ui.target + px(2.) {
         beside_path
     } else {
         row
@@ -646,13 +651,20 @@ mod tests {
     use super::{selection_label, status_path, word_count, Language, Path};
 
     #[test]
+    fn spacious_document_keeps_room_for_the_crumb_title() {
+        use super::{px, visible_tools, Bar};
+        let ui = crate::workspace_design::Density::Spacious.metrics(16.);
+        assert_eq!(visible_tools(Bar::Document.tools(), ui, px(444.), 4), 4);
+    }
+
+    #[test]
     fn document_overflow_preserves_order_and_reserves_the_menu() {
         use super::{px, visible_tools, Bar, Tool};
         let ui = crate::workspace_design::Density::Spacious.metrics(13.);
         let tools = Bar::Document.tools();
         assert_eq!(visible_tools(tools, ui, px(282.), 4), 5);
         assert_eq!(visible_tools(tools, ui, px(192.), 4), 3);
-        assert_eq!(visible_tools(tools, ui, px(440.), 4), 5);
+        assert_eq!(visible_tools(tools, ui, px(440.), 4), 4);
         assert_eq!(visible_tools(tools, ui, px(720.), 4), 7);
         assert_eq!(
             visible_tools(&[Tool::Backlinks, Tool::Properties], ui, px(132.), 100),

@@ -232,6 +232,26 @@ impl EditorLayout {
         &self.root
     }
 
+    /// A stacked split shares the same horizontal space. A split-mode
+    /// document needs a column each for its source and preview.
+    pub(crate) fn columns(&self) -> usize {
+        fn count(node: &Node) -> usize {
+            match node {
+                Node::Group(group) => 1 + usize::from(group.mode == PaneMode::Split),
+                Node::Split {
+                    axis,
+                    first,
+                    second,
+                    ..
+                } => match axis {
+                    Axis::Horizontal => count(first) + count(second),
+                    Axis::Vertical => count(first).max(count(second)),
+                },
+            }
+        }
+        count(self.root())
+    }
+
     pub(crate) fn focused(&self) -> GroupId {
         self.focused
     }
@@ -728,6 +748,28 @@ mod tests {
         assert_eq!(layout.selected(group), Some(draft));
         layout.replace_path(draft, path("new"));
         assert_eq!(layout.snapshot().paths[&draft], path("new"));
+    }
+
+    #[test]
+    fn sidebar_space_follows_side_by_side_columns() {
+        let mut layout = EditorLayout::empty();
+        let root = layout.focused();
+        let a = layout.new_token(path("a"));
+        let b = layout.new_token(path("b"));
+        let c = layout.new_token(path("c"));
+        for token in [a, b, c] {
+            layout.add_tab(root, token);
+        }
+        let below = layout.split(root, b, Axis::Vertical).unwrap();
+        assert_eq!(layout.columns(), 1);
+        layout.set_mode(below, PaneMode::Split);
+        assert_eq!(layout.columns(), 2);
+        layout.set_mode(below, PaneMode::Live);
+        assert_eq!(layout.columns(), 1);
+        let right = layout.split(root, c, Axis::Horizontal).unwrap();
+        assert_eq!(layout.columns(), 2);
+        layout.set_mode(right, PaneMode::Split);
+        assert_eq!(layout.columns(), 3);
     }
 
     #[test]
