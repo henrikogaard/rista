@@ -28,6 +28,7 @@ pub use compatibility::base_diagnostics;
 use compatibility::Filter;
 pub use dataview::dataview_diagnostic;
 
+use crate::accessibility::{ActionExt, IconButtonExt};
 use crate::app::Workspace;
 use crate::document::Document;
 use crate::properties;
@@ -2071,6 +2072,16 @@ fn bool_icon(checked: bool, muted: Hsla, accent: Hsla) -> AnyElement {
     .into_any_element()
 }
 
+/// A muted dash makes unset properties easy to spot without putting
+/// placeholder text into the editor, filter or sort key.
+fn table_value(cell: &Cell, muted: Hsla, accent: Hsla) -> AnyElement {
+    match &cell.lit {
+        Lit::Bool(b) => bool_icon(*b, muted, accent),
+        _ if cell.text.is_empty() => div().text_color(muted).child("—").into_any_element(),
+        _ => cell.text.clone().into_any_element(),
+    }
+}
+
 /// Table column width — `columnSize: {prop: px}` pins a
 /// column; otherwise the first column flexes and the rest hold 140px.
 /// `sizes` is `col_size` overlaid with any in-progress drag-resize.
@@ -2365,7 +2376,7 @@ fn cover_of(
 
 /// The "Filter by…" dialog chain — property picker → operator picker →
 /// value input (skipped for `is [not] empty`, which writes immediately).
-/// Shared by the view-tab menu and the filter chips' "+ Filter" chip.
+/// Shared by the view-tab menu and the Filter button.
 fn filter_pick_prop(
     this: Entity<BaseView>,
     view_ix: usize,
@@ -6319,34 +6330,30 @@ impl Render for BaseView {
                         }),
                 );
             }
-            // `+` tab — append a fresh view to the spec (the "New view" affordance), then select it.
+            // Embedded views have no writable spec.
             if matches!(self.spec_src, SpecSrc::Doc(_)) {
                 let this = this.clone();
                 let names = computed.view_names.clone();
                 tabs = tabs.child(
-                    div()
-                        .id("base-add-view")
-                        .px_2()
-                        .py_0p5()
-                        .rounded(theme.radius)
-                        .cursor_pointer()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .hover(|s| s.text_color(theme.accent))
-                        .child(Icon::new(assets::IconName::Plus).size_3p5())
+                    Button::new("base-add-view")
+                        .ghost()
+                        .xsmall()
+                        .icon(assets::IconName::Plus)
+                        .label(lang.text("View", "Visning"))
+                        .tooltip(lang.text("Add view", "Legg til visning"))
                         .on_click(move |_, window, cx| {
                             let this = this.clone();
                             let taken = names.clone();
                             window.open_dialog(cx, move |dialog, _window, _cx| {
                                 let theme = _cx.theme();
                                 let mut list = v_flex().w_full().py_1();
-                                for (ix, (label, kind)) in [
-                                    ("Table", "table"),
-                                    ("Cards", "cards"),
-                                    ("Board", "board"),
-                                    ("List", "list"),
-                                    ("Calendar", "calendar"),
-                                    ("Timeline", "timeline"),
+                                for (ix, (label, nb, kind)) in [
+                                    ("Table", "Tabell", "table"),
+                                    ("Cards", "Kort", "cards"),
+                                    ("Board", "Tavle", "board"),
+                                    ("List", "Liste", "list"),
+                                    ("Calendar", "Kalender", "calendar"),
+                                    ("Timeline", "Tidslinje", "timeline"),
                                 ]
                                 .into_iter()
                                 .enumerate()
@@ -6356,6 +6363,7 @@ impl Render for BaseView {
                                     list = list.child(
                                         div()
                                             .id(("view-pick", ix))
+                                            .named_action(lang.text(label, nb), theme.ring)
                                             .w_full()
                                             .px_3()
                                             .py_1p5()
@@ -6374,7 +6382,7 @@ impl Render for BaseView {
                                                         div()
                                                             .text_sm()
                                                             .text_color(theme.foreground)
-                                                            .child(label),
+                                                            .child(lang.text(label, nb)),
                                                     ),
                                             )
                                             .on_click(move |_, window, cx| {
@@ -6415,7 +6423,7 @@ impl Render for BaseView {
                                     );
                                 }
                                 dialog
-                                    .title("New view")
+                                    .title(lang.text("New view", "Ny visning"))
                                     .w(px(240.))
                                     .overlay_closable(true)
                                     .child(list)
@@ -6426,8 +6434,11 @@ impl Render for BaseView {
         }
 
         let vault_root = self.vault.read(cx).root.clone();
+        let writable = matches!(self.spec_src, SpecSrc::Doc(_));
         let toolbar = h_flex()
             .w_full()
+            .flex_wrap()
+            .gap_2()
             .px_3()
             .pt_2()
             .pb_1()
@@ -6436,13 +6447,15 @@ impl Render for BaseView {
             // instead of clipping tabs under the search box.
             .child(
                 gpui_kit::component::scroll::ScrollableElement::overflow_x_scrollbar(
-                    tabs.flex_1().min_w_0(),
+                    tabs.flex_1().min_w(px(100.)),
                 ),
             )
             .child(
                 h_flex()
                     .gap_2()
                     .items_center()
+                    .flex_wrap()
+                    .max_w_full()
                     .child(
                         div().w(px(150.)).child(
                             Input::new(&self.search)
@@ -6450,12 +6463,37 @@ impl Render for BaseView {
                                 .aria_label(placeholder),
                         ),
                     )
+                    .when(writable && !computed.groupable.is_empty(), |tools| {
+                        let this = this.clone();
+                        let groupable = computed.groupable.clone();
+                        let view_ix = self.view_ix;
+                        tools.child(
+                            Button::new("filter-chip-add")
+                                .ghost()
+                                .xsmall()
+                                .icon(assets::IconName::Funnel)
+                                .label(lang.text("Filter", "Filtrer"))
+                                .on_click(move |_, window, cx| {
+                                    filter_pick_prop(
+                                        this.clone(),
+                                        view_ix,
+                                        groupable.clone(),
+                                        window,
+                                        cx,
+                                    )
+                                }),
+                        )
+                    })
                     .child(
                         Button::new("base-new-note")
                             .ghost()
                             .xsmall()
-                            .icon(assets::IconName::Plus)
-                            .tooltip("New note matching this view")
+                            .icon(assets::IconName::FilePlus)
+                            .label(lang.text("New note", "Nytt notat"))
+                            .tooltip(lang.text(
+                                "New note matching this view",
+                                "Nytt notat i denne visningen",
+                            ))
                             .on_click({
                                 let this = this.clone();
                                 move |_, window, cx| {
@@ -6495,7 +6533,9 @@ impl Render for BaseView {
         let header = h_flex()
             .w_full()
             .px_3()
-            .py_2()
+            .py_1()
+            .min_h(px(32.))
+            .bg(theme.muted.opacity(0.45))
             .border_b_1()
             .border_color(theme.border)
             .children(computed.headers.iter().enumerate().map(|(ix, h)| {
@@ -7114,7 +7154,7 @@ impl Render for BaseView {
                         }
                     })
             }))
-            // Column chooser — the `+` cell lists vault properties not on
+            // Column chooser — lists vault properties not on
             // show; picking one splices it into the view's `order:` in
             // source. `.base` files only — inline fences have no writable
             // spec of their own.
@@ -7124,15 +7164,13 @@ impl Render for BaseView {
                     let this = this.clone();
                     let available = computed.available.clone();
                     header.child(
-                        div()
-                            .id("base-add-col")
+                        Button::new("base-add-col")
+                            .ghost()
+                            .xsmall()
+                            .icon(assets::IconName::TableProperties)
+                            .named_icon(lang.text("Add column", "Legg til kolonne"))
                             .w(px(28.))
                             .flex_none()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .cursor_pointer()
-                            .hover(|s| s.text_color(theme.accent))
-                            .child("+")
                             .on_click(move |_, window, cx| {
                                 let view_ix = this.read(cx).view_ix;
                                 let candidates = available.clone();
@@ -7364,7 +7402,7 @@ impl Render for BaseView {
                                         );
                                     }
                                     dialog
-                                        .title("Add column")
+                                        .title(lang.text("Add column", "Legg til kolonne"))
                                         .w(px(320.))
                                         .overlay_closable(true)
                                         .child(
@@ -8089,12 +8127,11 @@ impl Render for BaseView {
                                             });
                                         })
                                         .when(matches!(cell.lit, Lit::Num(_)), |d| d.text_right())
-                                        .child(match &cell.lit {
-                                            Lit::Bool(b) => {
-                                                bool_icon(*b, theme.muted_foreground, theme.accent)
-                                            }
-                                            _ => cell.text.clone().into_any_element(),
-                                        })
+                                        .child(table_value(
+                                            cell,
+                                            theme.muted_foreground,
+                                            theme.accent,
+                                        ))
                                         .into_any_element()
                                     } else {
                                         sized_cell(div(), &eff_sizes, cix)
@@ -8104,19 +8141,16 @@ impl Render for BaseView {
                                             .when(matches!(cell.lit, Lit::Num(_)), |d| {
                                                 d.text_right()
                                             })
-                                            .child(match &cell.lit {
-                                                Lit::Bool(b) => bool_icon(
-                                                    *b,
-                                                    theme.muted_foreground,
-                                                    theme.accent,
-                                                ),
-                                                _ => cell.text.clone().into_any_element(),
-                                            })
+                                            .child(table_value(
+                                                cell,
+                                                theme.muted_foreground,
+                                                theme.accent,
+                                            ))
                                             .into_any_element()
                                     }
                                 }))
                                 .when(matches!(self.spec_src, SpecSrc::Doc(_)), |row| {
-                                    // Same width as the header's `+` cell, so columns line up.
+                                    // Same width as the header’s column chooser, so columns line up.
                                     row.child(div().w(px(28.)).flex_none())
                                 }),
                         )
@@ -8178,7 +8212,7 @@ impl Render for BaseView {
                             )
                     }))
                     .when(matches!(self.spec_src, SpecSrc::Doc(_)), |row| {
-                        // Same width as the header's `+` cell, so columns line up.
+                        // Same width as the header’s column chooser, so columns line up.
                         row.child(div().w(px(28.)).flex_none())
                     }),
             );
@@ -8256,9 +8290,7 @@ impl Render for BaseView {
                     .get(self.view_ix)
                     .cloned()
                     .unwrap_or_default();
-                let writable = matches!(self.spec_src, SpecSrc::Doc(_));
-                let addable = writable && !computed.groupable.is_empty();
-                if terms.is_empty() && !addable {
+                if terms.is_empty() {
                     None
                 } else {
                     let mut bar = h_flex()
@@ -8310,37 +8342,6 @@ impl Render for BaseView {
                                                 });
                                             }),
                                     )
-                                }),
-                        );
-                    }
-                    if addable {
-                        let this = this.clone();
-                        let groupable = computed.groupable.clone();
-                        let view_ix = self.view_ix;
-                        bar = bar.child(
-                            div()
-                                .id("filter-chip-add")
-                                .flex()
-                                .cursor_pointer()
-                                .items_center()
-                                .gap_1()
-                                .px_2()
-                                .py_0p5()
-                                .rounded(px(3.))
-                                .text_color(theme.muted_foreground)
-                                .hover(|s| {
-                                    s.bg(theme.muted.opacity(0.4)).text_color(theme.foreground)
-                                })
-                                .child(Icon::new(assets::IconName::Plus).size(px(10.)))
-                                .child(div().text_xs().child(lang.text("Filter", "Filtrer")))
-                                .on_click(move |_, window, cx| {
-                                    filter_pick_prop(
-                                        this.clone(),
-                                        view_ix,
-                                        groupable.clone(),
-                                        window,
-                                        cx,
-                                    );
                                 }),
                         );
                     }

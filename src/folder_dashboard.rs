@@ -401,7 +401,8 @@ impl Workspace {
             .max_w(px(1060.))
             .gap(ui.inset)
             .px(ui.margin)
-            .py(ui.margin)
+            .pt(ui.inset)
+            .pb(ui.margin)
             .child(
                 h_flex()
                     .gap_3()
@@ -677,7 +678,7 @@ impl Workspace {
                             .child(ui.section(item.label(self.settings.language), cx))
                             .child(self.folder_pagination(page, section, count, cx)),
                     );
-                    let mut rows = h_flex().w_full().items_start().flex_wrap().gap(ui.gap);
+                    let mut rows = h_flex().w_full().items_stretch().flex_wrap().gap(ui.gap);
                     for entry in &entries[range] {
                         rows = rows.child(self.folder_card(entry, page, is_pinned, layout, cx));
                     }
@@ -767,7 +768,14 @@ impl Workspace {
                     .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
                 })
         });
-        let mut header = h_flex().w_full().px_2().gap_3();
+        let mut header = h_flex()
+            .w_full()
+            .px_2()
+            .gap_3()
+            .min_h(ui.row)
+            .bg(cx.theme().muted.opacity(0.45))
+            .border_b_1()
+            .border_color(cx.theme().border);
         for (ix, (sort, en, nb, width)) in [
             (TreeSort::Name, "Name", "Navn", 0.),
             (TreeSort::Type, "Type", "Type", 80.),
@@ -779,13 +787,20 @@ impl Workspace {
         {
             header = header.child(
                 div()
-                    .when(width == 0., |d| d.flex_1().min_w_0())
+                    .when(width == 0., |d| d.flex_1().min_w_0().pl_6())
                     .when(width > 0., |d| d.w(px(width)))
                     .child(
-                        Button::new(("file-column", ix))
-                            .ghost()
-                            .xsmall()
-                            .label(format!(
+                        div()
+                            .id(("file-column", ix))
+                            .named_action(self.tr(en, nb), cx.theme().ring)
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .text_xs()
+                            .cursor_pointer()
+                            .hover(|s| s.underline())
+                            .when(file_sort == sort, |button| button.font_semibold())
+                            .child(format!(
                                 "{}{}",
                                 self.tr(en, nb),
                                 if file_sort == sort {
@@ -1049,7 +1064,7 @@ impl Workspace {
     fn folder_controls(&self, page: &FolderPage, cx: &mut Context<Self>) -> AnyElement {
         let ui = Metrics::get(cx);
         let mut controls = h_flex().w_full().gap(ui.gap).flex_wrap().child(
-            div().w(px(220.)).child(
+            div().w(px(220.)).min_w(px(150.)).flex_grow(1.).child(
                 Input::new(&self.folder_search)
                     .aria_label(self.tr("Search this folder", "Søk i denne mappen"))
                     .small(),
@@ -1095,6 +1110,11 @@ impl Workspace {
             .map(|c| c.metadata.status.clone())
             .filter(|s| !s.is_empty())
             .collect();
+        let first_status = tags.len();
+        let has_filters = !tags.is_empty()
+            || !statuses.is_empty()
+            || !page.config.tag.is_empty()
+            || !page.config.status.is_empty();
         let mut filters = h_flex().gap_1().flex_wrap();
         for (ix, (value, is_tag)) in tags
             .into_iter()
@@ -1112,6 +1132,7 @@ impl Workspace {
                     Button::new(("folder-filter", ix))
                         .ghost()
                         .xsmall()
+                        .when(ix == first_status && ix > 0, |button| button.ml(ui.gap))
                         .label(if is_tag {
                             format!("#{value}")
                         } else {
@@ -1157,7 +1178,7 @@ impl Workspace {
         v_flex()
             .gap(ui.gap)
             .child(controls)
-            .child(filters)
+            .when(has_filters, |group| group.child(filters))
             .into_any_element()
     }
 
@@ -1342,7 +1363,7 @@ impl Workspace {
             .when(!list, |d| {
                 d.w(px(228.))
                     .flex_grow(1.)
-                    .max_w(px(320.))
+                    .max_w(px(504.))
                     .border_1()
                     .border_color(cx.theme().border.opacity(0.65))
                     .rounded(cx.theme().radius_lg)

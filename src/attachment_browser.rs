@@ -95,7 +95,7 @@ impl Workspace {
         let browser = view.clone();
         window.open_dialog(cx, move |dialog, window, _| {
             dialog
-                .title(lang.text("Attachments", "Vedlegg"))
+                .named_dialog(lang.text("Attachments", "Vedlegg"), lang)
                 .w(px(740.).min(window.viewport_size().width - px(32.)))
                 // Single-line inputs also propagate Enter to their dialog.
                 // Keep the review open until the user confirms the plan.
@@ -108,6 +108,10 @@ impl Workspace {
             search.update(cx, |input, cx| input.focus(window, cx))
         });
     }
+}
+
+fn list_height(rows: usize, row_height: Pixels) -> Pixels {
+    row_height * rows.min(6) as f32
 }
 
 fn usage_label(usage: Option<Usage>, lang: Language) -> &'static str {
@@ -301,7 +305,10 @@ impl Browser {
             .text_sm()
             .child(instructions)
             .child(div().truncate().child(original))
-            .child(Input::new(&self.destination))
+            .child(
+                Input::new(&self.destination)
+                    .aria_label(lang.text("New path in vault", "Ny sti i hvelvet")),
+            )
             .child(
                 div()
                     .text_xs()
@@ -373,7 +380,9 @@ impl Browser {
             .unwrap_or_else(|| "—".into());
         h_flex()
             .id(("attachment", i))
-            .h(px(31.))
+            .role(Role::ListBoxOption)
+            .aria_selected(i == self.selected)
+            .h(Metrics::get(cx).row)
             .w_full()
             .px_2()
             .gap_2()
@@ -410,7 +419,8 @@ impl Render for Browser {
             return self.render_move(source, cx);
         }
         let lang = self.language;
-        let mut filters = h_flex().w_full().gap_1();
+        let ui = Metrics::get(cx);
+        let mut filters = h_flex().w_full().flex_wrap().gap_1();
         for (i, usage) in [
             None,
             Some(Usage::Used),
@@ -423,9 +433,9 @@ impl Render for Browser {
             filters = filters.child(
                 Button::new(("attachment-usage", i))
                     .ghost()
-                    .xsmall()
+                    .small()
                     .label(usage_label(usage, lang))
-                    .selected(self.usage == usage)
+                    .map(|b| ui.choice(b, self.usage == usage, cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.usage = usage;
                         this.filter(None, cx);
@@ -470,7 +480,10 @@ impl Render for Browser {
                 cx.stop_propagation();
                 cx.notify();
             }))
-            .child(Input::new(&self.search))
+            .child(
+                Input::new(&self.search)
+                    .aria_label(lang.text("Filter attachments", "Filtrer vedlegg")),
+            )
             .child(filters)
             .child(
                 div()
@@ -495,8 +508,13 @@ impl Render for Browser {
             })
         })
         .w_full()
-        .h(px(186.))
+        .h(list_height(self.matches.len(), ui.row))
         .track_scroll(&self.scroll);
+        let rows = div()
+            .id("attachment-list")
+            .role(Role::ListBox)
+            .aria_label(lang.text("Attachments", "Vedlegg"))
+            .child(rows);
         let name = file
             .path
             .strip_prefix(&self.root)
@@ -543,6 +561,7 @@ impl Render for Browser {
         );
         let mut refs = v_flex()
             .id("attachment-references")
+            .items_start()
             .max_h(px(100.))
             .overflow_y_scroll();
         for (i, reference) in file.references.iter().enumerate() {
@@ -562,6 +581,20 @@ impl Render for Browser {
                     ),
             );
         }
-        panel.child(refs)
+        panel.when(!file.references.is_empty(), |panel| panel.child(refs))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{list_height, px};
+
+    #[test]
+    fn attachment_list_fits_short_results_then_scrolls_at_six_rows() {
+        for height in [28., 32., 36.] {
+            assert_eq!(list_height(1, px(height)), px(height));
+            assert_eq!(list_height(4, px(height)), px(4. * height));
+            assert_eq!(list_height(400, px(height)), px(6. * height));
+        }
     }
 }

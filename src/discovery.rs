@@ -13,6 +13,12 @@ pub(super) fn prioritize(available: &[PaletteCmd], vault: bool, note: bool) -> V
             Backlinks,
             EditProperties,
             Outline,
+            NewFile,
+            DailyNote,
+            QuickCapture,
+            TaskAgenda,
+            ToggleZen,
+            Settings,
         ],
         (true, false) => &[QuickSwitcher, ProjectSearch, NewFile, DailyNote],
         (false, true) => &[SaveAs, Outline, OpenFolder],
@@ -48,17 +54,22 @@ pub(super) fn path_item(path: &Path, root: Option<&Path>) -> CommandItem {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .map(|p| p.to_string_lossy().into_owned());
-    let snippet = (!is_dir).then(|| note_preview_snippet(path)).flatten();
+    // A palette can contain thousands of notes. Read a snippet only when
+    // its row actually appears, once per picker session.
+    let path = path.to_path_buf();
+    let preview = std::cell::OnceCell::new();
     let label = relative_path.to_string_lossy().into_owned();
     CommandItem::new()
         .label(label.clone())
         .keywords([title.clone()])
         .child(move |_, cx| {
+            let snippet =
+                preview.get_or_init(|| (!is_dir).then(|| note_preview_snippet(&path)).flatten());
             let theme = cx.theme();
             v_flex()
                 .id("path-result")
                 .role(Role::Label)
-                .aria_value(match &snippet {
+                .aria_value(match snippet {
                     Some(text) => format!("{label} · {text}"),
                     None => label.clone(),
                 })

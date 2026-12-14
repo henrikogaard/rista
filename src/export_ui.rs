@@ -64,9 +64,12 @@ impl Workspace {
         let error = Rc::new(RefCell::new(None::<SharedString>));
         let margin = cx.new(|cx| InputState::new(window, cx).default_value("20"));
         self.refocus(window, cx);
-        window.open_alert_dialog(cx, move |dialog, _, cx| {
+        window.open_alert_dialog(cx, move |dialog, window, cx| {
+            let ui = Metrics::get(cx);
+            let margin_label = language.text("Margins (mm, 5–50)", "Marger (mm, 5–50)");
+            let row = || h_flex().w_full().gap(ui.gap).flex_wrap().justify_between();
             let state = *options.borrow();
-            let mut paper = h_flex().gap_2();
+            let mut paper = h_flex().gap_1();
             for (id, label, value) in [
                 ("pdf-a4", "A4", Paper::A4),
                 ("pdf-letter", "Letter", Paper::Letter),
@@ -74,16 +77,17 @@ impl Workspace {
                 let options = options.clone();
                 paper = paper.child(
                     Button::new(id)
+                        .ghost()
                         .label(label)
                         .small()
-                        .selected(state.paper == value)
+                        .map(|b| ui.choice(b, state.paper == value, cx))
                         .on_click(move |_, window, _| {
                             options.borrow_mut().paper = value;
                             window.refresh();
                         }),
                 );
             }
-            let mut theme = h_flex().gap_2();
+            let mut theme = h_flex().gap_1();
             for (id, label, value) in [
                 (
                     "pdf-light",
@@ -99,9 +103,10 @@ impl Workspace {
                 let options = options.clone();
                 theme = theme.child(
                     Button::new(id)
+                        .ghost()
                         .label(label)
                         .small()
-                        .selected(state.active_theme == value)
+                        .map(|b| ui.choice(b, state.active_theme == value, cx))
                         .on_click(move |_, window, _| {
                             options.borrow_mut().active_theme = value;
                             window.refresh();
@@ -110,7 +115,7 @@ impl Workspace {
             }
             dialog
                 .title(title)
-                .w(px(460.))
+                .w(px(460.).min(window.viewport_size().width - px(32.)))
                 .button_props(
                     gpui_kit::component::dialog::DialogButtonProps::default()
                         .show_cancel(true)
@@ -119,30 +124,38 @@ impl Workspace {
                 )
                 .child(
                     v_flex()
-                        .gap_3()
+                        .gap(ui.gap)
+                        .text_sm()
                         .child(detail)
                         .when(format != Format::Html, |col| {
                             col.child(
-                                h_flex()
-                                    .justify_between()
-                                    .child(language.text("Paper size", "Papirstørrelse"))
+                                row()
+                                    .child(ui.section(language.text("Paper size", "Papirstørrelse"), cx))
                                     .child(paper),
                             )
                             .child(
-                                h_flex()
-                                    .justify_between()
-                                    .child(language.text("Margins (mm, 5–50)", "Marger (mm, 5–50)"))
-                                    .child(Input::new(&margin).w(px(100.))),
+                                row()
+                                    .child(ui.section(margin_label, cx))
+                                    .child(Input::new(&margin).aria_label(margin_label).w(px(100.))),
                             )
                         })
-                        .when(format != Format::Docx, |col| col.child(theme))
+                        .when(format != Format::Docx, |col| {
+                            col.child(row()
+                                .child(ui.section(language.text("Appearance", "Utseende"), cx))
+                                .child(theme))
+                        })
                         .child(
-                            div()
-                                .text_sm()
+                            v_flex()
+                                .border_t_1().border_color(cx.theme().border).pt(ui.gap).gap_1()
+                                .text_size(ui.caption)
                                 .text_color(cx.theme().muted_foreground)
                                 .child(language.text(
-                                    "Only this note. Properties and comments are skipped. Note links stay as text. Local images, math and Mermaid are static. Missing or unsupported embeds show a placeholder or source. Choose a new filename.",
-                                    "Bare dette notatet. Egenskaper og kommentarer utelates. Notatlenker blir tekst. Lokale bilder, matematikk og Mermaid blir statiske bilder. Andre eller manglende vedlegg vises som plassholder eller kildekode. Velg et nytt filnavn.",
+                                    "Only this note, without properties or comments. Note links stay as text.",
+                                    "Bare dette notatet, uten egenskaper eller kommentarer. Notatlenker blir tekst.",
+                                ))
+                                .child(language.text(
+                                    "Local images, math and Mermaid are static. Missing or unsupported embeds show a placeholder or source. Choose a new filename.",
+                                    "Lokale bilder, matematikk og Mermaid blir statiske bilder. Andre eller manglende vedlegg vises som plassholder eller kildekode. Velg et nytt filnavn.",
                                 )),
                         )
                         .when_some(error.borrow().clone(), |col, error| {

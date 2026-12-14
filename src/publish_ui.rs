@@ -240,19 +240,19 @@ impl Publication {
                 "Bare dette øyeblikksbildet, også ulagrede endringer. Ingen egenskaper, historikk eller lenkede notater. Bilder bygges inn uten opprinnelige metadata.",
             )));
         if page.omitted_links + page.omitted_embeds > 0 {
-            let warning = format!(
-                "{} {} · {} {}",
-                page.omitted_links,
-                l.text(
-                    "private or unresolved links omitted",
-                    "private eller ukjente lenker utelatt"
-                ),
-                page.omitted_embeds,
-                l.text(
-                    "missing or unsupported embeds omitted",
-                    "manglende eller ustøttede innebygginger utelatt"
-                )
+            let links = l.text(
+                "Private or unresolved links omitted",
+                "Private eller ukjente lenker utelatt",
             );
+            let embeds = l.text(
+                "Missing or unsupported embeds omitted",
+                "Manglende eller ustøttede innebygginger utelatt",
+            );
+            let warning = match (page.omitted_links, page.omitted_embeds) {
+                (n, 0) => format!("{links} · {n}"),
+                (0, n) => format!("{embeds} · {n}"),
+                (n, m) => format!("{links} · {n}\n{embeds} · {m}"),
+            };
             body = body.child(
                 div()
                     .id("publish-omissions")
@@ -333,6 +333,9 @@ impl Render for Publication {
             .destination
             .as_ref()
             .and_then(|dest| self.snapshot.as_ref().ok().map(|snap| dest.status(snap)));
+        let can_publish = self.previewed && matches!(status, Some(Status::New | Status::Changed));
+        let needs_preview =
+            self.snapshot.is_ok() && !self.previewed && !matches!(status, Some(Status::Current));
         let mut body = v_flex().w_full().gap_2().text_sm().child(
             div()
                 .text_xs()
@@ -354,9 +357,13 @@ impl Render for Publication {
                 h_flex()
                     .flex_wrap()
                     .gap_2()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .pt_2()
                     .child(
                         Button::new("publish-preview")
                             .small()
+                            .when(needs_preview, |button| button.primary())
                             .label(l.text("Preview in browser", "Vis i nettleser"))
                             .disabled(self.busy || self.snapshot.is_err())
                             .on_click(cx.listener(Self::preview)),
@@ -364,6 +371,9 @@ impl Render for Publication {
                     .child(
                         Button::new("publish-choose")
                             .small()
+                            .when(self.previewed && self.destination.is_none(), |button| {
+                                button.primary()
+                            })
                             .label(l.text("Choose local folder…", "Velg lokal mappe…"))
                             .disabled(self.busy)
                             .on_click(cx.listener(Self::choose)),
@@ -475,13 +485,9 @@ impl Render for Publication {
                 )
                 .child(
                     Button::new("publish-confirm")
-                        .primary()
+                        .when(can_publish, |button| button.primary())
                         .label(confirm)
-                        .disabled(
-                            self.busy
-                                || !self.previewed
-                                || !matches!(status, Some(Status::New | Status::Changed)),
-                        )
+                        .disabled(self.busy || !can_publish)
                         .on_click(cx.listener(|this, _, _, cx| this.apply(false, cx))),
                 );
         }

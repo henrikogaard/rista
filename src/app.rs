@@ -279,6 +279,7 @@ pub struct Workspace {
     docs: Vec<OpenDoc>,
     doc_tokens: Vec<TabToken>,
     layout: EditorLayout,
+    document_widths: HashMap<GroupId, Pixels>,
     layout_epoch: u64,
     restoring_session: bool,
     active: Option<usize>,
@@ -338,6 +339,9 @@ pub struct Workspace {
     /// must not append a new history entry.
     nav_suppress: bool,
     sidebar_details_scroll: ScrollHandle,
+    panel_focus: Option<(Panel, FocusHandle)>,
+    reveal_panel: bool,
+    narrow_sidebar_requested: bool,
     panel_resize: Option<(Panel, f32)>,
     /// Whether the sidebar's Starred group is expanded.
     starred_open: bool,
@@ -354,6 +358,7 @@ pub struct Workspace {
     backlinks_open: bool,
     outgoing_open: bool,
     cal_open: bool,
+    short_calendar_expanded: bool,
     /// Month the sidebar calendar is showing (year, month 1-12).
     cal_month: (i32, u32),
     /// Shared by tree rows, wikilinks, footnotes and base rows.
@@ -1136,7 +1141,7 @@ impl PaletteCmd {
             DuplicateNote => "Dupliser notat",
             EditProperties => "Rediger egenskaper",
             BrowseTags => "Bla gjennom emneknagger",
-            Backlinks => "Åpne tilbakekoblinger",
+            Backlinks => "Vis tilbakelenker",
             Outline => "Åpne disposisjon",
             FocusRail => "Fokuser på overskriftslisten",
             ToggleRail => "Vis eller skjul overskriftslisten",
@@ -1674,7 +1679,7 @@ impl PaletteCmd {
             ),
             Backlinks => (
                 assets::IconName::Link,
-                "Show backlinks…",
+                "Show backlinks",
                 &["backlinks", "links", "mentions", "references"],
             ),
             Outline => (
@@ -2090,6 +2095,7 @@ impl Workspace {
             docs: Vec::new(),
             doc_tokens: Vec::new(),
             layout: EditorLayout::empty(),
+            document_widths: HashMap::new(),
             layout_epoch: 0,
             restoring_session: false,
             active: None,
@@ -2127,6 +2133,9 @@ impl Workspace {
             nav_pos: 0,
             nav_suppress: false,
             sidebar_details_scroll: ScrollHandle::new(),
+            panel_focus: None,
+            reveal_panel: false,
+            narrow_sidebar_requested: false,
             panel_resize: None,
             starred_open: settings.panes.starred,
             bookmark_drop_target: None,
@@ -2139,6 +2148,7 @@ impl Workspace {
             backlinks_open: settings.panes.backlinks,
             outgoing_open: settings.panes.outgoing,
             cal_open: settings.panes.calendar,
+            short_calendar_expanded: false,
             cal_month: {
                 let now = chrono::Local::now();
                 (
@@ -5652,8 +5662,9 @@ impl Workspace {
             self.note_status("Open a folder first", cx);
             return;
         };
-        let input = self.cell_input.clone();
-        input.update(cx, |input, cx| input.set_value("", window, cx));
+        let prompt = self.tr("Text to append", "Tekst som skal legges til");
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(prompt));
+        let focus = input.clone();
         let view = cx.entity();
 
         let language = self.settings.language;
@@ -5675,10 +5686,11 @@ impl Workspace {
                 )
                 .on_ok({
                     let view = view.clone();
+                    let input = input.clone();
                     let path = path.clone();
                     move |_, window, cx| {
                         view.update(cx, |this, cx| {
-                            let text = this.cell_input.read(cx).value().trim().to_string();
+                            let text = input.read(cx).value().trim().to_string();
                             if !text.is_empty() {
                                 this.append_daily(&path, &text, window, cx);
                             }
@@ -5689,9 +5701,8 @@ impl Workspace {
                 })
         });
 
-        let input = self.cell_input.clone();
         window.defer(cx, move |window, cx| {
-            input.update(cx, |input, cx| input.focus(window, cx));
+            focus.update(cx, |input, cx| input.focus(window, cx));
         });
     }
 
@@ -8073,10 +8084,34 @@ impl Workspace {
         self.cycle_pane(-1, window, cx);
     }
 
-    fn on_toggle_sidebar(&mut self, _: &ToggleSidebar, _w: &mut Window, cx: &mut Context<Self>) {
+    fn narrow_dock(&self, window: &Window) -> bool {
+        window.viewport_size().width < px(900.)
+            && (self.settings.inspector_open
+                || self.settings.graph_dock_open
+                || (self.settings.toolbar_layout.show_developer_tools && self.settings.agent_open))
+    }
+
+    fn sidebar_hidden(&self, window: &Window) -> bool {
+        self.settings.sidebar_collapsed
+            || (self.narrow_dock(window) && !self.narrow_sidebar_requested)
+    }
+
+    fn on_toggle_sidebar(
+        &mut self,
+        _: &ToggleSidebar,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.peek = None;
-        self.settings.sidebar_collapsed = !self.settings.sidebar_collapsed;
-        self.persist_settings(cx);
+        // Temporarily make room for the inspector. Cmd-B can still show both,
+        // without changing the saved sidebar preference on an automatic resize.
+        if self.narrow_dock(window) && !self.settings.sidebar_collapsed {
+            self.narrow_sidebar_requested = !self.narrow_sidebar_requested;
+        } else {
+            self.settings.sidebar_collapsed = !self.settings.sidebar_collapsed;
+            self.narrow_sidebar_requested = self.narrow_dock(window);
+            self.persist_settings(cx);
+        }
         cx.notify();
     }
 
@@ -9028,7 +9063,7 @@ impl Workspace {
             }
             PaletteCmd::EditProperties => self.defer_dialog(Self::show_properties, window, cx),
             PaletteCmd::BrowseTags => self.defer_dialog(Self::show_tags, window, cx),
-            PaletteCmd::Backlinks => self.defer_dialog(Self::show_backlinks, window, cx),
+            PaletteCmd::Backlinks => self.show_panel(Panel::Links, cx),
             PaletteCmd::Outline => self.defer_dialog(Self::show_outline, window, cx),
             PaletteCmd::FocusRail => self.focus_rail(window, cx),
             PaletteCmd::ToggleRail => self.toggle_rail(window, cx),
@@ -10928,78 +10963,6 @@ impl Workspace {
         });
     }
 
-    /// Notes whose `[[wikilinks]]` resolve to the active document —
-    /// the backlink panel as a dialog.
-    fn show_backlinks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(doc_path) = self.active_doc().map(|d| d.read(cx).path.clone()) else {
-            return;
-        };
-        let (links, root) = {
-            let vault = self.vault.read(cx);
-            (
-                vault.backlinks_to(&doc_path),
-                vault.root.clone().unwrap_or_default(),
-            )
-        };
-        let workspace = cx.entity();
-        window.open_dialog(cx, move |dialog, _window, cx| {
-            let theme = cx.theme();
-            let mut list = v_flex().w_full().py_1();
-            if links.is_empty() {
-                list = list.child(
-                    div()
-                        .px_3()
-                        .py_2()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child("No backlinks — nothing links to this note yet."),
-                );
-            }
-            for (ix, path) in links.iter().enumerate() {
-                let rel = path
-                    .strip_prefix(&root)
-                    .map(|p| p.to_string_lossy().to_string())
-                    .unwrap_or_else(|_| path.to_string_lossy().to_string());
-                let open = path.clone();
-                let workspace = workspace.clone();
-                list = list.child(
-                    div()
-                        .id(("backlink-row", ix))
-                        .w_full()
-                        .px_3()
-                        .py_1p5()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme.muted))
-                        .child(div().text_sm().text_color(theme.foreground).child(rel))
-                        .on_click(move |ev, window, cx| {
-                            let workspace = workspace.clone();
-                            let open = open.clone();
-                            let new_tab = ev.modifiers().secondary();
-                            window.close_dialog(cx);
-                            window.defer(cx, move |window, cx| {
-                                workspace.update(cx, |ws, cx| {
-                                    if new_tab {
-                                        ws.open_document_new_tab(open, window, cx)
-                                    } else {
-                                        ws.open_document_pub(open, window, cx)
-                                    }
-                                });
-                            });
-                        }),
-                );
-            }
-            dialog
-                .title("Backlinks")
-                .w(px(400.))
-                .overlay_closable(true)
-                .child(
-                    gpui_kit::component::scroll::ScrollableElement::overflow_y_scrollbar(
-                        list.max_h(px(360.)),
-                    ),
-                )
-        });
-    }
-
     /// Mentions-pane data for the active document, cached per vault
     /// index epoch — the render path must never scan the vault per
     /// frame. The unlinked scan only runs while the pane is open.
@@ -12010,6 +11973,7 @@ impl Workspace {
     fn render_title_bar(
         &self,
         width: Pixels,
+        sidebar_visible: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -12025,8 +11989,7 @@ impl Workspace {
             .and_then(|r| r.file_name().map(|n| n.to_string_lossy().to_string()))
             .unwrap_or_else(|| "Rísta".to_string());
         let monogram = vault_monogram(&vault_name);
-        let collapsed = self.settings.sidebar_collapsed;
-        let sidebar_visible = vault_open && !collapsed && !self.zen;
+        let collapsed = !sidebar_visible;
         let can_back = self.nav_pos > 0;
         let can_forward = self.nav_pos + 1 < self.nav_stack.len();
         let left_pad = if cfg!(target_os = "macos") {
@@ -12397,7 +12360,7 @@ impl Workspace {
                 Metrics::get(cx)
                     .disclosure(
                         "backlinks-toggle",
-                        self.tr("Linked mentions", "Tilbakekoblinger"),
+                        self.tr("Backlinks", "Tilbakelenker"),
                         memo.links.len(),
                         self.backlinks_open,
                         cx,
@@ -12417,7 +12380,7 @@ impl Workspace {
                             div()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child("No mentions of this note yet"),
+                                .child(self.tr("No backlinks yet", "Ingen tilbakelenker ennå")),
                         ),
                     );
                 }
@@ -12433,6 +12396,7 @@ impl Workspace {
                     rows = rows.child(
                         div()
                             .id(("backlink-side", ix))
+                            .named_action(rel.clone(), theme.ring)
                             .w_full()
                             .px_2()
                             .py_0p5()
@@ -12493,7 +12457,11 @@ impl Workspace {
                             div()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(format!("Unlinked · {}", memo.unlinked.len())),
+                                .child(format!(
+                                    "{} · {}",
+                                    self.tr("Unlinked mentions", "Omtaler uten lenke"),
+                                    memo.unlinked.len()
+                                )),
                         ),
                     );
                     // The plain-text needle is the active note's stem —
@@ -12712,7 +12680,7 @@ impl Workspace {
     /// Days with a daily note show a tiny accent dot below the number;
     /// today and the active daily note are highlighted; click opens (or
     /// templates) that day's note.
-    fn render_calendar_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_calendar_pane(&self, short: bool, cx: &mut Context<Self>) -> impl IntoElement {
         use chrono::Datelike;
         let theme = cx.theme();
         let (year, month) = self.cal_month;
@@ -12870,15 +12838,18 @@ impl Workspace {
         };
 
         let row_count = total_cells / 7;
-        let weeks = (0..row_count).map(|row| {
-            let mut line = h_flex().w_full().gap_0p5().child(week_cell(row));
-            for col in 0..7 {
-                let idx = row * 7 + col;
-                let date = grid_start + chrono::Duration::days(idx as i64);
-                line = line.child(day_cell(idx, date));
-            }
-            line
-        });
+        let compact = short && is_current_month && self.cal_open && !self.short_calendar_expanded;
+        let weeks = (0..row_count)
+            .filter(|row| !compact || *row == (today - grid_start).num_weeks() as usize)
+            .map(|row| {
+                let mut line = h_flex().w_full().gap_0p5().child(week_cell(row));
+                for col in 0..7 {
+                    let idx = row * 7 + col;
+                    let date = grid_start + chrono::Duration::days(idx as i64);
+                    line = line.child(day_cell(idx, date));
+                }
+                line
+            });
 
         let nav = |icon: assets::IconName, delta: i32| {
             div()
@@ -12937,7 +12908,7 @@ impl Workspace {
                             .id("cal-toggle")
                             .named_action(self.tr("Calendar", "Kalender"), theme.ring)
                             .aria_value(month_name.clone())
-                            .aria_expanded(self.cal_open)
+                            .aria_expanded(self.cal_open && !compact)
                             .px_1()
                             .py_0p5()
                             .rounded(px(4.))
@@ -12955,7 +12926,7 @@ impl Workspace {
                                             .child(month_name),
                                     )
                                     .child(
-                                        Icon::new(if self.cal_open {
+                                        Icon::new(if self.cal_open && !compact {
                                             assets::IconName::ChevronDown
                                         } else {
                                             assets::IconName::ChevronRight
@@ -12964,8 +12935,14 @@ impl Workspace {
                                         .text_color(theme.muted_foreground),
                                     ),
                             )
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if compact {
+                                    this.short_calendar_expanded = true;
+                                    cx.notify();
+                                    return;
+                                }
                                 this.cal_open = !this.cal_open;
+                                this.short_calendar_expanded = false;
                                 this.settings.panes.calendar = this.cal_open;
                                 this.persist_settings(cx);
                                 cx.notify();
@@ -13418,6 +13395,19 @@ impl Workspace {
                         }
                     }),
             )
+            .item(
+                PopupMenuItem::new(language.text("Bookmark actions…", "Bokmerkehandlinger…"))
+                    .icon(assets::IconName::BookmarkPlus)
+                    .on_click({
+                        let view = view.clone();
+                        move |_, window, _| {
+                            let view = view.clone();
+                            window.on_next_frame(move |window, cx| {
+                                view.update(cx, |ws, cx| ws.show_bookmark_actions(window, cx))
+                            });
+                        }
+                    }),
+            )
             .separator()
             .item(
                 PopupMenuItem::new(format!(
@@ -13520,7 +13510,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_sidebar(&self, short: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let layout = &self.settings.panel_layout;
         let ui = layout.density.map_or_else(
             || Metrics::get(cx),
@@ -13793,7 +13783,7 @@ impl Workspace {
                             .gap_0p5()
                             .items_center()
                             .child(
-                                ui.choice(ui.tool("notes-filter-toggle", assets::IconName::Search, self.tr("Filter files", "Filtrer filer")), show_controls, cx)
+                                ui.choice(ui.tool("notes-filter-toggle", assets::IconName::Funnel, self.tr("Filter files", "Filtrer filer")), show_controls, cx)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.explorer_search_open = !this.explorer_search_open;
                                         if this.explorer_search_open {
@@ -14219,9 +14209,13 @@ impl Workspace {
                 .filter(|&&s| layout.visible(s))
                 .filter_map(|section| match section {
                     Section::Navigation => navigation.take().map(IntoElement::into_any_element),
-                    Section::Pinned => Some(self.render_starred(cx).into_any_element()),
+                    Section::Pinned => (!self.settings.bookmarks.items.is_empty()
+                        || !layout.visible(Section::Notes))
+                    .then(|| self.render_starred(cx).into_any_element()),
                     Section::Notes => notes.take().map(IntoElement::into_any_element),
-                    Section::Calendar => Some(self.render_calendar_pane(cx).into_any_element()),
+                    Section::Calendar => {
+                        Some(self.render_calendar_pane(short, cx).into_any_element())
+                    }
                 }),
         )
     }
@@ -15503,6 +15497,25 @@ impl Workspace {
 
         Some(
             ui.page_header()
+                .when_some(pane, |header, (group, _)| {
+                    let current = self.document_widths.get(&group).copied();
+                    let ws = cx.weak_entity();
+                    header.on_prepaint(move |bounds, window, _| {
+                        let width = bounds.size.width;
+                        if width > px(0.) && current != Some(width) {
+                            let ws = ws.clone();
+                            window.on_next_frame(move |_, cx| {
+                                let _ = ws.update(cx, |ws, cx| {
+                                    if ws.document_widths.insert(group, width) != Some(width) {
+                                        ws.document_widths
+                                            .retain(|g, _| ws.layout.selected(*g).is_some());
+                                        cx.notify();
+                                    }
+                                });
+                            });
+                        }
+                    })
+                })
                 .child(crumbs)
                 .when_some(document_tools, |row, tools| row.child(tools)),
         )
@@ -16460,15 +16473,18 @@ impl Render for Workspace {
         } else {
             0.
         });
-        let sidebar_visible = vault_open
-            && !self.settings.sidebar_collapsed
-            && !self.zen
-            && (!previewing || window.viewport_size().width > px(1100.));
         let dock_visible = !previewing
             && !self.zen
             && (self.settings.graph_dock_open
                 || (self.settings.toolbar_layout.show_developer_tools && self.settings.agent_open)
                 || self.settings.inspector_open);
+        if !self.narrow_dock(window) {
+            self.narrow_sidebar_requested = false;
+        }
+        let sidebar_visible = vault_open
+            && !self.sidebar_hidden(window)
+            && !self.zen
+            && (!previewing || window.viewport_size().width > px(1100.));
         let background = cx.theme().background;
 
         let root = v_flex()
@@ -16608,6 +16624,7 @@ impl Render for Workspace {
             .when(!self.zen || self.hotkey_warning.is_some(), |this| {
                 this.child(self.render_title_bar(
                     window.viewport_size().width - sheet_width,
+                    sidebar_visible,
                     window,
                     cx,
                 ))
@@ -16682,7 +16699,10 @@ impl Render for Workspace {
                                             .bg(cx.theme().sidebar)
                                             .rounded(cx.theme().radius_lg)
                                             .overflow_hidden()
-                                            .child(self.render_sidebar(cx)),
+                                            .child(self.render_sidebar(
+                                                window.viewport_size().height < px(710.),
+                                                cx,
+                                            )),
                                     ),
                                 ),
                         )
@@ -16808,7 +16828,7 @@ impl Render for Workspace {
                                     div()
                                         .size_full()
                                         .p(gutter)
-                                        .child(self.render_panel_dock(cx)),
+                                        .child(self.render_panel_dock(window, cx)),
                                 ),
                         )
                     })
@@ -16846,7 +16866,8 @@ impl Render for Workspace {
                                         resized = true;
                                     }
                                 }
-                                let visible = workspace.vault.read(cx).is_open()
+                                let visible = sidebar_visible
+                                    && workspace.vault.read(cx).is_open()
                                     && !workspace.settings.sidebar_collapsed
                                     && !workspace.zen;
                                 if visible
@@ -17100,7 +17121,7 @@ pub(crate) fn render_linked_mentions(
     let open = doc.read(cx).mentions_open;
     let ui = Metrics::get(cx);
     let theme = cx.theme().colors;
-    let title = language.text("Linked mentions", "Tilkoblede omtaler");
+    let title = language.text("Backlinks", "Tilbakelenker");
     let radius = cx.theme().radius;
     let source = doc.entity_id();
     let toggle_doc = doc.clone();

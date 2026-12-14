@@ -1,5 +1,5 @@
 //! Project-wide text search — a small dialog: one input, results beneath.
-//! Picking a hit opens the note at its first matching line.
+//! A single click previews a hit. Double-click or Return opens the matching line.
 
 use crate::accessibility::{ActionExt, DialogExt};
 use crate::search_service::{ReplacePlan, SearchOptions, SearchService, SearchSort};
@@ -28,6 +28,11 @@ pub struct SearchHit {
     pub sample: String,
     pub first_line: Option<usize>,
     pub snippet: Option<String>,
+}
+
+// The first hit is preselected. Selection alone never implies activation.
+fn opens_result(event: &ClickEvent) -> bool {
+    event.is_keyboard() || event.click_count() >= 2
 }
 
 /// Read a compact snippet around `line` (1-based) plus context lines for the
@@ -100,9 +105,9 @@ impl ProjectSearch {
         });
         let query_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(if norwegian {
-                "Søk… (tag:, path:, file:, task:, -term utelater)"
+                "Søk etter tekst eller legg til et filter…"
             } else {
-                "Search… (tag:, path:, file:, task:, -term negates)"
+                "Search text or add a filter…"
             })
         });
 
@@ -181,6 +186,9 @@ impl ProjectSearch {
         self.total = 0;
         self.more = false;
         self.selected_index = 0;
+        // The previous rows disappear while a query runs. Start at zero
+        // without asking prepaint to reveal a row before its list has bounds.
+        self.results_scroll = ScrollHandle::new();
         if query.is_empty() {
             cx.notify();
             return;
@@ -300,8 +308,10 @@ impl ProjectSearch {
 }
 
 impl Render for ProjectSearch {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let results = self.results.clone();
+        let results_height = (window.viewport_size().height - px(355.)).clamp(px(140.), px(360.));
+        let list_width = (window.viewport_size().width * 0.40).min(px(320.));
         let this = cx.entity();
         let norwegian = self.workspace.upgrade().is_some_and(|workspace| {
             workspace.read(cx).language() == crate::settings::Language::Norwegian
@@ -365,9 +375,9 @@ impl Render for ProjectSearch {
             .child(
                 Input::new(&self.query_input)
                     .aria_label(if norwegian {
-                        "Søk i prosjektet"
+                        "Søk i hvelvets innhold"
                     } else {
-                        "Find in project"
+                        "Search vault contents"
                     })
                     .appearance(true),
             )
@@ -788,7 +798,7 @@ impl Render for ProjectSearch {
                     v_flex()
                         .flex_1()
                         .min_w_0()
-                        .h(px(360.))
+                        .h(results_height)
                         .rounded(theme.radius)
                         .bg(theme.muted.opacity(0.28))
                         .border_1()
@@ -828,9 +838,9 @@ impl Render for ProjectSearch {
                                         .xsmall()
                                         .label(if let Some(line) = focus_line {
                                             if norwegian {
-                                                format!("Åpne L{line}")
+                                                format!("Åpne på linje {line}")
                                             } else {
-                                                format!("Open L{line}")
+                                                format!("Open at line {line}")
                                             }
                                         } else if norwegian {
                                             "Åpne".to_string()
@@ -846,7 +856,7 @@ impl Render for ProjectSearch {
                         )
                         .child(
                             v_flex()
-                                .id("search-preview-lines")
+                                .id(("search-preview-lines", selected_index))
                                 .flex_1()
                                 .min_h_0()
                                 .overflow_y_scroll()
@@ -902,7 +912,7 @@ impl Render for ProjectSearch {
                                 "Search results"
                             })
                             .when(preview_pane.is_some(), |col| {
-                                col.w(px(320.)).flex_shrink_0()
+                                col.w(list_width).flex_shrink_0()
                             })
                             .when(preview_pane.is_none(), |col| col.w_full())
                             .track_scroll(&self.results_scroll)
@@ -920,6 +930,12 @@ impl Render for ProjectSearch {
                                     (Some(snip), None) => snip.clone(),
                                     (None, _) => hit.sample.clone(),
                                 };
+                                let folder = std::path::Path::new(&hit.sample)
+                                    .parent()
+                                    .filter(|dir| {
+                                        hit.snippet.is_some() && !dir.as_os_str().is_empty()
+                                    })
+                                    .map(|dir| dir.display().to_string());
                                 ListItem::new(ix)
                                     .role(Role::ListBoxOption)
                                     .aria_selected(ix == selected_index)
@@ -932,13 +948,14 @@ impl Render for ProjectSearch {
                                         format!("{name}, {}, {}", hit.count, hit.sample)
                                     })
                                     .w_full()
+                                    .flex_shrink_0()
                                     .px_2p5()
                                     .py_1p5()
                                     .rounded(theme.radius)
+                                    .border_l_2()
+                                    .border_color(theme.ring.opacity(0.))
                                     .when(ix == selected_index, |this| {
-                                        this.bg(theme.secondary)
-                                            .border_l_2()
-                                            .border_color(theme.ring)
+                                        this.bg(theme.secondary).border_color(theme.ring)
                                     })
                                     .child(
                                         v_flex()
@@ -948,21 +965,30 @@ impl Render for ProjectSearch {
                                                 h_flex()
                                                     .w_full()
                                                     .items_center()
-                                                    .justify_between()
                                                     .gap_2()
                                                     .child(
                                                         div()
+                                                            .flex_1()
+                                                            .min_w_0()
                                                             .text_sm()
                                                             .truncate()
                                                             .text_color(theme.foreground)
                                                             .child(name),
                                                     )
+                                                    .when_some(folder, |row, folder| {
+                                                        row.child(
+                                                            div()
+                                                                .min_w_0()
+                                                                .max_w(relative(0.45))
+                                                                .truncate()
+                                                                .text_xs()
+                                                                .text_color(theme.muted_foreground)
+                                                                .child(folder),
+                                                        )
+                                                    })
                                                     .child(
                                                         div()
-                                                            .px_1p5()
-                                                            .py(px(1.))
-                                                            .rounded(px(999.))
-                                                            .bg(theme.muted.opacity(0.65))
+                                                            .flex_shrink_0()
                                                             .text_xs()
                                                             .text_color(theme.muted_foreground)
                                                             .child(format!("{}", hit.count)),
@@ -980,25 +1006,22 @@ impl Render for ProjectSearch {
                                         let this = this.clone();
                                         let hit = hit.clone();
                                         move |ev, window, cx| {
-                                            if ev.click_count() >= 2 {
-                                                this.update(cx, |search, cx| {
+                                            this.update(cx, |search, cx| {
+                                                if opens_result(ev) {
                                                     search.open_hit(&hit, window, cx);
-                                                });
-                                            } else {
-                                                this.update(cx, |search, cx| {
-                                                    if search.selected_index == ix {
-                                                        search.open_hit(&hit, window, cx);
-                                                    } else {
-                                                        search.selected_index = ix;
-                                                        cx.notify();
-                                                    }
-                                                });
-                                            }
+                                                } else {
+                                                    search.selected_index = ix;
+                                                    search.query_input.update(cx, |input, cx| {
+                                                        input.focus(window, cx)
+                                                    });
+                                                    cx.notify();
+                                                }
+                                            });
                                         }
                                     })
                                     .into_any_element()
                             }))
-                            .max_h(px(360.))
+                            .max_h(results_height)
                             .overflow_y_scroll(),
                     )
                     .when_some(preview_pane, |row, pane| row.child(pane))
@@ -1083,5 +1106,27 @@ fn show_project_search(
 impl Drop for ProjectSearch {
     fn drop(&mut self) {
         self.cancellation.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::opens_result;
+    use gpui_kit::{ClickEvent, MouseClickEvent, MouseUpEvent};
+
+    #[test]
+    fn preview_clicks_never_activate_but_double_click_and_keyboard_do() {
+        let click = |click_count| {
+            ClickEvent::Mouse(MouseClickEvent {
+                up: MouseUpEvent {
+                    click_count,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+        };
+        assert!(!opens_result(&click(1)));
+        assert!(opens_result(&click(2)));
+        assert!(opens_result(&ClickEvent::Keyboard(Default::default())));
     }
 }

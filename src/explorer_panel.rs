@@ -444,7 +444,7 @@ impl Workspace {
             self.persist_settings(cx);
             cx.notify();
         }
-        if self.settings.sidebar_collapsed {
+        if self.sidebar_hidden(window) {
             self.on_toggle_sidebar(&ToggleSidebar, window, cx);
         }
         let tree = self.vault.read(cx).tree.clone();
