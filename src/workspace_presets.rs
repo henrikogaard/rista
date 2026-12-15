@@ -7,6 +7,7 @@ use crate::workspace_design::Density;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub(crate) mod preview;
 pub(crate) mod setup;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

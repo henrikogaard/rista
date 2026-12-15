@@ -2381,6 +2381,7 @@ fn filter_pick_prop(
     this: Entity<BaseView>,
     view_ix: usize,
     candidates: Vec<String>,
+    lang: Language,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -2409,13 +2410,13 @@ fn filter_pick_prop(
                         let this = this.clone();
                         let prop = prop.clone();
                         window.defer(cx, move |window, cx| {
-                            filter_pick_op(this, view_ix, prop, window, cx);
+                            filter_pick_op(this, view_ix, prop, lang, window, cx);
                         });
                     }),
             );
         }
         dialog
-            .title("Filter by property")
+            .title(lang.text("Filter by property", "Filtrer etter egenskap"))
             .w(px(320.))
             .overlay_closable(true)
             .child(
@@ -2430,28 +2431,30 @@ fn filter_pick_op(
     this: Entity<BaseView>,
     view_ix: usize,
     prop: String,
+    lang: Language,
     window: &mut Window,
     cx: &mut App,
 ) {
     window.open_dialog(cx, move |dialog, _window, _cx| {
         let theme = _cx.theme();
         let mut ops = v_flex().w_full().py_1();
-        for (oix, op) in [
-            "is",
-            "is not",
-            "contains",
-            "does not contain",
-            ">",
-            "<",
-            ">=",
-            "<=",
-            "is empty",
-            "is not empty",
+        for (oix, (op, label)) in [
+            ("is", "er"),
+            ("is not", "er ikke"),
+            ("contains", "inneholder"),
+            ("does not contain", "inneholder ikke"),
+            (">", ">"),
+            ("<", "<"),
+            (">=", ">="),
+            ("<=", "<="),
+            ("is empty", "er tom"),
+            ("is not empty", "er ikke tom"),
         ]
-        .iter()
+        .into_iter()
         .enumerate()
         {
-            let op = op.to_string();
+            // Persist the operator the query parser knows, regardless of the UI language.
+            let label = lang.text(op, label);
             let this = this.clone();
             let prop = prop.clone();
             ops = ops.child(
@@ -2462,12 +2465,7 @@ fn filter_pick_op(
                     .py_1p5()
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.muted))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(theme.foreground)
-                            .child(op.clone()),
-                    )
+                    .child(div().text_sm().text_color(theme.foreground).child(label))
                     .on_click(move |_, window, cx| {
                         window.close_dialog(cx);
                         // Empty-cell operators need no value — write now.
@@ -2476,7 +2474,7 @@ fn filter_pick_op(
                                 if let SpecSrc::Doc(doc) = &view.spec_src {
                                     doc.update(cx, |doc, cx| {
                                         doc.add_base_view_filter(
-                                            view_ix, &prop, &op, "", window, cx,
+                                            view_ix, &prop, op, "", window, cx,
                                         );
                                     });
                                 }
@@ -2487,9 +2485,8 @@ fn filter_pick_op(
                         }
                         let this = this.clone();
                         let prop = prop.clone();
-                        let op = op.clone();
                         window.defer(cx, move |window, cx| {
-                            filter_ask_value(this, view_ix, prop, op, window, cx);
+                            filter_ask_value(this, view_ix, prop, op, label, window, cx);
                         });
                     }),
             );
@@ -2506,7 +2503,8 @@ fn filter_ask_value(
     this: Entity<BaseView>,
     view_ix: usize,
     prop: String,
-    op: String,
+    op: &'static str,
+    label: &'static str,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -2514,7 +2512,7 @@ fn filter_ask_value(
     input.update(cx, |input, cx| {
         input.set_value("", window, cx);
     });
-    let title = format!("{prop} {op}");
+    let title = format!("{prop} {label}");
     let input2 = input.clone();
     window.open_dialog(cx, move |dialog, _window, _cx| {
         let input = input.clone();
@@ -2525,13 +2523,12 @@ fn filter_ask_value(
             .on_ok({
                 let this = this.clone();
                 let prop = prop.clone();
-                let op = op.clone();
                 move |_, window, cx| {
                     this.update(cx, |view, cx| {
                         let value = view.rename_input.read(cx).value().trim().to_string();
                         if let SpecSrc::Doc(doc) = &view.spec_src {
                             doc.update(cx, |doc, cx| {
-                                doc.add_base_view_filter(view_ix, &prop, &op, &value, window, cx);
+                                doc.add_base_view_filter(view_ix, &prop, op, &value, window, cx);
                             });
                         }
                         view.doc_epoch += 1;
@@ -4821,6 +4818,19 @@ impl BaseView {
     }
 }
 
+fn calendar_navigation(lang: Language) -> [(&'static str, &'static str, &'static str); 3] {
+    let today = lang.text("Today", "I dag");
+    [
+        ("cal-today", today, today),
+        (
+            "cal-prev",
+            "‹",
+            lang.text("Previous month", "Forrige måned"),
+        ),
+        ("cal-next", "›", lang.text("Next month", "Neste måned")),
+    ]
+}
+
 impl BaseView {
     /// `type: calendar` — a month grid bucketing rows on the view's date
     /// property (`date:`/`dateProperty:` in the spec; falls back to a
@@ -4831,6 +4841,7 @@ impl BaseView {
         this: &Entity<Self>,
         computed: &Computed,
         rows: &[&Row],
+        lang: Language,
         cx: &App,
     ) -> impl IntoElement {
         let theme = cx.theme();
@@ -4872,43 +4883,41 @@ impl BaseView {
                 .text_sm()
                 .font_semibold()
                 .text_color(theme.foreground)
-                .child(first.format("%B %Y").to_string()),
+                .child(crate::date_phrase::calendar_month(first, lang)),
         );
-        let nav = nav.child(
-            h_flex().gap_2().children(
-                [("cal-today", "Today"), ("cal-prev", "‹"), ("cal-next", "›")]
-                    .into_iter()
-                    .map(|(id, label)| {
-                        let this = this.clone();
-                        div()
-                            .id((id, 0usize))
-                            .px_2()
-                            .py(px(2.))
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .rounded(px(3.))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme.muted.opacity(0.5)))
-                            .child(label)
-                            .on_click(move |_, _window, cx| {
-                                this.update(cx, |view, cx| {
-                                    match id {
-                                        "cal-today" => view.cal_offset = 0,
-                                        "cal-prev" => view.cal_offset -= 1,
-                                        _ => view.cal_offset += 1,
-                                    }
-                                    cx.notify();
-                                });
-                            })
-                    }),
-            ),
-        );
+        let buttons = calendar_navigation(lang).map(|(id, label, action)| {
+            let this = this.clone();
+            div()
+                .id((id, 0usize))
+                .named_action(action, theme.ring)
+                .min_w(px(24.))
+                .text_center()
+                .px_2()
+                .py(px(2.))
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .rounded(px(3.))
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.muted.opacity(0.5)))
+                .child(label)
+                .on_click(move |_, _window, cx| {
+                    this.update(cx, |view, cx| {
+                        match id {
+                            "cal-today" => view.cal_offset = 0,
+                            "cal-prev" => view.cal_offset -= 1,
+                            _ => view.cal_offset += 1,
+                        }
+                        cx.notify();
+                    });
+                })
+        });
+        let nav = nav.child(h_flex().gap_2().children(buttons));
 
         let root = self.vault.read(cx).root.clone();
         let mut grid = v_flex().w_full().border_1().border_color(theme.border);
         // Weekday header.
         let mut wk = h_flex().w_full().border_b_1().border_color(theme.border);
-        for (i, name) in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+        for (i, name) in crate::date_phrase::calendar_weekdays(lang)
             .iter()
             .enumerate()
         {
@@ -4937,6 +4946,8 @@ impl BaseView {
                 let items = by_day.get(&day).cloned().unwrap_or_default();
                 let mut cell = div()
                     .id(("cal-day", (w * 7 + c) as usize))
+                    .role(Role::Button)
+                    .aria_label(format!("{} {day}", lang.text("Daily note", "Dagsnotat")))
                     .flex_1()
                     .min_w_0()
                     .h(px(84.))
@@ -4970,6 +4981,8 @@ impl BaseView {
                     cell = cell.child(
                         div()
                             .id(("cal-note", (w * 7 + c) as usize * 16 + k))
+                            .role(Role::Button)
+                            .aria_label(format!("{} {title}", lang.text("Open", "Åpne")))
                             .w_full()
                             .px_1()
                             .rounded(px(3.))
@@ -4981,6 +4994,7 @@ impl BaseView {
                             .hover(|s| s.bg(theme.muted.opacity(0.5)))
                             .child(title.clone())
                             .on_click(move |ev, window, cx| {
+                                cx.stop_propagation();
                                 open_path_click(&workspace, path.clone(), ev, window, cx)
                             }),
                     );
@@ -4992,7 +5006,7 @@ impl BaseView {
                             .px_1()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(format!("+{} more", items.len() - 2)),
+                            .child(format!("+{} {}", items.len() - 2, lang.text("more", "til"))),
                     );
                 }
                 // Empty-cell click → create/open that day's note
@@ -5339,7 +5353,7 @@ impl Render for BaseView {
                                     return menu;
                                 }
                                 let menu = menu.item(
-                                    PopupMenuItem::new("Rename view…")
+                                    PopupMenuItem::new(lang.text("Rename view…", "Gi visningen nytt navn…"))
                                         .icon(assets::IconName::SquarePen)
                                         .on_click({
                                             let this = this.clone();
@@ -5357,7 +5371,7 @@ impl Render for BaseView {
                                                     move |dialog, _window, _cx| {
                                                         let input = input.clone();
                                                         dialog
-                                                            .title("Rename view")
+                                                            .title(lang.text("Rename view", "Gi visningen nytt navn"))
                                                             .w(px(320.))
                                                             .child(
                                                                 div().w_full().child(
@@ -5414,7 +5428,7 @@ impl Render for BaseView {
                                         }),
                                 );
                                 let menu = menu.item(
-                                    PopupMenuItem::new("Duplicate view")
+                                    PopupMenuItem::new(lang.text("Duplicate view", "Dupliser visning"))
                                         .icon(assets::IconName::Copy)
                                         .on_click({
                                             let this = this.clone();
@@ -5463,7 +5477,7 @@ impl Render for BaseView {
                                         }),
                                 );
                                 let menu = menu.item(
-                                    PopupMenuItem::new("Group by…")
+                                    PopupMenuItem::new(lang.text("Group by…", "Grupper etter…"))
                                         .icon(assets::IconName::Group)
                                         .on_click({
                                             let this = this.clone();
@@ -5518,7 +5532,7 @@ impl Render for BaseView {
                                                                 })
                                                         };
                                                         list = list.child(row(
-                                                            "No grouping".to_string(),
+                                                            lang.text("No grouping", "Ingen gruppering").to_string(),
                                                             0,
                                                             None,
                                                             theme,
@@ -5534,7 +5548,7 @@ impl Render for BaseView {
                                                             ));
                                                         }
                                                         dialog
-                                                            .title("Group by")
+                                                            .title(lang.text("Group by", "Grupper etter"))
                                                             .w(px(320.))
                                                             .overlay_closable(true)
                                                             .child(
@@ -5548,7 +5562,7 @@ impl Render for BaseView {
                                         }),
                                 );
                                 let menu = menu.item(
-                                    PopupMenuItem::new("Sort by…")
+                                    PopupMenuItem::new(lang.text("Sort by…", "Sorter etter…"))
                                         .icon(assets::IconName::ArrowDownAZ)
                                         .on_click({
                                             let this = this.clone();
@@ -5605,7 +5619,7 @@ impl Render for BaseView {
                                                                 })
                                                         };
                                                         list = list.child(row(
-                                                            "No sorting".to_string(),
+                                                            lang.text("No sorting", "Ingen sortering").to_string(),
                                                             0,
                                                             None,
                                                             theme,
@@ -5635,7 +5649,7 @@ impl Render for BaseView {
                                                             ));
                                                         }
                                                         dialog
-                                                            .title("Sort by")
+                                                            .title(lang.text("Sort by", "Sorter etter"))
                                                             .w(px(320.))
                                                             .overlay_closable(true)
                                                             .child(
@@ -5649,7 +5663,7 @@ impl Render for BaseView {
                                         }),
                                 );
                                 let menu = menu.item(
-                                    PopupMenuItem::new("Columns…")
+                                    PopupMenuItem::new(lang.text("Columns…", "Kolonner…"))
                                         .icon(assets::IconName::Table2)
                                         .on_click({
                                             let this = this.clone();
@@ -5732,7 +5746,7 @@ impl Render for BaseView {
                                                             );
                                                         }
                                                         dialog
-                                                            .title("Columns")
+                                                            .title(lang.text("Columns", "Kolonner"))
                                                             .w(px(320.))
                                                             .overlay_closable(true)
                                                             .child(
@@ -5746,7 +5760,7 @@ impl Render for BaseView {
                                         }),
                                 );
                                 let menu = menu.item(
-                                    PopupMenuItem::new("Filter by…")
+                                    PopupMenuItem::new(lang.text("Filter by…", "Filtrer etter…"))
                                         .icon(assets::IconName::Funnel)
                                         .on_click({
                                             let this = this.clone();
@@ -5756,6 +5770,7 @@ impl Render for BaseView {
                                                     this.clone(),
                                                     ix,
                                                     candidates.clone(),
+                                                    lang,
                                                     window,
                                                     cx,
                                                 );
@@ -5764,7 +5779,7 @@ impl Render for BaseView {
                                 );
                                 let menu = if filtered {
                                     let menu = menu.item(
-                                        PopupMenuItem::new("Remove filter…")
+                                        PopupMenuItem::new(lang.text("Remove filter…", "Fjern filter…"))
                                             .icon(assets::IconName::FunnelX)
                                             .on_click({
                                                 let this = this.clone();
@@ -5825,7 +5840,7 @@ impl Render for BaseView {
                                                                 );
                                                             }
                                                             dialog
-                                                                .title("Remove filter")
+                                                                .title(lang.text("Remove filter", "Fjern filter"))
                                                                 .w(px(320.))
                                                                 .overlay_closable(true)
                                                                 .child(
@@ -5839,7 +5854,7 @@ impl Render for BaseView {
                                             }),
                                     );
                                     menu.item(
-                                        PopupMenuItem::new("Clear filters")
+                                        PopupMenuItem::new(lang.text("Clear filters", "Fjern alle filtre"))
                                             .icon(assets::IconName::FunnelX)
                                             .on_click({
                                                 let this = this.clone();
@@ -5866,7 +5881,7 @@ impl Render for BaseView {
                                     menu
                                 };
                                 let menu = menu.item(
-                                    PopupMenuItem::new("Row limit…")
+                                    PopupMenuItem::new(lang.text("Row limit…", "Radgrense…"))
                                         .icon(assets::IconName::ArrowDownWideNarrow)
                                         .on_click({
                                             let this = this.clone();
@@ -5883,7 +5898,7 @@ impl Render for BaseView {
                                                     move |dialog, _window, _cx| {
                                                         let input = input.clone();
                                                         dialog
-                                                            .title("Row limit — blank clears")
+                                                            .title(lang.text("Row limit — blank clears", "Radgrense – la feltet stå tomt for å fjerne grensen"))
                                                             .w(px(320.))
                                                             .child(
                                                                 div().w_full().child(
@@ -5953,7 +5968,7 @@ impl Render for BaseView {
                                 );
                                 let menu = if is_cal {
                                     menu.item(
-                                        PopupMenuItem::new("Date property…")
+                                        PopupMenuItem::new(lang.text("Date property…", "Datoegenskap…"))
                                             .icon(assets::IconName::Calendar)
                                             .on_click({
                                                 let this = this.clone();
@@ -6011,7 +6026,7 @@ impl Render for BaseView {
                                                                 );
                                                             }
                                                             dialog
-                                                                .title("Date property")
+                                                                .title(lang.text("Date property", "Datoegenskap"))
                                                                 .w(px(320.))
                                                                 .overlay_closable(true)
                                                                 .child(
@@ -6298,7 +6313,7 @@ impl Render for BaseView {
                                     return menu;
                                 }
                                 menu.item(
-                                    PopupMenuItem::new("Delete view")
+                                    PopupMenuItem::new(lang.text("Delete view", "Slett visning"))
                                         .icon(assets::IconName::Delete)
                                         .on_click({
                                             let this = this.clone();
@@ -6476,6 +6491,7 @@ impl Render for BaseView {
                                         this.clone(),
                                         view_ix,
                                         groupable.clone(),
+                                        lang,
                                         window,
                                         cx,
                                     )
@@ -7431,7 +7447,7 @@ impl Render for BaseView {
         if timeline {
             rows = rows.child(self.render_timeline(&this, &computed, &visible, cx));
         } else if calendar {
-            rows = rows.child(self.render_calendar(&this, &computed, &visible, cx));
+            rows = rows.child(self.render_calendar(&this, &computed, &visible, lang, cx));
         } else if kanban {
             // Group rows on the resolved column's display value —
             // `groupBy: {direction}` orders the columns by value.
@@ -8572,6 +8588,27 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn calendar_navigation_localizes_actions_and_keeps_the_same_targets() {
+        use super::{calendar_navigation, Language};
+        assert_eq!(
+            calendar_navigation(Language::Norwegian),
+            [
+                ("cal-today", "I dag", "I dag"),
+                ("cal-prev", "‹", "Forrige måned"),
+                ("cal-next", "›", "Neste måned"),
+            ]
+        );
+        assert_eq!(
+            calendar_navigation(Language::English),
+            [
+                ("cal-today", "Today", "Today"),
+                ("cal-prev", "‹", "Previous month"),
+                ("cal-next", "›", "Next month"),
+            ]
+        );
     }
 
     #[test]

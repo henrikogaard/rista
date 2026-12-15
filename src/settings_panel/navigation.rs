@@ -444,7 +444,12 @@ impl Render for SettingsView {
             .size_full()
             .gap_2()
             .pb_2()
-            .child(self.scope_bar(language, cx))
+            .when(
+                self.nav
+                    .page
+                    .is_none_or(|page| page.has_scope_selector(&settings)),
+                |view| view.child(self.scope_bar(language, cx)),
+            )
             .when(self.nav.page.is_none(), |view| {
                 view.child(
                     h_flex()

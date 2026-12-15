@@ -1,6 +1,8 @@
 //! One offline rendering pass for standalone HTML, macOS printing and editable Word documents.
 mod assets;
 mod docx;
+mod summary;
+pub(crate) use summary::export_summary;
 
 use crate::{
     mermaid::DiagramTheme,
@@ -293,6 +295,16 @@ pub fn prepare(
     prepare_inner(text, path, root, files, style, options, None)
 }
 
+const MAX_NOTE_BYTES: usize = 2 * 1024 * 1024;
+
+fn parse_options(frontmatter: bool) -> markdown::ParseOptions {
+    let mut parser = markdown::ParseOptions::gfm();
+    parser.constructs.frontmatter = frontmatter;
+    parser.constructs.math_flow = true;
+    parser.constructs.math_text = true;
+    parser
+}
+
 pub(crate) fn prepare_inner<'a>(
     text: &str,
     path: &'a Path,
@@ -305,7 +317,7 @@ pub(crate) fn prepare_inner<'a>(
     if !options.valid() {
         return Err(ExportError::Invalid);
     }
-    if text.len() > 2 * 1024 * 1024 {
+    if text.len() > MAX_NOTE_BYTES {
         return Err(ExportError::TooLarge);
     }
     let text = text.trim_start_matches('\u{feff}');
@@ -315,10 +327,7 @@ pub(crate) fn prepare_inner<'a>(
         return Err(ExportError::Invalid);
     }
     let text = visible_text(&text[start..]);
-    let mut parser = markdown::ParseOptions::gfm();
-    parser.constructs.frontmatter = start == 0;
-    parser.constructs.math_flow = true;
-    parser.constructs.math_text = true;
+    let parser = parse_options(start == 0);
     let mut ast = markdown::to_mdast(&text, &parser).map_err(|_| ExportError::Invalid)?;
     if let Some(review) = &mut review {
         if text.contains("[[") {
@@ -333,10 +342,9 @@ pub(crate) fn prepare_inner<'a>(
         media: Vec::new(),
         style,
         bytes: 0,
-        definitions: std::collections::HashMap::new(),
+        definitions: definitions(&ast)?,
         anchors: std::collections::HashMap::new(),
     };
-    renderer.definitions(&ast, 0)?;
     let body = renderer.node(&ast, 0)?;
     if options.format == Format::Docx {
         return docx::document(&body, renderer.media, style, options).map(Output::File);
@@ -418,23 +426,34 @@ struct Renderer<'a> {
     anchors: std::collections::HashMap<String, usize>,
 }
 
-impl Renderer<'_> {
-    fn definitions(&mut self, node: &Node, depth: usize) -> Result<(), ExportError> {
-        if depth > 128 {
-            return Err(ExportError::TooLarge);
-        }
-        if let Node::Definition(value) = node {
-            self.definitions
-                .insert(value.identifier.clone(), value.url.clone());
-        }
-        if let Some(children) = node.children() {
-            for child in children {
-                self.definitions(child, depth + 1)?;
-            }
-        }
-        Ok(())
+fn visit(node: &Node, depth: usize, f: &mut impl FnMut(&Node)) -> Result<(), ExportError> {
+    if depth > 128 {
+        return Err(ExportError::TooLarge);
     }
+    f(node);
+    if let Some(children) = node.children() {
+        for child in children {
+            visit(child, depth + 1, f)?;
+        }
+    }
+    Ok(())
+}
 
+fn definitions(root: &Node) -> Result<std::collections::HashMap<String, String>, ExportError> {
+    let mut definitions = std::collections::HashMap::new();
+    visit(root, 0, &mut |node| {
+        if let Node::Definition(value) = node {
+            definitions.insert(value.identifier.clone(), value.url.clone());
+        }
+    })?;
+    Ok(definitions)
+}
+
+fn external_link(url: &str) -> bool {
+    url::Url::parse(url).is_ok_and(|url| matches!(url.scheme(), "http" | "https" | "mailto"))
+}
+
+impl Renderer<'_> {
     fn children(&mut self, node: &Node, depth: usize) -> Result<String, ExportError> {
         let mut out = String::new();
         if let Some(children) = node.children() {
@@ -652,9 +671,7 @@ impl Renderer<'_> {
         if let Some(fragment) = url.strip_prefix('#') {
             let fragment = crate::vault::percent_decode(fragment);
             format!("<a href=\"#{}\">{body}</a>", anchor(&fragment))
-        } else if url::Url::parse(url)
-            .is_ok_and(|url| matches!(url.scheme(), "http" | "https" | "mailto"))
-        {
+        } else if external_link(url) {
             format!("<a href=\"{}\">{body}</a>", escape(url))
         } else {
             body
@@ -803,6 +820,31 @@ pub(crate) mod tests {
             accent: gpui_kit::rgb(0x333333).into(),
         }
     }
+
+    #[test]
+    fn export_summary_counts_local_links_and_omissions_in_the_open_note() {
+        let source = "\u{feff}---\nsource: '[[Hidden]]'\n...\n%% [[Secret]] %%\n\n[[A]] [[A|alias]] [B][b] [C](C.md)\n\n[b]: B.md\n";
+        assert_eq!(
+            export_summary(source, Language::English),
+            "4 links become plain text. Properties and comments are omitted."
+        );
+        assert_eq!(
+            export_summary("[[A]]", Language::Norwegian),
+            "1 lenke blir ren tekst."
+        );
+    }
+
+    #[test]
+    fn export_summary_skips_code_anchors_external_links_and_image_targets() {
+        let unchanged = "`[[Example]] %%` [[#Heading]] [Jump](#next) [Web](https://example.org)\n\n```\n[[A]]\n```";
+        assert_eq!(export_summary(unchanged, Language::English), "");
+        let media = "![[pic.jpg]] ![sea](coast.png) $a$\n\n<!-- draft -->";
+        assert_eq!(
+            export_summary(media, Language::English),
+            "Comments are omitted. Embeds become images, source text or placeholders."
+        );
+    }
+
     #[test]
     fn pdf_export_preserves_structure_and_math_without_executing_html() {
         let source = "---\ntitle: private metadata\n---\n# Heading\n\n**Strong** and $x^2$.\n\n> [!NOTE] Callout\n> Body\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n```rust\nfn main() {}\n```\n\n<script>alert(1)</script>";

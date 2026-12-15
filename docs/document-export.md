@@ -1,7 +1,9 @@
 # Export a note
 
 Press **⌘K** in a Markdown note, search for **Export note**, and choose PDF,
-HTML or DOCX. Review the options, click **Choose destination…** and save
+HTML or DOCX. The summary counts each link that will become plain text
+and flags omitted properties and comments. Open **Format details** for
+the rules for that file type. Click **Choose destination…** and save
 under a new name with the suggested extension. Press **Esc** to cancel.
 The export uses the editor text from when you opened the dialog, including
 unsaved changes. It leaves the note and existing output files alone.
@@ -37,7 +39,9 @@ links so Rísta can publish the completed file without replacing another one.
 # Eksporter et notat
 
 Trykk **⌘K** i et Markdown-notat, søk etter **Eksporter notat** og velg
-PDF, HTML eller DOCX. Se gjennom valgene, trykk **Velg målmappe…** og
+PDF, HTML eller DOCX. Sammendraget teller hver lenke som blir ren tekst,
+og viser om egenskaper eller kommentarer utelates. Åpne **Om formatet**
+for å lese om filtypen. Trykk **Velg målmappe…** og
 lagre med et nytt navn og den foreslåtte filtypen. **Esc** avbryter.
 Eksporten bruker teksten da du åpnet dialogen, også ulagrede endringer.
 Notatet og eksisterende filer forblir uendret.

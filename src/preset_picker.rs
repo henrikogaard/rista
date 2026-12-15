@@ -1,7 +1,8 @@
 //! Preview and edit a detached draft. Only an explicit apply publishes it.
 use super::*;
-use crate::toolbar_layout::{Bar, Tool};
+use crate::toolbar_layout::Tool;
 use crate::workspace_design::Density;
+use crate::workspace_presets::preview::{changed_controls, collapsed, group_height, Preview};
 use crate::workspace_presets::setup::{self, Setup, Themes};
 use crate::workspace_presets::{apply_preset_panels, Catalog, Kind, Preset};
 use gpui_kit::component::input::{Textarea, TextareaState};
@@ -15,6 +16,7 @@ struct Picker {
     draft: Preset,
     name: Entity<InputState>,
     error: Option<&'static str>,
+    managing: bool,
     include_themes: bool,
     review: Option<Review>,
 }
@@ -75,6 +77,7 @@ impl Workspace {
             selected,
             name,
             error: None,
+            managing: false,
             include_themes: false,
             review: None,
         });
@@ -201,109 +204,244 @@ impl Picker {
         });
     }
 
-    fn preview(&self, draft: &Preset, cx: &App) -> impl IntoElement {
+    fn preview(&self, draft: &Preset, width: Pixels, cx: &App) -> AnyElement {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return div().into_any_element();
+        };
+        let workspace = workspace.read(cx);
         let l = self.language;
         let t = cx.theme();
+        let ui = Metrics::get(cx);
         let panels = &draft.panels;
-        let layout = &panels.layout;
-        let sections = layout
-            .sections
-            .iter()
-            .filter(|&&section| layout.visible(section))
-            .map(|section| section.label(l))
-            .collect::<Vec<_>>();
-        let groups = layout.displayed(panels.inspector_open, draft.toolbar.show_developer_tools);
-        let inspector = groups
-            .iter()
-            .map(|group| group.active.label(l))
-            .collect::<Vec<_>>();
-        let column = |names: Vec<&'static str>| {
+        let width = f32::from(width).max(1.);
+        // Only the focused pane changes mode. Account for the columns that
+        // will still share its space when the workspace folds the sidebar.
+        let minimum_page = (!workspace.narrow_sidebar_requested).then(|| {
+            if workspace.folder.is_some() || workspace.graph.is_some() {
+                return 0.;
+            }
+            let split = draft.mode == ViewMode::Split;
+            let columns = if matches!(workspace.layout.root(), Node::Group(_)) {
+                1 + usize::from(split)
+            } else if split == (workspace.settings.view_mode == ViewMode::Split) {
+                workspace.layout.columns()
+            } else {
+                let mut layout = workspace.layout.clone();
+                layout.set_mode(
+                    layout.focused(),
+                    if split {
+                        PaneMode::Split
+                    } else {
+                        PaneMode::Live
+                    },
+                );
+                layout.columns()
+            };
+            if columns > 1 {
+                (workspace.settings.editor_font_size * 15.).max(288.) * columns as f32
+            } else {
+                0.
+            }
+        });
+        let preview = Preview::new(
+            draft,
+            width,
+            !workspace.settings.bookmarks.items.is_empty(),
+            minimum_page,
+        );
+        let mut description = Vec::new();
+        let mut hidden = Vec::new();
+        // Reserve enough space for labels even on an unusually wide screen.
+        let side = |size: f32, title: &'static str| {
             v_flex()
-                .h_full()
-                .w(relative(0.27))
+                .w(relative((size / width).clamp(0.18, 0.38)))
+                .flex_none()
                 .min_w_0()
                 .bg(t.sidebar)
-                .p_2()
-                .gap_1()
-                .overflow_hidden()
-                .children(names.into_iter().take(4).map(|s| div().truncate().child(s)))
+                .child(
+                    h_flex()
+                        .px_1p5()
+                        .py_1()
+                        .gap_1()
+                        .child(div().min_w_0().truncate().font_semibold().child(title))
+                        .when(width >= 620., |row| {
+                            row.child(
+                                div()
+                                    .ml_auto()
+                                    .text_color(t.muted_foreground)
+                                    .child(format!("{size:.0} px")),
+                            )
+                        }),
+                )
         };
-        let pins = Bar::ALL
-            .into_iter()
-            .map(|bar| draft.toolbar.visible(bar).count())
-            .sum::<usize>();
-        let summary = format!(
-            "{} · {} {}",
-            draft.kind.label(l),
-            pins,
-            if pins == 1 {
-                l.text("pinned control", "festet kontroll")
+        let mut layout = h_flex()
+            .items_stretch()
+            .min_h(px(if preview.sidebar == 0. && preview.dock == 0. {
+                72.
             } else {
-                l.text("pinned controls", "festede kontroller")
-            }
-        );
-        let description = format!(
-            "{} · {} · {}",
-            summary,
-            if panels.sidebar_collapsed {
-                l.text("Sidebar hidden", "Skjult sidefelt").into()
-            } else {
-                sections.join(", ")
-            },
-            if inspector.is_empty() {
-                l.text("Inspector hidden", "Skjult inspektør").into()
-            } else {
-                inspector.join(", ")
-            }
-        );
-        let source = matches!(draft.mode, ViewMode::Source | ViewMode::Split);
-        h_flex()
-            .id("layout-preview")
-            .role(Role::Status)
-            .aria_label(description)
-            .h(px(104.))
+                112.
+            }))
             .flex_none()
             .border_1()
             .border_color(t.border)
             .rounded(t.radius)
             .overflow_hidden()
-            .text_xs()
-            .when(!panels.sidebar_collapsed, |row| row.child(column(sections)))
-            .child(
+            .bg(t.background);
+        if preview.sidebar > 0. {
+            let title = l.text("Sidebar", "Sidefelt");
+            description.push(format!("{title} {:.0} px", preview.sidebar));
+            let mut sidebar = side(preview.sidebar, title)
+                .border_r_1()
+                .border_color(t.border);
+            for section in preview.sections {
+                let label = section.label(l);
+                let collapsed = match section {
+                    Section::Calendar => !panels.panes.calendar,
+                    Section::Pinned => !panels.panes.starred,
+                    _ => false,
+                };
+                description.push(if collapsed {
+                    format!("{label} ({})", l.text("collapsed", "sammenfoldet"))
+                } else {
+                    label.into()
+                });
+                sidebar = sidebar.child(
+                    h_flex()
+                        .min_h(ui.caption + px(8.))
+                        .px_1p5()
+                        .gap_1()
+                        .when(section == Section::Notes, |row| row.flex_grow_1())
+                        .when(collapsed, |row| {
+                            row.child(Icon::new(assets::IconName::ChevronRight).size_3())
+                        })
+                        .child(div().min_w_0().truncate().child(label)),
+                );
+            }
+            layout = layout.child(sidebar);
+        } else {
+            hidden.push(if panels.sidebar_collapsed {
+                l.text("Sidebar hidden", "Sidefelt skjult")
+            } else {
+                l.text(
+                    "Sidebar folded at this width",
+                    "Sidefelt skjult ved denne bredden",
+                )
+            });
+        }
+        for &view in preview.views {
+            description.push(view.label(l).to_owned());
+            let (icon, label) = match view {
+                Tool::Source => (assets::IconName::Code, l.text("Source", "Kilde")),
+                Tool::Preview => (assets::IconName::Eye, l.text("Preview", "Forhåndsvisning")),
+                _ => (assets::IconName::SquarePen, "Live"),
+            };
+            layout = layout.child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .h_full()
                     .items_center()
                     .justify_center()
-                    .bg(t.background)
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_color(t.muted_foreground)
-                            .truncate()
-                            .child(summary),
+                    .gap_1()
+                    .when(
+                        view == Tool::Preview && draft.mode == ViewMode::Split,
+                        |pane| pane.border_l_1().border_color(t.border),
                     )
-                    .child(h_flex().w_full().justify_center().gap_2().children(
-                        (0..if draft.mode == ViewMode::Split { 2 } else { 1 }).map(|i| {
-                            v_flex()
-                                .w(relative(0.38))
-                                .gap_1()
-                                .child(div().font_semibold().child(if source && i == 0 {
-                                    "# Aa"
-                                } else {
-                                    "Aa"
-                                }))
-                                .children([1., 0.82, 0.93, 0.46].map(|width| {
-                                    div()
-                                        .w(relative(width))
-                                        .h(px(2.))
-                                        .bg(t.muted_foreground.opacity(0.45))
-                                }))
-                        }),
-                    )),
+                    .child(Icon::new(icon).size_4().text_color(t.muted_foreground))
+                    .child(div().max_w_full().truncate().font_medium().child(label)),
+            );
+        }
+        if preview.dock > 0. {
+            let title = if preview.groups.len() == 1 && preview.groups[0].active == Panel::Agent {
+                Panel::Agent.label(l)
+            } else {
+                l.text("Inspector", "Inspektør")
+            };
+            description.push(format!("{title} {:.0} px", preview.dock));
+            let mut dock = side(preview.dock, title)
+                .border_l_1()
+                .border_color(t.border);
+            if preview.groups.is_empty() {
+                let empty = l.text("No panels", "Ingen paneler");
+                description.push(empty.into());
+                dock = dock.child(div().px_1p5().text_color(t.muted_foreground).child(empty));
+            }
+            for group in preview.groups {
+                let tabbed = group.tabs.len() > 1;
+                let folded = collapsed(panels, group.active);
+                let mut row = h_flex()
+                    .flex_wrap()
+                    .gap_0p5()
+                    .px_0p5()
+                    .py_0p5()
+                    .flex_grow(group_height(panels, group.active))
+                    .border_t_1()
+                    .border_color(t.border)
+                    .when(folded, |row| {
+                        row.child(Icon::new(assets::IconName::ChevronRight).size_3())
+                    });
+                let mut names = Vec::new();
+                for tab in group.tabs {
+                    let active = tab == group.active;
+                    let label = tab.label(l);
+                    names.push(if tabbed && active {
+                        format!("{label} ({})", l.text("active", "aktiv"))
+                    } else {
+                        label.into()
+                    });
+                    row = row.child(
+                        div()
+                            .max_w_full()
+                            .truncate()
+                            .px_1()
+                            .py_0p5()
+                            .when(tabbed && active, |tab| {
+                                tab.rounded(t.radius)
+                                    .font_semibold()
+                                    .bg(t.muted_foreground.opacity(0.20))
+                            })
+                            .when(!active, |tab| tab.text_color(t.muted_foreground))
+                            .child(label),
+                    );
+                }
+                let mut name = names.join(", ");
+                if folded {
+                    name.push_str(l.text(" (collapsed)", " (sammenfoldet)"));
+                }
+                description.push(name);
+                dock = dock.child(row);
+            }
+            layout = layout.child(dock);
+        } else {
+            hidden.push(l.text("Inspector hidden", "Inspektør skjult"));
+        }
+        let mut details = changed_controls(&workspace.settings.toolbar_layout, &draft.toolbar, l);
+        if !hidden.is_empty() {
+            details.insert(0, hidden.join(" · "));
+        }
+        if workspace.zen && (preview.sidebar > 0. || preview.dock > 0.) {
+            details.push(
+                l.text(
+                    "Panels appear when you leave Zen.",
+                    "Panelene vises når du går ut av Zen.",
+                )
+                .into(),
+            );
+        }
+        description.extend(details.iter().cloned());
+        v_flex()
+            .id("layout-preview")
+            .role(Role::Status)
+            .aria_label(description.join(" · "))
+            .flex_none()
+            .gap_1()
+            .text_size(ui.caption)
+            .child(layout)
+            .children(
+                details
+                    .into_iter()
+                    .map(|line| div().text_color(t.muted_foreground).child(line)),
             )
-            .when(!inspector.is_empty(), |row| row.child(column(inspector)))
+            .into_any_element()
     }
 
     fn toggle(
@@ -520,7 +658,7 @@ impl Picker {
                 ViewMode::Split => Tool::Split,
                 ViewMode::Preview => Tool::Preview,
             };
-            body = body.child(self.preview(&draft, cx))
+            body = body.child(self.preview(&draft, size.width, cx))
                 .child(div().text_xs().child(format!("{} · {}", mode.label(l), l.text(
                     "A new copy in this vault. Developer tools stay hidden. Undo last apply restores your layout.",
                     "En ny kopi i dette hvelvet. Utviklerverktøy skjules. Angre siste bruk gjenoppretter oppsettet.",
@@ -788,28 +926,6 @@ impl Render for Picker {
                     cx.notify();
                 })),
         );
-        let hint = match self.draft.kind {
-            Kind::Writer => l.text(
-                "A quiet page with writing and reading controls.",
-                "En rolig side med verktøy for skriving og lesing.",
-            ),
-            Kind::Knowledge => l.text(
-                "Follow links and jump between headings in the inspector.",
-                "Følg lenker og gå mellom overskrifter i inspektøren.",
-            ),
-            Kind::Journal => l.text(
-                "Open a date in the calendar or use Quick capture in the sidebar.",
-                "Velg en dato i kalenderen eller bruk Hurtignotat i sidefeltet.",
-            ),
-            Kind::Projects => l.text(
-                "Open Home from the sidebar and review tasks in the inspector.",
-                "Åpne Hjem i sidefeltet og se oppgaver i inspektøren.",
-            ),
-            Kind::Developer => l.text(
-                "View Markdown source. Tools start only when you open them.",
-                "Vis Markdown-kilden. Verktøy starter først når du åpner dem.",
-            ),
-        };
         let apply_label = if self.catalog.get(&self.selected).as_ref() == Some(&self.draft) {
             l.text("Apply", "Bruk")
         } else {
@@ -832,8 +948,7 @@ impl Render for Picker {
             .flex_none()
             .gap_2()
             .child(choices)
-            .child(self.preview(&self.draft, cx))
-            .child(caption(hint))
+            .child(self.preview(&self.draft, window.viewport_size().width, cx))
             .when_some(self.draft.themes.as_ref(), |col, themes| {
                 col.child(div().text_xs().child(format!(
                     "{} · {} / {}",
@@ -858,7 +973,7 @@ impl Render for Picker {
                     .child(
                         Button::new("preset-current")
                             .small()
-                            .outline()
+                            .ghost()
                             .label(l.text("Use current layout", "Bruk gjeldende oppsett"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(view) = this.workspace.upgrade() {
@@ -879,69 +994,28 @@ impl Render for Picker {
                                 this.error = None;
                                 cx.notify();
                             })),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(div().min_w_0().flex_1().child(
-                        Input::new(&self.name).small().aria_label(
-                            l.text("Name for a copy or export", "Navn på kopi eller eksport"),
-                        ),
-                    ))
+                    )
+                    .child(div().flex_1())
                     .child(
-                        Button::new("preset-copy")
+                        Button::new("preset-manage")
                             .small()
-                            .outline()
-                            .label(l.text("Save and use copy", "Lagre og bruk kopi"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.commit(Commit::Copy, window, cx)
+                            .ghost()
+                            .min_h(ui.target)
+                            .icon(if self.managing {
+                                assets::IconName::ChevronDown
+                            } else {
+                                assets::IconName::ChevronRight
+                            })
+                            .label(l.text("Manage", "Administrer"))
+                            .toggled(self.managing)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.managing = !this.managing;
+                                this.error = None;
+                                cx.notify();
                             })),
                     ),
             )
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .pt_2()
-                    .child(
-                        Button::new("preset-import")
-                            .small()
-                            .outline()
-                            .label(l.text("Import setup…", "Importer oppsett…"))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.choose_setup(window, cx)),
-                            ),
-                    )
-                    .child(
-                        Button::new("preset-export")
-                            .small()
-                            .outline()
-                            .label(l.text("Export setup…", "Eksporter oppsett…"))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.preview_export(window, cx)),
-                            ),
-                    )
-                    .child(
-                        ui.choice(
-                            Button::new("preset-theme-names")
-                                .small()
-                                .ghost()
-                                .label(l.text(
-                                    "Include current theme names",
-                                    "Ta med gjeldende temanavn",
-                                ))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.include_themes = !this.include_themes;
-                                    cx.notify();
-                                })),
-                            self.include_themes,
-                            cx,
-                        ),
-                    ),
-            )
+            .when(self.managing, |content| content.child(self.management(cx)))
             .when_some(self.error, |el, error| {
                 el.child(
                     div()
@@ -1014,5 +1088,77 @@ impl Render for Picker {
                     ),
             )
             .into_any_element()
+    }
+}
+
+impl Picker {
+    fn management(&self, cx: &Context<Self>) -> Div {
+        let l = self.language;
+        let ui = Metrics::get(cx);
+        v_flex()
+            .flex_none()
+            .gap_2()
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(div().min_w(px(160.)).flex_1().child(
+                        Input::new(&self.name).small().aria_label(
+                            l.text("Name for a copy or export", "Navn på kopi eller eksport"),
+                        ),
+                    ))
+                    .child(
+                        Button::new("preset-copy")
+                            .small()
+                            .outline()
+                            .label(l.text("Save and use copy", "Lagre og bruk kopi"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.commit(Commit::Copy, window, cx)
+                            })),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .pt_2()
+                    .child(
+                        Button::new("preset-import")
+                            .small()
+                            .ghost()
+                            .label(l.text("Import setup…", "Importer oppsett…"))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.choose_setup(window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("preset-export")
+                            .small()
+                            .ghost()
+                            .label(l.text("Export setup…", "Eksporter oppsett…"))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.preview_export(window, cx)),
+                            ),
+                    )
+                    .child(
+                        ui.choice(
+                            Button::new("preset-theme-names")
+                                .small()
+                                .ghost()
+                                .label(l.text(
+                                    "Include current theme names",
+                                    "Ta med gjeldende temanavn",
+                                ))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.include_themes = !this.include_themes;
+                                    cx.notify();
+                                })),
+                            self.include_themes,
+                            cx,
+                        ),
+                    ),
+            )
     }
 }

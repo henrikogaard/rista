@@ -348,6 +348,70 @@ fn segment_distance(point: Point<Pixels>, from: Point<Pixels>, to: Point<Pixels>
     ((px - ax - t * dx).powi(2) + (py - ay - t * dy).powi(2)).sqrt()
 }
 
+#[derive(Clone, Copy)]
+enum BoardFit {
+    Natural,
+    Explicit,
+    Manual,
+}
+
+impl BoardFit {
+    fn resized_viewport(
+        self,
+        model: &CanvasDocument,
+        previous: Size<Pixels>,
+        pane: Size<Pixels>,
+    ) -> Option<(f64, Point<f64>)> {
+        if pane == previous || pane.width <= px(0.) || pane.height <= px(0.) {
+            return None;
+        }
+        let max_zoom = match self {
+            Self::Natural => 1., // Never enlarge a small board on open.
+            Self::Explicit => 2.,
+            Self::Manual => return None,
+        };
+        fitted_viewport(model, None, pane, max_zoom)
+    }
+}
+
+fn fitted_viewport(
+    model: &CanvasDocument,
+    selected: Option<&HashSet<String>>,
+    size: Size<Pixels>,
+    max_zoom: f64,
+) -> Option<(f64, Point<f64>)> {
+    let (left, top, right, bottom) = model
+        .nodes()
+        .iter()
+        .filter(|node| {
+            selected.is_none_or(|ids| node["id"].as_str().is_some_and(|id| ids.contains(id)))
+        })
+        .filter_map(|node| model.node_geometry(node))
+        .fold(None, |bounds: Option<(i64, i64, i64, i64)>, geometry| {
+            let right = geometry.right()?;
+            let bottom = geometry.bottom()?;
+            Some(match bounds {
+                Some((left, top, right0, bottom0)) => (
+                    left.min(geometry.x),
+                    top.min(geometry.y),
+                    right0.max(right),
+                    bottom0.max(bottom),
+                ),
+                None => (geometry.x, geometry.y, right, bottom),
+            })
+        })?;
+    let width = (right - left).max(1) as f64;
+    let height = (bottom - top).max(1) as f64;
+    let zoom = ((f64::from(size.width) - 120.) / width)
+        .min((f64::from(size.height) - 180.) / height)
+        .clamp(0.05, max_zoom);
+    let viewport = point(
+        f64::from(size.width) * 0.5 - (left as f64 + right as f64) * 0.5 * zoom,
+        f64::from(size.height) * 0.5 - (top as f64 + bottom as f64) * 0.5 * zoom,
+    );
+    Some((zoom, viewport))
+}
+
 pub(crate) struct CanvasView {
     focus_handle: FocusHandle,
     document: WeakEntity<Document>,
@@ -372,8 +436,8 @@ pub(crate) struct CanvasView {
     selected: HashSet<String>,
     viewport: Point<f64>,
     zoom: f64,
-    /// Fit the board to the pane on first layout, so nothing opens clipped.
-    fit_on_open: std::rc::Rc<Cell<bool>>,
+    board_fit: BoardFit,
+    last_board_size: Size<Pixels>,
     bounds: std::rc::Rc<Cell<Bounds<Pixels>>>,
     pinch_hitbox: std::rc::Rc<Cell<Option<gpui::HitboxId>>>,
     drag: Option<Drag>,
@@ -482,7 +546,8 @@ impl CanvasView {
             selected: HashSet::new(),
             viewport: point(80., 80.),
             zoom: 1.,
-            fit_on_open: std::rc::Rc::new(Cell::new(true)),
+            board_fit: BoardFit::Natural,
+            last_board_size: Size::default(),
             bounds: std::rc::Rc::new(Cell::new(Bounds::default())),
             pinch_hitbox: std::rc::Rc::new(Cell::new(None)),
             drag: None,
@@ -509,7 +574,6 @@ impl CanvasView {
             .as_ref()
             .is_some_and(|model| model.node(&id).is_some())
         {
-            self.fit_on_open.set(false);
             self.selected.clear();
             self.selected.insert(id);
             self.fit_selection(true, window, cx);
@@ -1892,13 +1956,13 @@ impl CanvasView {
             return;
         }
         if modifiers.secondary() && (key == "+" || key == "=") {
-            self.zoom = (self.zoom * 1.2).clamp(0.05, 4.);
+            self.zoom_by(1.2);
             cx.stop_propagation();
             cx.notify();
             return;
         }
         if modifiers.secondary() && key == "-" {
-            self.zoom = (self.zoom / 1.2).clamp(0.05, 4.);
+            self.zoom_by(1. / 1.2);
             cx.stop_propagation();
             cx.notify();
             return;
@@ -2193,69 +2257,47 @@ impl CanvasView {
         cx.notify();
     }
 
+    fn pan_by(&mut self, delta: Point<Pixels>) {
+        if delta != Point::default() {
+            self.board_fit = BoardFit::Manual;
+            self.viewport.x += f64::from(delta.x);
+            self.viewport.y += f64::from(delta.y);
+        }
+    }
+
+    fn zoom_by(&mut self, factor: f64) {
+        let zoom = (self.zoom * factor).clamp(0.05, 4.);
+        if zoom != self.zoom {
+            self.board_fit = BoardFit::Manual;
+            self.zoom = zoom;
+        }
+    }
+
     fn fit_selection(&mut self, selected_only: bool, window: &Window, cx: &mut Context<Self>) {
         let Some(model) = self.model.as_ref() else {
             return;
         };
-        let ids = if selected_only {
-            model.included_node_ids(&self.selected.iter().cloned().collect::<Vec<_>>())
-        } else {
+        let ids = selected_only.then(|| {
             model
-                .nodes()
-                .iter()
-                .filter_map(|node| node["id"].as_str().map(str::to_string))
-                .collect()
-        };
-        let bounds = ids
-            .iter()
-            .filter_map(|id| model.node(id).and_then(|node| model.node_geometry(node)))
-            .fold(None, |bounds: Option<(i64, i64, i64, i64)>, geometry| {
-                let right = geometry.right()?;
-                let bottom = geometry.bottom()?;
-                Some(match bounds {
-                    Some((left, top, right0, bottom0)) => (
-                        left.min(geometry.x),
-                        top.min(geometry.y),
-                        right0.max(right),
-                        bottom0.max(bottom),
-                    ),
-                    None => (geometry.x, geometry.y, right, bottom),
-                })
-            });
-        let Some((left, top, right, bottom)) = bounds else {
-            return;
-        };
+                .included_node_ids(&self.selected.iter().cloned().collect::<Vec<_>>())
+                .into_iter()
+                .collect::<HashSet<_>>()
+        });
         let bounds = self.bounds.get();
         let size = if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
             bounds.size
         } else {
             window.viewport_size()
         };
-        let width = (right - left).max(1) as f64;
-        let height = (bottom - top).max(1) as f64;
-        self.zoom = ((f64::from(size.width) - 120.) / width)
-            .min((f64::from(size.height) - 180.) / height)
-            .clamp(0.05, 2.);
-        self.viewport = point(
-            f64::from(size.width) * 0.5 - (left as f64 + right as f64) * 0.5 * self.zoom,
-            f64::from(size.height) * 0.5 - (top as f64 + bottom as f64) * 0.5 * self.zoom,
-        );
-        cx.notify();
-    }
-
-    /// Fit every card, but never zoom in past 100%: a small board stays
-    /// at its natural size, centred.
-    fn fit_whole_board(&mut self, window: &Window, cx: &mut Context<Self>) {
-        self.fit_selection(false, window, cx);
-        if self.zoom > 1. {
-            let size = self.bounds.get().size;
-            let (half_w, half_h) = (f64::from(size.width) * 0.5, f64::from(size.height) * 0.5);
-            let center = (
-                (half_w - self.viewport.x) / self.zoom,
-                (half_h - self.viewport.y) / self.zoom,
-            );
-            self.zoom = 1.;
-            self.viewport = point(half_w - center.0, half_h - center.1);
+        if let Some((zoom, viewport)) = fitted_viewport(model, ids.as_ref(), size, 2.) {
+            self.board_fit = if selected_only {
+                BoardFit::Manual
+            } else {
+                BoardFit::Explicit
+            };
+            self.zoom = zoom;
+            self.viewport = viewport;
+            cx.notify();
         }
     }
 
@@ -2294,7 +2336,7 @@ impl CanvasView {
                     cx.propagate();
                     return;
                 }
-                this.zoom = (this.zoom * 1.2).clamp(0.05, 4.);
+                this.zoom_by(1.2);
                 cx.notify();
             }))
             .on_action(
@@ -2303,7 +2345,7 @@ impl CanvasView {
                         cx.propagate();
                         return;
                     }
-                    this.zoom = (this.zoom / 1.2).clamp(0.05, 4.);
+                    this.zoom_by(1. / 1.2);
                     cx.notify();
                 }),
             )
@@ -2726,10 +2768,6 @@ impl Focusable for CanvasView {
 
 impl Render for CanvasView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.fit_on_open.get() && self.model.is_some() && self.bounds.get().size.width > px(0.) {
-            self.fit_on_open.set(false);
-            self.fit_whole_board(window, cx);
-        }
         let theme = cx.theme().clone();
         let language = self.language;
         let document = self.document.upgrade();
@@ -3032,6 +3070,14 @@ impl Render for CanvasView {
             return self.frame(cx).child(toolbar).into_any_element();
         };
         let board_bounds = self.bounds.get();
+        if let Some((zoom, viewport)) =
+            self.board_fit
+                .resized_viewport(model, self.last_board_size, board_bounds.size)
+        {
+            self.zoom = zoom;
+            self.viewport = viewport;
+        }
+        self.last_board_size = board_bounds.size;
         let viewport = if board_bounds.size.width > px(0.) && board_bounds.size.height > px(0.) {
             board_bounds.size
         } else {
@@ -3162,12 +3208,12 @@ impl Render for CanvasView {
         let (theme_primary, theme_radius) = (theme.primary, theme.radius);
         let bounds_slot = self.bounds.clone();
         let pinch_slot = self.pinch_hitbox.clone();
-        let fit_on_open = self.fit_on_open.clone();
         let edge_canvas = gpui::canvas(
             move |bounds, window, _cx| {
-                bounds_slot.set(bounds);
-                if fit_on_open.get() && bounds.size.width > px(0.) {
-                    window.refresh();
+                // Render uses the pane size measured in prepaint. Even a manually
+                // positioned view needs to include newly visible cards on resize.
+                if bounds_slot.replace(bounds).size != bounds.size {
+                    window.request_animation_frame();
                 }
                 let hitbox = window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal);
                 pinch_slot.set(Some(hitbox.id));
@@ -3482,8 +3528,7 @@ impl Render for CanvasView {
                 };
                 match drag {
                     Drag::Pan { last } => {
-                        this.viewport.x += f64::from(event.position.x - last.x);
-                        this.viewport.y += f64::from(event.position.y - last.y);
+                        this.pan_by(event.position - last);
                         this.drag = Some(Drag::Pan {
                             last: event.position,
                         });
@@ -3648,9 +3693,7 @@ impl Render for CanvasView {
                 }),
             )
             .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
-                let delta = event.delta.pixel_delta(px(20.));
-                this.viewport.x += f64::from(delta.x);
-                this.viewport.y += f64::from(delta.y);
+                this.pan_by(event.delta.pixel_delta(px(20.)));
                 cx.notify();
             }))
             .capture_pinch(cx.listener(|this, event: &PinchEvent, window, cx| {
@@ -3662,16 +3705,16 @@ impl Render for CanvasView {
                     return;
                 }
                 let old = this.zoom;
-                let new_zoom = (old * (1. + f64::from(event.delta))).clamp(0.05, 4.);
+                this.zoom_by(1. + f64::from(event.delta));
+                if this.zoom == old {
+                    return;
+                }
                 let position = this.window_to_board(event.position);
                 let world_x = (f64::from(position.x) - this.viewport.x) / old;
                 let world_y = (f64::from(position.y) - this.viewport.y) / old;
-                this.viewport.x = f64::from(position.x) - world_x * new_zoom;
-                this.viewport.y = f64::from(position.y) - world_y * new_zoom;
-                this.zoom = new_zoom;
-                if this.zoom != old {
-                    cx.notify();
-                }
+                this.viewport.x = f64::from(position.x) - world_x * this.zoom;
+                this.viewport.y = f64::from(position.y) - world_y * this.zoom;
+                cx.notify();
             }))
             .on_mouse_down(
                 MouseButton::Right,
@@ -3788,9 +3831,47 @@ impl Drop for CanvasView {
 mod tests {
     use super::{
         canvas_file_reference, canvas_markdown_excerpt, canvas_node_matches_search,
-        card_is_element, edge_hit, edge_label_center, take_finished_drag, Drag, FinishedDrag,
+        card_is_element, edge_hit, edge_label_center, take_finished_drag, BoardFit, CanvasDocument,
+        Drag, FinishedDrag,
     };
-    use gpui_kit::{point, px};
+    use gpui_kit::{point, px, size};
+
+    #[test]
+    fn canvas_resize_refits_the_board_only_until_manual_navigation() {
+        let model = CanvasDocument::parse(
+            r#"{"nodes":[
+            {"id":"a","type":"text","x":-100,"y":-50,"width":200,"height":200},
+            {"id":"b","type":"text","x":500,"y":-50,"width":200,"height":200}
+        ]}"#,
+        )
+        .unwrap();
+        let full = size(px(1120.), px(680.));
+        let split = size(px(520.), px(680.));
+        let fit = BoardFit::Natural;
+        assert_eq!(
+            fit.resized_viewport(&model, size(px(0.), px(0.)), full),
+            Some((1., point(260., 290.)))
+        );
+        assert_eq!(fit.resized_viewport(&model, full, full), None);
+        assert_eq!(
+            fit.resized_viewport(&model, full, size(px(0.), px(680.))),
+            None
+        );
+        // The outer card edges land at 60 and 460 in a 520 px split.
+        assert_eq!(
+            fit.resized_viewport(&model, full, split),
+            Some((0.5, point(110., 315.)))
+        );
+        assert_eq!(
+            fit.resized_viewport(&model, split, size(px(520.), px(230.))),
+            Some((0.25, point(185., 102.5)))
+        );
+        assert_eq!(BoardFit::Manual.resized_viewport(&model, split, full), None);
+        assert_eq!(
+            BoardFit::Explicit.resized_viewport(&model, split, full),
+            Some((1.25, point(185., 277.5)))
+        );
+    }
 
     #[test]
     fn edge_label_sits_on_the_middle_of_the_line() {

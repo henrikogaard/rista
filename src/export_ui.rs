@@ -56,6 +56,22 @@ impl Workspace {
                 "Redigerbar tekst på lyse sider. Skrifttyper og sideskift kan variere.",
             ),
         };
+        // Parse the same unsaved snapshot as the export, once, off the UI thread.
+        let summary = Rc::new(RefCell::new(String::new()));
+        let expanded = Rc::new(std::cell::Cell::new(false));
+        cx.spawn_in(window, {
+            let summary = summary.clone();
+            let snapshot = text.clone();
+            async move |_, window| {
+                let changes =
+                    smol::unblock(move || crate::export::export_summary(&snapshot, language)).await;
+                if !changes.is_empty() {
+                    *summary.borrow_mut() = changes;
+                    let _ = window.update(|window, _| window.refresh());
+                }
+            }
+        })
+        .detach();
         let view = cx.entity();
         let options = Rc::new(RefCell::new(Options {
             format,
@@ -69,6 +85,9 @@ impl Workspace {
             let margin_label = language.text("Margins (mm, 5–50)", "Marger (mm, 5–50)");
             let row = || h_flex().w_full().gap(ui.gap).flex_wrap().justify_between();
             let state = *options.borrow();
+            let show_details = expanded.get();
+            let details_label = language.text("Format details", "Om formatet");
+            let colors = cx.theme().colors;
             let mut paper = h_flex().gap_1();
             for (id, label, value) in [
                 ("pdf-a4", "A4", Paper::A4),
@@ -126,7 +145,11 @@ impl Workspace {
                     v_flex()
                         .gap(ui.gap)
                         .text_sm()
-                        .child(detail)
+                        .when(!summary.borrow().is_empty(), |col| {
+                            col.child(div().id("export-summary").role(Role::Status)
+                                .aria_label(summary.borrow().clone())
+                                .child(summary.borrow().clone()))
+                        })
                         .when(format != Format::Html, |col| {
                             col.child(
                                 row()
@@ -144,20 +167,45 @@ impl Workspace {
                                 .child(ui.section(language.text("Appearance", "Utseende"), cx))
                                 .child(theme))
                         })
-                        .child(
-                            v_flex()
-                                .border_t_1().border_color(cx.theme().border).pt(ui.gap).gap_1()
+                        .child(h_flex().child(
+                            h_flex().id("export-details")
+                                .named_action(details_label, colors.ring)
+                                .aria_expanded(show_details)
+                                .min_h(ui.row)
+                                .gap_1()
+                                .rounded(cx.theme().radius)
+                                .cursor_pointer()
+                                .text_size(ui.label)
+                                .text_color(colors.muted_foreground)
+                                .hover(move |style| style.text_color(colors.foreground))
+                                .child(Icon::new(if show_details {
+                                    assets::IconName::ChevronDown
+                                } else {
+                                    assets::IconName::ChevronRight
+                                }).with_size(ui.icon))
+                                .child(details_label)
+                                .on_click({
+                                    let expanded = expanded.clone();
+                                    move |_, window, _| {
+                                        expanded.set(!expanded.get());
+                                        window.refresh();
+                                    }
+                                }),
+                        ))
+                        .when(show_details, |col| col.child(
+                            v_flex().gap_1()
                                 .text_size(ui.caption)
-                                .text_color(cx.theme().muted_foreground)
+                                .text_color(colors.muted_foreground)
+                                .child(detail)
                                 .child(language.text(
-                                    "Only this note, without properties or comments. Note links stay as text.",
-                                    "Bare dette notatet, uten egenskaper eller kommentarer. Notatlenker blir tekst.",
+                                    "Only this note is exported, including unsaved edits. Choose a new filename.",
+                                    "Bare dette notatet eksporteres, også ulagrede endringer. Velg et nytt filnavn.",
                                 ))
                                 .child(language.text(
-                                    "Local images, math and Mermaid are static. Missing or unsupported embeds show a placeholder or source. Choose a new filename.",
-                                    "Lokale bilder, matematikk og Mermaid blir statiske bilder. Andre eller manglende vedlegg vises som plassholder eller kildekode. Velg et nytt filnavn.",
+                                    "Local images, math and Mermaid become pictures. Unavailable content appears as a placeholder or source text.",
+                                    "Lokale bilder, matematikk og Mermaid blir bilder. Utilgjengelig innhold vises som plassholder eller kildetekst.",
                                 )),
-                        )
+                        ))
                         .when_some(error.borrow().clone(), |col, error| {
                             col.child(div().text_sm().text_color(cx.theme().danger).child(error))
                         }),

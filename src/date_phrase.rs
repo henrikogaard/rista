@@ -7,6 +7,7 @@
 //! today; `next monday` is the first one strictly after today; `last monday`
 //! is the last one strictly before today.
 
+use crate::settings::Language;
 use chrono::{Datelike, Duration, Months, NaiveDate, Weekday};
 
 /// Largest `N` in "N days ago" — keeps date arithmetic far from overflow.
@@ -194,6 +195,32 @@ pub fn label(date: NaiveDate, norwegian: bool) -> String {
     const NB_DAYS: [&str; 7] = [
         "mandag", "tirsdag", "onsdag", "torsdag", "fredag", "lørdag", "søndag",
     ];
+    let weekday = date.weekday().num_days_from_monday() as usize;
+    let month = month_name(date, norwegian);
+    let day = date.day();
+    let year = date.year();
+    if norwegian {
+        format!("{} {day}. {month} {year}", NB_DAYS[weekday])
+    } else {
+        format!("{} {day} {month} {year}", EN_DAYS[weekday])
+    }
+}
+
+/// Shared by the sidebar and database calendars. The sidebar rotates the
+/// headings when the vault's weekly notes start on Sunday.
+pub(crate) fn calendar_weekdays(language: Language) -> [&'static str; 7] {
+    match language {
+        Language::English => ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"],
+        Language::Norwegian => ["Ma", "Ti", "On", "To", "Fr", "Lø", "Sø"],
+    }
+}
+
+pub(crate) fn calendar_month(date: NaiveDate, language: Language) -> String {
+    let month = month_name(date, language == Language::Norwegian);
+    format!("{month} {}", date.year())
+}
+
+fn month_name(date: NaiveDate, norwegian: bool) -> &'static str {
     const EN_MONTHS: [&str; 12] = [
         "January",
         "February",
@@ -222,24 +249,11 @@ pub fn label(date: NaiveDate, norwegian: bool) -> String {
         "november",
         "desember",
     ];
-    let weekday = date.weekday().num_days_from_monday() as usize;
     let month = date.month0() as usize;
     if norwegian {
-        format!(
-            "{} {}. {} {}",
-            NB_DAYS[weekday],
-            date.day(),
-            NB_MONTHS[month],
-            date.year()
-        )
+        NB_MONTHS[month]
     } else {
-        format!(
-            "{} {} {} {}",
-            EN_DAYS[weekday],
-            date.day(),
-            EN_MONTHS[month],
-            date.year()
-        )
+        EN_MONTHS[month]
     }
 }
 
@@ -254,6 +268,22 @@ mod tests {
     /// Friday 20 November 2026.
     fn today() -> NaiveDate {
         d(2026, 11, 20)
+    }
+
+    #[test]
+    fn calendar_headers_use_the_interface_language_and_monday_first_order() {
+        use Language::{English, Norwegian};
+        assert_eq!(calendar_month(d(2026, 12, 1), Norwegian), "desember 2026");
+        assert_eq!(calendar_month(d(2027, 1, 1), Norwegian), "januar 2027");
+        assert_eq!(calendar_month(d(2026, 12, 1), English), "December 2026");
+        assert_eq!(
+            calendar_weekdays(Norwegian),
+            ["Ma", "Ti", "On", "To", "Fr", "Lø", "Sø"]
+        );
+        assert_eq!(
+            calendar_weekdays(English),
+            ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
+        );
     }
 
     fn p(text: &str) -> Option<NaiveDate> {

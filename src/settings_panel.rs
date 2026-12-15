@@ -5,7 +5,7 @@ mod preview;
 mod toolbars;
 
 pub(crate) use catalog::{entries, key_label, Target};
-use catalog::{Category, Setting};
+use catalog::{Category, Scope, Setting};
 pub(crate) use navigation::scope_tabs;
 use navigation::{search_prompt, Navigation};
 use preview::{Preview, Refresh};
@@ -1718,52 +1718,27 @@ impl SettingsView {
             .track_scroll(&self.nav.scroll)
             .gap_3()
             .p_1();
-        for &id in Setting::ALL
-            .iter()
-            .filter(|id| page.shows(**id) && Target::Setting(**id).available(settings))
-        {
+        // On pages where every control follows the selector, the selector
+        // itself names the scope. Mixed pages also need a boundary at each change.
+        let show_headings = page
+            .controls(settings)
+            .any(|id| id.scope() != Scope::Selected);
+        let mut previous_scope = None;
+        for id in page.controls(settings) {
             let label = id.label(language);
-            let inheritable = id != Setting::Properties
-                && editing_vault
-                && id.fields().iter().any(|key| {
-                    crate::scoped_preferences::FIELDS
-                        .iter()
-                        .any(|field| field.0 == *key)
-                });
-            let scope = match id {
-                Setting::View => Some(language.text("Active pane only", "Bare aktiv rute")),
-                Setting::Properties => {
-                    Some(language.text("This window only", "Bare dette vinduet"))
-                }
-                _ if editing_vault && !inheritable && !id.fields().is_empty() => {
-                    Some(language.text("All vaults", "Alle hvelv"))
-                }
-                _ => None,
-            };
+            let scope = id.scope();
+            let inheritable = editing_vault && scope == Scope::Selected && !id.fields().is_empty();
             let muted = cx.theme().muted_foreground;
-            let scoped_label = |name: &'static str| {
-                h_flex()
-                    .w_full()
-                    .flex_wrap()
-                    .gap_x_2()
-                    .text_sm()
-                    .text_color(muted)
-                    .child(name)
-                    .when_some(scope, |row, text| {
-                        row.child(div().text_xs().child(format!("· {text}")))
-                    })
-            };
-            // Keep one scope heading for the contiguous terminal fields. A direct
-            // search result shows the same scope beside its own label.
+            let control_label = || div().text_sm().text_color(muted).child(label);
             let grouped_terminal = matches!(page, Target::Category(Category::Terminal));
             if grouped_terminal && id == Setting::TerminalFont {
-                rows = rows.child(scoped_label("Terminal").mt_2());
+                rows = rows.child(div().text_sm().font_semibold().mt_2().child("Terminal"));
             }
             let terminal_label = |text: &'static str| {
                 if grouped_terminal {
-                    div().child(text)
+                    text
                 } else {
-                    scoped_label(text)
+                    label
                 }
             };
             let folder_error = |input: &Entity<InputState>, cx: &App| {
@@ -2081,7 +2056,7 @@ impl SettingsView {
                 Setting::Language => v_flex().gap_2()
                     .child(Self::row(
                         cx,
-                        scoped_label(label),
+                        label,
                         TabBar::new("navigation-language")
                             .segmented()
                             .selected_index(usize::from(settings.language == Language::Norwegian))
@@ -2115,7 +2090,7 @@ impl SettingsView {
                         Select::new(&self.ui_size_select).accessibility_label(interface_size).w(px(90.)),
                     )),
                 Setting::View => v_flex().gap_1()
-                    .child(scoped_label(label))
+                    .child(control_label())
                     .child(
                         TabBar::new("view-mode")
                             .segmented()
@@ -2155,7 +2130,7 @@ impl SettingsView {
                 Setting::Vim => v_flex().gap_2()
                     .child(Self::row(
                         cx,
-                        scoped_label(label),
+                        label,
                         Switch::new("vim-mode").accessibility_label(settings.language.text("Vim mode", "Vim-modus"))
                             .checked(settings.vim_mode)
                             .on_click(cx.listener(|this, checked, window, cx| {
@@ -2172,7 +2147,7 @@ impl SettingsView {
                                 this.update_setting(cx, |s| s.show_other_files = checked, window);
                             })))),
                 Setting::Properties => v_flex().gap_1()
-                    .child(scoped_label(label))
+                    .child(control_label())
                     .child(
                         TabBar::new("properties-default").segmented()
                             .selected_index(match settings.properties_visibility {
@@ -2191,7 +2166,13 @@ impl SettingsView {
                                     2 => PropertiesVisibility::Hidden,
                                     _ => PropertiesVisibility::Expanded,
                                 };
-                            }, window)))),
+                            }, window))))
+                    .when(settings.last_vault.is_some(), |row| {
+                        row.child(div().text_xs().text_color(muted).child(language.text(
+                            "This layout is saved for the current vault.",
+                            "Oppsettet lagres for dette hvelvet.",
+                        )))
+                    }),
                 Setting::Lines => v_flex().gap_2()
                     .child(Self::row(
                         cx,
@@ -2212,7 +2193,7 @@ impl SettingsView {
                 Setting::Extract => v_flex().gap_2()
                     .child(
                         v_flex().w_full().gap_1()
-                        .child(scoped_label(label))
+                        .child(control_label())
                         .child(TabBar::new("extract-behavior")
                             .segmented()
                             .selected_index(match settings.extract_behavior {
@@ -2242,7 +2223,7 @@ impl SettingsView {
                 Setting::Spelling => v_flex().gap_2()
                     .child(Self::row(
                         cx,
-                        scoped_label(label),
+                        label,
                         Switch::new("spellcheck-enabled").accessibility_label(settings.language.text("Spell checking", "Stavekontroll"))
                             .disabled(!spellcheck::is_supported())
                             .checked(settings.spellcheck_enabled)
@@ -2419,7 +2400,30 @@ impl SettingsView {
                             ),
                     )
                 });
-            rows = rows.child(block);
+            if show_headings && previous_scope != Some(scope) {
+                let heading = scope.label(language, editing_vault);
+                rows = rows.child(
+                    v_flex()
+                        .flex_shrink_0()
+                        .gap_1()
+                        .when(previous_scope.is_some(), |group| {
+                            group.border_t_1().border_color(cx.theme().border).pt_2()
+                        })
+                        .child(
+                            crate::workspace_design::Metrics::get(cx)
+                                .section(heading, cx)
+                                .id(("settings-scope-heading", id as usize))
+                                .role(Role::Heading)
+                                .aria_label(heading)
+                                .text_color(cx.theme().foreground)
+                                .font_semibold(),
+                        )
+                        .child(block),
+                );
+            } else {
+                rows = rows.child(block);
+            }
+            previous_scope = Some(scope);
         }
         rows
     }
