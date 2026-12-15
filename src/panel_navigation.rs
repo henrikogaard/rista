@@ -5,6 +5,15 @@ use crate::workspace_design::Density;
 use gpui_kit::base::{resize_handle, HandleEdge};
 use std::cell::Cell;
 
+// GPUI clamps scroll_to_top_of_item to the end of the content. Only an
+// overflowing stack can leave a partial preceding row above the requested group.
+fn reveal_padding(height: Pixels, group_top: Pixels, content_height: Pixels) -> Pixels {
+    if content_height <= height {
+        return px(0.);
+    }
+    (height - (content_height - group_top)).max(px(0.))
+}
+
 impl Workspace {
     pub(super) fn sync_panel_state(&mut self, cx: &mut Context<Self>) {
         let panes = &self.settings.panes;
@@ -352,21 +361,39 @@ impl Workspace {
             self.settings.toolbar_layout.show_developer_tools,
         );
         let solo = groups.len() == 1 && groups[0].active == Panel::Agent;
-        // Wait for the first layout of the newly visible dock. Until then
-        // the scroll handle may refer to an entirely different set of groups.
+        let target = self.panel_focus.as_ref().and_then(|(panel, focus)| {
+            let index = groups.iter().position(|group| group.active == *panel)?;
+            Some((index, focus))
+        });
+        let mut padding = px(0.);
         if std::mem::take(&mut self.reveal_panel) {
-            if let Some((panel, focus)) = self.panel_focus.clone() {
-                if let Some(index) = groups.iter().position(|group| group.active == panel) {
-                    let scroll = self.sidebar_details_scroll.clone();
-                    window.on_next_frame(move |window, cx| {
-                        // Keep the caret if opening the panel already focused a child.
-                        if !focus.contains_focused(window, cx) {
-                            focus.focus(window, cx);
-                        }
-                        scroll.scroll_to_top_of_item(index);
-                        window.refresh();
-                    });
-                }
+            // Wait for the new groups to be measured before revealing just once.
+            if let Some((index, focus)) = target {
+                let focus = focus.clone();
+                let scroll = self.sidebar_details_scroll.clone();
+                window.on_next_frame(move |window, cx| {
+                    // Keep the caret if opening the panel already focused a child.
+                    if !focus.contains_focused(window, cx) {
+                        focus.focus(window, cx);
+                    }
+                    scroll.scroll_to_top_of_item(index);
+                    window.refresh();
+                });
+            }
+        } else if let Some((index, _)) = target {
+            // Keep enough scroll range for the header, without changing the
+            // reader's offset on subsequent renders. Child bounds are unscrolled.
+            let scroll = &self.sidebar_details_scroll;
+            if let (Some(group), Some(last)) = (
+                scroll.bounds_for_item(index),
+                scroll.bounds_for_item(groups.len() - 1),
+            ) {
+                let dock = scroll.bounds();
+                padding = reveal_padding(
+                    dock.size.height,
+                    group.top() - dock.top(),
+                    last.bottom() - dock.top(),
+                );
             }
         }
         v_flex()
@@ -421,6 +448,7 @@ impl Workspace {
                     .flex_1()
                     .min_h_0()
                     .px(ui.gap)
+                    .pb(padding)
                     .gap_1()
                     .overflow_y_scroll()
                     .track_scroll(&self.sidebar_details_scroll)
@@ -853,5 +881,20 @@ impl Workspace {
             );
         }
         line
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reveal_padding;
+    use gpui_kit::px;
+
+    #[test]
+    fn inspector_reveal_only_extends_a_short_tail_in_an_overflowing_stack() {
+        // The stacked chat is 414 px tall in a 692 px dock. Scrolling to the
+        // old end left 278 px of Tags and a partial task above the chat.
+        assert_eq!(reveal_padding(px(692.), px(1000.), px(1414.)), px(278.));
+        assert_eq!(reveal_padding(px(692.), px(300.), px(1414.)), px(0.));
+        assert_eq!(reveal_padding(px(692.), px(200.), px(614.)), px(0.));
     }
 }
