@@ -58,6 +58,7 @@ as needed for the affected features.
 - [ ] Link to `Reference/Skagen lighthouse.md` from another note with `[[Reference/Skagen lighthouse]]` and `[map](Reference/Skagen%20lighthouse.md)`. Drag the file to Journal. Check the saved paths, inspector and CLI, reopen the note, follow both links, then use **Undo last move** and compare the original bytes. Repeat with **Rename / move**, a nested folder containing a Canvas and an attachment, and Inbox **Move to…** and **Undo**.
 - [ ] Try an ambiguous bare link, a dirty referring tab in another window, and a disk edit before Undo. Confirm the operation stops without overwriting edits.
 - [ ] Check `.base` query/formula results in table, cards, gallery, kanban, board, and calendar views.
+- [ ] Give six notes the same calendar date with no daily note for that date. Open **+4 more** and dismiss with Escape. Reopen by keyboard, Tab to a hidden note and press Enter. Verify the correct note opens and no file was created or changed. Click the bare date to check the separate daily-note action.
 - [ ] Mutate a `.base` source row that is not selected in the current view; confirm derived views, relations, and rollups refresh correctly.
 - [ ] Re-run preview and `.base` regression after changing a note's frontmatter properties.
 - [ ] In a timeline view, change a note's date and verify that it moves to the corresponding month.

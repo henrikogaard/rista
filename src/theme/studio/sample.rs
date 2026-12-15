@@ -167,10 +167,12 @@ pub fn note(
     v_flex()
         .flex_1()
         .min_w_0()
+        .min_h_0()
         .gap_2()
         .child(sample)
         .child(
             h_flex()
+                .flex_shrink_0()
                 .w_full()
                 .justify_between()
                 .text_xs()
@@ -188,6 +190,7 @@ pub fn note(
         )
         .child(
             div()
+                .flex_shrink_0()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
                 .child(t(

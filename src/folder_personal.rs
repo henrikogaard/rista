@@ -207,8 +207,9 @@ impl Workspace {
             );
         }
 
-        // A wrapped breadcrumb leaves the same right anchor as vault home.
+        // The auto margins alone align the picker, including after a wrap.
         ui.page_header()
+            .justify_start()
             .when(show_path, |row| {
                 row.child(self.folder_breadcrumb(&page.path, cx))
             })

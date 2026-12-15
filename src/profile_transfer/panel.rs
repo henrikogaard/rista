@@ -479,13 +479,11 @@ impl Render for Panel {
         let mut panel = v_flex().gap_2().text_sm().child(controls).child(hint);
         if let Some(path) = &self.root {
             panel = panel.child(
-                div()
+                crate::accessibility::folder_label(l.text("Vault", "Hvelv"), path, false, cx)
                     .flex_none()
                     .text_xs()
                     .h(rems(1.35))
-                    .line_height(rems(1.35))
-                    .truncate()
-                    .child(format!("{} · {}", l.text("Vault", "Hvelv"), path.display())),
+                    .line_height(rems(1.35)),
             );
         }
         if total > PAGE {

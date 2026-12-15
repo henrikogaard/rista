@@ -67,7 +67,9 @@ fn action_button(
                 button.child(
                     div()
                         .text_xs()
-                        .text_color(cx.theme().muted_foreground)
+                        .when(id != "new_file", |hint| {
+                            hint.text_color(cx.theme().muted_foreground)
+                        })
                         .flex_shrink_0()
                         .child(shortcut),
                 )

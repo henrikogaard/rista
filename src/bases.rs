@@ -28,7 +28,7 @@ pub use compatibility::base_diagnostics;
 use compatibility::Filter;
 pub use dataview::dataview_diagnostic;
 
-use crate::accessibility::{ActionExt, IconButtonExt};
+use crate::accessibility::{ActionExt, DialogExt, IconButtonExt};
 use crate::app::Workspace;
 use crate::document::Document;
 use crate::properties;
@@ -4818,6 +4818,95 @@ impl BaseView {
     }
 }
 
+fn open_calendar_overflow(
+    day: chrono::NaiveDate,
+    items: &[(String, PathBuf)],
+    root: Option<&Path>,
+    workspace: &WeakEntity<Workspace>,
+    lang: Language,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let workspace = workspace.clone();
+    let entries: Vec<_> = items
+        .iter()
+        .map(|(title, path)| {
+            let relative = root
+                .and_then(|root| path.strip_prefix(root).ok())
+                .unwrap_or(path);
+            (
+                title.clone(),
+                relative.display().to_string(),
+                path.clone(),
+                cx.focus_handle().tab_stop(true),
+            )
+        })
+        .collect();
+    let scroll = ScrollHandle::new();
+    window.open_dialog(cx, move |dialog, window, cx| {
+        let theme = cx.theme();
+        let list =
+            v_flex()
+                .id("calendar-more-notes")
+                .track_scroll(&scroll)
+                .max_h(px(280.))
+                .overflow_y_scroll()
+                .children(entries.iter().enumerate().map(
+                    |(index, (title, relative, path, focus))| {
+                        if window.last_input_was_keyboard() && focus.is_focused(window) {
+                            scroll.scroll_to_item(index);
+                        }
+                        let workspace = workspace.clone();
+                        let path = path.clone();
+                        v_flex()
+                            .id(("calendar-entry", index))
+                            .track_focus(focus)
+                            .named_action(format!("{title} · {relative}"), theme.ring)
+                            .flex_shrink_0()
+                            // Keep row height stable as the focus outline moves.
+                            .border_2()
+                            .border_color(theme.ring.opacity(0.))
+                            .px(px(6.))
+                            .py(px(2.))
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme.muted))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_medium()
+                                    .truncate()
+                                    .child(title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .truncate()
+                                    .text_ellipsis_middle()
+                                    .child(relative.clone()),
+                            )
+                            .on_click(move |event, window, cx| {
+                                window.close_dialog(cx);
+                                open_path_click(&workspace, path.clone(), event, window, cx);
+                            })
+                    },
+                ));
+        dialog
+            .named_dialog(
+                format!("{} · {day}", lang.text("More notes", "Flere notater")),
+                lang,
+            )
+            .w(px(420.))
+            // Let the focused row handle Enter, just as it handles Space.
+            .on_ok(|_, _, cx| {
+                cx.propagate();
+                false
+            })
+            .child(list)
+    });
+}
+
 fn calendar_navigation(lang: Language) -> [(&'static str, &'static str, &'static str); 3] {
     let today = lang.text("Today", "I dag");
     [
@@ -4935,7 +5024,7 @@ impl BaseView {
 
         // 6 week rows.
         for w in 0..6 {
-            let mut row_el = h_flex().w_full();
+            let mut row_el = h_flex().w_full().items_stretch();
             if w < 5 {
                 row_el = row_el.border_b_1().border_color(theme.border);
             }
@@ -4943,14 +5032,14 @@ impl BaseView {
                 let day = grid_start + chrono::Duration::days((w * 7 + c) as i64);
                 let in_month = day.month() == month;
                 let is_today = day == today;
-                let items = by_day.get(&day).cloned().unwrap_or_default();
+                let mut items = by_day.remove(&day).unwrap_or_default();
                 let mut cell = div()
                     .id(("cal-day", (w * 7 + c) as usize))
                     .role(Role::Button)
                     .aria_label(format!("{} {day}", lang.text("Daily note", "Dagsnotat")))
                     .flex_1()
                     .min_w_0()
-                    .h(px(84.))
+                    .min_h(px(84.))
                     .p_1()
                     .v_flex()
                     .gap_0p5();
@@ -4975,12 +5064,12 @@ impl BaseView {
                     })
                     .child(format!("{}", day.day()));
                 cell = cell.child(h_flex().w_full().justify_end().child(num));
-                for (k, (title, path)) in items.iter().take(2).enumerate() {
-                    let path = path.clone();
+                for (k, (title, path)) in items.drain(..items.len().min(2)).enumerate() {
                     let workspace = self.workspace.clone();
                     cell = cell.child(
                         div()
                             .id(("cal-note", (w * 7 + c) as usize * 16 + k))
+                            .block_mouse_except_scroll()
                             .role(Role::Button)
                             .aria_label(format!("{} {title}", lang.text("Open", "Åpne")))
                             .w_full()
@@ -4992,21 +5081,43 @@ impl BaseView {
                             .text_color(theme.accent_foreground)
                             .cursor_pointer()
                             .hover(|s| s.bg(theme.muted.opacity(0.5)))
-                            .child(title.clone())
+                            .child(title)
                             .on_click(move |ev, window, cx| {
                                 cx.stop_propagation();
                                 open_path_click(&workspace, path.clone(), ev, window, cx)
                             }),
                     );
                 }
-                if items.len() > 2 {
+                if !items.is_empty() {
+                    let workspace = self.workspace.clone();
+                    let root = root.clone();
+                    let label = format!("+{} {}", items.len(), lang.text("more", "til"));
                     cell = cell.child(
                         div()
+                            .id(("cal-more", (w * 7 + c) as usize))
+                            .block_mouse_except_scroll()
+                            .named_action(format!("{label} · {day}"), theme.ring)
                             .w_full()
                             .px_1()
+                            .rounded(px(3.))
                             .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(format!("+{} {}", items.len() - 2, lang.text("more", "til"))),
+                            .font_medium()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme.muted.opacity(0.5)))
+                            .child(label)
+                            .on_click(move |_, window, cx| {
+                                // Never bubble into the date's create-daily-note action.
+                                cx.stop_propagation();
+                                open_calendar_overflow(
+                                    day,
+                                    &items,
+                                    root.as_deref(),
+                                    &workspace,
+                                    lang,
+                                    window,
+                                    cx,
+                                );
+                            }),
                     );
                 }
                 // Empty-cell click → create/open that day's note
