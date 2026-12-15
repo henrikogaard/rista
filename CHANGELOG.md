@@ -1,5 +1,32 @@
 # Changelog
 
+## v0.5.0 — 2026-12-15
+
+### Writing and navigation
+
+- Start typing from Welcome before choosing where to save, or explore a copy of the Coast Journal example vault.
+- Select across blocks in Live, switch to Source without losing your selection, and find and replace across a whole note.
+- Follow the current section in the outline, focus on a sentence, set writing goals and review prose locally.
+- Search settings and shortcuts. Adjust typography, spacing and density, and preview themes on your own notes.
+- Personalise Home and folder pages. Arrange the sidebar, inspector and toolbars, then save or share the layout as a workspace preset.
+- Distinguish same-named notes by folder in tabs, link reports and the graph. Review proposed edits in the Agent panel before applying them.
+
+### Capture and organisation
+
+- Capture text, links and attachments from the macOS menu bar or Share menu. Review web clips before saving them as Markdown.
+- Plan recurring tasks with due dates and reminders in the agenda. Preview templates and set rules for folders and periodic notes.
+- Choose the extra notes on a busy calendar day with controls such as **+4 more**. Clicking the date or its empty space still opens or creates a daily note.
+- Check vault compatibility and preview local Markdown imports from Apple Notes, Bear and Notion. View supported Base and Dataview reports.
+- Browse attachments and review link updates when moving files. Compare external edits, keep both versions or recover a local draft.
+
+### Export and extensions
+
+- Export a note as PDF, standalone HTML or an editable Word document. Preview and publish selected notes as a local static site.
+- Transfer selected preferences between installations. Review plugin permissions per vault and restore earlier plugin versions.
+- Query notes, update tasks and apply templates from the command line.
+
+The downloadable ZIP and DMG are for Apple Silicon Macs. The [platform guides](docs/README.md) cover the separate mobile projects and experimental Linux and Windows builds.
+
 ## v0.4.0 — 2026-11-28
 
 - Add a native **Live Preview (WYSIWYG)** Markdown editor (`ViewMode::Live`, now the default view mode) with borderless inline block editing, live heading/task/list/blockquote/callout/table rendering, blank-line insertion, `Backspace` block merging, and exact left-edge alignment between active and rendered text.
