@@ -4,26 +4,28 @@
 
 <h1 align="center">Rísta</h1>
 <p align="center"><strong>A quiet place for your notes.</strong></p>
-<p align="center">A native Markdown workspace for writing, organising, and thinking with your own files.</p>
+<p align="center">Write in Markdown. Link your notes, plan work and publish from a folder you own.</p>
 <p align="center">
-  <a href="https://github.com/henrikogaard/rista/releases/latest">Download for macOS</a> ·
+  <a href="https://github.com/henrikogaard/rista/releases/latest">Download for macOS (Apple Silicon)</a> ·
   <a href="docs/README.md">Documentation</a> ·
-  <a href="DESIGN.md">Design system</a> ·
+  <a href="public/README.md">Screenshots and artwork</a> ·
+  <a href="skills/rista-vault/SKILL.md">Agent skill</a> ·
   <a href="LICENSE">MIT license</a>
 </p>
 
 ---
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/live-dark.png" />
-  <img src="docs/screenshots/live-light.png" alt="The last ferry in Live, with a lighthouse cover, links to island notes, a callout and a task list" />
+  <source media="(prefers-color-scheme: dark)" srcset="public/screenshots/live-dark.webp" />
+  <img src="public/screenshots/live-light.webp" alt="The last ferry in Live, with a lighthouse cover, linked places and a recording checklist" />
 </picture>
 
-<p align="center"><sub>Coast Journal in Live · <a href="docs/rendered-checks.md">Try the sample vault</a></sub></p>
+<p align="center"><sub>Coast Journal in Live · <a href="docs/fixtures/Coast%20Journal/Logbook/The%20last%20ferry.md">Read the original Markdown</a> · <a href="docs/rendered-checks.md">Try the sample vault</a></sub></p>
 
-Open a folder and start writing. Rísta keeps each note in Markdown, follows
-links between pages and builds views from the properties in your files.
-The native app is written in Rust with GPUI.
+Open a folder of notes or start with a blank page. Rísta saves ordinary
+Markdown files that you can open in other editors. Your links, tasks and
+properties live in those files. Writing works offline without an account.
+The desktop app is built in Rust with GPUI.
 
 ## Start writing
 
@@ -50,10 +52,53 @@ In a vault, type `[[` to link another note. Use `⌘P` to jump to a page,
 | Split | `⌘3` | Write in Source beside a rendered preview of the same note. |
 | Preview | `⌘4` | Read the rendered page and follow links. |
 
-Choose **Create example vault…** on the welcome screen to put a copy of
-[Coast Journal](docs/fixtures/Coast%20Journal) in a new folder. Open
-**Logbook → The last ferry**, then press `⌘2` to see how the cover,
-links and tasks are written. Press `⌘1` to return to Live.
+## Try Coast Journal
+
+Choose **Create example vault…** on the welcome screen. Rísta creates a
+copy of [Coast Journal](docs/fixtures/Coast%20Journal) with eleven notes,
+a local lighthouse illustration and a table built from the notes.
+
+1. **Write and read.** Open **Logbook → The last ferry** and press `⌘3`.
+   Change “three red boathouses” in the source and watch the preview.
+   Undo with `⌘Z`, then press `⌘1` to return to Live.
+2. **Find a sound.** Search for `halyards` with `⌘⇧F`. Compare the
+   [two matching passages](public/screenshots/search-dark.webp) and open
+   **Sound map** to find the recording from Skjærhalden.
+3. **See what needs work.** Open **Logbook → Index.base**. The Journal
+   table shows **The last ferry** as Draft and **Sound map** as Ready.
+   Change a note’s status in its properties and see the table update.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="public/screenshots/split-dark.webp" />
+  <img src="public/screenshots/split-light.webp" alt="Split view shows the Markdown for The last ferry beside its rendered cover, headings and links" />
+</picture>
+
+## Bring an existing vault
+
+Rísta opens a folder of Markdown directly. To try an Obsidian vault, open a
+fully downloaded copy and run **Check vault compatibility…** from `⌘K`.
+Review unresolved links, queries and plugin-specific content before choosing
+which [settings to import](docs/vault-settings-import.md).
+
+The optional [Rísta Vault skill](skills/rista-vault/SKILL.md) helps an agent
+assess a folder, restyle a copy or write new notes. Copy the whole
+[`rista-vault` folder](skills/rista-vault) into your agent’s skills directory
+(for Codex, `~/.codex/skills/`). For an assessment, try this prompt.
+
+> Use $rista-vault to assess my Obsidian vault without changing any files.
+> Show me one folder that would benefit from a native dashboard, which
+> queries need review, and a before-and-after example in my writing style.
+
+To try the read-only inventory from this checkout, run the command below.
+It finds eleven notes and six open tasks without printing filenames or note text.
+
+```sh
+python3 -B skills/rista-vault/scripts/assess.py "docs/fixtures/Coast Journal"
+```
+
+For a hands-on example, copy [Harbour](skills/rista-vault/assets/Harbour)
+into a test vault. Open the folder to see two pinned notes. Open
+**Sessions.base** to see those same notes as a table.
 
 ## Why Rísta
 
@@ -123,12 +168,9 @@ links and tasks are written. Press `⌘1` to return to Live.
 
 ### Folders that feel like pages
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/folder-dashboard-dark.png" />
-  <img src="docs/screenshots/folder-dashboard-light.png" alt="Logbook dashboard with two pinned notes, three other entries, the Index database and open tasks" />
-</picture>
+![The Logbook gallery with The last ferry and Sound map pinned above three other notes](public/screenshots/gallery-dark.webp)
 
-<p align="center"><sub>Logbook in Cards view · <a href="docs/rendered-checks.md#screenshot-record">Screenshot details</a></sub></p>
+<p align="center"><sub>Logbook in Gallery view · <a href="public/README.md#capture-record">Screenshot details</a></sub></p>
 
 - Click a folder to open its dashboard: an introduction written in Markdown,
   pinned notes, subfolder cards, notes, databases, and open tasks.
@@ -236,6 +278,11 @@ for **Apple Silicon Macs**. The bundle declares macOS 13 as its minimum.
 Development builds for 0.5.0 were tested on macOS 27.
 See the [Linux and Windows guide](docs/native-desktop.md) for experimental builds and remaining desktop checks.
 
+Native [iPhone](docs/iphone.md), [iPad](docs/ipad.md) and
+[Android](android/README.md) apps are in development.
+[Preview the mobile layouts](public/README.md#mobile-previews).
+The macOS download does not include mobile builds or a hosted sync service.
+
 On Linux, Rísta needs a graphical session and a Vulkan driver. If the first
 window fails to open, check `vulkaninfo --summary`. On Debian and Ubuntu,
 `mesa-vulkan-drivers` includes a software renderer for machines without a GPU.
@@ -299,36 +346,40 @@ replaced by browsing.
 
 Finder’s **Open With → Rísta** also opens `.md` and `.markdown` files.
 
-Use **Split** (`⌘3`) to see how a note renders. With `cover.jpg` next to
-your note, try:
+In a copy of Coast Journal, save this as `Logbook/Evening edit.md`.
+The cover and both linked notes are already there. Press `⌘3` to see
+the source and preview together.
 
 ```markdown
 ---
-title: Field notes
-cover: cover.jpg
-banner_y: 50
+cover: coast.svg
+description: A cut list for the last boat out of Skjærhalden.
 status: Draft
+tags: [audio, fieldwork]
 ---
 
-# A little room to think
+# Evening edit
 
-Ideas become clearer when you write them down.
+The engine fades before the boat leaves the frame. Keep the water
+against the hull under the last sentence of [[The last ferry]].
 
-> [!note] Keep it simple
-> Start with one page, then connect it to [[Tomorrow]].
+## Next listen
 
-![A detail worth remembering](cover.jpg)
+- [ ] Compare take 03 in [[Sound map]] with the harbour recording
+- [ ] Leave two seconds of silence before the credits
 ```
 
-For a small database, create `Notes.base` inside your vault:
+Save this as `Fieldwork.base` in the vault root. It gathers the notes
+tagged `fieldwork`, including your new draft.
 
 ```yaml
 filters:
   and:
     - 'file.ext == "md"'
+    - 'file.hasTag("fieldwork")'
 views:
   - type: table
-    name: Notes
+    name: Fieldwork
     order:
       - file.name
       - status

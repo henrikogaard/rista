@@ -113,7 +113,11 @@ accessibility and file-lifecycle checks.
 
 ## Screenshot record
 
-The four README images below are unedited window captures from 13 December
+The [current README and website images](../public/README.md) include Live,
+Split, the inspector, search, the graph and the Logbook gallery. For Gallery,
+click **Logbook** and choose **Gallery**. The shared default is Cards.
+
+The four historical images below are unedited window captures from 13 December
 2026 on Apple Silicon, macOS 27.0 (26A425), 1280 × 801 at 1×. The Cargo
 development build used Rust 1.100.1 and [revision c9c762a](https://github.com/henrikogaard/rista/commit/c9c762a6f706cb98a61226ef48339da9a3d47fc4).
 Its Rust sources and Cargo files match [v0.4.0](https://github.com/henrikogaard/rista/tree/v0.4.0).
