@@ -2381,6 +2381,7 @@ fn filter_pick_prop(
     this: Entity<BaseView>,
     view_ix: usize,
     candidates: Vec<String>,
+    lang: Language,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -2409,13 +2410,13 @@ fn filter_pick_prop(
                         let this = this.clone();
                         let prop = prop.clone();
                         window.defer(cx, move |window, cx| {
-                            filter_pick_op(this, view_ix, prop, window, cx);
+                            filter_pick_op(this, view_ix, prop, lang, window, cx);
                         });
                     }),
             );
         }
         dialog
-            .title("Filter by property")
+            .title(lang.text("Filter by property", "Filtrer etter egenskap"))
             .w(px(320.))
             .overlay_closable(true)
             .child(
@@ -2430,28 +2431,30 @@ fn filter_pick_op(
     this: Entity<BaseView>,
     view_ix: usize,
     prop: String,
+    lang: Language,
     window: &mut Window,
     cx: &mut App,
 ) {
     window.open_dialog(cx, move |dialog, _window, _cx| {
         let theme = _cx.theme();
         let mut ops = v_flex().w_full().py_1();
-        for (oix, op) in [
-            "is",
-            "is not",
-            "contains",
-            "does not contain",
-            ">",
-            "<",
-            ">=",
-            "<=",
-            "is empty",
-            "is not empty",
+        for (oix, (op, label)) in [
+            ("is", "er"),
+            ("is not", "er ikke"),
+            ("contains", "inneholder"),
+            ("does not contain", "inneholder ikke"),
+            (">", ">"),
+            ("<", "<"),
+            (">=", ">="),
+            ("<=", "<="),
+            ("is empty", "er tom"),
+            ("is not empty", "er ikke tom"),
         ]
-        .iter()
+        .into_iter()
         .enumerate()
         {
-            let op = op.to_string();
+            // Persist the operator the query parser knows, regardless of the UI language.
+            let label = lang.text(op, label);
             let this = this.clone();
             let prop = prop.clone();
             ops = ops.child(
@@ -2462,12 +2465,7 @@ fn filter_pick_op(
                     .py_1p5()
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.muted))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(theme.foreground)
-                            .child(op.clone()),
-                    )
+                    .child(div().text_sm().text_color(theme.foreground).child(label))
                     .on_click(move |_, window, cx| {
                         window.close_dialog(cx);
                         // Empty-cell operators need no value — write now.
@@ -2476,7 +2474,7 @@ fn filter_pick_op(
                                 if let SpecSrc::Doc(doc) = &view.spec_src {
                                     doc.update(cx, |doc, cx| {
                                         doc.add_base_view_filter(
-                                            view_ix, &prop, &op, "", window, cx,
+                                            view_ix, &prop, op, "", window, cx,
                                         );
                                     });
                                 }
@@ -2487,9 +2485,8 @@ fn filter_pick_op(
                         }
                         let this = this.clone();
                         let prop = prop.clone();
-                        let op = op.clone();
                         window.defer(cx, move |window, cx| {
-                            filter_ask_value(this, view_ix, prop, op, window, cx);
+                            filter_ask_value(this, view_ix, prop, op, label, window, cx);
                         });
                     }),
             );
@@ -2506,7 +2503,8 @@ fn filter_ask_value(
     this: Entity<BaseView>,
     view_ix: usize,
     prop: String,
-    op: String,
+    op: &'static str,
+    label: &'static str,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -2514,7 +2512,7 @@ fn filter_ask_value(
     input.update(cx, |input, cx| {
         input.set_value("", window, cx);
     });
-    let title = format!("{prop} {op}");
+    let title = format!("{prop} {label}");
     let input2 = input.clone();
     window.open_dialog(cx, move |dialog, _window, _cx| {
         let input = input.clone();
@@ -2525,13 +2523,12 @@ fn filter_ask_value(
             .on_ok({
                 let this = this.clone();
                 let prop = prop.clone();
-                let op = op.clone();
                 move |_, window, cx| {
                     this.update(cx, |view, cx| {
                         let value = view.rename_input.read(cx).value().trim().to_string();
                         if let SpecSrc::Doc(doc) = &view.spec_src {
                             doc.update(cx, |doc, cx| {
-                                doc.add_base_view_filter(view_ix, &prop, &op, &value, window, cx);
+                                doc.add_base_view_filter(view_ix, &prop, op, &value, window, cx);
                             });
                         }
                         view.doc_epoch += 1;
@@ -5356,7 +5353,7 @@ impl Render for BaseView {
                                     return menu;
                                 }
                                 let menu = menu.item(
-                                    PopupMenuItem::new("Rename view…")
+                                    PopupMenuItem::new(lang.text("Rename view…", "Gi visningen nytt navn…"))
                                         .icon(assets::IconName::SquarePen)
                                         .on_click({
                                             let this = this.clone();
@@ -5374,7 +5371,7 @@ impl Render for BaseView {
                                                     move |dialog, _window, _cx| {
                                                         let input = input.clone();
                                                         dialog
-                                                            .title("Rename view")
+                                                            .title(lang.text("Rename view", "Gi visningen nytt navn"))
                                                             .w(px(320.))
                                                             .child(
                                                                 div().w_full().child(
@@ -5431,7 +5428,7 @@ impl Render for BaseView {
                                         }),
                                 );
                                 let menu = menu.item(
-                                    PopupMenuItem::new("Duplicate view")
+                                    PopupMenuItem::new(lang.text("Duplicate view", "Dupliser visning"))
                                         .icon(assets::IconName::Copy)
                                         .on_click({
                                             let this = this.clone();
@@ -5480,7 +5477,7 @@ impl Render for BaseView {
                                         }),
                                 );
                                 let menu = menu.item(
-                                    PopupMenuItem::new("Group by…")
+                                    PopupMenuItem::new(lang.text("Group by…", "Grupper etter…"))
                                         .icon(assets::IconName::Group)
                                         .on_click({
                                             let this = this.clone();
@@ -5535,7 +5532,7 @@ impl Render for BaseView {
                                                                 })
                                                         };
                                                         list = list.child(row(
-                                                            "No grouping".to_string(),
+                                                            lang.text("No grouping", "Ingen gruppering").to_string(),
                                                             0,
                                                             None,
                                                             theme,
@@ -5551,7 +5548,7 @@ impl Render for BaseView {
                                                             ));
                                                         }
                                                         dialog
-                                                            .title("Group by")
+                                                            .title(lang.text("Group by", "Grupper etter"))
                                                             .w(px(320.))
                                                             .overlay_closable(true)
                                                             .child(
@@ -5565,7 +5562,7 @@ impl Render for BaseView {
                                         }),
                                 );
                                 let menu = menu.item(
-                                    PopupMenuItem::new("Sort by…")
+                                    PopupMenuItem::new(lang.text("Sort by…", "Sorter etter…"))
                                         .icon(assets::IconName::ArrowDownAZ)
                                         .on_click({
                                             let this = this.clone();
@@ -5622,7 +5619,7 @@ impl Render for BaseView {
                                                                 })
                                                         };
                                                         list = list.child(row(
-                                                            "No sorting".to_string(),
+                                                            lang.text("No sorting", "Ingen sortering").to_string(),
                                                             0,
                                                             None,
                                                             theme,
@@ -5652,7 +5649,7 @@ impl Render for BaseView {
                                                             ));
                                                         }
                                                         dialog
-                                                            .title("Sort by")
+                                                            .title(lang.text("Sort by", "Sorter etter"))
                                                             .w(px(320.))
                                                             .overlay_closable(true)
                                                             .child(
@@ -5666,7 +5663,7 @@ impl Render for BaseView {
                                         }),
                                 );
                                 let menu = menu.item(
-                                    PopupMenuItem::new("Columns…")
+                                    PopupMenuItem::new(lang.text("Columns…", "Kolonner…"))
                                         .icon(assets::IconName::Table2)
                                         .on_click({
                                             let this = this.clone();
@@ -5749,7 +5746,7 @@ impl Render for BaseView {
                                                             );
                                                         }
                                                         dialog
-                                                            .title("Columns")
+                                                            .title(lang.text("Columns", "Kolonner"))
                                                             .w(px(320.))
                                                             .overlay_closable(true)
                                                             .child(
@@ -5763,7 +5760,7 @@ impl Render for BaseView {
                                         }),
                                 );
                                 let menu = menu.item(
-                                    PopupMenuItem::new("Filter by…")
+                                    PopupMenuItem::new(lang.text("Filter by…", "Filtrer etter…"))
                                         .icon(assets::IconName::Funnel)
                                         .on_click({
                                             let this = this.clone();
@@ -5773,6 +5770,7 @@ impl Render for BaseView {
                                                     this.clone(),
                                                     ix,
                                                     candidates.clone(),
+                                                    lang,
                                                     window,
                                                     cx,
                                                 );
@@ -5781,7 +5779,7 @@ impl Render for BaseView {
                                 );
                                 let menu = if filtered {
                                     let menu = menu.item(
-                                        PopupMenuItem::new("Remove filter…")
+                                        PopupMenuItem::new(lang.text("Remove filter…", "Fjern filter…"))
                                             .icon(assets::IconName::FunnelX)
                                             .on_click({
                                                 let this = this.clone();
@@ -5842,7 +5840,7 @@ impl Render for BaseView {
                                                                 );
                                                             }
                                                             dialog
-                                                                .title("Remove filter")
+                                                                .title(lang.text("Remove filter", "Fjern filter"))
                                                                 .w(px(320.))
                                                                 .overlay_closable(true)
                                                                 .child(
@@ -5856,7 +5854,7 @@ impl Render for BaseView {
                                             }),
                                     );
                                     menu.item(
-                                        PopupMenuItem::new("Clear filters")
+                                        PopupMenuItem::new(lang.text("Clear filters", "Fjern alle filtre"))
                                             .icon(assets::IconName::FunnelX)
                                             .on_click({
                                                 let this = this.clone();
@@ -5883,7 +5881,7 @@ impl Render for BaseView {
                                     menu
                                 };
                                 let menu = menu.item(
-                                    PopupMenuItem::new("Row limit…")
+                                    PopupMenuItem::new(lang.text("Row limit…", "Radgrense…"))
                                         .icon(assets::IconName::ArrowDownWideNarrow)
                                         .on_click({
                                             let this = this.clone();
@@ -5900,7 +5898,7 @@ impl Render for BaseView {
                                                     move |dialog, _window, _cx| {
                                                         let input = input.clone();
                                                         dialog
-                                                            .title("Row limit — blank clears")
+                                                            .title(lang.text("Row limit — blank clears", "Radgrense – la feltet stå tomt for å fjerne grensen"))
                                                             .w(px(320.))
                                                             .child(
                                                                 div().w_full().child(
@@ -5970,7 +5968,7 @@ impl Render for BaseView {
                                 );
                                 let menu = if is_cal {
                                     menu.item(
-                                        PopupMenuItem::new("Date property…")
+                                        PopupMenuItem::new(lang.text("Date property…", "Datoegenskap…"))
                                             .icon(assets::IconName::Calendar)
                                             .on_click({
                                                 let this = this.clone();
@@ -6028,7 +6026,7 @@ impl Render for BaseView {
                                                                 );
                                                             }
                                                             dialog
-                                                                .title("Date property")
+                                                                .title(lang.text("Date property", "Datoegenskap"))
                                                                 .w(px(320.))
                                                                 .overlay_closable(true)
                                                                 .child(
@@ -6315,7 +6313,7 @@ impl Render for BaseView {
                                     return menu;
                                 }
                                 menu.item(
-                                    PopupMenuItem::new("Delete view")
+                                    PopupMenuItem::new(lang.text("Delete view", "Slett visning"))
                                         .icon(assets::IconName::Delete)
                                         .on_click({
                                             let this = this.clone();
@@ -6493,6 +6491,7 @@ impl Render for BaseView {
                                         this.clone(),
                                         view_ix,
                                         groupable.clone(),
+                                        lang,
                                         window,
                                         cx,
                                     )

@@ -25,7 +25,9 @@ opens the switch.
 Settings opens on **This vault** when a vault is open. Check the vault name
 beside the selector. Choose **App defaults** to edit shared values without
 closing the vault or leaving the current page. The selection stays in place
-as you search, open Writing typography and return to Settings.
+as you search, open Writing typography and return to Settings. Pages with
+more than one scope group the controls under headings. The selector only
+appears where a vault can override an app default.
 
 App defaults update every vault that inherits the setting. If the open note
 still looks the same, check **This vault** for an override. **Use app value**
@@ -51,9 +53,10 @@ such as a new shortcut or attachment folder, in place. Closing Settings
 with Escape or the close button keeps your choices and returns focus to
 the workspace.
 
-View mode applies to the active pane. Toolbars and panel layout stay with
-the window. Language, Vim mode, spelling, extraction and terminal settings
-apply across vaults. Search spell-check languages by the name shown in
+**Active pane** covers the note view. **This window** covers toolbars and
+panel layout, including how properties are displayed. Rísta remembers the
+panel layout for this vault. **All vaults** covers language, Vim mode,
+spelling, extraction and terminal settings. Search spell-check languages by the name shown in
 your interface language or the language code, such as `en_CA`.
 Changes to app shortcuts preserve active vault bindings.
 
