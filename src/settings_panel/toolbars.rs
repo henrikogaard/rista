@@ -17,8 +17,8 @@ impl SettingsView {
                     this.update_setting(cx, |s| s.toolbar_layout.show_developer_tools = *checked, window);
                 }))))
             .child(div().text_xs().text_color(cx.theme().muted_foreground).child(language.text(
-                "This window only. Hiding Agent, Terminal and Tools also disables their shortcuts. Running sessions stay open.",
-                "Bare dette vinduet. Når du skjuler Agent, Terminal og Verktøy, slås også snarveiene av. Aktive økter fortsetter.",
+                "Hiding Agent, Terminal and Tools also disables their shortcuts. Running sessions stay open.",
+                "Når du skjuler Agent, Terminal og Verktøy, slås også snarveiene av. Aktive økter fortsetter.",
             )))
             .child(Button::new("reset-toolbars").small().self_start()
                 .label(language.text("Reset toolbars and status bar", "Tilbakestill verktøylinjer og statuslinje"))

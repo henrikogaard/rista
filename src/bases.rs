@@ -4821,6 +4821,19 @@ impl BaseView {
     }
 }
 
+fn calendar_navigation(lang: Language) -> [(&'static str, &'static str, &'static str); 3] {
+    let today = lang.text("Today", "I dag");
+    [
+        ("cal-today", today, today),
+        (
+            "cal-prev",
+            "‹",
+            lang.text("Previous month", "Forrige måned"),
+        ),
+        ("cal-next", "›", lang.text("Next month", "Neste måned")),
+    ]
+}
+
 impl BaseView {
     /// `type: calendar` — a month grid bucketing rows on the view's date
     /// property (`date:`/`dateProperty:` in the spec; falls back to a
@@ -4831,6 +4844,7 @@ impl BaseView {
         this: &Entity<Self>,
         computed: &Computed,
         rows: &[&Row],
+        lang: Language,
         cx: &App,
     ) -> impl IntoElement {
         let theme = cx.theme();
@@ -4872,43 +4886,41 @@ impl BaseView {
                 .text_sm()
                 .font_semibold()
                 .text_color(theme.foreground)
-                .child(first.format("%B %Y").to_string()),
+                .child(crate::date_phrase::calendar_month(first, lang)),
         );
-        let nav = nav.child(
-            h_flex().gap_2().children(
-                [("cal-today", "Today"), ("cal-prev", "‹"), ("cal-next", "›")]
-                    .into_iter()
-                    .map(|(id, label)| {
-                        let this = this.clone();
-                        div()
-                            .id((id, 0usize))
-                            .px_2()
-                            .py(px(2.))
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .rounded(px(3.))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme.muted.opacity(0.5)))
-                            .child(label)
-                            .on_click(move |_, _window, cx| {
-                                this.update(cx, |view, cx| {
-                                    match id {
-                                        "cal-today" => view.cal_offset = 0,
-                                        "cal-prev" => view.cal_offset -= 1,
-                                        _ => view.cal_offset += 1,
-                                    }
-                                    cx.notify();
-                                });
-                            })
-                    }),
-            ),
-        );
+        let buttons = calendar_navigation(lang).map(|(id, label, action)| {
+            let this = this.clone();
+            div()
+                .id((id, 0usize))
+                .named_action(action, theme.ring)
+                .min_w(px(24.))
+                .text_center()
+                .px_2()
+                .py(px(2.))
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .rounded(px(3.))
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.muted.opacity(0.5)))
+                .child(label)
+                .on_click(move |_, _window, cx| {
+                    this.update(cx, |view, cx| {
+                        match id {
+                            "cal-today" => view.cal_offset = 0,
+                            "cal-prev" => view.cal_offset -= 1,
+                            _ => view.cal_offset += 1,
+                        }
+                        cx.notify();
+                    });
+                })
+        });
+        let nav = nav.child(h_flex().gap_2().children(buttons));
 
         let root = self.vault.read(cx).root.clone();
         let mut grid = v_flex().w_full().border_1().border_color(theme.border);
         // Weekday header.
         let mut wk = h_flex().w_full().border_b_1().border_color(theme.border);
-        for (i, name) in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+        for (i, name) in crate::date_phrase::calendar_weekdays(lang)
             .iter()
             .enumerate()
         {
@@ -4937,6 +4949,8 @@ impl BaseView {
                 let items = by_day.get(&day).cloned().unwrap_or_default();
                 let mut cell = div()
                     .id(("cal-day", (w * 7 + c) as usize))
+                    .role(Role::Button)
+                    .aria_label(format!("{} {day}", lang.text("Daily note", "Dagsnotat")))
                     .flex_1()
                     .min_w_0()
                     .h(px(84.))
@@ -4970,6 +4984,8 @@ impl BaseView {
                     cell = cell.child(
                         div()
                             .id(("cal-note", (w * 7 + c) as usize * 16 + k))
+                            .role(Role::Button)
+                            .aria_label(format!("{} {title}", lang.text("Open", "Åpne")))
                             .w_full()
                             .px_1()
                             .rounded(px(3.))
@@ -4981,6 +4997,7 @@ impl BaseView {
                             .hover(|s| s.bg(theme.muted.opacity(0.5)))
                             .child(title.clone())
                             .on_click(move |ev, window, cx| {
+                                cx.stop_propagation();
                                 open_path_click(&workspace, path.clone(), ev, window, cx)
                             }),
                     );
@@ -4992,7 +5009,7 @@ impl BaseView {
                             .px_1()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(format!("+{} more", items.len() - 2)),
+                            .child(format!("+{} {}", items.len() - 2, lang.text("more", "til"))),
                     );
                 }
                 // Empty-cell click → create/open that day's note
@@ -7431,7 +7448,7 @@ impl Render for BaseView {
         if timeline {
             rows = rows.child(self.render_timeline(&this, &computed, &visible, cx));
         } else if calendar {
-            rows = rows.child(self.render_calendar(&this, &computed, &visible, cx));
+            rows = rows.child(self.render_calendar(&this, &computed, &visible, lang, cx));
         } else if kanban {
             // Group rows on the resolved column's display value —
             // `groupBy: {direction}` orders the columns by value.
@@ -8572,6 +8589,27 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn calendar_navigation_localizes_actions_and_keeps_the_same_targets() {
+        use super::{calendar_navigation, Language};
+        assert_eq!(
+            calendar_navigation(Language::Norwegian),
+            [
+                ("cal-today", "I dag", "I dag"),
+                ("cal-prev", "‹", "Forrige måned"),
+                ("cal-next", "›", "Neste måned"),
+            ]
+        );
+        assert_eq!(
+            calendar_navigation(Language::English),
+            [
+                ("cal-today", "Today", "Today"),
+                ("cal-prev", "‹", "Previous month"),
+                ("cal-next", "›", "Next month"),
+            ]
+        );
     }
 
     #[test]

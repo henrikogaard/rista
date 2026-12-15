@@ -1,5 +1,6 @@
 //! One set of destinations for the settings sheet and command palette.
 use super::{hotkeys, CommandSpec, Kbd, Keystroke, Language, Settings};
+use crate::scoped_preferences::FIELDS;
 
 // Keep each label, search terms and the precise fields Reset owns together.
 // Actions such as opening the extensions folder have no fields to reset.
@@ -62,12 +63,12 @@ catalog! {
         UiSize("Interface size", "Størrelse på grensesnitt", "ui size text font size skriftstørrelse") [ui_font_size];
     }
     Editor("Editor", "Redigering") {
-        View("Default view", "Standardvisning", "live source split preview direkte kilde delt forhåndsvisning") [view_mode];
         Wrap("Soft wrap", "Tekstbryting", "word wrap line wrap long lines linjebryting bryt linjer") [soft_wrap];
-        Vim("Vim mode", "Vim-modus", "modal vi") [vim_mode];
-        Properties("Properties", "Egenskaper", "frontmatter metadata expanded collapsed hidden utvidet sammenfoldet skjult") [properties_visibility];
         Lines("Line numbers", "Linjenumre", "gutter lines linjenummer") [show_line_numbers];
         Tabs("Tab size", "Tabulatorbredde", "indent spaces innrykk mellomrom") [tab_size];
+        View("View mode", "Visningsmodus", "default view standardvisning active pane aktiv rute live source split preview direkte kilde delt forhåndsvisning") [view_mode];
+        Properties("Properties", "Egenskaper", "this window dette vinduet frontmatter metadata expanded collapsed hidden utvidet sammenfoldet skjult") [properties_visibility];
+        Vim("Vim mode", "Vim-modus", "modal vi") [vim_mode];
         Extract("After extracting text", "Etter uttrekk av tekst", "extract link embed nothing lenke bygg inn ingenting") [extract_behavior];
         Spelling("Spell checking", "Stavekontroll", "spellcheck system languages choose custom dictionary spelling velg språk ordbok rettskriving systemspråk") [spellcheck_enabled, spellcheck_languages];
     }
@@ -112,6 +113,45 @@ catalog! {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Scope {
+    Selected,
+    App,
+    Window,
+    Pane,
+}
+
+impl Scope {
+    pub(super) fn label(self, language: Language, editing_vault: bool) -> &'static str {
+        match self {
+            Self::Selected if editing_vault => language.text("This vault", "Dette hvelvet"),
+            Self::Selected => language.text("App defaults", "Standardvalg"),
+            Self::App => language.text("All vaults", "Alle hvelv"),
+            Self::Window => language.text("This window", "Dette vinduet"),
+            Self::Pane => language.text("Active pane", "Aktiv rute"),
+        }
+    }
+}
+
+impl Setting {
+    pub(super) fn scope(self) -> Scope {
+        let fields = self.fields();
+        match self {
+            Self::View => Scope::Pane,
+            // Properties is part of the live window layout even when remembered for a vault.
+            Self::Properties | Self::Toolbars => Scope::Window,
+            // These destinations follow the selector but manage their own fields.
+            Self::Vault
+            | Self::WritingTypography
+            | Self::Gallery
+            | Self::Themes
+            | Self::Hotkeys => Scope::Selected,
+            _ if FIELDS.iter().any(|(key, ..)| fields.contains(key)) => Scope::Selected,
+            _ => Scope::App,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Target {
     Category(Category),
@@ -153,6 +193,18 @@ impl Target {
             Self::Setting(selected) => selected == id,
             Self::Shortcut(_) => id == Setting::Hotkeys,
         }
+    }
+
+    pub(super) fn controls(self, settings: &Settings) -> impl Iterator<Item = Setting> + '_ {
+        Setting::ALL
+            .iter()
+            .copied()
+            .filter(move |&id| self.shows(id) && Self::Setting(id).available(settings))
+    }
+
+    pub(super) fn has_scope_selector(self, settings: &Settings) -> bool {
+        self.controls(settings)
+            .any(|id| id.scope() == Scope::Selected)
     }
 }
 
@@ -348,6 +400,62 @@ mod tests {
     use super::*;
 
     #[test]
+    fn editor_groups_follow_the_scope_of_each_setting_and_direct_result() {
+        let settings = Settings::default();
+        let editor = Target::Category(Category::Editor);
+        let expected = [
+            (Setting::Wrap, Scope::Selected),
+            (Setting::Lines, Scope::Selected),
+            (Setting::Tabs, Scope::Selected),
+            (Setting::View, Scope::Pane),
+            (Setting::Properties, Scope::Window),
+            (Setting::Vim, Scope::App),
+            (Setting::Extract, Scope::App),
+            (Setting::Spelling, Scope::App),
+        ];
+        assert_eq!(
+            editor
+                .controls(&settings)
+                .map(|id| (id, id.scope()))
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert!(editor.has_scope_selector(&settings));
+        for (id, scope) in expected {
+            let target = Target::Setting(id);
+            assert!(target.controls(&settings).eq([id]));
+            assert_eq!(
+                target.has_scope_selector(&settings),
+                scope == Scope::Selected
+            );
+        }
+    }
+
+    #[test]
+    fn scope_selector_follows_available_destinations_and_shortcut_editors() {
+        let settings = Settings::default();
+        for id in [
+            Setting::Language,
+            Setting::Toolbars,
+            Setting::TerminalFont,
+            Setting::Config,
+        ] {
+            assert!(!Target::Setting(id).has_scope_selector(&settings));
+        }
+        for id in [
+            Setting::WritingTypography,
+            Setting::Gallery,
+            Setting::Snippets,
+            Setting::Week,
+        ] {
+            assert!(Target::Setting(id).has_scope_selector(&settings));
+        }
+        let shortcut = Target::Shortcut(hotkeys::command("open_settings").unwrap());
+        assert!(shortcut.has_scope_selector(&settings));
+        assert!(shortcut.controls(&settings).eq([Setting::Hotkeys]));
+    }
+
+    #[test]
     fn writing_hides_developer_destinations_but_keeps_the_bilingual_restore_control() {
         let settings = Settings {
             toolbar_layout: crate::toolbar_layout::ToolbarLayout::writing(),
@@ -391,6 +499,8 @@ mod tests {
     fn control_names_come_before_related_keywords_in_either_language() {
         let index = entries(Language::Norwegian, |_| None);
         for (query, expected) in [
+            ("default view", Setting::View),
+            ("standardvisning", Setting::View),
             ("LINE", Setting::Lines),
             ("Linjenumre", Setting::Lines),
             ("Edit colours", Setting::Themes),
