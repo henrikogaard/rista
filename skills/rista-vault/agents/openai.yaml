@@ -1,0 +1,4 @@
+interface:
+  display_name: "Rísta Vault"
+  short_description: "Assess, migrate and style Markdown vaults for Rísta"
+  default_prompt: "Use $rista-vault to assess my Obsidian vault, show me where native Rísta features fit and preview one restyled note on a copy."

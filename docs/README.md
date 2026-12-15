@@ -8,6 +8,8 @@ records what shipped in each release, including the four modes in 0.4.0.
 ## Current references
 
 - [README](../README.md) — product overview and getting started.
+- [Website assets](../public/README.md) — desktop screenshots, mobile previews, artwork and image descriptions.
+- [Rísta Vault skill](../skills/rista-vault/SKILL.md) — assess a Markdown folder, adapt an Obsidian copy or author a native dashboard.
 - [DESIGN.md](../DESIGN.md) — visual system and design tokens.
 - [Style snippets](style-snippets.md) — typography, readable width and colours for one note or all notes.
 - [CHANGELOG.md](../CHANGELOG.md) — native release history.

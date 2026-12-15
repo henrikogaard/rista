@@ -1,0 +1,12 @@
+filters:
+  and:
+    - 'file.ext == "md"'
+    - 'file.inFolder("Harbour")'
+    - 'file.hasTag("ferry")'
+views:
+  - type: table
+    name: Recordings
+    order:
+      - file.name
+      - status
+      - description
