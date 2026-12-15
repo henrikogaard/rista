@@ -125,6 +125,19 @@ pub(crate) fn changed_controls(
                 .into(),
         );
     }
+    if current.zen_figures() != next.zen_figures() {
+        let figures = next
+            .zen_figures()
+            .iter()
+            .map(|tool| tool.label(l))
+            .collect::<Vec<_>>();
+        changes.push(if figures.is_empty() {
+            l.text("Zen · No statistics", "Zen · Ingen statistikk")
+                .into()
+        } else {
+            format!("Zen · {}", figures.join(", "))
+        });
+    }
     changes
 }
 
@@ -205,6 +218,16 @@ mod tests {
     #[test]
     fn tool_changes_name_only_controls_that_actually_change() {
         let current = ToolbarLayout::writing();
+        let mut zen = current.clone();
+        zen.set_zen(Tool::Characters, true);
+        assert_eq!(
+            changed_controls(&current, &zen, Language::Norwegian),
+            ["Zen · Antall tegn"]
+        );
+        assert_eq!(
+            changed_controls(&zen, &current, Language::English),
+            ["Zen · No statistics"]
+        );
         let mut next = current.clone();
         next.set_pinned(Tool::Agent, false);
         assert!(changed_controls(&current, &next, Language::English).is_empty());

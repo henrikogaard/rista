@@ -418,6 +418,15 @@ impl Picker {
         if !hidden.is_empty() {
             details.insert(0, hidden.join(" · "));
         }
+        if workspace.zen && (preview.sidebar > 0. || preview.dock > 0.) {
+            details.push(
+                l.text(
+                    "Panels appear when you leave Zen.",
+                    "Panelene vises når du går ut av Zen.",
+                )
+                .into(),
+            );
+        }
         description.extend(details.iter().cloned());
         v_flex()
             .id("layout-preview")

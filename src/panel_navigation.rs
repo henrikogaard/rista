@@ -216,18 +216,13 @@ impl Workspace {
     fn render_panel_group(
         &self,
         group: Group,
-        solo: bool,
+        stretch_chat: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let panel = group.active;
         let theme = cx.theme().colors;
         let height = self.panel_height(panel);
-        // The default chat can fill a solo dock. Keep an explicit resize in
-        // either layout, and leave space for sibling panels when stacked.
-        let stretch = solo
-            && panel == Panel::Agent
-            && self.panel_resize.is_none()
-            && self.saved_dock_height(panel.id()).is_none();
+        let stretch = stretch_chat && panel == Panel::Agent;
         let content = match panel {
             Panel::Properties => self.render_panel_properties(cx).into_any_element(),
             Panel::Outline => self.render_outline(cx).into_any_element(),
@@ -365,6 +360,13 @@ impl Workspace {
             let index = groups.iter().position(|group| group.active == *panel)?;
             Some((index, focus))
         });
+        // Use the available height for an opened chat at the end of the stack.
+        // A saved or dragged height always wins, including in a solo dock.
+        let stretch_chat = (solo
+            || target
+                .is_some_and(|(i, _)| i + 1 == groups.len() && groups[i].active == Panel::Agent))
+            && self.panel_resize.is_none()
+            && self.saved_dock_height(Panel::Agent.id()).is_none();
         let mut padding = px(0.);
         if std::mem::take(&mut self.reveal_panel) {
             // Wait for the new groups to be measured before revealing just once.
@@ -448,7 +450,7 @@ impl Workspace {
                     .flex_1()
                     .min_h_0()
                     .px(ui.gap)
-                    .pb(padding)
+                    .when(!stretch_chat, |column| column.pb(padding))
                     .gap_1()
                     .overflow_y_scroll()
                     .track_scroll(&self.sidebar_details_scroll)
@@ -470,7 +472,7 @@ impl Workspace {
                     .children(
                         groups
                             .into_iter()
-                            .map(|g| self.render_panel_group(g, solo, cx)),
+                            .map(|g| self.render_panel_group(g, stretch_chat, cx)),
                     )
                     .vertical_scrollbar(&self.sidebar_details_scroll),
             )

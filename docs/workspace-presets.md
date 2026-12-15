@@ -10,9 +10,9 @@ Open a vault, then choose **Workspace presets** from the command palette (⌘K) 
 | Projects | Home dashboard in navigation and tasks first in the inspector |
 | Developer | Source mode and developer controls available |
 
-Select a name to preview the arrangement. Change the focused pane’s note view, choose which controls to show, and adjust folder icons, folder colors and sidebar spacing. The miniature shows the panel arrangement and the number of pinned controls. At smaller sizes some controls move into overflow menus.
+Select a name to preview the arrangement at the current window width. The miniature shows the sidebar sections, the focused pane’s view and the inspector’s groups and active tabs. Heights of panels that grow with note content are approximate. The preview lists which controls will appear or disappear. At smaller sizes, some controls move into overflow menus and the sidebar may fold away.
 
-**Apply** switches to a preset. **Save and apply** updates the selected preset and switches to it. To keep both versions, enter a new name and choose **Save and use copy**. **Cancel** or Escape leaves the workspace unchanged.
+**Apply** switches to a preset. Adjust the view, controls or sidebar style and choose **Save and apply** to update it. To keep both versions, open **Manage**, enter a new name and choose **Save and use copy**. **Cancel** or Escape leaves the workspace unchanged.
 
 For a more detailed arrangement, use **Arrange panels** and the toolbar settings first. In the picker, select a preset and choose **Use current layout** to capture panel order, tabs, sizes, toolbar pins and their order, visibility, the current note view and sidebar styling. Save a copy to keep your original preset.
 
@@ -20,7 +20,7 @@ For a more detailed arrangement, use **Arrange panels** and the toolbar settings
 
 ## Share a setup
 
-1. Select a preset or choose **Use current layout** and adjust the preview. Enter a public name in **Name for a copy or export** or leave it blank to use the selected name. Public names may contain up to 80 letters, numbers, spaces, hyphens, underscores or parentheses.
+1. Select a preset or choose **Use current layout** and adjust the preview. Open **Manage**. Enter a public name in **Name for a copy or export** or leave it blank to use the selected name. Public names may contain up to 80 letters, numbers, spaces, hyphens, underscores or parentheses.
 2. Optionally select **Include current theme names**. This shares the names of the current dark and light themes. Theme files and fonts stay on your machine.
 3. Choose **Export setup…**. Inspect the exact JSON, especially names that could identify a project. **Back** lets you change the draft. **Export file…** saves a new local `.json` file without overwriting an existing file or applying the draft.
 
@@ -28,7 +28,7 @@ The file carries the preset kind, note view, sidebar order, visibility, expansio
 
 ## Import a copy
 
-Choose **Import setup…** in the destination vault. Review the miniature and warnings before choosing **Save and use copy**. The preview follows the window size. Rísta skips unavailable panels, limits heights and widths, and closes the inspector and then the sidebar if the page needs the space. You can reopen panels later. Developer controls are hidden in the copy. Nothing is installed, granted access or started.
+Choose **Manage → Import setup…** in the destination vault. Review the miniature and warnings before choosing **Save and use copy**. The preview follows the window size. Rísta skips unavailable panels, limits heights and widths, and closes the inspector and then the sidebar if the page needs the space. You can reopen panels later. Developer controls are hidden in the copy. Nothing is installed, granted access or started.
 
 If both named themes and their required fonts are installed, select **Use themes in this vault** to apply the pair. Otherwise the current themes stay in place. The app's default themes and the light or dark appearance selection stay unchanged.
 
