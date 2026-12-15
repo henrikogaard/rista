@@ -233,8 +233,8 @@ sharing a note.
 
 [Download the latest release](https://github.com/henrikogaard/rista/releases/latest)
 for **Apple Silicon Macs**. The bundle declares macOS 13 as its minimum.
-The 0.4.0 release candidate was tested on macOS 27. Other macOS versions,
-Linux and Windows have separate [build, installation and verification instructions](docs/native-desktop.md).
+Development builds for 0.5.0 were tested on macOS 27.
+See the [Linux and Windows guide](docs/native-desktop.md) for experimental builds and remaining desktop checks.
 
 On Linux, Rísta needs a graphical session and a Vulkan driver. If the first
 window fails to open, check `vulkaninfo --summary`. On Debian and Ubuntu,

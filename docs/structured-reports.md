@@ -1,8 +1,8 @@
 # Structured reports
 
-Open a vault and add a fenced block to a note. In Preview (⌘3 on macOS),
+Open a vault and add a fenced block to a note. In Preview (⌘4 on macOS),
 Tab to a result and press Return to open its source. Task results open at
-the checkbox. Edit the original definition in Source (⌘1). Reports use
+the checkbox. Edit the original definition in Source (⌘2). Reports use
 saved files and refresh when the vault detects edits, moves or new notes.
 Viewing a report leaves Markdown, Base definitions and unknown keys intact.
 

@@ -211,9 +211,9 @@ images. Image files themselves are never modified.
 
 ## Platform and release scope
 
-The bundle declares macOS 13 as its minimum. The 0.4.0 release candidate
-was tested on Apple Silicon with macOS 27. The [rendered checks](rendered-checks.md)
-exercise development builds. Signed packages and updates have a separate
+The bundle declares macOS 13 as its minimum. The [rendered checks](rendered-checks.md)
+exercise development builds on Apple Silicon with macOS 27.
+Signed packages and updates have a separate
 [release checklist](RELEASE-CHECKLIST.md). The [Linux and Windows checks](native-desktop.md)
 cover native builds and CLI operations. Current package installation,
 graphical launch and keyboard mappings still need desktop verification.

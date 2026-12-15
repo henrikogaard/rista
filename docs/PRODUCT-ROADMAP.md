@@ -13,13 +13,18 @@ dates attached.
 | [5 · Mobile and cross-platform](https://github.com/henrikogaard/rista/milestone/5) | Use the same files across devices and recover concurrent edits. The [sync review](optional-sync.md) recommends deferring a managed service. |
 | [6 · Ecosystem and publishing](https://github.com/henrikogaard/rista/milestone/6) | Extend the app, share reusable configurations and choose which writing to publish. |
 
-## Available in 0.4.0
+## Available in 0.5.0
 
 [Live is the default](../README.md#start-writing). Source, Split and Preview
 remain available, along with pane groups and multiple windows. The native
 app includes vault search, local history, a graph, folder dashboards,
-`.base` views, Canvas, PDF export, a terminal and optional external tools.
+`.base` views, Canvas, a terminal and optional external tools.
 Editing local Markdown needs no account.
+
+You can [capture a draft from another Mac app](desktop-capture.md),
+[plan recurring tasks](task-agenda.md) and [save a workspace layout](workspace-presets.md).
+Export a [single document](document-export.md) or preview a
+[local static site](static-site.md) before writing it to disk.
 
 The [changelog](../CHANGELOG.md) records earlier releases. The
 [architecture guide](ARCHITECTURE.md) describes the native runtime.
@@ -31,7 +36,7 @@ notes from the previous renderer.
 - The [rendered walkthrough](rendered-checks.md) covers a small synthetic
   vault. Large-vault measurements and assistive-technology checks need
   separate evidence for each tested build.
-- The 0.4.0 release candidate was tested on Apple Silicon with macOS 27.
+- Desktop checks for 0.5.0 used development builds on Apple Silicon with macOS 27.
   macOS 13 is the declared minimum. [Linux and Windows](native-desktop.md)
   still need current package, graphical launch and keyboard checks.
 - Check signing, installation and updates against the actual release
