@@ -19,6 +19,8 @@ status: draft
 
 1. Select text in a note if you want to bring it along. In the command palette
    (`⌘K`), choose **Preview templates and rules…** or **New note from template…**.
+   **Show examples** reveals date formats and template expressions. If you
+   add a template while the dialog is open, reopen it to refresh the list.
 2. Choose **New note in a folder**, pick the template, enter `Meetings` and
    a sample name. Leave the folder empty for the vault root. For periodic
    notes choose **Daily**, **Weekly**, **Monthly**, **Quarterly** or **Yearly**
@@ -75,6 +77,8 @@ Bruk gjerne [eksempelet ovenfor](#template-workflows).
 
 1. Marker eventuelt tekst i et notat. Velg **Forhåndsvis maler og regler…**
    eller **Nytt notat fra mal** i kommandopaletten (`⌘K`).
+   **Vis eksempler** viser datoformater og maluttrykk. Hvis du legger til en
+   mal mens vinduet er åpent, åpner du det på nytt for å oppdatere listen.
 2. Velg **Nytt notat i en mappe**, en mal, målmappen og et eksempelnavn.
    Tom mappe betyr roten av hvelvet. For daglige, ukentlige, månedlige,
    kvartalsvise eller årlige notater velger du et Moment-format uten `.md`.

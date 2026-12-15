@@ -1710,6 +1710,10 @@ impl SettingsView {
         let defaults = Settings::default();
         let language = settings.language;
         let editing_vault = self.shortcut_root().is_some();
+        let snippets = cx
+            .global::<crate::style_snippets::StyleSnippetCatalog>()
+            .snapshot
+            .clone();
         let mut rows = v_flex()
             .id("settings-scroll")
             .flex_1()
@@ -1938,7 +1942,7 @@ impl SettingsView {
                             )
                         },
                     )
-                    .child(
+                    .when(!snippets.entries().is_empty(), |view| view.child(
                         div()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
@@ -1946,10 +1950,9 @@ impl SettingsView {
                                 "These switches follow the current scope. A note can also select a snippet through cssclasses.",
                                 "Bryterne gjelder valgt område. Et notat kan også velge et stilutdrag med cssclasses.",
                             )),
-                    )
+                    ))
                     .children(
-                        cx.global::<crate::style_snippets::StyleSnippetCatalog>()
-                            .snapshot
+                        snippets
                             .entries()
                             .keys()
                             .map(|name| {
@@ -1981,10 +1984,7 @@ impl SettingsView {
                             }),
                     )
                     .when(
-                        cx.global::<crate::style_snippets::StyleSnippetCatalog>()
-                            .snapshot
-                            .entries()
-                            .is_empty(),
+                        snippets.entries().is_empty(),
                         |view| {
                             view.child(
                                 div()
@@ -1998,8 +1998,7 @@ impl SettingsView {
                         },
                     )
                     .children(
-                        cx.global::<crate::style_snippets::StyleSnippetCatalog>()
-                            .snapshot
+                        snippets
                             .warnings()
                             .iter()
                             .map(|warning| {

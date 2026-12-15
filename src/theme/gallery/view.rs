@@ -665,9 +665,11 @@ impl Render for Browser {
         let sample = v_flex()
             .flex_1()
             .min_w_0()
+            .min_h_0()
             .gap_2()
             .child(
                 h_flex()
+                    .flex_shrink_0()
                     .justify_between()
                     .gap_1()
                     .flex_wrap()

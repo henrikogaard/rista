@@ -28,6 +28,8 @@ struct Form {
     folder: Entity<InputState>,
     name: Entity<InputState>,
     source: Picker,
+    templates_empty: bool,
+    show_examples: bool,
     selection: String,
     review: Option<Review>,
     error: Option<String>,
@@ -115,7 +117,8 @@ impl Workspace {
                 .placeholder(lang.text("Vault root", "Roten av hvelvet"))
                 .default_value(initial.folder.clone())
         });
-        let source = Self::template_picker(&root, &settings, &initial, window, cx);
+        let (source, templates_empty) =
+            Self::template_picker(&root, &settings, &initial, window, cx);
         let form = cx.new(|cx: &mut Context<Form>| {
             cx.subscribe_in(
                 &scope,
@@ -138,6 +141,8 @@ impl Workspace {
                 folder,
                 name,
                 source,
+                templates_empty,
+                show_examples: false,
                 selection,
                 review: None,
                 error: None,
@@ -165,7 +170,7 @@ impl Workspace {
         rule: &TemplateRule,
         window: &mut Window,
         cx: &mut App,
-    ) -> Picker {
+    ) -> (Picker, bool) {
         let mut choices = vec![settings
             .language
             .text("No template", "Ingen mal")
@@ -173,11 +178,8 @@ impl Workspace {
         if let Some(period) = rule.period {
             choices.push(default_label(settings.language, period));
         }
-        choices.extend(
-            template_files(root, &settings.templates_dir)
-                .iter()
-                .map(|p| vault_rel(root, p)),
-        );
+        let files = template_files(root, &settings.templates_dir);
+        choices.extend(files.iter().map(|p| vault_rel(root, p)));
         let index = match rule.template.as_deref() {
             None => 1,
             Some("") => 0,
@@ -186,7 +188,7 @@ impl Workspace {
                 choices.len() - 1
             }),
         };
-        picker(choices, index, window, cx)
+        (picker(choices, index, window, cx), files.is_empty())
     }
 }
 
@@ -208,7 +210,8 @@ impl Form {
         self.name.update(cx, |input, cx| {
             input.set_value(rule.name.clone(), window, cx)
         });
-        self.source = Workspace::template_picker(&self.root, &self.settings, rule, window, cx);
+        (self.source, self.templates_empty) =
+            Workspace::template_picker(&self.root, &self.settings, rule, window, cx);
         cx.notify();
     }
 
@@ -457,11 +460,6 @@ impl Render for Form {
                 "" | "." => lang.text("the vault root", "roten av hvelvet"),
                 dir => dir,
             };
-            let no_template = self
-                .source
-                .read(cx)
-                .selected_value()
-                .is_some_and(|label| label == lang.text("No template", "Ingen mal"));
             content = content
                 .child(
                     v_flex().gap_1().child(workflow)
@@ -469,7 +467,14 @@ impl Render for Form {
                 )
                 .child(
                     v_flex().gap_1().child(template)
-                        .child(Select::new(&self.source).accessibility_label(template).w_full()),
+                        .child(Select::new(&self.source).accessibility_label(template).w_full())
+                        .when(self.templates_empty, |col| {
+                            let help = lang.text(
+                                "Save a Markdown file in {folder} to add your first template. Then reopen this dialog.",
+                                "Lagre en Markdown-fil i {folder} for å lage din første mal. Åpne deretter dette vinduet på nytt.",
+                            );
+                            col.child(div().text_xs().text_color(muted).child(help.replace("{folder}", template_dir)))
+                        }),
                 )
                 .child(
                     h_flex().gap_3()
@@ -482,25 +487,32 @@ impl Render for Form {
                                 .child(Input::new(&self.name).aria_label(name)),
                         ),
                 )
-                .child(div().text_xs().text_color(muted).child(lang.text(
-                    "Moment formats · YYYY-MM-DD · GGGG-[W]WW · YYYY-[Q]Q",
-                    "Moment-formater · YYYY-MM-DD · GGGG-[W]WW · YYYY-[Q]Q",
-                )))
-                .child(
-                    div().font_family(cx.theme().mono_font_family.clone()).text_xs()
-                        .child("{{title}} · {{date:DD.MM.YYYY}} · {{time:HH:mm}} · {{cursor}}\n<% tp.file.selection() %> · <% tp.file.include('[[Note]]') %>"),
-                )
+                .child(h_flex().child(
+                    Button::new("template-examples")
+                        .small()
+                        .ghost()
+                        .label(if self.show_examples {
+                            lang.text("Hide examples", "Skjul eksempler")
+                        } else {
+                            lang.text("Show examples", "Vis eksempler")
+                        })
+                        .on_click(cx.listener(|form, _, _, cx| {
+                            form.show_examples = !form.show_examples;
+                            cx.notify();
+                        })),
+                ))
+                .when(self.show_examples, |col| {
+                    col.child(div().text_xs().text_color(muted).child(lang.text(
+                        "Moment formats · YYYY-MM-DD · GGGG-[W]WW · YYYY-[Q]Q",
+                        "Moment-formater · YYYY-MM-DD · GGGG-[W]WW · YYYY-[Q]Q",
+                    )))
+                    .child(div().font_family(cx.theme().mono_font_family.clone()).text_xs()
+                        .child("{{title}} · {{date:DD.MM.YYYY}} · {{time:HH:mm}} · {{cursor}}\n<% tp.file.selection() %> · <% tp.file.include('[[Note]]') %>"))
+                })
                 .child(div().text_xs().text_color(muted).child(lang.text(
                     "Preview uses the current selection. Only Insert template reads the clipboard.",
                     "Forhåndsvisningen bruker utvalget. Bare Sett inn mal leser utklippstavlen.",
-                )))
-                .when(no_template, |col| {
-                    let help = lang.text(
-                        "To add a template, put a Markdown file in",
-                        "Legg nye maler som Markdown-filer i",
-                    );
-                    col.child(div().text_xs().text_color(muted).child(format!("{help} {template_dir}.")))
-                });
+                )));
             actions = actions.child(
                 Button::new("preview-rule")
                     .label(lang.text("Preview", "Forhåndsvis"))

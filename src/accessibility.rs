@@ -9,6 +9,50 @@ use gpui_kit::component::{
     h_flex, Sizable,
 };
 use gpui_kit::*;
+use std::path::Path;
+
+/// Pair editable paths with their basename. Read-only summaries also keep
+/// the parent directories, so two folders with the same name remain distinct.
+pub(crate) fn folder_label(label: &'static str, path: &Path, editable: bool, cx: &App) -> Div {
+    use gpui_kit::component::{tooltip::Tooltip, ActiveTheme};
+
+    let row = h_flex()
+        .w_full()
+        .gap_2()
+        .child(div().flex_none().child(label));
+    if path.as_os_str().is_empty() {
+        return row;
+    }
+    let full = path.display().to_string();
+    let visible = if editable {
+        path.file_name().unwrap_or(path.as_os_str())
+    } else {
+        path.as_os_str()
+    };
+    row.child(
+        div()
+            .id(format!("folder-label-{label}"))
+            .role(Role::Label)
+            .aria_label(format!("{label} · {full}"))
+            .min_w_0()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .truncate()
+            .text_ellipsis_start()
+            .child(visible.to_string_lossy().into_owned())
+            .tooltip(move |window, cx| {
+                // Constrain the text itself so even an unbroken path wraps.
+                let full = full.clone();
+                Tooltip::element(move |_, _| {
+                    div()
+                        .max_w(px(448.))
+                        .whitespace_normal()
+                        .child(full.clone())
+                })
+                .build(window, cx)
+            }),
+    )
+}
 
 pub trait IconButtonExt {
     fn named_icon(self, name: impl Into<SharedString>) -> Self;

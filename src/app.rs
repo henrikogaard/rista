@@ -60,6 +60,7 @@ mod attachment_browser;
 mod bookmarks_panel;
 #[path = "discovery.rs"]
 mod discovery;
+pub(crate) use discovery::{tab_titles, TabTitle};
 #[path = "explorer_panel.rs"]
 mod explorer_panel;
 #[path = "export_ui.rs"]

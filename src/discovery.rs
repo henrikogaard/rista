@@ -3,7 +3,7 @@
 use super::*;
 use crate::hotkeys;
 
-pub(super) struct TabTitle {
+pub(crate) struct TabTitle {
     pub name: String,
     pub folder: Option<String>,
 }
@@ -19,7 +19,7 @@ impl TabTitle {
 
 /// Qualify only collisions, using the shortest distinguishing directory suffix.
 /// A document mirrored in another pane is still the same file.
-pub(super) fn tab_titles(docs: Vec<(String, &Path)>) -> Vec<TabTitle> {
+pub(crate) fn tab_titles(docs: Vec<(String, &Path)>) -> Vec<TabTitle> {
     let mut peers = HashMap::new();
     let mut filenames = HashSet::new();
     for (title, path) in &docs {

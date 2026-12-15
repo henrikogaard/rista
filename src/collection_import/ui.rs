@@ -1,4 +1,5 @@
 use super::{preview, Language, Path, PathBuf, Plan, Status};
+use crate::accessibility::folder_label;
 use gpui_kit::{
     component::{
         button::{Button, ButtonVariants as _},
@@ -23,8 +24,9 @@ pub(crate) fn open(lang: Language, root: Option<&Path>, window: &mut Window, cx:
         .unwrap_or_default();
     let source = cx.new(|cx| InputState::new(window, cx));
     let destination = cx.new(|cx| InputState::new(window, cx).default_value(default));
-    let view = cx.new(|_| ImportView {
+    let view = cx.new(|cx| ImportView {
         lang,
+        _paths: [&source, &destination].map(|field| cx.observe(field, |_, _, cx| cx.notify())),
         source: source.clone(),
         destination,
         stage: Stage::Choose,
@@ -64,6 +66,7 @@ struct ImportView {
     lang: Language,
     source: Entity<InputState>,
     destination: Entity<InputState>,
+    _paths: [Subscription; 2],
     stage: Stage,
     page: usize,
     message: Option<String>,
@@ -131,7 +134,9 @@ impl ImportView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let field = field.clone();
-        v_flex().gap_1().child(label).child(
+        let value = field.read(cx).value();
+        let heading = folder_label(label, Path::new(value.as_ref()), true, cx);
+        v_flex().gap_1().child(heading).child(
             h_flex()
                 .gap_2()
                 .child(Input::new(&field).aria_label(label).flex_1().min_w_0())
@@ -243,10 +248,17 @@ impl ImportView {
         v_flex()
             .gap_2()
             .child(heading)
-            .child(format!(
-                "{} → {}",
-                plan.source.display(),
-                plan.destination.display()
+            .child(folder_label(
+                l.text("Export folder", "Eksportmappe"),
+                &plan.source,
+                false,
+                cx,
+            ))
+            .child(folder_label(
+                l.text("Destination folder", "Målmappe"),
+                &plan.destination,
+                false,
+                cx,
             ))
             .child(format!(
                 "{} {notes} · {} {} · {} {} · {} {conflicts} · {} {}",

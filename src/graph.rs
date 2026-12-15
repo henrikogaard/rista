@@ -21,11 +21,30 @@ use crate::actions::{CloseGraph, ToggleLocalGraphPanel};
 use crate::app::Workspace;
 use crate::settings::{GraphColors, Language};
 
+fn note_labels(notes: &[PathBuf], root: Option<&Path>) -> Vec<crate::app::TabTitle> {
+    let docs = notes
+        .iter()
+        .map(|path| {
+            let relative = root
+                .and_then(|root| path.strip_prefix(root).ok())
+                .unwrap_or(path);
+            let name = path
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            (name, relative)
+        })
+        .collect();
+    crate::app::tab_titles(docs)
+}
+
 /// One simulated node — `path` is `None` for ghosts (unresolved link
 /// targets, which the reference editor shows too).
 struct GNode {
     path: Option<PathBuf>,
     label: SharedString,
+    folder: Option<SharedString>,
     /// The note's first tag — the "tag" color group.
     tag: Option<String>,
     pos: Point<f32>,
@@ -37,6 +56,29 @@ struct GNode {
     attachment: bool,
     /// Pinned nodes (the local-graph center) don't move under layout.
     pinned: bool,
+}
+
+impl GNode {
+    fn caption(&self) -> String {
+        match &self.folder {
+            Some(folder) => format!("{} · {folder}", self.label),
+            None => self.label.to_string(),
+        }
+    }
+
+    // Folder hints and extensions added for display aren't part of a note search.
+    fn matches(&self, filter: &str) -> bool {
+        if let Some(stem) = self
+            .path
+            .as_deref()
+            .filter(|_| !self.attachment)
+            .and_then(Path::file_stem)
+        {
+            stem.to_string_lossy().to_lowercase().contains(filter)
+        } else {
+            self.label.to_lowercase().contains(filter)
+        }
+    }
 }
 
 enum Drag {
@@ -205,16 +247,14 @@ impl GraphView {
         let mut mutual: HashSet<usize> = HashSet::new();
         let mut edge_ix: HashMap<(usize, usize), usize> = HashMap::new();
 
-        for path in &vault.notes {
+        let labels = note_labels(&vault.notes, vault.root.as_deref());
+        for (path, label) in vault.notes.iter().zip(labels) {
             let ix = nodes.len();
             by_path.insert(path.clone(), ix);
             nodes.push(GNode {
                 path: Some(path.clone()),
-                label: path
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_default()
-                    .into(),
+                label: label.name.into(),
+                folder: label.folder.map(Into::into),
                 tag: None,
                 pos: point(0., 0.),
                 vel: point(0., 0.),
@@ -235,6 +275,7 @@ impl GraphView {
                     .map(|s| s.to_string_lossy().to_string())
                     .unwrap_or_default()
                     .into(),
+                folder: None,
                 tag: None,
                 pos: point(0., 0.),
                 vel: point(0., 0.),
@@ -316,6 +357,7 @@ impl GraphView {
                     nodes.push(GNode {
                         path: None,
                         label: name.clone().into(),
+                        folder: None,
                         tag: None,
                         pos: point(0., 0.),
                         vel: point(0., 0.),
@@ -350,11 +392,7 @@ impl GraphView {
     /// (ring 1 bright / 2 mid / rest far). Hover dims further on top.
     fn base_fade(&self, ix: usize) -> f32 {
         if !self.filter.is_empty() {
-            return if self.nodes[ix]
-                .label
-                .to_lowercase()
-                .contains(self.filter.as_str())
-            {
+            return if self.nodes[ix].matches(&self.filter) {
                 1.0
             } else {
                 0.12
@@ -1417,7 +1455,7 @@ impl Render for GraphView {
                     && (Some(ix) == hovered || Some(ix) == focus)
                     && caption_label.is_none()
                 {
-                    caption_label = Some(n.label.clone());
+                    caption_label = Some(n.caption());
                 }
                 position.map(|origin| (ix, n, origin))
             })
@@ -1432,7 +1470,7 @@ impl Render for GraphView {
                     .flex()
                     .justify_center()
                     .child(
-                        div()
+                        h_flex()
                             .text_size(px(12.))
                             .line_height(px(LABEL_SIZE[1]))
                             .when(lift, |d| d.font_medium())
@@ -1442,8 +1480,24 @@ impl Render for GraphView {
                                 label_color.opacity(fade)
                             })
                             .max_w_full()
-                            .truncate()
-                            .child(n.label.clone()),
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_ellipsis_middle()
+                                    .child(n.label.clone()),
+                            )
+                            .when_some(n.folder.clone(), |row, folder| {
+                                // Keep the start of the distinguishing suffix in the fixed label box.
+                                row.child(
+                                    div()
+                                        .flex_none()
+                                        .max_w(px(LABEL_SIZE[0] / 2.))
+                                        .truncate()
+                                        .child(format!(" · {folder}")),
+                                )
+                            }),
                     )
             })
             .collect::<Vec<_>>();
@@ -1617,13 +1671,13 @@ impl Render for GraphView {
                 .nodes
                 .iter()
                 .zip(&shown)
-                .filter(|(n, shown)| **shown && n.label.to_lowercase().contains(&self.filter))
+                .filter(|(n, shown)| **shown && n.matches(&self.filter))
                 .count();
             format!("{matches} {} · {counts}", tr("matching", "treff"))
         } else if self.docked {
             counts
         } else if let Some(c) = self.local {
-            format!("{counts} · {}", self.nodes[c].label)
+            format!("{counts} · {}", self.nodes[c].caption())
         } else {
             format!(
                 "{counts} · {}",
@@ -1691,6 +1745,25 @@ impl Render for GraphView {
 mod tests {
     use super::{bfs_dist, folder_group, rank_groups, within_depth};
     use std::path::Path;
+
+    #[test]
+    fn graph_labels_only_qualify_duplicates_within_the_vault() {
+        let root = Path::new("Private/Journal");
+        let notes = [
+            "A/Notes/Report.md",
+            "B/Notes/Report.md",
+            "Report.md",
+            "A/Diary.md",
+        ]
+        .map(|path| root.join(path));
+        assert_eq!(
+            super::note_labels(&notes, Some(root))
+                .iter()
+                .map(|t| t.label())
+                .collect::<Vec<_>>(),
+            ["Report · A/Notes", "Report · B/Notes", "Report", "Diary"]
+        );
+    }
 
     #[test]
     fn tag_color_uses_the_first_declared_tag() {
