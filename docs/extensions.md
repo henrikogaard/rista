@@ -66,8 +66,9 @@ installed when its program below is found on the agent PATH; a launcher such as
 an executable absolute path or a name found on that PATH. Rísta checks again
 each time the panel or picker opens. With no installed agents, choose
 **Set up an agent…** for installation instructions or the extensions folder.
-Once an agent is available, **Show setup for other agents** lists steps for
-the remaining tools. The IDs `vibe`,
+Once an agent is available, **Show setup for other agents** opens instructions for the remaining tools.
+Choose a name to read its steps. Switching instructions leaves the active
+conversation and its selected agent unchanged. The IDs `vibe`,
 `rista-codex`, `rista-claude`, `rista-opencode`, and `rista-grok` are reserved
 for those presets and cannot be used by a manifest agent. If no manifest agents
 are configured, **Open extensions folder** opens the vault extension directory

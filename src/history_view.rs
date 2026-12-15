@@ -207,10 +207,10 @@ pub(super) fn render_patch(diff: &str, cx: &App) -> impl IntoElement {
             };
             let row = div().w_full().px_1().rounded(cx.theme().radius).child(text);
             if line.starts_with('+') {
-                row.text_color(cx.theme().success)
+                row.text_color(cx.theme().foreground)
                     .bg(cx.theme().success.opacity(0.1))
             } else if line.starts_with('-') {
-                row.text_color(cx.theme().danger)
+                row.text_color(cx.theme().foreground)
                     .bg(cx.theme().danger.opacity(0.1))
             } else {
                 row.text_color(cx.theme().muted_foreground)

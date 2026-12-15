@@ -355,7 +355,7 @@ impl Workspace {
         }
         .into();
         let view = cx.entity();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
+        window.open_alert_dialog(cx, move |dialog, _, cx| {
             dialog
                 .title(title.clone())
                 .description(language.text(
@@ -368,7 +368,7 @@ impl Workspace {
                         .cancel_text(language.text("Cancel", "Avbryt"))
                         .ok_text(language.text("Delete", "Slett")),
                 )
-                .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
+                .ok_variant(crate::theme::destructive_action(cx))
                 .on_ok({
                     let view = view.clone();
                     let name = name.clone();

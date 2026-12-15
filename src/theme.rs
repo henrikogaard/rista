@@ -708,6 +708,22 @@ pub fn create_custom(
     anyhow::bail!("No available theme filename")
 }
 
+/// Keep normal text contrast for destructive actions, including hover and press.
+/// GPUI uses 20% of the custom border color for the resting fill.
+pub(crate) fn destructive_action(cx: &App) -> gpui_kit::component::button::ButtonVariant {
+    use gpui_kit::component::{
+        button::{ButtonCustomVariant, ButtonVariant},
+        ActiveTheme,
+    };
+    let danger = cx.theme().danger;
+    ButtonVariant::Custom(
+        ButtonCustomVariant::new(cx)
+            .color(danger.opacity(0.5))
+            .hover(danger.opacity(0.13))
+            .active(danger.opacity(0.16)),
+    )
+}
+
 /// Apply a mode from settings. `system` follows macOS appearance.
 pub fn set_theme_mode(mode: ThemeMode, cx: &mut App) {
     Theme::change(mode, None, cx);
@@ -744,6 +760,29 @@ mod tests {
                 ))
             })
             .collect()
+    }
+
+    #[test]
+    fn file_review_text_keeps_contrast_on_tinted_diffs_and_destructive_actions() {
+        use gpui_kit::{component::Colorize, Hsla};
+        for theme in builtin_json()["themes"].as_array().unwrap() {
+            let color =
+                |key: &str| Hsla::parse_hex(theme["colors"][key].as_str().unwrap()).unwrap();
+            for (token, opacity) in [
+                ("success.background", 0.10),
+                ("danger.background", 0.10),
+                ("danger.background", 0.13),
+                ("danger.background", 0.16),
+            ] {
+                let fill = color("background").blend(color(token).opacity(opacity));
+                let ratio = super::studio::pair::contrast(color("foreground"), fill);
+                assert!(
+                    ratio >= 4.5,
+                    "{} {token} at {opacity} = {ratio}",
+                    theme["name"]
+                );
+            }
+        }
     }
 
     #[test]

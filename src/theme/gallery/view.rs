@@ -460,7 +460,8 @@ impl Browser {
                         })),
                 )
                 .child(
-                    button("remove-confirm", l.text("Remove", "Fjern"), Change::Remove).danger(),
+                    button("remove-confirm", l.text("Remove", "Fjern"), Change::Remove)
+                        .with_variant(crate::theme::destructive_action(cx)),
                 );
         }
         let has_note = self.workspace.upgrade().is_some_and(|ws| {
