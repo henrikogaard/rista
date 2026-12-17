@@ -64,6 +64,7 @@ const RISTA_THEMES: &str = r##"{
         "secondary.foreground": "#c4c9d4",
         "secondary.hover.background": "#262c38",
         "secondary.active.background": "#303746",
+        "switch.background": "#a6adbc66",
         "danger.background": "#b26a6a",
         "danger.foreground": "#fbf4f4",
         "danger.hover.background": "#c07a7a",
@@ -163,6 +164,7 @@ const RISTA_THEMES: &str = r##"{
         "secondary.foreground": "#454b58",
         "secondary.hover.background": "#d8d5ca",
         "secondary.active.background": "#cdcabc",
+        "switch.background": "#60657466",
         "danger.background": "#a85f5f",
         "danger.foreground": "#fbf4f4",
         "danger.hover.background": "#b56e6e",
@@ -268,7 +270,7 @@ pub fn builtin_json() -> serde_json::Value {
             ("muted.background", "muted"),
             ("secondary.background", "muted"),
             ("secondary.hover.background", "border"),
-            ("secondary.active.background", "selection"),
+            ("secondary.active.background", "border"),
             ("tab.active.background", "muted"),
             ("list.hover.background", "muted"),
             ("accent.background", "muted"),
@@ -364,6 +366,9 @@ pub fn builtin_json() -> serde_json::Value {
                 theme["highlight"]["syntax"][key]["color"] = value.clone();
             }
         }
+        // An off switch is a quiet grey track, never a tint of the accent.
+        let quiet = theme["colors"]["muted.foreground"].as_str().unwrap();
+        theme["colors"]["switch.background"] = format!("{quiet}66").into();
         set["themes"].as_array_mut().unwrap().push(theme);
     }
     set

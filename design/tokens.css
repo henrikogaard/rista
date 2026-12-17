@@ -42,6 +42,7 @@
   --rista-secondary-foreground: #c4c9d4;
   --rista-secondary-hover-background: #262c38;
   --rista-secondary-active-background: #303746;
+  --rista-switch-background: #a6adbc66;
   --rista-danger-background: #b26a6a;
   --rista-danger-foreground: #fbf4f4;
   --rista-danger-hover-background: #c07a7a;
@@ -131,6 +132,7 @@
   --rista-secondary-foreground: #454b58;
   --rista-secondary-hover-background: #d8d5ca;
   --rista-secondary-active-background: #cdcabc;
+  --rista-switch-background: #60657466;
   --rista-danger-background: #a85f5f;
   --rista-danger-foreground: #fbf4f4;
   --rista-danger-hover-background: #b56e6e;
@@ -219,7 +221,8 @@
   --rista-secondary-background: #202d40;
   --rista-secondary-foreground: #c4c9d4;
   --rista-secondary-hover-background: #2c3b50;
-  --rista-secondary-active-background: #293f60;
+  --rista-secondary-active-background: #2c3b50;
+  --rista-switch-background: #a6adbc66;
   --rista-danger-background: #b26a6a;
   --rista-danger-foreground: #fbf4f4;
   --rista-danger-hover-background: #c07a7a;
@@ -308,7 +311,8 @@
   --rista-secondary-background: #e0eaf7;
   --rista-secondary-foreground: #454b58;
   --rista-secondary-hover-background: #ccd9eb;
-  --rista-secondary-active-background: #cdddf4;
+  --rista-secondary-active-background: #ccd9eb;
+  --rista-switch-background: #60657466;
   --rista-danger-background: #a85f5f;
   --rista-danger-foreground: #fbf4f4;
   --rista-danger-hover-background: #b56e6e;
@@ -398,6 +402,7 @@
   --rista-secondary-foreground: #d5c4a1;
   --rista-secondary-hover-background: #504945;
   --rista-secondary-active-background: #504945;
+  --rista-switch-background: #b2a18c66;
   --rista-danger-background: #fb4934;
   --rista-danger-foreground: #282828;
   --rista-danger-hover-background: #fb4934;
@@ -487,6 +492,7 @@
   --rista-secondary-foreground: #504945;
   --rista-secondary-hover-background: #d5c4a1;
   --rista-secondary-active-background: #d5c4a1;
+  --rista-switch-background: #665c5466;
   --rista-danger-background: #9d0006;
   --rista-danger-foreground: #ffffff;
   --rista-danger-hover-background: #9d0006;
@@ -576,6 +582,7 @@
   --rista-secondary-foreground: #e5e9f0;
   --rista-secondary-hover-background: #434c5e;
   --rista-secondary-active-background: #434c5e;
+  --rista-switch-background: #a5b1c266;
   --rista-danger-background: #bf616a;
   --rista-danger-foreground: #2e3440;
   --rista-danger-hover-background: #bf616a;
@@ -664,7 +671,8 @@
   --rista-secondary-background: #d8dee9;
   --rista-secondary-foreground: #3b4252;
   --rista-secondary-hover-background: #bbc5d5;
-  --rista-secondary-active-background: #cbd5e3;
+  --rista-secondary-active-background: #bbc5d5;
+  --rista-switch-background: #53617666;
   --rista-danger-background: #a33b48;
   --rista-danger-foreground: #ffffff;
   --rista-danger-hover-background: #a33b48;
@@ -753,7 +761,8 @@
   --rista-secondary-background: #073642;
   --rista-secondary-foreground: #93a1a1;
   --rista-secondary-hover-background: #27535e;
-  --rista-secondary-active-background: #164956;
+  --rista-secondary-active-background: #27535e;
+  --rista-switch-background: #8c9c9e66;
   --rista-danger-background: #dc322f;
   --rista-danger-foreground: #002b36;
   --rista-danger-hover-background: #dc322f;
@@ -842,7 +851,8 @@
   --rista-secondary-background: #eee8d5;
   --rista-secondary-foreground: #4b6269;
   --rista-secondary-hover-background: #cfc8b7;
-  --rista-secondary-active-background: #d8e1d8;
+  --rista-secondary-active-background: #cfc8b7;
+  --rista-switch-background: #53697066;
   --rista-danger-background: #c32a28;
   --rista-danger-foreground: #ffffff;
   --rista-danger-hover-background: #c32a28;
@@ -932,6 +942,7 @@
   --rista-secondary-foreground: #bac2de;
   --rista-secondary-hover-background: #45475a;
   --rista-secondary-active-background: #45475a;
+  --rista-switch-background: #a6adc866;
   --rista-danger-background: #f38ba8;
   --rista-danger-foreground: #1e1e2e;
   --rista-danger-hover-background: #f38ba8;
@@ -1020,7 +1031,8 @@
   --rista-secondary-background: #e6e9ef;
   --rista-secondary-foreground: #5c5f77;
   --rista-secondary-hover-background: #bcc0cc;
-  --rista-secondary-active-background: #ccd0da;
+  --rista-secondary-active-background: #bcc0cc;
+  --rista-switch-background: #5e617766;
   --rista-danger-background: #d20f39;
   --rista-danger-foreground: #ffffff;
   --rista-danger-hover-background: #d20f39;
@@ -1109,7 +1121,8 @@
   --rista-secondary-background: #342630;
   --rista-secondary-foreground: #c4c9d4;
   --rista-secondary-hover-background: #493440;
-  --rista-secondary-active-background: #50303d;
+  --rista-secondary-active-background: #493440;
+  --rista-switch-background: #a6adbc66;
   --rista-danger-background: #b26a6a;
   --rista-danger-foreground: #fbf4f4;
   --rista-danger-hover-background: #c07a7a;
@@ -1198,7 +1211,8 @@
   --rista-secondary-background: #f1e2e7;
   --rista-secondary-foreground: #454b58;
   --rista-secondary-hover-background: #e4cdd5;
-  --rista-secondary-active-background: #efd1dc;
+  --rista-secondary-active-background: #e4cdd5;
+  --rista-switch-background: #60657466;
   --rista-danger-background: #a85f5f;
   --rista-danger-foreground: #fbf4f4;
   --rista-danger-hover-background: #b56e6e;
@@ -1287,7 +1301,8 @@
   --rista-secondary-background: #2c2c2e;
   --rista-secondary-foreground: #d1d1d6;
   --rista-secondary-hover-background: #38383a;
-  --rista-secondary-active-background: #4a6b9c;
+  --rista-secondary-active-background: #38383a;
+  --rista-switch-background: #a1a1a666;
   --rista-danger-background: #ff453a;
   --rista-danger-foreground: #ffffff;
   --rista-danger-hover-background: #ff6961;
@@ -1376,7 +1391,8 @@
   --rista-secondary-background: #ededf0;
   --rista-secondary-foreground: #3a3a3c;
   --rista-secondary-hover-background: #d2d2d7;
-  --rista-secondary-active-background: #7b93b8;
+  --rista-secondary-active-background: #d2d2d7;
+  --rista-switch-background: #62626766;
   --rista-danger-background: #d70015;
   --rista-danger-foreground: #ffffff;
   --rista-danger-hover-background: #e5332a;
@@ -1465,7 +1481,8 @@
   --rista-secondary-background: #1c1c1e;
   --rista-secondary-foreground: #d1d1d6;
   --rista-secondary-hover-background: #2c2c2e;
-  --rista-secondary-active-background: #333336;
+  --rista-secondary-active-background: #2c2c2e;
+  --rista-switch-background: #8e8e9366;
   --rista-danger-background: #ff453a;
   --rista-danger-foreground: #ffffff;
   --rista-danger-hover-background: #ff6961;
@@ -1554,7 +1571,8 @@
   --rista-secondary-background: #f2f2f2;
   --rista-secondary-foreground: #333333;
   --rista-secondary-hover-background: #e0e0e0;
-  --rista-secondary-active-background: #e3e3e3;
+  --rista-secondary-active-background: #e0e0e0;
+  --rista-switch-background: #6e6e7366;
   --rista-danger-background: #d70015;
   --rista-danger-foreground: #ffffff;
   --rista-danger-hover-background: #e5332a;
