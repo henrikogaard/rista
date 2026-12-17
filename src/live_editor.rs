@@ -1179,6 +1179,12 @@ impl LiveView {
         selection.is_empty().then_some(selection.start)
     }
 
+    /// No block is open for editing and no caret has been placed yet.
+    pub(crate) fn is_untouched(&self, cx: &App) -> bool {
+        let editor = self.doc.read(cx).editor.read(cx);
+        self.active_range.is_none() && editor.selected_range() == (0..0) && editor.text().len() > 0
+    }
+
     pub fn focus_active_or_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let sel = self.doc.read(cx).editor.read(cx).selected_range();
         if self.document_selection(cx) != Some(sel.clone())

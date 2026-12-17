@@ -105,6 +105,8 @@ use toolbars::shortcut_tip;
 mod sections;
 #[path = "site_ui.rs"]
 mod site_ui;
+#[path = "source_menu.rs"]
+mod source_menu;
 #[path = "template_dialog.rs"]
 mod template_dialog;
 #[path = "template_workflows.rs"]
@@ -4919,14 +4921,8 @@ impl Workspace {
         let Some(doc) = self.active_doc().cloned() else {
             return;
         };
-        if doc.read(cx).is_canvas {
-            return;
-        }
         let text = text.to_string();
-        doc.update(cx, |doc, cx| {
-            doc.editor
-                .update(cx, |e, cx| e.insert(text.clone(), window, cx));
-        });
+        doc.update(cx, |doc, cx| doc.insert_at_caret(text, window, cx));
     }
 
     pub(crate) fn save_all(&mut self, cx: &mut Context<Self>) -> std::io::Result<()> {
@@ -6458,12 +6454,18 @@ impl Workspace {
     }
 
     fn on_move_line_up(&mut self, _: &MoveLineUp, window: &mut Window, cx: &mut Context<Self>) {
+        if self.needs_caret(cx) {
+            return;
+        }
         if let Some(doc) = self.active_doc().cloned() {
             doc.update(cx, |doc, cx| doc.move_block(false, window, cx));
         }
     }
 
     fn on_move_line_down(&mut self, _: &MoveLineDown, window: &mut Window, cx: &mut Context<Self>) {
+        if self.needs_caret(cx) {
+            return;
+        }
         if let Some(doc) = self.active_doc().cloned() {
             doc.update(cx, |doc, cx| doc.move_block(true, window, cx));
         }
@@ -6499,9 +6501,30 @@ impl Workspace {
         self.wrap("*", window, cx);
     }
 
+    /// A note just opened in Live has no caret on screen, and its source
+    /// caret waits at byte 0. Commands that change the line under the caret
+    /// would hit text nobody chose, so ask for a click instead.
+    fn needs_caret(&mut self, cx: &mut Context<Self>) -> bool {
+        let untouched = self.settings.view_mode == ViewMode::Live
+            && self
+                .active
+                .and_then(|ix| self.docs[ix].live.as_ref())
+                .is_some_and(|live| live.read(cx).is_untouched(cx));
+        if untouched {
+            self.note_status(
+                self.tr("Click in the text first.", "Klikk i teksten først."),
+                cx,
+            );
+        }
+        untouched
+    }
+
     /// Inline-formatting wrap — `**`, `*`, `~~`, `==` around the
     /// selection or the word under the caret (palette + ⌘I).
     fn wrap(&mut self, marker: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.needs_caret(cx) {
+            return;
+        }
         if self.settings.view_mode == ViewMode::Live {
             if let Some(live) = self.active.and_then(|ix| self.docs[ix].live.clone()) {
                 live.update(cx, |live, cx| live.apply_inline_wrap(marker, window, cx));
@@ -7852,6 +7875,9 @@ impl Workspace {
 
     /// Palette list toggles — bulleted/numbered/checklist.
     fn list_toggle(&mut self, style: &'static str, cx: &mut Context<Self>, window: &mut Window) {
+        if self.needs_caret(cx) {
+            return;
+        }
         if let Some(doc) = self.active_doc().cloned() {
             doc.update(cx, |doc, cx| doc.toggle_list(style, window, cx));
         }
@@ -7859,6 +7885,9 @@ impl Workspace {
 
     /// Palette heading toggles — `#`*N + ` ` per selected line.
     fn heading_toggle(&mut self, level: usize, cx: &mut Context<Self>, window: &mut Window) {
+        if self.needs_caret(cx) {
+            return;
+        }
         if let Some(doc) = self.active_doc().cloned() {
             doc.update(cx, |doc, cx| doc.toggle_heading(level, window, cx));
         }
@@ -7952,6 +7981,9 @@ impl Workspace {
 
     /// ⌘⇧K — delete the line(s) under the selection.
     fn on_delete_line(&mut self, _: &DeleteLine, window: &mut Window, cx: &mut Context<Self>) {
+        if self.needs_caret(cx) {
+            return;
+        }
         if let Some(doc) = self.active_doc().cloned() {
             doc.update(cx, |doc, cx| doc.delete_lines(window, cx));
         }
@@ -7964,6 +7996,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.needs_caret(cx) {
+            return;
+        }
         if let Some(doc) = self.active_doc().cloned() {
             doc.update(cx, |doc, cx| doc.duplicate_block(window, cx));
         }
@@ -7976,6 +8011,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.needs_caret(cx) {
+            return;
+        }
         if let Some(doc) = self.active_doc().cloned() {
             doc.update(cx, |doc, cx| doc.toggle_comment(window, cx));
         }
@@ -9062,11 +9100,17 @@ impl Workspace {
             PaletteCmd::MergeNote => self.defer_dialog(Self::show_merge_dialog, window, cx),
             PaletteCmd::ToggleCode => self.wrap("`", window, cx),
             PaletteCmd::ToggleQuote => {
+                if self.needs_caret(cx) {
+                    return;
+                }
                 if let Some(doc) = self.active_doc().cloned() {
                     doc.update(cx, |doc, cx| doc.toggle_line_prefix("> ", window, cx));
                 }
             }
             PaletteCmd::CodeBlock => {
+                if self.needs_caret(cx) {
+                    return;
+                }
                 if let Some(doc) = self.active_doc().cloned() {
                     doc.update(cx, |doc, cx| doc.toggle_fence(window, cx));
                 }
@@ -15872,7 +15916,7 @@ impl Workspace {
             .key_context("RistaEditor")
             .capture_any_mouse_down(cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                 if event.button == MouseButton::Right {
-                    context_doc.update(cx, |doc, cx| doc.prepare_spell_menu(event.position, cx));
+                    context_doc.update(cx, |doc, cx| doc.prepare_source_menu(event.position, cx));
                 } else if event.button == MouseButton::Left && event.modifiers.secondary() {
                     // ⌘+click in Source mode follows [[wikilinks]] and URLs under the clicked offset.
                     let doc = context_doc.clone();
@@ -16071,112 +16115,9 @@ impl Workspace {
                     .text_size(px(note_style.typography.editor_size.unwrap_or(metrics.size)))
                     .line_height(relative(metrics.line_height))
                     .context_menu(move |menu, _window, cx| {
-                        let spell_context = spell_doc.read(cx).spell_menu_context();
-                        let spell_id = spell_doc.entity_id().as_non_zero_u64().get();
-                        let mut menu = menu;
-                        if let Some(crate::document::SpellMenuContext {
-                            revision: spell_revision,
-                            range,
-                            word,
-                            suggestions,
-                        }) = spell_context
-                        {
-                            let mut spelling = gpui_kit::component::native_menu::NativeMenu::new();
-                            let no_suggestions = suggestions.is_empty();
-                            for suggestion in suggestions {
-                                spelling = spelling.menu(
-                                    suggestion.clone(),
-                                    Box::new(SpellCorrection {
-                                        document_id: spell_id,
-                                        revision: spell_revision,
-                                        start: range.start,
-                                        end: range.end,
-                                        original: word.clone(),
-                                        replacement: suggestion,
-                                    }),
-                                );
-                            }
-                            if no_suggestions {
-                                spelling = spelling.menu(
-                                    language.text("No suggestions", "Ingen forslag"),
-                                    Box::new(SpellNoSuggestions),
-                                );
-                            }
-                            spelling = spelling
-                                .separator()
-                                .menu(
-                                    language.text("Add to dictionary", "Legg til i ordliste"),
-                                    Box::new(SpellLearn {
-                                        document_id: spell_id,
-                                        revision: spell_revision,
-                                        start: range.start,
-                                        end: range.end,
-                                        original: word.clone(),
-                                    }),
-                                )
-                                .menu(
-                                    language.text("Ignore", "Ignorer"),
-                                    Box::new(SpellIgnore {
-                                        document_id: spell_id,
-                                        revision: spell_revision,
-                                        start: range.start,
-                                        end: range.end,
-                                        original: word,
-                                    }),
-                                );
-                            menu =
-                                menu.submenu(language.text("Spelling", "Stavekontroll"), spelling);
-                        }
-                        menu = menu
-                            .menu("Cut", Box::new(input::Cut))
-                            .menu("Copy", Box::new(input::Copy))
-                            .menu("Paste", Box::new(input::Paste))
-                            .menu("Select All", Box::new(input::SelectAll))
-                            .separator()
-                            .menu("Italic", Box::new(ToggleItalic))
-                            .submenu(
-                                "Highlight color",
-                                preview::HIGHLIGHT_COLORS
-                                    .iter()
-                                    .fold(
-                                        gpui_kit::component::native_menu::NativeMenu::new(),
-                                        |menu, (emoji, name)| {
-                                            menu.menu(
-                                                format!("{emoji} {name}"),
-                                                Box::new(SetHighlightColor { emoji }),
-                                            )
-                                        },
-                                    )
-                                    .separator()
-                                    .menu("No color", Box::new(SetHighlightColor { emoji: "" })),
-                            )
-                            .menu("Task checkbox", Box::new(ToggleCheckbox));
-                        // Only offered when the caret or selection is on an open task.
-                        if !spell_doc.read(cx).selected_task_lines(cx).is_empty() {
-                            menu = menu.menu(
-                                language.text("Edit task due date…", "Rediger frist for oppgave…"),
-                                Box::new(EditTaskDate),
-                            ).menu(
-                                language.text("Move to daily or weekly note…", "Flytt til dags- eller ukenotat…"),
-                                Box::new(ScheduleTask),
-                            );
-                        }
-                        menu.menu("Toggle comment", Box::new(ToggleComment))
-                            .separator()
-                            .menu("Move line up", Box::new(MoveLineUp))
-                            .menu("Move line down", Box::new(MoveLineDown))
-                            .menu("Duplicate line", Box::new(DuplicateBlock))
-                            .menu("Delete line", Box::new(DeleteLine))
-                            .separator()
-                            .menu("Open link under cursor", Box::new(FollowLink))
-                            .menu(
-                                language.text("Copy link to block", "Kopier lenke til blokk"),
-                                Box::new(CopyBlockLink),
-                            )
-                            .menu(
-                                language.text("Copy embed to block", "Kopier innbygging av blokk"),
-                                Box::new(CopyBlockEmbed),
-                            )
+                        let context = spell_doc.read(cx).source_menu_context();
+                        let id = spell_doc.entity_id().as_non_zero_u64().get();
+                        source_menu::build(menu, context, id, language)
                     });
                 // `cssclasses:` per-note override — `wide` lifts the
                 // readable-width cap for this note, `narrow`/`readable`
@@ -16343,9 +16284,7 @@ impl Workspace {
             None
         };
         if let Some(markup) = markup {
-            doc.update(cx, |doc, cx| {
-                doc.editor.update(cx, |e, cx| e.insert(markup, window, cx));
-            });
+            doc.update(cx, |doc, cx| doc.insert_at_caret(markup, window, cx));
         }
     }
 
@@ -16492,8 +16431,7 @@ impl Workspace {
         self.refresh_image_index(cx);
         if let Some(doc) = self.active_doc().cloned() {
             doc.update(cx, |doc, cx| {
-                doc.editor
-                    .update(cx, |editor, cx| editor.insert(links.join("\n"), window, cx));
+                doc.insert_at_caret(links.join("\n"), window, cx)
             });
         }
         true
@@ -16569,11 +16507,7 @@ impl Workspace {
             return;
         }
         let text = format!("![[{name}]]");
-        doc.update(cx, |doc, cx| {
-            doc.editor.update(cx, |editor, cx| {
-                editor.insert(text, window, cx);
-            });
-        });
+        doc.update(cx, |doc, cx| doc.insert_at_caret(text, window, cx));
     }
 
     fn attachments_dir(&self, note_path: Option<&Path>, cx: &App) -> Option<PathBuf> {

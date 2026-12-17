@@ -19,6 +19,7 @@ use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::*;
 use std::io;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -137,6 +138,12 @@ pub(crate) struct SpellMenuContext {
     pub(crate) suggestions: Vec<String>,
 }
 
+/// What the source editor's right-click menu shows for the clicked spot.
+pub(crate) struct SourceMenuContext {
+    pub(crate) on_task: bool,
+    pub(crate) spelling: Option<SpellMenuContext>,
+}
+
 pub type ImageResolver = Rc<dyn Fn(&str) -> Option<PathBuf>>;
 
 pub enum DocumentEvent {
@@ -230,6 +237,7 @@ pub struct Document {
     spell_request_key: Option<SpellRequestKey>,
     spell_request_pending: bool,
     spell_menu_context: Option<SpellMenuContext>,
+    menu_on_task: bool,
     composer_undo: Vec<ComposerHistoryEntry>,
     composer_redo: Vec<ComposerHistoryEntry>,
     composer_history_token: u64,
@@ -510,6 +518,7 @@ impl Document {
             spell_request_key: None,
             spell_request_pending: false,
             spell_menu_context: None,
+            menu_on_task: false,
             composer_undo: Vec::new(),
             composer_redo: Vec::new(),
             composer_history_token: 0,
@@ -1966,6 +1975,7 @@ impl Document {
         if self.is_canvas {
             return;
         }
+        self.caret_into_body(cx);
         self.editor.update(cx, |editor, cx| {
             let doc = editor.value().to_string();
             let (frontmatter, body) = crate::templater::merge_into(&doc, expanded);
@@ -3094,6 +3104,7 @@ impl Document {
         if self.is_canvas {
             return;
         }
+        self.caret_into_body(cx);
         self.editor.update(cx, |editor, cx| {
             let sel = editor.selected_range();
             let text = editor.value().to_string();
@@ -3120,6 +3131,7 @@ impl Document {
         if self.is_canvas {
             return;
         }
+        self.caret_into_body(cx);
         self.editor.update(cx, |editor, cx| {
             let sel = editor.selected_range();
             let text = editor.value().to_string();
@@ -3143,6 +3155,7 @@ impl Document {
         if self.is_canvas {
             return;
         }
+        self.caret_into_body(cx);
         self.editor.update(cx, |editor, cx| {
             let sel = editor.selected_range();
             let text = editor.value().to_string();
@@ -3167,6 +3180,7 @@ impl Document {
         if self.is_canvas {
             return;
         }
+        self.caret_into_body(cx);
         self.editor.update(cx, |editor, cx| {
             let text = editor.value().to_string();
             let mut n = 1usize;
@@ -3196,6 +3210,7 @@ impl Document {
         if self.is_canvas {
             return;
         }
+        self.caret_into_body(cx);
         self.editor.update(cx, |editor, cx| {
             let sel = editor.selected_range();
             let text = editor.value().to_string();
@@ -3312,6 +3327,7 @@ impl Document {
         if self.is_canvas {
             return;
         }
+        self.caret_into_body(cx);
         self.editor.update(cx, |editor, cx| {
             let text = editor.value().to_string();
             let sel = editor.selected_range();
@@ -3361,6 +3377,35 @@ impl Document {
         });
     }
 
+    /// Insert `text` at the caret for a command, a drop or an import.
+    pub(crate) fn insert_at_caret(
+        &mut self,
+        text: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_canvas {
+            return;
+        }
+        self.caret_into_body(cx);
+        let text = text.into();
+        self.editor
+            .update(cx, |editor, cx| editor.insert(text, window, cx));
+    }
+
+    /// Move an untouched caret from above the properties to the first line of
+    /// the text, so a command can't break the properties block.
+    fn caret_into_body(&mut self, cx: &mut Context<Self>) {
+        self.editor.update(cx, |editor, cx| {
+            let text = editor.value();
+            if let Some(at) =
+                crate::properties::caret_below_frontmatter(&text, &editor.selected_range())
+            {
+                editor.set_selected_range(at..at, cx);
+            }
+        });
+    }
+
     /// Toggle `marker` (`**`, `*`, `~~`, `==`) around the selection —
     /// the inline formatting toggle. With no selection it wraps
     /// the word under the caret; already-wrapped text unwraps.
@@ -3368,6 +3413,7 @@ impl Document {
         if self.is_canvas {
             return;
         }
+        self.caret_into_body(cx);
         let editor = self.editor.read(cx);
         let text = editor.value();
         let sel = editor.selected_range();
@@ -3389,6 +3435,7 @@ impl Document {
         if self.is_canvas {
             return;
         }
+        self.caret_into_body(cx);
         self.editor.update(cx, |editor, cx| {
             let sel = editor.selected_range();
             let text = editor.value().to_string();
@@ -3434,6 +3481,7 @@ impl Document {
         if self.is_canvas {
             return;
         }
+        self.caret_into_body(cx);
         self.editor.update(cx, |editor, cx| {
             let sel = editor.selected_range();
             let text = editor.value().to_string();
@@ -3506,6 +3554,7 @@ impl Document {
         if self.is_canvas {
             return;
         }
+        self.caret_into_body(cx);
         self.editor.update(cx, |editor, cx| {
             let sel = editor.selected_range();
             let text = editor.value().to_string();
@@ -3596,6 +3645,7 @@ impl Document {
         if self.is_canvas {
             return;
         }
+        self.caret_into_body(cx);
         self.editor.update(cx, |editor, cx| {
             let sel = editor.selected_range();
             let text = editor.value().to_string();
@@ -4103,7 +4153,11 @@ impl Document {
         });
     }
 
-    pub(crate) fn prepare_spell_menu(&mut self, position: Point<Pixels>, cx: &App) {
+    /// Read everything the right-click menu needs before it opens. GPUI calls
+    /// the menu builder while the editor entity is leased for update, and
+    /// reading it there aborts the app.
+    pub(crate) fn prepare_source_menu(&mut self, position: Point<Pixels>, cx: &App) {
+        self.menu_on_task = self.open_task_at(position, cx);
         self.spell_menu_context =
             self.spell_context_at(position, cx)
                 .map(|(range, word, suggestions)| SpellMenuContext {
@@ -4114,12 +4168,46 @@ impl Document {
                 });
     }
 
-    // GPUI calls the menu builder while its editor entity is leased for update.
-    pub(crate) fn spell_menu_context(&self) -> Option<SpellMenuContext> {
-        self.spell_menu_context
-            .as_ref()
-            .filter(|context| self.spell_enabled && context.revision == self.revision)
-            .cloned()
+    pub(crate) fn source_menu_context(&self) -> SourceMenuContext {
+        SourceMenuContext {
+            on_task: self.menu_on_task,
+            spelling: self
+                .spell_menu_context
+                .as_ref()
+                .filter(|context| self.spell_enabled && context.revision == self.revision)
+                .cloned(),
+        }
+    }
+
+    /// A right-click inside the selection keeps it. Anywhere else the caret
+    /// moves to the clicked line, so look for an open task there.
+    fn open_task_at(&self, position: Point<Pixels>, cx: &App) -> bool {
+        let editor = self.editor.read(cx);
+        let text = editor.value();
+        let covers = |range: Range<usize>| {
+            let top = editor.range_to_bounds(&(range.start..range.start));
+            let bottom = editor.range_to_bounds(&(range.end..range.end));
+            top.zip(bottom).is_some_and(|(top, bottom)| {
+                position.y >= top.top() && position.y <= bottom.bottom()
+            })
+        };
+        let selection = editor.selected_range();
+        if !selection.is_empty() && covers(selection.clone()) {
+            return !crate::schedule_tasks::tasks_in_selection(&text, selection).is_empty();
+        }
+        let mut start = 0;
+        let lines: Vec<_> = text
+            .split_inclusive('\n')
+            .map(|line| {
+                let range = start..start + line.trim_end_matches('\n').len();
+                start += line.len();
+                range
+            })
+            .collect();
+        crate::properties::open_task_lines(&text)
+            .into_iter()
+            .filter_map(|(line, _)| lines.get(line - 1).cloned())
+            .any(covers)
     }
 
     fn spell_context_at(

@@ -37,6 +37,14 @@ pub fn frontmatter_span(text: &str) -> Option<Range<usize>> {
     None
 }
 
+/// Where a command should insert when the caret still sits at byte 0, above
+/// the properties. Text placed there would push the opening `---` off the
+/// first line, and the whole block would stop being read as properties.
+pub(crate) fn caret_below_frontmatter(text: &str, selection: &Range<usize>) -> Option<usize> {
+    let span = frontmatter_span(text)?;
+    (selection.start == 0 && selection.end == 0).then_some(span.end)
+}
+
 /// YAML body inside the frontmatter block (between the delimiters).
 pub(crate) fn frontmatter_yaml(text: &str) -> Option<String> {
     let span = frontmatter_span(text)?;
@@ -1192,8 +1200,8 @@ pub fn open_properties(
 #[cfg(test)]
 mod tests {
     use super::{
-        initial_control_value, row_kind, row_value_text, value_from_text, vault_schema, PropKind,
-        PropertyControl,
+        caret_below_frontmatter, initial_control_value, row_kind, row_value_text, value_from_text,
+        vault_schema, PropKind, PropertyControl,
     };
     use serde_yaml::Value;
     use std::path::PathBuf;
@@ -1208,6 +1216,17 @@ mod tests {
         ));
         std::fs::create_dir_all(&root).unwrap();
         root
+    }
+
+    #[test]
+    fn commands_at_an_untouched_caret_stay_below_the_properties() {
+        let raw = "---\ntags: [a]\n---\n\n# Title\n";
+        assert_eq!(caret_below_frontmatter(raw, &(0..0)), Some(18));
+        assert_eq!(&raw[18..], "\n# Title\n");
+        // A caret or selection someone placed stays where it is.
+        assert_eq!(caret_below_frontmatter(raw, &(20..20)), None);
+        assert_eq!(caret_below_frontmatter(raw, &(0..9)), None);
+        assert_eq!(caret_below_frontmatter("# Title\n", &(0..0)), None);
     }
 
     #[test]
