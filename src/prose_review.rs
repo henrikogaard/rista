@@ -132,10 +132,14 @@ impl Workspace {
             view.scan(&self.settings, cx);
             view
         });
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, _, cx| {
             dialog
-                .title(language.text("Prose assistance", "Skrivehjelp"))
-                .w(px(510.))
+                .named_dialog(
+                    language.text("Prose assistance", "Skrivehjelp"),
+                    DialogSize::Medium,
+                    language,
+                    cx,
+                )
                 .child(view.clone())
         });
     }
@@ -327,8 +331,7 @@ impl Review {
         choices.sort_by_key(|code| (!selected.contains(code), prose::language_name(code, ui)));
         let view = cx.weak_entity();
         Button::new("review-languages")
-            .small()
-            .label(ui.text("Languages…", "Språk…"))
+            .label(ui.text("Choose…", "Velg…"))
             .dropdown_menu(move |menu, _, _| {
                 let system = view.clone();
                 let mut menu = menu
@@ -381,114 +384,122 @@ impl Render for Review {
         let ui = settings.language;
         let options = settings.prose;
         let toggle = |id: &'static str,
-                      label: &'static str,
+                      name: &'static str,
+                      detail: Option<&'static str>,
+                      on: bool,
                       enabled: bool,
                       patch: fn(&mut Settings)| {
-            Button::new(id)
-                .small()
-                .label(label)
-                .selected(enabled)
-                .toggled(enabled)
-                .on_click(cx.listener(move |this, _, window, cx| this.change(patch, window, cx)))
+            let change =
+                cx.listener(move |this, _: &bool, window, cx| this.change(patch, window, cx));
+            crate::dialogs::switch_row(id, name, detail, on, enabled, cx, change)
         };
-        let muted = cx.theme().muted_foreground;
         let missing = settings
             .spellcheck_languages
             .iter()
             .filter(|code| !self.installed.contains(code))
             .cloned()
             .collect::<Vec<_>>();
+        let quotes = if prose::norwegian_quotes(&settings.spellcheck_languages, ui) {
+            "\"hei\" → «hei»"
+        } else {
+            "\"hi\" → “hi”"
+        };
+        let section = |name| Metrics::get(cx).section(name, cx);
+        let spelling = spellcheck::is_supported();
         let mut body = v_flex()
-            .gap_2()
-            .text_sm()
-            .child(ui.text("While typing", "Mens du skriver"))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(toggle(
-                        "smart-quotes",
-                        ui.text("Smart quotes", "Smarte anførselstegn"),
-                        options.quotes,
-                        |s| s.prose.quotes ^= true,
-                    ))
-                    .child(toggle(
-                        "smart-dashes",
-                        ui.text("Dashes", "Tankestreker"),
-                        options.dashes,
-                        |s| s.prose.dashes ^= true,
-                    ))
-                    .child(toggle(
-                        "smart-dots",
-                        ui.text("Ellipses", "Tre prikker"),
-                        options.ellipses,
-                        |s| s.prose.ellipses ^= true,
-                    )),
-            )
-            .child(div().text_xs().text_color(muted).child(ui.text(
-                "Undo restores typed punctuation. These rules skip pasted text.",
-                "Angre gjenoppretter tegnene du skrev. Reglene hopper over innlimt tekst.",
-            )))
-            .child(
-                div()
-                    .mt_2()
-                    .child(ui.text("Review this note", "Se gjennom notatet")),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(
-                        toggle(
-                            "prose-spelling",
-                            ui.text("Spelling", "Stavekontroll"),
-                            settings.spellcheck_enabled && spellcheck::is_supported(),
-                            |s| s.spellcheck_enabled ^= true,
-                        )
-                        .disabled(!spellcheck::is_supported()),
+            .w_full()
+            .gap_1()
+            .child(section(ui.text("While you type", "Mens du skriver")))
+            .child(toggle(
+                "smart-quotes",
+                ui.text("Smart quotes", "Smarte anførselstegn"),
+                Some(quotes),
+                options.quotes,
+                true,
+                |s| s.prose.quotes ^= true,
+            ))
+            .child(toggle(
+                "smart-dashes",
+                ui.text("Dashes", "Tankestreker"),
+                Some("-- → —"),
+                options.dashes,
+                true,
+                |s| s.prose.dashes ^= true,
+            ))
+            .child(toggle(
+                "smart-dots",
+                ui.text("Ellipses", "Tre prikker"),
+                Some("... → …"),
+                options.ellipses,
+                true,
+                |s| s.prose.ellipses ^= true,
+            ))
+            .child(crate::dialogs::hint(
+                ui.text(
+                    "Undo brings back what you typed. Pasted text is left alone.",
+                    "Angre gir deg tilbake det du skrev. Innlimt tekst røres ikke.",
+                ),
+                cx,
+            ))
+            .child(section(ui.text("In this note", "I dette notatet")).mt_3())
+            .child(toggle(
+                "prose-spelling",
+                ui.text("Spelling", "Stavekontroll"),
+                (!spelling).then(|| ui.text("Needs macOS", "Krever macOS")),
+                settings.spellcheck_enabled && spelling,
+                spelling,
+                |s| s.spellcheck_enabled ^= true,
+            ))
+            .child(toggle(
+                "prose-grammar",
+                ui.text("Grammar", "Grammatikk"),
+                Some(ui.text("Checked on this computer", "Sjekkes på denne maskinen")),
+                options.grammar,
+                true,
+                |s| s.prose.grammar ^= true,
+            ))
+            .when(spelling, |body| {
+                let chosen = if !missing.is_empty() {
+                    format!(
+                        "{} {}",
+                        ui.text("Not installed:", "Ikke installert:"),
+                        missing.join(", ")
                     )
-                    .child(toggle(
-                        "prose-grammar",
-                        ui.text("Grammar", "Grammatikk"),
-                        options.grammar,
-                        |s| s.prose.grammar ^= true,
-                    ))
-                    .when(spellcheck::is_supported(), |row| {
-                        row.child(self.language_menu(settings, cx))
-                    }),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(if !spellcheck::is_supported() {
-                        ui.text(
-                            "Spelling requires macOS. Grammar runs locally.",
-                            "Stavekontroll krever macOS. Grammatikk sjekkes lokalt.",
+                } else if settings.spellcheck_languages.is_empty() {
+                    ui.text("System languages", "Systemspråk").to_owned()
+                } else {
+                    settings
+                        .spellcheck_languages
+                        .iter()
+                        .map(|s| prose::language_name(s, ui))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                body.child(
+                    h_flex()
+                        .w_full()
+                        .gap_3()
+                        .py_1()
+                        .justify_between()
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(ui.text("Languages", "Språk"))
+                                .child(crate::dialogs::hint(chosen, cx)),
                         )
-                        .to_owned()
-                    } else if !missing.is_empty() {
-                        format!(
-                            "{} {}",
-                            ui.text("Unavailable languages", "Utilgjengelige språk"),
-                            missing.join(", ")
-                        )
-                    } else if settings.spellcheck_languages.is_empty() {
-                        ui.text("System languages", "Systemspråk").to_owned()
-                    } else {
-                        settings
-                            .spellcheck_languages
-                            .iter()
-                            .map(|s| prose::language_name(s, ui))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    }),
-            );
+                        .child(self.language_menu(settings, cx)),
+                )
+            });
         if self.unavailable {
-            body = body.child(div().text_color(cx.theme().danger).child(ui.text(
-                "Spelling unavailable. Check your languages.",
-                "Stavekontroll er utilgjengelig. Sjekk språkvalgene.",
-            )));
+            body = body.child(crate::dialogs::problem(
+                "spelling-unavailable",
+                ui.text(
+                    "Spelling is unavailable. Check your languages.",
+                    "Stavekontroll er utilgjengelig. Sjekk språkvalgene.",
+                ),
+                cx,
+            ));
         }
         let status = if self.document.is_none() {
             ui.text(
@@ -514,38 +525,60 @@ impl Render for Review {
                 .count()
                 + 1;
             let original = &text[f.range.clone()];
-            body = body
-                .child(div().mt_2().text_color(muted).child(format!(
-                    "{} · {} {line}",
-                    category,
-                    ui.text("Line", "Linje")
-                )))
-                .child(div().font_semibold().truncate().child(original.to_owned()))
-                .child(h_flex().gap_1().flex_wrap().children(
-                    self.suggestions.iter().enumerate().map(|(i, fix)| {
-                        let fix = fix.clone();
-                        Button::new(("prose-replace", i))
-                            .small()
-                            .label(fix.clone())
-                            .accessibility_label(format!(
-                                "{} {fix}",
-                                ui.text("Replace with", "Erstatt med")
-                            ))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.act(Some(&fix), window, cx)
+            body = body.child(
+                v_flex()
+                    .mt_2()
+                    .p_3()
+                    .gap_2()
+                    .rounded(cx.theme().radius)
+                    .bg(cx.theme().muted)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap_2()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_semibold()
+                                    .child(original.to_owned()),
+                            )
+                            .child(crate::dialogs::hint(
+                                format!("{category} · {} {line}", ui.text("Line", "Linje")),
+                                cx,
+                            )),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_1p5()
+                            .flex_wrap()
+                            .children(self.suggestions.iter().enumerate().map(|(i, fix)| {
+                                let fix = fix.clone();
+                                Button::new(("prose-replace", i))
+                                    .label(fix.clone())
+                                    .accessibility_label(format!(
+                                        "{} {fix}",
+                                        ui.text("Replace with", "Erstatt med")
+                                    ))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.act(Some(&fix), window, cx)
+                                    }))
                             }))
-                    }),
-                ))
-                .child(
-                    Button::new("review-ignore")
-                        .small()
-                        .label(if f.grammar.is_some() {
-                            ui.text("Ignore once", "Ignorer én gang")
-                        } else {
-                            ui.text("Ignore word", "Ignorer ord")
-                        })
-                        .on_click(cx.listener(|this, _, window, cx| this.act(None, window, cx))),
-                );
+                            .child(
+                                Button::new("review-ignore")
+                                    .ghost()
+                                    .label(if f.grammar.is_some() {
+                                        ui.text("Ignore once", "Ignorer én gang")
+                                    } else {
+                                        ui.text("Ignore word", "Ignorer ord")
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.act(None, window, cx)
+                                    })),
+                            ),
+                    ),
+            );
             if self.suggestions.is_empty() {
                 ui.text("No replacements found.", "Fant ingen erstatninger.")
             } else {
@@ -557,7 +590,7 @@ impl Render for Review {
         } else {
             ui.text("No more suggestions.", "Ingen flere forslag.")
         };
-        body.child(div().text_xs().text_color(muted).child(status))
+        body.child(crate::dialogs::hint(status, cx).mt_1())
             .into_any_element()
     }
 }

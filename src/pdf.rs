@@ -1,3 +1,4 @@
+use crate::workspace_design::TypeScale as _;
 use crate::{pdf_backend as backend, settings::Language};
 use gpui_kit::{
     base::ElementExt,
@@ -543,7 +544,7 @@ impl PdfView {
             .child(content)
             .child(
                 div()
-                    .text_xs()
+                    .text_caption()
                     .text_color(cx.theme().muted_foreground)
                     .child(format!("{}", page + 1)),
             )
@@ -586,7 +587,7 @@ impl Render for PdfView {
                     ),
             )
             .child(Input::new(&self.page_input).w(px(48.)))
-            .child(div().text_xs().child(format!(
+            .child(div().text_caption().child(format!(
                 "{} / {count}",
                 if count == 0 { 0 } else { current + 1 }
             )))
@@ -687,7 +688,7 @@ impl Render for PdfView {
                                 .disabled(self.search_busy)
                                 .on_click(cx.listener(|this, _, _, cx| this.search(cx))),
                         )
-                        .child(div().text_xs().child(if self.search_busy {
+                        .child(div().text_caption().child(if self.search_busy {
                             language.text("Searching…", "Søker…").to_string()
                         } else {
                             format!(
@@ -739,7 +740,7 @@ impl Render for PdfView {
                     v_flex()
                         .p_2()
                         .gap_2()
-                        .text_sm()
+                        .text_label()
                         .child(error_message(error, language))
                         .child(
                             Button::new("pdf-open-external")

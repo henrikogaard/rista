@@ -1,6 +1,7 @@
 //! A local preview. A draft never changes GPUI's process-wide theme.
 use super::pair::{color, contrast};
 use crate::settings::Language;
+use crate::workspace_design::TypeScale as _;
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme};
 use gpui_kit::prelude::FluentBuilder;
@@ -35,7 +36,7 @@ pub fn note(
         .overflow_hidden()
         .bg(bg)
         .text_color(fg)
-        .text_xs()
+        .text_caption()
         .when(!compact, |row| {
             row.child(
                 v_flex()
@@ -175,7 +176,7 @@ pub fn note(
                 .flex_shrink_0()
                 .w_full()
                 .justify_between()
-                .text_xs()
+                .text_caption()
                 .flex_wrap()
                 .gap_1()
                 .children(metrics.into_iter().map(|(label, ratio)| {
@@ -191,7 +192,7 @@ pub fn note(
         .child(
             div()
                 .flex_shrink_0()
-                .text_xs()
+                .text_caption()
                 .text_color(cx.theme().muted_foreground)
                 .child(t(
                     "Aim for 4.5∶1 or more for small text.",

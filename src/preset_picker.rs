@@ -81,14 +81,15 @@ impl Workspace {
             include_themes: false,
             review: None,
         });
-        window.open_dialog(cx, move |dialog, window, _| {
+        window.open_dialog(cx, move |dialog, _, cx| {
             let workspace = workspace.clone();
             dialog
                 .named_dialog(
                     language.text("Workspace presets", "Forhåndsvalg for arbeidsområdet"),
+                    DialogSize::Large,
                     language,
+                    cx,
                 )
-                .w(px(630.).min(window.viewport_size().width - px(28.)))
                 .child(picker.clone())
                 .on_close(move |_, window, cx| {
                     let _ = workspace.update(cx, |this, cx| {
@@ -618,7 +619,7 @@ impl Picker {
         } else {
             l.text("Export setup", "Eksporter oppsett")
         };
-        let mut body = v_flex().w_full().flex_none().gap_2().text_sm().child(
+        let mut body = v_flex().w_full().flex_none().gap_2().text_label().child(
             div()
                 .font_semibold()
                 .child(format!("{heading} · {}", review.setup.name)),
@@ -659,7 +660,7 @@ impl Picker {
                 ViewMode::Preview => Tool::Preview,
             };
             body = body.child(self.preview(&draft, size.width, cx))
-                .child(div().text_xs().child(format!("{} · {}", mode.label(l), l.text(
+                .child(div().text_caption().child(format!("{} · {}", mode.label(l), l.text(
                     "A new copy in this vault. Developer tools stay hidden. Undo last apply restores your layout.",
                     "En ny kopi i dette hvelvet. Utviklerverktøy skjules. Angre siste bruk gjenoppretter oppsettet.",
                 ))));
@@ -668,7 +669,7 @@ impl Picker {
                     let label = l.text("Use themes in this vault", "Bruk temaer i dette hvelvet");
                     body = body.child(
                         div()
-                            .text_xs()
+                            .text_caption()
                             .child(format!("{} / {}", themes.dark, themes.light)),
                     );
                     body = body.child(
@@ -708,7 +709,7 @@ impl Picker {
                         .role(Role::Status)
                         .aria_label(status.clone())
                         .text_color(cx.theme().foreground)
-                        .text_xs()
+                        .text_caption()
                         .child(status),
                 );
             }
@@ -717,7 +718,7 @@ impl Picker {
                 "Navn på den importerte kopien",
             );
             body = body
-                .child(div().text_xs().child(name))
+                .child(div().text_caption().child(name))
                 .child(Input::new(input).small().aria_label(name));
             let input = input.clone();
             actions = actions.child(
@@ -750,7 +751,7 @@ impl Picker {
             l.text("File contents", "Filinnhold")
         };
         body = body
-            .child(div().text_xs().font_medium().child(label))
+            .child(div().text_caption().font_medium().child(label))
             .child(
                 Textarea::new(&review.contents)
                     .aria_label(label)
@@ -773,7 +774,7 @@ impl Picker {
                         .id("setup-error")
                         .role(Role::Status)
                         .aria_label(error)
-                        .text_sm()
+                        .text_label()
                         .text_color(cx.theme().danger)
                         .child(error),
                 )
@@ -933,7 +934,7 @@ impl Render for Picker {
         };
         let caption = |text: &'static str| {
             div()
-                .text_xs()
+                .text_caption()
                 .text_color(cx.theme().muted_foreground)
                 .child(text)
         };
@@ -950,7 +951,7 @@ impl Render for Picker {
             .child(choices)
             .child(self.preview(&self.draft, window.viewport_size().width, cx))
             .when_some(self.draft.themes.as_ref(), |col, themes| {
-                col.child(div().text_xs().child(format!(
+                col.child(div().text_caption().child(format!(
                     "{} · {} / {}",
                     l.text(
                         "Vault themes if available",
@@ -1021,7 +1022,7 @@ impl Render for Picker {
                     div()
                         .id("preset-error")
                         .role(Role::Status)
-                        .text_sm()
+                        .text_label()
                         .text_color(cx.theme().danger)
                         .child(error),
                 )
@@ -1054,7 +1055,7 @@ impl Render for Picker {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_sm()
+                            .text_label()
                             .text_color(cx.theme().muted_foreground)
                             .child(name),
                     )

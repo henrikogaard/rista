@@ -212,8 +212,8 @@ impl Workspace {
             })
             .collect();
         window.open_dialog(cx, move |dialog, window, cx| {
-            let mut list = v_flex().w_full().gap_3().text_sm()
-                .child(div().text_xs().text_color(cx.theme().muted_foreground).child(root.display().to_string()))
+            let mut list = v_flex().w_full().gap_3().text_label()
+                .child(div().text_caption().text_color(cx.theme().muted_foreground).child(root.display().to_string()))
                 .child(lang.text("Review access for this vault. Run enabled commands from the command palette.", "Vurder tilgang for dette hvelvet. Kjør aktiverte kommandoer fra kommandopaletten."))
                 .child(h_flex().child(Button::new("reload-plugins").small().label(lang.text("Reload", "Last på nytt"))
                     .on_click({
@@ -247,7 +247,7 @@ impl Workspace {
                     list = list.child(h_flex().w_full().gap_2()
                         .child(v_flex().flex_1().min_w_0()
                             .child(div().font_semibold().child(label.clone()))
-                            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(status)))
+                            .child(div().text_caption().text_color(cx.theme().muted_foreground).child(status)))
                         .child(Button::new(("review-plugin", i)).small().label(review)
                             .accessibility_label(format!("{review} {label} · {status}"))
                             .on_click(move |_, window, cx| {
@@ -259,8 +259,7 @@ impl Workspace {
                 let error = lang.text("Could not read plugin-access.json. Plugins are disabled.", "Kunne ikke lese plugin-access.json. Utvidelsene er deaktivert.");
                 list = list.child(div().id("access-error").role(Role::Alert).aria_label(error).text_color(cx.theme().danger).child(error));
             }
-            dialog.named_dialog(lang.text("Manage plugins", "Administrer utvidelser"), lang)
-                .w(px(560.).min(window.viewport_size().width - px(24.)))
+            dialog.named_dialog(lang.text("Manage plugins", "Administrer utvidelser"), DialogSize::Medium, lang, cx)
                 .child(list.max_h(px(450.).min(window.viewport_size().height - px(170.))).overflow_y_scrollbar())
         });
     }
@@ -307,10 +306,9 @@ impl PluginForm {
             removing: false,
             error: None,
         });
-        window.open_dialog(cx, move |dialog, window, _| {
+        window.open_dialog(cx, move |dialog, _, cx| {
             dialog
-                .named_dialog(title.clone(), language)
-                .w(px(540.).min(window.viewport_size().width - px(24.)))
+                .named_dialog(title.clone(), DialogSize::Medium, language, cx)
                 .on_ok(|_, _, _| false)
                 .child(form.clone())
         });
@@ -365,7 +363,7 @@ impl Render for PluginForm {
         let plugin = &self.target.item.plugin;
         let muted = cx.theme().muted_foreground;
         let view = self.view.map(|i| &plugin.views[i]);
-        let mut body = v_flex().w_full().gap_2().text_sm();
+        let mut body = v_flex().w_full().gap_2().text_label();
         if let Some(view) = view {
             let text = view.body.text(lang).to_owned();
             body = body.child(
@@ -380,7 +378,7 @@ impl Render for PluginForm {
                 .child(div().font_semibold().child(self.target.label(lang)))
                 .child(
                     div()
-                        .text_xs()
+                        .text_caption()
                         .text_color(muted)
                         .child(self.target.item.path.display().to_string()),
                 );
@@ -418,7 +416,7 @@ impl Render for PluginForm {
                         .child(lang.text("Commands", "Kommandoer")),
                 );
                 for command in &plugin.commands {
-                    body = body.child(div().text_xs().child(describe_command(command, lang)));
+                    body = body.child(div().text_caption().child(describe_command(command, lang)));
                 }
             }
         }
@@ -507,7 +505,7 @@ impl Render for PluginForm {
                         .id("plugin-save-error")
                         .role(Role::Alert)
                         .aria_label(message)
-                        .text_sm()
+                        .text_label()
                         .text_color(cx.theme().danger)
                         .child(message),
                 )

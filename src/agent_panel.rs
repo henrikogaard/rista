@@ -543,7 +543,7 @@ impl AgentPanel {
             .unwrap_or_else(extensions::user_dir);
         Button::new("agent-open-extensions")
             .ghost()
-            .xsmall()
+            .small()
             .self_start()
             .icon(assets::IconName::FolderOpen)
             .label(self.tr(cx, "Open extensions folder", "Åpne utvidelsesmappen"))
@@ -598,20 +598,19 @@ impl AgentPanel {
             if let Some((name, text)) = choices.get(index) {
                 body = body
                     .when(choices.len() == 1, |body| {
-                        body.child(div().text_sm().font_semibold().child(name.clone()))
+                        body.child(div().text_label().font_semibold().child(name.clone()))
                     })
                     .child(
                         gpui_kit::base::TextView::markdown(("agent-help", index), text.clone())
                             .style(markdown_style(cx))
-                            .text_sm()
+                            .text_label()
                             .selectable(true),
                     );
             }
             dialog
-                .named_dialog(language.text("Agent setup", "Agentoppsett"), language)
-                .w(px(520.))
+                .named_dialog(language.text("Agent setup", "Agentoppsett"), DialogSize::Medium, language, cx)
                 .child(body.max_h(px(360.)).overflow_y_scrollbar())
-                .child(div().text_xs().text_color(cx.theme().muted_foreground).child(language.text(
+                .child(div().text_caption().text_color(cx.theme().muted_foreground).child(language.text(
                     "Sign in with the tool itself. Rísta does not store your credentials.",
                     "Logg inn i selve verktøyet. Rísta lagrer ikke påloggingsopplysningene dine.",
                 )))
@@ -638,39 +637,48 @@ impl AgentPanel {
     ) {
         let language = self.language(cx);
         let name = choice.agent.name.text(language).to_string();
-        let args = serde_json::to_string(&choice.agent.args).unwrap_or_else(|_| "[]".into());
-        let program = choice.agent.program.clone();
+        let command = crate::dialogs::command_line(
+            std::iter::once(choice.agent.program.as_str())
+                .chain(choice.agent.args.iter().map(String::as_str)),
+        );
         let view = cx.entity();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
+        window.open_alert_dialog(cx, move |dialog, _, cx| {
             let view = view.clone();
             let choice = choice.clone();
             let root = root.clone();
-            let program = program.clone();
-            let args = args.clone();
             dialog
-                .title(format!("{} {name}?", language.text("Start", "Start")))
+                .question(
+                    match language {
+                        Language::English => format!("Start {name}?"),
+                        Language::Norwegian => format!("Starte {name}?"),
+                    },
+                    language.text("Start agent", "Start agenten"),
+                    ButtonVariant::Primary,
+                    language,
+                    cx,
+                )
                 .description(format!(
-                    "{}  {program}\n{}  {args}\n{}  {}\n\n{}\n\n{}",
-                    language.text("Executable", "Program"),
-                    language.text("Arguments", "Argumenter"),
-                    language.text("Working directory", "Arbeidsmappe"),
-                    root.display(),
+                    "{} {}",
                     language.text(
-                        "This agent runs with your user permissions, outside a sandbox. It can access files and the network.",
-                        "Agenten kjører med dine brukerrettigheter uten sandkasse. Den har tilgang til filer og nettverk."
+                        "It can read and change files and use the network, just like you can.",
+                        "Den kan lese og endre filer og bruke nettverket, akkurat som deg.",
                     ),
                     review_notice(language)
                 ))
-                .show_cancel(true)
-                .cancel_text(language.text("Cancel", "Avbryt"))
-                .ok_text(language.text("Start agent", "Start agent"))
+                .child(crate::dialogs::facts(
+                    [
+                        (language.text("Command", "Kommando"), command.clone()),
+                        (
+                            language.text("Starts in", "Starter i"),
+                            crate::dialogs::home_path(&root),
+                        ),
+                    ],
+                    cx,
+                ))
                 .on_ok(move |_, window, cx| {
                     window.close_dialog(cx);
                     view.update(cx, |panel, cx| {
-                        if !matches!(
-                            panel.status,
-                            AgentStatus::Working | AgentStatus::Stopping
-                        ) {
+                        if !matches!(panel.status, AgentStatus::Working | AgentStatus::Stopping) {
                             panel.start(choice.clone(), root.clone(), window, cx)
                         }
                     });
@@ -1807,13 +1815,16 @@ impl Render for AgentPanel {
                 .border_b_1()
                 .border_color(theme.border.opacity(0.55))
                 .when(installed.is_empty(), |content| {
-                    content.child(div().text_xs().text_color(theme.muted_foreground).child(
-                        self.tr(
-                            cx,
-                            "No installed agents found.",
-                            "Fant ingen installerte agenter.",
-                        ),
-                    ))
+                    content.child(
+                        div()
+                            .text_caption()
+                            .text_color(theme.muted_foreground)
+                            .child(self.tr(
+                                cx,
+                                "No installed agents found.",
+                                "Fant ingen installerte agenter.",
+                            )),
+                    )
                 })
                 .when(!installed.is_empty(), |content| {
                     content.child(
@@ -1847,12 +1858,12 @@ impl Render for AgentPanel {
                                                     .flex_1()
                                                     .min_w_0()
                                                     .truncate()
-                                                    .text_sm()
+                                                    .text_label()
                                                     .child(name),
                                             )
                                             .child(
                                                 div()
-                                                    .text_xs()
+                                                    .text_caption()
                                                     .text_color(theme.muted_foreground)
                                                     .truncate()
                                                     .child(source.to_owned()),
@@ -1894,7 +1905,7 @@ impl Render for AgentPanel {
                     content.child(
                         Button::new("agent-other-setup")
                             .ghost()
-                            .xsmall()
+                            .small()
                             .self_start()
                             .label(if installed.is_empty() {
                                 language
@@ -1913,7 +1924,7 @@ impl Render for AgentPanel {
             for error in errors.iter().take(6) {
                 content = content.child(
                     div()
-                        .text_xs()
+                        .text_caption()
                         .text_color(theme.warning)
                         .child(error.clone()),
                 );
@@ -1956,7 +1967,7 @@ impl Render for AgentPanel {
                 .when(is_grok && model_choices.is_empty(), |model_ui| {
                     model_ui.child(
                         div()
-                            .text_xs()
+                            .text_caption()
                             .text_color(theme.muted_foreground)
                             .child(self.tr(
                                 cx,
@@ -1970,7 +1981,7 @@ impl Render for AgentPanel {
                     |model_ui| {
                         model_ui.child(
                             div()
-                                .text_xs()
+                                .text_caption()
                                 .text_color(theme.muted_foreground)
                                 .child(self.tr(
                                     cx,
@@ -1983,7 +1994,7 @@ impl Render for AgentPanel {
                 .when(self.model_error.is_some(), |model_ui| {
                     model_ui.child(
                         div()
-                            .text_xs()
+                            .text_caption()
                             .text_color(theme.warning)
                             .child(self.model_error.clone().unwrap_or_default()),
                     )
@@ -2007,7 +2018,7 @@ impl Render for AgentPanel {
                         if self.process.is_some() || self.selected.is_none() {
                             div()
                                 .pl_2()
-                                .text_sm()
+                                .text_label()
                                 .font_semibold()
                                 .truncate()
                                 .child(
@@ -2064,7 +2075,7 @@ impl Render for AgentPanel {
                                 div()
                                     .id("agent-status")
                                     .role(Role::Status)
-                                    .text_xs()
+                                    .text_caption()
                                     .text_color(theme.muted_foreground)
                                     .child(status_label),
                             )
@@ -2112,49 +2123,67 @@ impl Render for AgentPanel {
             )
             .when_some(picker_drawer, |panel, drawer| panel.child(drawer));
         if show_setup {
-            let hint = language.text(
-                "Install an adapter or add a custom agent, then check again.",
-                "Installer en adapter eller legg til en egen agent, og søk på nytt.",
-            );
+            // Every agent Rísta knows about leads straight to its instructions.
+            let known = discovery.map_or(&[][..], |discovery| &discovery.missing);
             return panel
                 .child(
                     v_flex()
-                        .gap_2()
+                        .id("agent-setup-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
                         .px_3()
-                        .py_2()
+                        .pb_3()
+                        .gap_3()
+                        .child(crate::dialogs::empty_state(
+                            assets::IconName::MessageSquareQuote,
+                            language.text("No agent installed yet", "Ingen agent installert ennå"),
+                            language.text(
+                                "Choose one to see how to install it, then check again.",
+                                "Velg en for å se hvordan du installerer den, og søk på nytt.",
+                            ),
+                            cx,
+                        ))
                         .child(
-                            div()
-                                .text_sm()
-                                .font_medium()
-                                .child(language.text("No agents found", "Fant ingen agenter")),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(hint),
-                        )
-                        .child(
-                            Button::new("agent-setup")
-                                .small()
-                                .self_start()
-                                .label(language.text("Set up an agent…", "Sett opp en agent…"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.show_missing_setup(window, cx)
+                            v_flex()
+                                .w_full()
+                                .gap_0p5()
+                                .children(known.iter().enumerate().map(|(index, choice)| {
+                                    let choice = choice.clone();
+                                    crate::dialogs::picker_row(
+                                        ("agent-setup", index),
+                                        Some(assets::IconName::Terminal),
+                                        choice.agent.name.text(language).to_string(),
+                                        Some(
+                                            language
+                                                .text("How to install", "Slik installerer du")
+                                                .into(),
+                                        ),
+                                        false,
+                                        cx,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            this.show_setup(
+                                                std::slice::from_ref(&choice),
+                                                window,
+                                                cx,
+                                            )
+                                        },
+                                    ))
                                 })),
                         )
                         .child(
                             Button::new("agent-refresh")
-                                .small()
-                                .ghost()
-                                .self_start()
+                                .w_full()
+                                .icon(assets::IconName::RefreshCw)
                                 .label(language.text("Check again", "Søk på nytt"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.refresh_agents(cx);
                                     cx.notify();
                                 })),
                         )
-                        .child(self.extensions_button(cx)),
+                        .child(self.extensions_button(cx).self_center()),
                 )
                 .into_any_element();
         }
@@ -2196,7 +2225,7 @@ impl Render for AgentPanel {
                                             .py_2()
                                             .bg(theme.muted.opacity(0.7))
                                             .rounded(cx.theme().radius_lg)
-                                            .text_sm()
+                                            .text_label()
                                             .text_color(theme.foreground)
                                             .child(text.clone())
                                             .into_any_element(),
@@ -2214,7 +2243,7 @@ impl Render for AgentPanel {
                                                             text.clone(),
                                                         )
                                                         .style(md_style)
-                                                        .text_sm()
+                                                        .text_label()
                                                         .line_height(relative(1.5))
                                                         .selectable(true),
                                                     ),
@@ -2254,7 +2283,7 @@ impl Render for AgentPanel {
                                                 .child(
                                                     Button::new(("agent-thought", ix))
                                                         .ghost()
-                                                        .xsmall()
+                                                        .small()
                                                         .min_h(px(24.))
                                                         .self_start()
                                                         .icon(if expanded {
@@ -2283,7 +2312,7 @@ impl Render for AgentPanel {
                                                             .py_1p5()
                                                             .rounded(px(6.))
                                                             .bg(theme.group_box.opacity(0.4))
-                                                            .text_xs()
+                                                            .text_caption()
                                                             .text_color(theme.muted_foreground)
                                                             .child(text.clone()),
                                                     )
@@ -2311,7 +2340,7 @@ impl Render for AgentPanel {
                                         .border_color(theme.border.opacity(0.7))
                                         .child(
                                             div()
-                                                .text_sm()
+                                                .text_label()
                                                 .font_medium()
                                                 .child(pending.title.clone()),
                                         )
@@ -2350,7 +2379,7 @@ impl Render for AgentPanel {
                                                     };
                                                     Button::new(("agent-permission", button_id))
                                                         .ghost()
-                                                        .xsmall()
+                                                        .small()
                                                         .label(label)
                                                         .on_click(cx.listener(
                                                             move |this, _, _, cx| {
@@ -2374,7 +2403,7 @@ impl Render for AgentPanel {
                                         .child(
                                             Button::new("agent-write-accept-all")
                                                 .primary()
-                                                .xsmall()
+                                                .small()
                                                 .label(self.tr(cx, "Accept all", "Godta alle"))
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.answer_all_writes(true, window, cx)
@@ -2383,7 +2412,7 @@ impl Render for AgentPanel {
                                         .child(
                                             Button::new("agent-write-reject-all")
                                                 .ghost()
-                                                .xsmall()
+                                                .small()
                                                 .label(self.tr(cx, "Reject all", "Avvis alle"))
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.answer_all_writes(false, window, cx)
@@ -2403,14 +2432,14 @@ impl Render for AgentPanel {
                                         .pt_3()
                                         .border_t_1()
                                         .border_color(theme.border)
-                                        .child(div().text_xs().font_semibold().child(self.tr(
+                                        .child(div().text_caption().font_semibold().child(self.tr(
                                             cx,
                                             "Proposed file change",
                                             "Foreslått filendring",
                                         )))
                                         .child(
                                             div()
-                                                .text_xs()
+                                                .text_caption()
                                                 .text_color(theme.muted_foreground)
                                                 .child(
                                                     path.strip_prefix(
@@ -2435,7 +2464,7 @@ impl Render for AgentPanel {
                                                 .child(
                                                     Button::new(("agent-write-accept", index))
                                                         .primary()
-                                                        .xsmall()
+                                                        .small()
                                                         .label(self.tr(cx, "Accept", "Godta"))
                                                         .on_click(cx.listener({
                                                             let request_id = request_id.clone();
@@ -2452,7 +2481,7 @@ impl Render for AgentPanel {
                                                 .child(
                                                     Button::new(("agent-write-reject", index))
                                                         .ghost()
-                                                        .xsmall()
+                                                        .small()
                                                         .label(self.tr(cx, "Reject", "Avvis"))
                                                         .on_click(cx.listener(
                                                             move |this, _, window, cx| {
@@ -2476,7 +2505,7 @@ impl Render for AgentPanel {
                                         .child(
                                             Button::new("agent-undo-changes")
                                                 .ghost()
-                                                .xsmall()
+                                                .small()
                                                 .label(self.tr(
                                                     cx,
                                                     "Undo agent changes",
@@ -2488,7 +2517,7 @@ impl Render for AgentPanel {
                                         )
                                         .child(
                                             div()
-                                                .text_xs()
+                                                .text_caption()
                                                 .text_color(theme.muted_foreground)
                                                 .child(format!("{}", self.applied.len())),
                                         ),
@@ -2497,19 +2526,19 @@ impl Render for AgentPanel {
                             .when_some(self.review_notice.clone(), |content, notice| {
                                 content.child(
                                     div()
-                                        .text_xs()
+                                        .text_caption()
                                         .text_color(theme.muted_foreground)
                                         .child(notice),
                                 )
                             })
                             .when_some(self.error.clone(), |content, error| {
-                                content.child(v_flex().gap_1().text_sm().child(error).when_some(
+                                content.child(v_flex().gap_1().text_label().child(error).when_some(
                                     self.error_details.clone(),
                                     |this, details| {
                                         this.child(
                                             Button::new("agent-error-details")
                                                 .ghost()
-                                                .xsmall()
+                                                .small()
                                                 .self_start()
                                                 .icon(if self.details_open {
                                                     assets::IconName::ChevronDown
@@ -2549,7 +2578,7 @@ impl Render for AgentPanel {
                                         )
                                         .child(
                                             div()
-                                                .text_xs()
+                                                .text_caption()
                                                 .text_color(theme.muted_foreground)
                                                 .child(status_label),
                                         ),
@@ -2620,7 +2649,7 @@ impl AgentPanel {
                                 .items_center()
                                 .gap_1p5()
                                 .pl_1()
-                                .text_xs()
+                                .text_caption()
                                 .text_color(theme.muted_foreground)
                                 .child(Icon::new(assets::IconName::FileText).size_3().flex_none())
                                 .child(
@@ -2663,7 +2692,7 @@ impl AgentPanel {
                             area.child(
                                 Button::new("agent-add-current-note")
                                     .ghost()
-                                    .xsmall()
+                                    .small()
                                     .self_start()
                                     .min_h(px(24.))
                                     .icon(assets::IconName::FilePlus)
@@ -2743,7 +2772,7 @@ impl AgentPanel {
                     h_flex().flex_1().min_w_0().child(
                         Button::new("agent-setup")
                             .ghost()
-                            .xsmall()
+                            .small()
                             .min_h(px(24.))
                             .label(language.text("Setup", "Oppsett"))
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -2803,7 +2832,7 @@ impl AgentPanel {
         };
         div()
             .w_full()
-            .text_sm()
+            .text_label()
             .text_color(cx.theme().muted_foreground)
             .child(message)
     }
@@ -2813,7 +2842,7 @@ impl AgentPanel {
         let theme = cx.theme().colors;
         v_flex()
             .w_full()
-            .text_sm()
+            .text_label()
             .when(diff.is_empty(), |view| {
                 view.text_color(theme.muted_foreground)
                     .child(if before == after {
@@ -2905,7 +2934,7 @@ impl AgentPanel {
                     .child(
                         div()
                             .flex_shrink_0()
-                            .text_xs()
+                            .text_caption()
                             .text_color(theme.muted_foreground)
                             .child(status_label),
                     ),
@@ -2918,13 +2947,13 @@ impl AgentPanel {
                             .p_2()
                             .bg(cx.theme().group_box)
                             .rounded(cx.theme().radius)
-                            .child(div().text_xs().child(path.clone()))
+                            .child(div().text_caption().child(path.clone()))
                             .child(self.render_diff(old, new, cx))
                             .into_any_element()
                     } else {
                         div()
                             .p_2()
-                            .text_xs()
+                            .text_caption()
                             .child(content.text.clone())
                             .into_any_element()
                     }
@@ -2953,7 +2982,7 @@ impl AgentPanel {
                         .size_3p5()
                         .text_color(cx.theme().muted_foreground),
                     )
-                    .child(div().text_xs().child(entry.content))
+                    .child(div().text_caption().child(entry.content))
             }))
     }
 }

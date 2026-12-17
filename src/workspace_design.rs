@@ -53,11 +53,28 @@ impl Density {
     }
 }
 
-/// The outer square reserves a full pointer and focus target. Only the
-/// centred mark participates in the line of text, in both Live and Preview.
+/// Two sizes for interface text. GPUI's `text_xs` and `text_sm` come out below
+/// 10 and 12 pixels at Rísta's interface size; these follow the same setting
+/// and stay readable.
+pub(crate) trait TypeScale: Styled + Sized {
+    /// Supporting text: counts, paths, dates and hints.
+    fn text_caption(self) -> Self {
+        self.text_size(rems(11. / 13.))
+    }
+
+    /// Ordinary interface text.
+    fn text_label(self) -> Self {
+        self.text_size(rems(12. / 13.))
+    }
+}
+
+impl<T: Styled> TypeScale for T {}
+
 /// How strongly the accent tints a fill that carries ordinary text.
 pub(crate) const TINT: f32 = 0.14;
 
+/// The outer square reserves a full pointer and focus target. Only the
+/// centred mark participates in the line of text, in both Live and Preview.
 pub(crate) fn task_checkbox(
     id: impl Into<ElementId>,
     checked: bool,

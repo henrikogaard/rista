@@ -222,7 +222,7 @@ impl SettingsView {
                     div()
                         .id("settings-empty")
                         .role(Role::Status)
-                        .text_sm()
+                        .text_label()
                         .p_2()
                         .child(language.text(
                             "No matching settings or shortcuts. Try a different search.",
@@ -274,12 +274,12 @@ impl SettingsView {
                             .when(ix != self.nav.selected, |row| {
                                 row.hover(move |s| s.bg(colors.muted.opacity(0.55)))
                             })
-                            .child(div().flex_1().min_w_0().truncate().text_sm().child(name))
+                            .child(div().flex_1().min_w_0().truncate().text_label().child(name))
                             .child(
                                 div()
                                     .max_w(px(148.))
                                     .truncate()
-                                    .text_xs()
+                                    .text_caption()
                                     .text_color(colors.muted_foreground)
                                     .child(hint),
                             )
@@ -329,7 +329,7 @@ impl SettingsView {
         let app = language.text("App defaults", "Standardvalg");
         let mut bar = h_flex().w_full().flex_none().gap_2().px_1();
         let Some(root) = &self.settings_cache.last_vault else {
-            return bar.child(div().text_sm().font_semibold().child(app));
+            return bar.child(div().text_label().font_semibold().child(app));
         };
         let name = root
             .file_name()
@@ -373,7 +373,7 @@ impl SettingsView {
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_xs()
+                .text_caption()
                 .text_color(cx.theme().muted_foreground)
                 .child(target),
         )
@@ -456,7 +456,7 @@ impl Render for SettingsView {
                         .h(px(28.))
                         .px_1()
                         .justify_between()
-                        .child(div().text_sm().font_semibold().child(
+                        .child(div().text_label().font_semibold().child(
                             if self.nav.search.read(cx).value().is_empty() {
                                 language.text("Categories", "Kategorier")
                             } else {
@@ -465,7 +465,7 @@ impl Render for SettingsView {
                         ))
                         .child(
                             div()
-                                .text_xs()
+                                .text_caption()
                                 .text_color(cx.theme().muted_foreground)
                                 .child(
                                     language.text(
@@ -501,7 +501,7 @@ impl Render for SettingsView {
                         .when(matches!(page, Target::Category(_)), |row| {
                             row.child(
                                 div()
-                                    .text_sm()
+                                    .text_label()
                                     .font_semibold()
                                     .child(category.label(language)),
                             )

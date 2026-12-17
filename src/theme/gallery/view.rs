@@ -2,10 +2,12 @@
 //! snapshot, so an unrelated save cannot accidentally persist the preview.
 use super::store::{Failure, Gallery};
 use super::{browse, change, pair, theme, Change, Item, Language, Style, BASES, MODES};
-use crate::accessibility::{ActionExt, DialogExt};
+use crate::accessibility::ActionExt;
 use crate::app::Workspace;
+use crate::dialogs::{DialogExt, DialogSize};
 use crate::settings::{config_dir, Appearance};
 use crate::workspace_design::Metrics;
+use crate::workspace_design::TypeScale as _;
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -96,7 +98,12 @@ pub(crate) fn open(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Wor
                 .w(px(554.))
         } else {
             dialog
-                .named_dialog(lang.text("Theme gallery", "Temagalleri"), lang)
+                .named_dialog(
+                    lang.text("Theme gallery", "Temagalleri"),
+                    DialogSize::Large,
+                    lang,
+                    cx,
+                )
                 .margin_top(((size.height - px(630.)) / 2.).max(px(12.)))
                 .w(px(836.))
         }
@@ -572,7 +579,7 @@ impl Render for Browser {
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .text_caption()
                         .text_color(cx.theme().muted_foreground)
                         .child(l.text(
                             "Temporary preview · Esc to cancel",
@@ -677,10 +684,10 @@ impl Render for Browser {
                         v_flex()
                             .min_w_0()
                             .flex_1()
-                            .child(div().truncate().font_semibold().text_sm().child(title))
+                            .child(div().truncate().font_semibold().text_label().child(title))
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_caption()
                                     .text_color(cx.theme().muted_foreground)
                                     .child(details),
                             ),
@@ -709,7 +716,7 @@ impl Render for Browser {
                     .id("gallery-status")
                     .role(Role::Status)
                     .aria_label(status)
-                    .text_xs()
+                    .text_caption()
                     .text_color(cx.theme().muted_foreground)
                     .child(status),
             )

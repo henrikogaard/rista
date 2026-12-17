@@ -2,9 +2,11 @@
 //! round-trips through the note's `--- YAML ---` block, plus a vault-wide
 //! tag index (`tags:` frontmatter + inline `#tags`).
 
-use crate::accessibility::{ActionExt, DialogExt};
+use crate::accessibility::ActionExt;
+use crate::dialogs::{DialogExt, DialogSize};
 use crate::document::Document;
 use crate::settings::Language;
+use crate::workspace_design::TypeScale as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::date_picker::{DatePicker, DatePickerEvent, DatePickerState, DateTime};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -1031,10 +1033,15 @@ impl Render for PropertiesPanel {
                 }
             }
             if row.kind == PropKind::List {
-                value_cell =
-                    value_cell.child(div().text_xs().text_color(theme.muted_foreground).child(
-                        language.text("Separate items with commas.", "Skill elementer med komma."),
-                    ));
+                value_cell = value_cell.child(
+                    div()
+                        .text_caption()
+                        .text_color(theme.muted_foreground)
+                        .child(
+                            language
+                                .text("Separate items with commas.", "Skill elementer med komma."),
+                        ),
+                );
             }
             if !select_suggestions.is_empty() {
                 let target = row.value.clone();
@@ -1046,7 +1053,7 @@ impl Render for PropertiesPanel {
                         .gap_1()
                         .child(
                             div()
-                                .text_xs()
+                                .text_caption()
                                 .text_color(theme.muted_foreground)
                                 .child(language.text("Suggestions", "Forslag")),
                         )
@@ -1056,7 +1063,7 @@ impl Render for PropertiesPanel {
                                 let picked = value.clone();
                                 Button::new(("prop-value-chip", ix * 100 + chip_ix))
                                     .ghost()
-                                    .xsmall()
+                                    .small()
                                     .label(picked.clone())
                                     .on_click(move |_, window, cx| {
                                         target.update(cx, |input, cx| {
@@ -1088,7 +1095,7 @@ impl Render for PropertiesPanel {
                                 let picked = value.clone();
                                 Button::new(("prop-key-chip", ix * 100 + chip_ix))
                                     .ghost()
-                                    .xsmall()
+                                    .small()
                                     .label(picked.clone())
                                     .on_click(move |_, window, cx| {
                                         target.update(cx, |input, cx| {
@@ -1188,10 +1195,14 @@ pub fn open_properties(
     cx: &mut App,
 ) {
     let panel = cx.new(|cx| PropertiesPanel::new(doc, schema, language, window, cx));
-    window.open_dialog(cx, move |dialog, _window, _cx| {
+    window.open_dialog(cx, move |dialog, _window, cx| {
         dialog
-            .named_dialog(language.text("Properties", "Egenskaper"), language)
-            .w(px(560.))
+            .named_dialog(
+                language.text("Properties", "Egenskaper"),
+                DialogSize::Medium,
+                language,
+                cx,
+            )
             .overlay_closable(true)
             .child(panel.clone())
     });

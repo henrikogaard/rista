@@ -1,3 +1,4 @@
+use crate::workspace_design::TypeScale as _;
 use crate::{
     app::Workspace,
     search_service::{SearchOptions, SearchResult, SearchService},
@@ -165,7 +166,7 @@ impl Render for QueryView {
             .rounded(cx.theme().radius)
             .child(
                 div()
-                    .text_xs()
+                    .text_caption()
                     .text_color(cx.theme().muted_foreground)
                     .child(format!(
                         "{}: {}",
@@ -174,7 +175,7 @@ impl Render for QueryView {
                     )),
             )
             .when(self.busy, |this| {
-                this.child(div().text_xs().child(if norwegian {
+                this.child(div().text_caption().child(if norwegian {
                     "Søker…"
                 } else {
                     "Searching…"
@@ -185,7 +186,7 @@ impl Render for QueryView {
                 |this| {
                     this.child(
                         div()
-                            .text_xs()
+                            .text_caption()
                             .text_color(cx.theme().muted_foreground)
                             .child(if norwegian {
                                 "Ingen treff"
@@ -198,7 +199,7 @@ impl Render for QueryView {
             .when(self.more, |this| {
                 this.child(
                     div()
-                        .text_xs()
+                        .text_caption()
                         .text_color(cx.theme().muted_foreground)
                         .child(if norwegian {
                             format!("Viser {} av {} treff", results.len(), self.total)
@@ -208,7 +209,12 @@ impl Render for QueryView {
                 )
             })
             .when_some(self.error.clone(), |this, error| {
-                this.child(div().text_xs().text_color(cx.theme().danger).child(error))
+                this.child(
+                    div()
+                        .text_caption()
+                        .text_color(cx.theme().danger)
+                        .child(error),
+                )
             })
             .children(results.iter().map(|result| {
                 let path: PathBuf = result.path.clone();
@@ -225,10 +231,10 @@ impl Render for QueryView {
                         h_flex()
                             .w_full()
                             .justify_between()
-                            .child(div().text_sm().child(result.relative_path.clone()))
+                            .child(div().text_label().child(result.relative_path.clone()))
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_caption()
                                     .text_color(cx.theme().muted_foreground)
                                     .child(if norwegian {
                                         format!("{} treff", result.count)

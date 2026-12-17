@@ -5,6 +5,7 @@ pub(super) mod sample;
 use crate::settings::{Appearance, Language, Settings};
 use crate::settings_panel::SettingsView;
 use crate::theme::{self, ThemeCatalog};
+use crate::workspace_design::TypeScale as _;
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::color_picker::{ColorPickerEvent, ColorPickerState, ColorSelect};
@@ -335,7 +336,7 @@ impl Render for Studio {
                             v.child(
                                 div()
                                     .when(ix > 0, |v| v.mt_2())
-                                    .text_xs()
+                                    .text_caption()
                                     .font_semibold()
                                     .text_color(cx.theme().muted_foreground)
                                     .child(match ix {
@@ -349,7 +350,7 @@ impl Render for Studio {
                             h_flex()
                                 .justify_between()
                                 .gap_1()
-                                .text_xs()
+                                .text_caption()
                                 .child(label)
                                 .child(div().w(px(113.)).child(
                                     ColorSelect::new(state).accessibility_label(label).small(),
@@ -463,7 +464,7 @@ impl Render for Studio {
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_caption()
                     .text_color(cx.theme().muted_foreground)
                     .max_h(px(42.))
                     .overflow_hidden()
@@ -485,7 +486,7 @@ impl Render for Studio {
                     .child(div().flex_1())
                     .child(
                         div()
-                            .text_xs()
+                            .text_caption()
                             .text_color(cx.theme().muted_foreground)
                             .child(t("After saving", "Etter lagring")),
                     )

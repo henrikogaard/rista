@@ -85,7 +85,7 @@ impl Workspace {
         let language = self.settings.language;
         window.open_dialog(cx, move |dialog, _, cx| {
             let mut content = v_flex().gap_3()
-                .child(div().text_sm().text_color(cx.theme().muted_foreground).child(language.text(
+                .child(div().text_label().text_color(cx.theme().muted_foreground).child(language.text(
                     "Run installed command-line tools in a native terminal. Nothing runs until you confirm. JSON extensions reload each time this panel opens.",
                     "Kjør installerte kommandolinjeverktøy i en innebygd terminal. Ingenting kjører før du bekrefter. JSON-utvidelser lastes på nytt når panelet åpnes.")))
                 .child(h_flex().gap_2().flex_wrap()
@@ -112,30 +112,30 @@ impl Workspace {
                         window.close_dialog(cx);
                         view.update(cx, |this, cx| this.open_plugin_directory(window, cx));
                     }}))
-                .child(div().flex_1().min_w_0().text_xs().text_color(cx.theme().muted_foreground)
+                .child(div().flex_1().min_w_0().text_caption().text_color(cx.theme().muted_foreground)
                     .child(language.text("Browse a local catalog or restore a previous version.",
                         "Bla i en lokal katalog eller gjenopprett en tidligere versjon."))));
             if let Some(context) = &context {
-                content = content.child(div().text_xs().text_color(cx.theme().muted_foreground).child(context.display().to_string()));
+                content = content.child(div().text_caption().text_color(cx.theme().muted_foreground).child(context.display().to_string()));
             }
             for (ix, tool) in tools.iter().enumerate() {
                 content = content.child(h_flex().w_full().gap_3().items_center()
                     .child(Icon::new(assets::IconName::Terminal).size_4().text_color(cx.theme().muted_foreground))
-                    .child(v_flex().flex_1().min_w_0().child(div().text_sm().child(tool.name.text(language).to_string()))
-                        .child(div().text_xs().truncate().text_color(cx.theme().muted_foreground).child(tool.program.clone())))
+                    .child(v_flex().flex_1().min_w_0().child(div().text_label().child(tool.name.text(language).to_string()))
+                        .child(div().text_caption().truncate().text_color(cx.theme().muted_foreground).child(tool.program.clone())))
                     .child(Button::new(("launch-tool", ix)).ghost().small().label(language.text("Launch…", "Start…"))
                         .on_click({ let view = view.clone(); let tool = tool.clone(); let context = context.clone(); move |_, window, cx| {
                             window.close_dialog(cx); view.update(cx, |this, cx| this.confirm_tool_in(tool.clone(), context.clone(), window, cx));
                         }})));
             }
             if !errors.is_empty() {
-                content = content.child(div().text_sm().text_color(cx.theme().warning).child(format!("{} ({})",
+                content = content.child(div().text_label().text_color(cx.theme().warning).child(format!("{} ({})",
                     language.text("Some extensions could not be loaded", "Noen utvidelser kunne ikke lastes"), errors.len())));
                 for error in errors.iter().take(8) {
-                    content = content.child(div().text_xs().child(error.text(language)));
+                    content = content.child(div().text_caption().child(error.text(language)));
                 }
             }
-            dialog.named_dialog(language.text("Tools & extensions", "Verktøy og utvidelser"), language).w(px(600.))
+            dialog.named_dialog(language.text("Tools & extensions", "Verktøy og utvidelser"), DialogSize::Medium, language, cx)
                 .child(div().id("tools-scroll").max_h(px(470.)).overflow_y_scroll().child(content))
         });
     }
@@ -241,21 +241,41 @@ impl Workspace {
         let title = tool.name.text(self.settings.language).to_string();
         let language = self.settings.language;
         let view = cx.entity();
-        let command = serde_json::to_string(
-            &std::iter::once(program.clone())
-                .chain(args.iter().cloned())
-                .collect::<Vec<_>>(),
-        )
-        .unwrap_or_default();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let cwd = cwd.clone(); let program = program.clone(); let args = args.clone(); let title = title.clone(); let root = root.clone(); let view = view.clone();
-            dialog.title(format!("{} {title}?", language.text("Launch", "Starte")))
-                .description(format!("{}\n\n{}\n{}\n\n{}", language.text(
-                    "This process runs with your user permissions, including file and network access. The working folder is NOT a sandbox. Only run tools and extensions you trust.",
-                    "Prosessen kjører med brukerrettighetene dine, inkludert fil- og nettverkstilgang. Arbeidsmappen er IKKE en sandkasse. Kjør bare verktøy og utvidelser du stoler på."),
-                    cwd.display(), command,
-                    language.text("Opens in a new terminal tab. Changes made by tools appear in the vault automatically.", "Åpnes i en ny terminalfane. Endringer fra verktøy vises automatisk i hvelvet.")))
-                .show_cancel(true).ok_text(language.text("Launch tool", "Start verktøy"))
+        let command = crate::dialogs::command_line(
+            std::iter::once(program.as_str()).chain(args.iter().map(String::as_str)),
+        );
+        window.open_alert_dialog(cx, move |dialog, _, cx| {
+            let cwd = cwd.clone();
+            let program = program.clone();
+            let args = args.clone();
+            let title = title.clone();
+            let root = root.clone();
+            let view = view.clone();
+            dialog
+                .question(
+                    match language {
+                        Language::English => format!("Start {title}?"),
+                        Language::Norwegian => format!("Starte {title}?"),
+                    },
+                    language.text("Start", "Start"),
+                    ButtonVariant::Primary,
+                    language,
+                    cx,
+                )
+                .description(language.text(
+                    "It can read and change files and use the network, just like you can. The folder below is where it starts, not a limit.",
+                    "Det kan lese og endre filer og bruke nettverket, akkurat som deg. Mappen under er bare der det starter, ikke en grense.",
+                ))
+                .child(crate::dialogs::facts(
+                    [
+                        (language.text("Command", "Kommando"), command.clone()),
+                        (
+                            language.text("Starts in", "Starter i"),
+                            crate::dialogs::home_path(&cwd),
+                        ),
+                    ],
+                    cx,
+                ))
                 .on_ok(move |_, window, cx| {
                     // Avoid the animated close restoring focus after the terminal opens.
                     window.close_dialog(cx);
@@ -352,7 +372,7 @@ impl Workspace {
                     .child(
                         Button::new("terminal-tools")
                             .ghost()
-                            .xsmall()
+                            .small()
                             .label(self.tr("Tools…", "Verktøy…"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.on_open_tools(&OpenTools, window, cx)
@@ -388,7 +408,7 @@ impl Workspace {
                     .child(
                         Button::new("terminal-interrupt")
                             .ghost()
-                            .xsmall()
+                            .small()
                             .label("Ctrl+C")
                             .on_click({
                                 let terminal = terminal.clone();
@@ -426,7 +446,7 @@ impl Workspace {
             .child(
                 div()
                     .px_3()
-                    .text_xs()
+                    .text_caption()
                     .truncate()
                     .text_color(cx.theme().muted_foreground)
                     .child(active.cwd.display().to_string()),

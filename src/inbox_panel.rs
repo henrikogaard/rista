@@ -52,7 +52,10 @@ impl Workspace {
                 .placeholder(placeholder)
         });
         let language = self.settings.language;
-        let hint = self.tr("Shift+Enter for a new line", "Shift+Enter for ny linje");
+        let hint = self.tr(
+            "Saved as a new note in Inbox. Shift+Enter adds a line.",
+            "Lagres som et nytt notat i innboksen. Shift+Enter gir ny linje.",
+        );
         let view = cx.entity();
         let confirm: DialogConfirm = Rc::new({
             let input = input.clone();
@@ -72,8 +75,12 @@ impl Workspace {
             let input = input.clone();
             move |dialog, _window, cx| {
                 dialog
-                    .named_dialog(language.text("Quick capture", "Hurtignotat"), language)
-                    .w(px(440.))
+                    .named_dialog(
+                        language.text("Quick capture", "Hurtignotat"),
+                        DialogSize::Small,
+                        language,
+                        cx,
+                    )
                     .child(
                         v_flex()
                             .w_full()
@@ -81,19 +88,14 @@ impl Workspace {
                             .child(
                                 Textarea::new(&input)
                                     .aria_label(placeholder)
-                                    .h(px(96.))
+                                    .h(px(120.))
                                     .appearance(true),
                             )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(hint),
-                            ),
+                            .child(crate::dialogs::hint(hint, cx)),
                     )
                     .footer(dialog_footer(
                         language.text("Cancel", "Avbryt"),
-                        ("capture-save", language.text("Save ↵", "Lagre ↵")),
+                        ("capture-save", language.text("Save", "Lagre")),
                         confirm.clone(),
                     ))
                     .on_ok({
@@ -174,7 +176,7 @@ impl Workspace {
                 div()
                     .px_2()
                     .py_4()
-                    .text_sm()
+                    .text_label()
                     .text_color(muted)
                     .child(self.tr("The Inbox is empty", "Innboksen er tom")),
             );
@@ -198,7 +200,7 @@ impl Workspace {
                     .gap(ui.gap)
                     .rounded(cx.theme().radius)
                     .items_center()
-                    .text_sm()
+                    .text_label()
                     .hover(|row| row.bg(cx.theme().muted))
                     .child(
                         h_flex()
@@ -229,7 +231,7 @@ impl Workspace {
                     .child(
                         Button::new(("inbox-move", ix))
                             .ghost()
-                            .xsmall()
+                            .small()
                             .min_h(ui.target)
                             .accessibility_label(format!(
                                 "{} · {label}",
@@ -246,7 +248,7 @@ impl Workspace {
                     .child(
                         Button::new(("inbox-done", ix))
                             .ghost()
-                            .xsmall()
+                            .small()
                             .min_h(ui.target)
                             .accessibility_label(format!(
                                 "{} · {label}",
@@ -280,7 +282,7 @@ impl Workspace {
                         header.child(
                             Button::new("inbox-undo")
                                 .ghost()
-                                .xsmall()
+                                .small()
                                 .label(self.tr("Undo", "Angre"))
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.undo_inbox(window, cx)),

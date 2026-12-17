@@ -1,4 +1,5 @@
 use super::{Choices, Session};
+use crate::workspace_design::TypeScale as _;
 use crate::{
     app::Workspace,
     preview,
@@ -500,7 +501,7 @@ impl Render for Panel {
                 .gap_2()
                 .items_center()
                 .justify_between()
-                .child(div().text_sm().min_w(px(94.)).child(*label));
+                .child(div().text_label().min_w(px(94.)).child(*label));
             for (i, field) in fields.iter().enumerate() {
                 let select = Select::new(&field.state)
                     .accessibility_label(field.label.clone())
@@ -552,7 +553,7 @@ impl Render for Panel {
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_caption()
                     .text_color(muted)
                     .child(format!("{scope} · {hint}")),
             )
@@ -589,7 +590,7 @@ impl Render for Panel {
                     .justify_between()
                     .child(
                         div()
-                            .text_sm()
+                            .text_label()
                             .font_semibold()
                             .child(l.text("Preview", "Forhåndsvisning")),
                     )
@@ -622,12 +623,12 @@ impl Render for Panel {
         if !self.notice.is_empty() {
             view = view.child(
                 div()
-                    .text_sm()
+                    .text_label()
                     .text_color(cx.theme().link)
                     .child(self.notice.clone()),
             );
         }
-        view.child(div().text_xs().text_color(muted).child(l.text(
+        view.child(div().text_caption().text_color(muted).child(l.text(
             "Style snippets can override these choices.",
             "Stilutdrag kan overstyre disse valgene.",
         )))

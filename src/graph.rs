@@ -20,6 +20,7 @@ use gpui_kit::*;
 use crate::actions::{CloseGraph, ToggleLocalGraphPanel};
 use crate::app::Workspace;
 use crate::settings::{GraphColors, Language};
+use crate::workspace_design::TypeScale as _;
 
 fn note_labels(notes: &[PathBuf], root: Option<&Path>) -> Vec<crate::app::TabTitle> {
     let docs = notes
@@ -565,7 +566,7 @@ impl GraphView {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_sm()
+                    .text_label()
                     .font_medium()
                     .child(title),
             )
@@ -1151,7 +1152,7 @@ impl Render for GraphView {
                         .items_center()
                         .justify_center()
                         .p_4()
-                        .text_sm()
+                        .text_label()
                         .text_color(cx.theme().muted_foreground)
                         .child(message),
                 )
@@ -1696,7 +1697,7 @@ impl Render for GraphView {
             .flex_shrink_0()
             .px_3()
             .py_2()
-            .text_xs()
+            .text_caption()
             .text_color(theme.muted_foreground)
             .truncate()
             .child(caption);
@@ -1718,7 +1719,7 @@ impl Render for GraphView {
                 .pb_2()
                 .gap_x_3()
                 .gap_y_1()
-                .text_xs()
+                .text_caption()
                 .text_color(theme.muted_foreground)
                 .children(
                     self.groups

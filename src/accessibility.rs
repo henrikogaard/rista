@@ -1,13 +1,6 @@
 //! Shared semantics for compact controls that don't display their full name.
-use crate::settings::Language;
-use crate::workspace_design::Metrics;
-use gpui_kit::assets;
-use gpui_kit::base::StyledExt;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{
-    dialog::{Dialog, DialogClose},
-    h_flex, Sizable,
-};
+use crate::workspace_design::TypeScale as _;
+use gpui_kit::component::{button::Button, h_flex};
 use gpui_kit::*;
 use std::path::Path;
 
@@ -35,7 +28,7 @@ pub(crate) fn folder_label(label: &'static str, path: &Path, editable: bool, cx:
             .role(Role::Label)
             .aria_label(format!("{label} · {full}"))
             .min_w_0()
-            .text_xs()
+            .text_caption()
             .text_color(cx.theme().muted_foreground)
             .truncate()
             .text_ellipsis_start()
@@ -81,59 +74,3 @@ pub trait ActionExt: StatefulInteractiveElement + Styled + Sized {
 }
 
 impl<T: StatefulInteractiveElement + Styled> ActionExt for T {}
-
-/// Preserve the standard dialog cancel action while localizing its name.
-pub trait DialogExt {
-    fn named_dialog(self, title: impl Into<SharedString>, language: Language) -> Self;
-}
-
-impl DialogExt for Dialog {
-    fn named_dialog(self, title: impl Into<SharedString>, language: Language) -> Self {
-        self.close_button(false).title(DialogHeading {
-            title: title.into(),
-            language,
-        })
-    }
-}
-
-#[derive(IntoElement)]
-struct DialogHeading {
-    title: SharedString,
-    language: Language,
-}
-
-impl RenderOnce for DialogHeading {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let ui = Metrics::get(cx);
-        h_flex()
-            .w_full()
-            .min_h(ui.row)
-            .gap(ui.gap)
-            .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .id("dialog-heading")
-                    .role(Role::Heading)
-                    .aria_label(self.title.clone())
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(ui.label + px(2.))
-                    .font_semibold()
-                    .child(self.title),
-            )
-            .child(
-                div()
-                    .size(ui.target)
-                    .flex_shrink_0()
-                    .child(DialogClose::new().trigger(|button| {
-                        button
-                            .ghost()
-                            .small()
-                            .icon(assets::IconName::Close)
-                            .named_icon(self.language.text("Close", "Lukk"))
-                            .size(ui.target)
-                    })),
-            )
-    }
-}

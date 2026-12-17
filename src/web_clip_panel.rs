@@ -1,6 +1,7 @@
 //! Review downloaded clips as plain Markdown. Nothing from the page is
 //! rendered as HTML, fetched, or used as a vault or folder preference.
 use super::*;
+use crate::dialogs::{from_home_path, home_path};
 use crate::web_clip::{self, Clip};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Textarea, TextareaState};
@@ -40,7 +41,7 @@ impl Workspace {
                 title: field(clip.title.clone()),
                 source: field(clip.source.clone()),
                 date: field(clip.created.format(web_clip::DATE_FORMAT).to_string()),
-                vault: field(vault.to_string_lossy().into_owned()),
+                vault: field(home_path(&vault)),
                 folder: field(crate::inbox::INBOX_DIR.into()),
                 body: cx
                     .new(|cx| TextareaState::new(window, cx).default_value(clip.markdown.clone())),
@@ -58,11 +59,15 @@ impl Workspace {
             }
         });
         let focus = form.read(cx).title.clone();
-        window.open_dialog(cx, move |dialog, window, _| {
+        window.open_dialog(cx, move |dialog, _, cx| {
             let form = form.clone();
             dialog
-                .title(language.text("Review web clip", "Se gjennom nettutklipp"))
-                .w(px(620.).min(window.viewport_size().width - px(24.)))
+                .named_dialog(
+                    language.text("Review web clip", "Se gjennom nettutklipp"),
+                    DialogSize::Medium,
+                    language,
+                    cx,
+                )
                 .overlay_closable(false)
                 .child(form.clone())
                 .on_ok(|_, _, _| false)
@@ -117,7 +122,7 @@ impl ClipForm {
                     let _ = window.update(|window, cx| {
                         view.update(cx, |this, cx| {
                             this.vault.update(cx, |field, cx| {
-                                field.set_value(root.to_string_lossy().into_owned(), window, cx)
+                                field.set_value(home_path(root), window, cx)
                             });
                             cx.notify();
                         })
@@ -129,7 +134,7 @@ impl ClipForm {
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let root = PathBuf::from(self.vault.read(cx).value().as_ref());
+        let root = from_home_path(&self.vault.read(cx).value());
         self.clip.title = self.title.read(cx).value().to_string();
         self.clip.source = self.source.read(cx).value().to_string();
         self.clip.markdown = self.body.read(cx).value().to_string();
@@ -150,7 +155,7 @@ impl ClipForm {
                         format!(
                             "{} {}",
                             self.language.text("Saved", "Lagret"),
-                            path.display()
+                            home_path(&path)
                         ),
                         cx,
                     );
@@ -164,61 +169,64 @@ impl Render for ClipForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = self.language;
         let muted = cx.theme().muted_foreground;
-        let label = |name: &'static str| div().text_xs().text_color(muted).child(name);
         let field = |name: &'static str, input: &Entity<InputState>| {
-            v_flex()
+            field(name, Input::new(input).aria_label(name), cx)
                 .flex_1()
                 .min_w_0()
-                .gap_1()
-                .child(label(name))
-                .child(Input::new(input).small().aria_label(name))
         };
-        let md = "Markdown";
+        let text = lang.text("Text", "Tekst");
         let mut content = v_flex()
             .w_full()
-            .gap_2()
+            .gap_4()
+            .child(field(lang.text("Title", "Tittel"), &self.title))
             .child(
                 h_flex()
-                    .gap_2()
-                    .child(field(lang.text("Title", "Tittel"), &self.title))
+                    .gap_3()
+                    .child(field(lang.text("From", "Fra"), &self.source))
                     .child(
                         div()
                             .w(px(178.))
-                            .child(field(lang.text("Captured", "Tidspunkt"), &self.date)),
+                            .flex_none()
+                            .child(field(lang.text("Saved on", "Hentet"), &self.date)),
                     ),
             )
-            .child(field(lang.text("Source URL", "Nettadresse"), &self.source))
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(label(md))
-                    .child(Textarea::new(&self.body).aria_label(md).h(px(124.))),
-            )
+            .child(crate::dialogs::field(
+                text,
+                Textarea::new(&self.body).aria_label(text).h(px(160.)),
+                cx,
+            ))
             .child(
                 h_flex()
-                    .gap_2()
+                    .gap_3()
                     .items_end()
-                    .child(field(lang.text("Vault", "Hvelv"), &self.vault))
+                    .child(field(
+                        lang.text("Save in vault", "Lagre i hvelvet"),
+                        &self.vault,
+                    ))
                     .child(
                         Button::new("clip-browse")
-                            .small()
                             .label(lang.text("Choose…", "Velg…"))
                             .on_click(cx.listener(Self::choose_vault)),
                     )
-                    .child(div().w(px(170.)).child(field(
-                        lang.text("Folder · blank for root", "Mappe · tomt for roten"),
-                        &self.folder,
-                    ))),
+                    .child(
+                        div()
+                            .w(px(150.))
+                            .flex_none()
+                            .child(field(lang.text("Folder", "Mappe"), &self.folder)),
+                    ),
             );
         if !self.clip.images.is_empty() {
-            content = content.child(label(lang.text(
-                "Save local images · others keep their link or description",
-                "Lagre bilder lokalt · andre beholder lenken eller beskrivelsen",
-            )));
+            content = content.child(hint(
+                lang.text(
+                    "Images to save with the note. The rest keep their link.",
+                    "Bilder som lagres med notatet. Resten beholder lenken.",
+                ),
+                cx,
+            ));
         }
         for (index, image) in self.clip.images.iter().enumerate() {
             let name = format!("{} · {}", index + 1, image.alt);
-            let row = h_flex().gap_2().text_xs().w_full();
+            let row = h_flex().gap_2().text_label().w_full();
             let row = if let Some(preview) = &self.thumbnails[index] {
                 row.child(
                     img(preview.clone())
@@ -253,7 +261,7 @@ impl Render for ClipForm {
                             .id(("clip-link", index))
                             .role(gpui::Role::Label)
                             .aria_label(url.clone())
-                            .text_xs()
+                            .text_label()
                             .text_color(muted)
                             .truncate()
                             .child(url.clone()),
@@ -262,19 +270,20 @@ impl Render for ClipForm {
             }
         }
         if self.clip.omitted > 0 {
-            content = content.child(div().text_xs().child(format!(
-                "{} {}",
-                self.clip.omitted,
-                lang.text(
-                    "additional images left as links or text",
-                    "ekstra bilder beholdt som lenker eller tekst"
-                )
-            )));
+            content = content.child(hint(
+                match (lang, self.clip.omitted) {
+                    (Language::English, 1) => "1 image stays a link.".to_owned(),
+                    (Language::English, n) => format!("{n} images stay links."),
+                    (Language::Norwegian, 1) => "1 bilde beholdes som lenke.".to_owned(),
+                    (Language::Norwegian, n) => format!("{n} bilder beholdes som lenker."),
+                },
+                cx,
+            ));
         }
         let max_height = (window.viewport_size().height - px(210.)).clamp(px(100.), px(530.));
         v_flex()
             .w_full()
-            .gap_1()
+            .gap_3()
             // Multiline inputs normally indent on Tab and insert a line on
             // secondary Enter. Keep the same form navigation in every field.
             .capture_action::<input::IndentInline>(|_, window, cx| {
@@ -297,26 +306,19 @@ impl Render for ClipForm {
                 content.max_h(max_height),
             ))
             .when_some(self.error.clone(), |form, error| {
-                form.child(
-                    div()
-                        .id("clip-error")
-                        .role(gpui::Role::Alert)
-                        .aria_label(error.clone())
-                        .text_xs()
-                        .text_color(cx.theme().danger)
-                        .child(error),
-                )
+                form.child(crate::dialogs::problem("clip-error", error, cx))
             })
-            .child(label(if cfg!(target_os = "macos") {
-                lang.text(
-                    "⌘↩ to save · Esc to cancel",
-                    "⌘↩ for å lagre · Esc for å avbryte",
-                )
-            } else {
-                lang.text(
-                    "Ctrl+Enter to save · Esc to cancel",
-                    "Ctrl+Enter for å lagre · Esc for å avbryte",
-                )
-            }))
+            .child(hint(
+                lang.text("⌘↩ saves the clip.", "⌘↩ lagrer utklippet.")
+                    .replace(
+                        '⌘',
+                        if cfg!(target_os = "macos") {
+                            "⌘"
+                        } else {
+                            "Ctrl+"
+                        },
+                    ),
+                cx,
+            ))
     }
 }

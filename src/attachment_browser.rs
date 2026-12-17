@@ -93,10 +93,14 @@ impl Workspace {
             }
         });
         let browser = view.clone();
-        window.open_dialog(cx, move |dialog, window, _| {
+        window.open_dialog(cx, move |dialog, _, cx| {
             dialog
-                .named_dialog(lang.text("Attachments", "Vedlegg"), lang)
-                .w(px(740.).min(window.viewport_size().width - px(32.)))
+                .named_dialog(
+                    lang.text("Attachments", "Vedlegg"),
+                    DialogSize::Large,
+                    lang,
+                    cx,
+                )
                 // Single-line inputs also propagate Enter to their dialog.
                 // Keep the review open until the user confirms the plan.
                 .on_ok(|_, _, _| false)
@@ -302,7 +306,7 @@ impl Browser {
         let mut panel = v_flex()
             .w_full()
             .gap_2()
-            .text_sm()
+            .text_label()
             .child(instructions)
             .child(div().truncate().child(original))
             .child(
@@ -311,7 +315,7 @@ impl Browser {
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_caption()
                     .text_color(cx.theme().muted_foreground)
                     .child(scope),
             );
@@ -340,7 +344,7 @@ impl Browser {
                             .id("attachment-changes")
                             .max_h(px(190.))
                             .overflow_y_scroll()
-                            .children(paths.into_iter().map(|p| div().text_xs().child(p))),
+                            .children(paths.into_iter().map(|p| div().text_caption().child(p))),
                     );
                 action = lang.text("Move and update links", "Flytt og oppdater lenker");
             }
@@ -388,11 +392,11 @@ impl Browser {
             .gap_2()
             .cursor_pointer()
             .rounded(cx.theme().radius)
-            .text_xs()
+            .text_caption()
             .hover(|r| r.bg(cx.theme().muted))
             .when(i == self.selected, |r| r.bg(cx.theme().secondary))
             .child(
-                div().flex_1().min_w_0().truncate().text_sm().child(
+                div().flex_1().min_w_0().truncate().text_label().child(
                     file.path
                         .strip_prefix(&self.root)
                         .unwrap()
@@ -448,11 +452,11 @@ impl Render for Browser {
             format!("{} / {}", self.matches.len(), self.inventory.files.len())
         };
         filters = filters
-            .child(div().ml_auto().text_xs().child(status))
+            .child(div().ml_auto().text_caption().child(status))
             .child(
                 Button::new("reload-attachments")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .label(lang.text("Refresh", "Oppdater"))
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
             );
@@ -487,7 +491,7 @@ impl Render for Browser {
             .child(filters)
             .child(
                 div()
-                    .text_xs()
+                    .text_caption()
                     .text_color(cx.theme().muted_foreground)
                     .child(hint),
             );
@@ -496,7 +500,7 @@ impl Render for Browser {
                 p.child(
                     div()
                         .py_3()
-                        .text_sm()
+                        .text_label()
                         .child(lang.text("No matching attachments", "Ingen samsvarende vedlegg")),
                 )
             });
@@ -539,7 +543,7 @@ impl Render for Browser {
             .border_t_1()
             .border_color(cx.theme().border)
             .pt_2()
-            .child(div().text_sm().flex_1().min_w_0().truncate().child(name))
+            .child(div().text_label().flex_1().min_w_0().truncate().child(name))
             .child(
                 Button::new("preview-attachment")
                     .small()
@@ -555,7 +559,7 @@ impl Render for Browser {
             );
         panel = panel.child(rows).child(actions).child(
             div()
-                .text_xs()
+                .text_caption()
                 .text_color(cx.theme().muted_foreground)
                 .child(summary),
         );
@@ -574,7 +578,7 @@ impl Render for Browser {
             refs = refs.child(
                 Button::new(("attachment-ref", i))
                     .ghost()
-                    .xsmall()
+                    .small()
                     .label(label)
                     .on_click(
                         cx.listener(move |this, _, window, cx| this.open(Some(i), window, cx)),

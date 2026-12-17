@@ -67,7 +67,7 @@ impl Render for HistoryView {
                 div()
                     .px_3()
                     .py_2()
-                    .text_sm()
+                    .text_label()
                     .text_color(cx.theme().muted_foreground)
                     .child(language.text(
                         "No snapshots yet — history is taken on each save.",
@@ -100,7 +100,7 @@ impl Render for HistoryView {
                     .hover(|style| style.bg(cx.theme().muted))
                     .child(
                         div()
-                            .text_sm()
+                            .text_label()
                             .text_color(cx.theme().foreground)
                             .child(label),
                     )
@@ -123,7 +123,7 @@ impl Render for HistoryView {
                     .child(list),
             )
             .when(self.failed || (selected.is_some() && preview.is_none()), |this| this.child(
-                div().text_sm().text_color(cx.theme().danger).child(language.text(
+                div().text_label().text_color(cx.theme().danger).child(language.text(
                     "Could not restore safely. Check the file and reopen history.",
                     "Kunne ikke gjenopprette trygt. Kontroller filen og åpne historikken på nytt."))))
             .when_some(preview, |this, (snapshot, diff, identical)| {
@@ -134,7 +134,7 @@ impl Render for HistoryView {
                         .gap_2()
                         .child(
                             div()
-                                .text_xs()
+                                .text_caption()
                                 .text_color(cx.theme().muted_foreground)
                                 .child(if identical {
                                     language.text(
@@ -198,8 +198,8 @@ fn patch_body(diff: &str) -> impl Iterator<Item = &str> {
 pub(super) fn render_patch(diff: &str, cx: &App) -> impl IntoElement {
     v_flex()
         .w_full()
-        .font_family("monospace")
-        .text_xs()
+        .font_family(cx.theme().mono_font_family.clone())
+        .text_label()
         .children(patch_body(diff).map(|line| {
             let text = match line.split_at_checked(1) {
                 Some((sign @ ("+" | "-"), rest)) => format!("{sign} {rest}"),

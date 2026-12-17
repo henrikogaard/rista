@@ -1,10 +1,12 @@
 //! Project-wide text search — a small dialog: one input, results beneath.
 //! A single click previews a hit. Double-click or Return opens the matching line.
 
-use crate::accessibility::{ActionExt, DialogExt};
+use crate::accessibility::ActionExt;
+use crate::dialogs::{DialogExt, DialogSize};
 use crate::search_query::{Query, Term};
 use crate::search_service::{ReplacePlan, SearchOptions, SearchResult, SearchService, SearchSort};
 use crate::vault::VaultEvent;
+use crate::workspace_design::TypeScale as _;
 use crate::{
     actions::{SearchNextResult, SearchPreviousResult},
     app::Workspace,
@@ -606,7 +608,7 @@ impl Render for ProjectSearch {
                                 .gap_1()
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .text_caption()
                                         .font_family(theme.mono_font_family.clone())
                                         .text_color(if active {
                                             theme.accent
@@ -617,7 +619,7 @@ impl Render for ProjectSearch {
                                 )
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .text_caption()
                                         .text_color(theme.muted_foreground)
                                         .child(hint),
                                 )
@@ -645,7 +647,7 @@ impl Render for ProjectSearch {
                     .child(
                         Button::new("search-filters")
                             .ghost()
-                            .xsmall()
+                            .small()
                             .selected(self.filters_open)
                             .label(if norwegian { "Filtre" } else { "Filters" })
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -656,7 +658,7 @@ impl Render for ProjectSearch {
                     .child(
                         Button::new("bookmark-search")
                             .ghost()
-                            .xsmall()
+                            .small()
                             .label(if norwegian {
                                 "Bokmerk søket"
                             } else {
@@ -683,7 +685,7 @@ impl Render for ProjectSearch {
                     .child(
                         Button::new("search-match-case")
                             .ghost()
-                            .xsmall()
+                            .small()
                             .label(if norwegian {
                                 "Skil store/små"
                             } else {
@@ -699,7 +701,7 @@ impl Render for ProjectSearch {
                     .child(
                         Button::new("search-sort")
                             .ghost()
-                            .xsmall()
+                            .small()
                             .label(match sort {
                                 SearchSort::Relevance => {
                                     if norwegian {
@@ -744,7 +746,7 @@ impl Render for ProjectSearch {
                         Button::new("search-replace-toggle")
                             .toggled(replace_open)
                             .ghost()
-                            .xsmall()
+                            .small()
                             .label(if replace_open {
                                 if norwegian {
                                     "Skjul erstatning"
@@ -779,7 +781,7 @@ impl Render for ProjectSearch {
                             .child(
                                 div()
                                     .flex_1()
-                                    .text_xs()
+                                    .text_caption()
                                     .text_color(cx.theme().muted_foreground)
                                     .child(if norwegian {
                                         format!("Erstatt {total} forekomster i {files} notater?")
@@ -790,7 +792,7 @@ impl Render for ProjectSearch {
                             .child(
                                 Button::new("replace-cancel")
                                     .ghost()
-                                    .xsmall()
+                                    .small()
                                     .label(if norwegian { "Avbryt" } else { "Cancel" })
                                     .on_click(move |_, _, cx| {
                                         cancel_view.update(cx, |search, cx| {
@@ -803,7 +805,7 @@ impl Render for ProjectSearch {
                             .child(
                                 Button::new("replace-confirm")
                                     .primary()
-                                    .xsmall()
+                                    .small()
                                     .label(if norwegian { "Erstatt" } else { "Replace" })
                                     .on_click(move |_, window, cx| {
                                         let plan = confirm_plan.clone();
@@ -844,7 +846,7 @@ impl Render for ProjectSearch {
                         )
                         .child(
                             Button::new("replace-all")
-                                .xsmall()
+                                .small()
                                 .label(if norwegian {
                                     "Erstatt alle"
                                 } else {
@@ -888,7 +890,7 @@ impl Render for ProjectSearch {
             .when_some(replace_message, |this, (message, is_error)| {
                 this.child(
                     div()
-                        .text_xs()
+                        .text_caption()
                         .text_color(if is_error {
                             cx.theme().danger
                         } else {
@@ -900,7 +902,7 @@ impl Render for ProjectSearch {
             .when_some(status, |this, status| {
                 this.child(
                     div()
-                        .text_xs()
+                        .text_caption()
                         .text_color(if status_is_error {
                             cx.theme().danger
                         } else {
@@ -920,7 +922,7 @@ impl Render for ProjectSearch {
                         .when(self.total > 0, |row| {
                             row.child(
                                 div()
-                                    .text_xs()
+                                    .text_caption()
                                     .text_color(cx.theme().muted_foreground)
                                     .child(if self.more {
                                         if norwegian {
@@ -950,7 +952,7 @@ impl Render for ProjectSearch {
                                 Button::new("search-explain")
                                     .toggled(explanation_open)
                                     .ghost()
-                                    .xsmall()
+                                    .small()
                                     .label(if explanation_open {
                                         if norwegian {
                                             "Skjul forklaring"
@@ -975,7 +977,7 @@ impl Render for ProjectSearch {
                 |this, explanation| {
                     this.child(
                         div()
-                            .text_xs()
+                            .text_caption()
                             .text_color(cx.theme().muted_foreground)
                             .child(explanation),
                     )
@@ -1019,14 +1021,14 @@ impl Render for ProjectSearch {
                                         .min_w_0()
                                         .child(
                                             div()
-                                                .text_sm()
+                                                .text_label()
                                                 .truncate()
                                                 .text_color(theme.foreground)
                                                 .child(note_title),
                                         )
                                         .child(
                                             div()
-                                                .text_xs()
+                                                .text_caption()
                                                 .truncate()
                                                 .text_color(theme.muted_foreground)
                                                 .child(emphasize(
@@ -1039,7 +1041,7 @@ impl Render for ProjectSearch {
                                 .child(
                                     Button::new("search-preview-open")
                                         .outline()
-                                        .xsmall()
+                                        .small()
                                         .label(if let Some(line) = focus_line {
                                             if norwegian {
                                                 format!("Åpne på linje {line}")
@@ -1091,7 +1093,7 @@ impl Render for ProjectSearch {
                                             div()
                                                 .w(px(28.))
                                                 .flex_shrink_0()
-                                                .text_xs()
+                                                .text_caption()
                                                 .text_color(theme.muted_foreground)
                                                 .child(format!("{line_no}")),
                                         )
@@ -1099,7 +1101,7 @@ impl Render for ProjectSearch {
                                             div()
                                                 .flex_1()
                                                 .min_w_0()
-                                                .text_xs()
+                                                .text_caption()
                                                 .when(!is_match, |row| row.truncate())
                                                 .text_color(if is_match {
                                                     theme.foreground
@@ -1175,7 +1177,7 @@ impl Render for ProjectSearch {
                                                         div()
                                                             .flex_1()
                                                             .min_w_0()
-                                                            .text_sm()
+                                                            .text_label()
                                                             .truncate()
                                                             .text_color(theme.foreground)
                                                             .when(selected, |title| {
@@ -1191,7 +1193,7 @@ impl Render for ProjectSearch {
                                                                 .min_w_0()
                                                                 .max_w(relative(0.45))
                                                                 .truncate()
-                                                                .text_xs()
+                                                                .text_caption()
                                                                 .text_color(theme.muted_foreground)
                                                                 .child(folder),
                                                         )
@@ -1199,14 +1201,14 @@ impl Render for ProjectSearch {
                                                     .child(
                                                         div()
                                                             .flex_shrink_0()
-                                                            .text_xs()
+                                                            .text_caption()
                                                             .text_color(theme.muted_foreground)
                                                             .child(format!("{}", hit.count)),
                                                     ),
                                             )
                                             .child(
                                                 div()
-                                                    .text_xs()
+                                                    .text_caption()
                                                     .text_color(theme.muted_foreground)
                                                     .truncate()
                                                     .child(emphasize(
@@ -1291,13 +1293,14 @@ fn show_project_search(
     let input = search.read(cx).query_input.clone();
     let seeded = search.clone();
     let language = workspace.read(cx).language();
-    window.open_dialog(cx, move |dialog, _window, _cx| {
+    window.open_dialog(cx, move |dialog, _window, cx| {
         dialog
             .named_dialog(
                 language.text("Search vault contents", "Søk i hvelvets innhold"),
+                DialogSize::Large,
                 language,
+                cx,
             )
-            .w(px(780.).min(_window.viewport_size().width - px(32.)))
             .overlay_closable(true)
             // PressEnter opens the hit; the dialog must not also restore its old focus.
             .on_ok(|_, _, _| false)

@@ -28,12 +28,14 @@ pub use compatibility::base_diagnostics;
 use compatibility::Filter;
 pub use dataview::dataview_diagnostic;
 
-use crate::accessibility::{ActionExt, DialogExt, IconButtonExt};
+use crate::accessibility::{ActionExt, IconButtonExt};
 use crate::app::Workspace;
+use crate::dialogs::{DialogExt, DialogSize};
 use crate::document::Document;
 use crate::properties;
 use crate::settings::Language;
 use crate::vault::{Vault, VaultEvent};
+use crate::workspace_design::TypeScale as _;
 use chrono::Datelike as _;
 use gpui_kit::assets;
 use gpui_kit::base::StyledExt as _;
@@ -2099,7 +2101,7 @@ fn prop_cell(header: &str, cell: &Cell, muted: Hsla, accent: Hsla) -> Div {
     h_flex()
         .gap_1()
         .items_center()
-        .text_xs()
+        .text_caption()
         .text_color(muted)
         .truncate()
         .child(format!("{header}:"))
@@ -2401,7 +2403,7 @@ fn filter_pick_prop(
                     .hover(|s| s.bg(theme.muted))
                     .child(
                         div()
-                            .text_sm()
+                            .text_label()
                             .text_color(theme.foreground)
                             .child(prop.clone()),
                     )
@@ -2465,7 +2467,7 @@ fn filter_pick_op(
                     .py_1p5()
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.muted))
-                    .child(div().text_sm().text_color(theme.foreground).child(label))
+                    .child(div().text_label().text_color(theme.foreground).child(label))
                     .on_click(move |_, window, cx| {
                         window.close_dialog(cx);
                         // Empty-cell operators need no value — write now.
@@ -3176,7 +3178,7 @@ impl Render for KanbanDrag {
             .bg(cx.theme().popover)
             .border_1()
             .border_color(cx.theme().border)
-            .text_sm()
+            .text_label()
             .child(self.label.clone())
     }
 }
@@ -4873,14 +4875,14 @@ fn open_calendar_overflow(
                             .hover(|s| s.bg(theme.muted))
                             .child(
                                 div()
-                                    .text_sm()
+                                    .text_label()
                                     .font_medium()
                                     .truncate()
                                     .child(title.clone()),
                             )
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_caption()
                                     .text_color(theme.muted_foreground)
                                     .truncate()
                                     .text_ellipsis_middle()
@@ -4895,9 +4897,10 @@ fn open_calendar_overflow(
         dialog
             .named_dialog(
                 format!("{} · {day}", lang.text("More notes", "Flere notater")),
+                DialogSize::Small,
                 lang,
+                cx,
             )
-            .w(px(420.))
             // Let the focused row handle Enter, just as it handles Space.
             .on_ok(|_, _, cx| {
                 cx.propagate();
@@ -4969,7 +4972,7 @@ impl BaseView {
         // Month navigation.
         let nav = h_flex().w_full().px_3().py_2().justify_between().child(
             div()
-                .text_sm()
+                .text_label()
                 .font_semibold()
                 .text_color(theme.foreground)
                 .child(crate::date_phrase::calendar_month(first, lang)),
@@ -4983,7 +4986,7 @@ impl BaseView {
                 .text_center()
                 .px_2()
                 .py(px(2.))
-                .text_xs()
+                .text_caption()
                 .text_color(theme.muted_foreground)
                 .rounded(px(3.))
                 .cursor_pointer()
@@ -5015,7 +5018,7 @@ impl BaseView {
                 cell = cell.border_r_1().border_color(theme.border);
             }
             wk = wk.child(
-                cell.text_xs()
+                cell.text_caption()
                     .text_color(theme.muted_foreground)
                     .child(*name),
             );
@@ -5051,7 +5054,7 @@ impl BaseView {
                 }
                 let num = div()
                     .px_1()
-                    .text_xs()
+                    .text_caption()
                     .text_color(if is_today {
                         theme.accent_foreground
                     } else if in_month {
@@ -5076,7 +5079,7 @@ impl BaseView {
                             .px_1()
                             .rounded(px(3.))
                             .bg(theme.accent)
-                            .text_xs()
+                            .text_caption()
                             .truncate()
                             .text_color(theme.accent_foreground)
                             .cursor_pointer()
@@ -5100,7 +5103,7 @@ impl BaseView {
                             .w_full()
                             .px_1()
                             .rounded(px(3.))
-                            .text_xs()
+                            .text_caption()
                             .font_medium()
                             .cursor_pointer()
                             .hover(|s| s.bg(theme.muted.opacity(0.5)))
@@ -5168,7 +5171,7 @@ impl BaseView {
         if dated.is_empty() {
             return v_flex().w_full().py_6().items_center().child(
                 div()
-                    .text_sm()
+                    .text_label()
                     .text_color(theme.muted_foreground)
                     .child("No dated rows to place on a timeline."),
             );
@@ -5193,7 +5196,7 @@ impl BaseView {
                     .absolute()
                     .left(px(x))
                     .top_0()
-                    .text_xs()
+                    .text_caption()
                     .text_color(theme.muted_foreground)
                     .child(cursor.format("%b %Y").to_string()),
             );
@@ -5227,7 +5230,7 @@ impl BaseView {
                                     .px_2()
                                     .rounded(px(3.))
                                     .bg(theme.secondary)
-                                    .text_xs()
+                                    .text_caption()
                                     .text_color(theme.foreground)
                                     .cursor_pointer()
                                     .hover(|style| style.bg(theme.muted))
@@ -5254,7 +5257,7 @@ impl BaseView {
                     div()
                         .px_3()
                         .py_1()
-                        .text_xs()
+                        .text_caption()
                         .text_color(theme.muted_foreground)
                         .child(format!("{undated} undated row(s) hidden")),
                 )
@@ -5345,7 +5348,7 @@ impl Render for BaseView {
                         .py_0p5()
                         .rounded(theme.radius)
                         .cursor_pointer()
-                        .text_xs()
+                        .text_caption()
                         .when(selected, |d| {
                             d.bg(theme.secondary).text_color(theme.foreground)
                         })
@@ -5617,7 +5620,7 @@ impl Render for BaseView {
                                                                 .hover(|s| s.bg(theme.muted))
                                                                 .child(
                                                                     div()
-                                                                        .text_sm()
+                                                                        .text_label()
                                                                         .text_color(theme.foreground)
                                                                         .child(label),
                                                                 )
@@ -5704,7 +5707,7 @@ impl Render for BaseView {
                                                                 .hover(|s| s.bg(theme.muted))
                                                                 .child(
                                                                     div()
-                                                                        .text_sm()
+                                                                        .text_label()
                                                                         .text_color(theme.foreground)
                                                                         .child(label),
                                                                 )
@@ -5813,7 +5816,7 @@ impl Render for BaseView {
                                                                     })
                                                                     .child(
                                                                         div()
-                                                                            .text_sm()
+                                                                            .text_label()
                                                                             .text_color(theme.foreground)
                                                                             .child(if checked {
                                                                                 format!("✓ {prop}")
@@ -5924,7 +5927,7 @@ impl Render for BaseView {
                                                                         })
                                                                         .child(
                                                                             div()
-                                                                                .text_sm()
+                                                                                .text_label()
                                                                                 .text_color(
                                                                                     theme.foreground,
                                                                                 )
@@ -6110,7 +6113,7 @@ impl Render for BaseView {
                                                                         })
                                                                         .child(
                                                                             div()
-                                                                                .text_sm()
+                                                                                .text_label()
                                                                                 .text_color(theme.foreground)
                                                                                 .child(prop.clone()),
                                                                         )
@@ -6200,7 +6203,7 @@ impl Render for BaseView {
                                                                         })
                                                                         .child(
                                                                             div()
-                                                                                .text_sm()
+                                                                                .text_label()
                                                                                 .text_color(theme.foreground)
                                                                                 .child(label),
                                                                         )
@@ -6277,7 +6280,7 @@ impl Render for BaseView {
                                                                         })
                                                                         .child(
                                                                             div()
-                                                                                .text_sm()
+                                                                                .text_label()
                                                                                 .text_color(theme.foreground)
                                                                                 .child(label),
                                                                         )
@@ -6461,7 +6464,7 @@ impl Render for BaseView {
                 tabs = tabs.child(
                     Button::new("base-add-view")
                         .ghost()
-                        .xsmall()
+                        .small()
                         .icon(assets::IconName::Plus)
                         .label(lang.text("View", "Visning"))
                         .tooltip(lang.text("Add view", "Legg til visning"))
@@ -6504,7 +6507,7 @@ impl Render for BaseView {
                                                     )
                                                     .child(
                                                         div()
-                                                            .text_sm()
+                                                            .text_label()
                                                             .text_color(theme.foreground)
                                                             .child(lang.text(label, nb)),
                                                     ),
@@ -6594,7 +6597,7 @@ impl Render for BaseView {
                         tools.child(
                             Button::new("filter-chip-add")
                                 .ghost()
-                                .xsmall()
+                                .small()
                                 .icon(assets::IconName::Funnel)
                                 .label(lang.text("Filter", "Filtrer"))
                                 .on_click(move |_, window, cx| {
@@ -6612,7 +6615,7 @@ impl Render for BaseView {
                     .child(
                         Button::new("base-new-note")
                             .ghost()
-                            .xsmall()
+                            .small()
                             .icon(assets::IconName::FilePlus)
                             .label(lang.text("New note", "Nytt notat"))
                             .tooltip(lang.text(
@@ -6672,7 +6675,7 @@ impl Render for BaseView {
                 let writable = matches!(self.spec_src, SpecSrc::Doc(_));
                 sized_cell(div().id(("base-h", ix)), &eff_sizes, ix)
                     .relative()
-                    .text_xs()
+                    .text_caption()
                     .font_semibold()
                     .text_color(theme.muted_foreground)
                     .truncate()
@@ -6936,7 +6939,7 @@ impl Render for BaseView {
                                                         .hover(|s| s.bg(theme.muted))
                                                         .child(
                                                             div()
-                                                                .text_sm()
+                                                                .text_label()
                                                                 .text_color(theme.foreground)
                                                                 .child(prop.clone()),
                                                         )
@@ -7026,7 +7029,7 @@ impl Render for BaseView {
                                                         .hover(|s| s.bg(theme.muted))
                                                         .child(
                                                             div()
-                                                                .text_sm()
+                                                                .text_label()
                                                                 .text_color(theme.foreground)
                                                                 .child(label),
                                                         )
@@ -7317,7 +7320,7 @@ impl Render for BaseView {
                                             .hover(|s| s.bg(theme.muted))
                                             .child(
                                                 div()
-                                                    .text_sm()
+                                                    .text_label()
                                                     .text_color(theme.foreground)
                                                     .child("New formula…"),
                                             )
@@ -7506,7 +7509,7 @@ impl Render for BaseView {
                                                 .hover(|s| s.bg(theme.muted))
                                                 .child(
                                                     div()
-                                                        .text_sm()
+                                                        .text_label()
                                                         .text_color(theme.foreground)
                                                         .child(prop.clone()),
                                                 )
@@ -7634,14 +7637,14 @@ impl Render for BaseView {
                         .justify_between()
                         .child(
                             div()
-                                .text_xs()
+                                .text_caption()
                                 .font_semibold()
                                 .text_color(theme.foreground)
                                 .child(name),
                         )
                         .child(
                             div()
-                                .text_xs()
+                                .text_caption()
                                 .text_color(theme.muted_foreground)
                                 .child(format!("{}", items.len())),
                         ),
@@ -7722,7 +7725,7 @@ impl Render for BaseView {
                     }
                     card = card.child(
                         div()
-                            .text_sm()
+                            .text_label()
                             .text_color(theme.foreground)
                             .truncate()
                             .child(
@@ -7746,7 +7749,7 @@ impl Render for BaseView {
                     col = col.child(
                         Button::new(("kanban-new", gcol))
                             .ghost()
-                            .xsmall()
+                            .small()
                             .w_full()
                             .icon(assets::IconName::Plus)
                             .label("New")
@@ -7814,7 +7817,7 @@ impl Render for BaseView {
                                 .border_b_1()
                                 .border_color(theme.border)
                                 .pb_1()
-                                .text_xs()
+                                .text_caption()
                                 .font_semibold()
                                 .text_color(theme.muted_foreground)
                                 .child(format!(
@@ -7888,7 +7891,7 @@ impl Render for BaseView {
                     if cix == 0 {
                         body = body.child(
                             div()
-                                .text_sm()
+                                .text_label()
                                 .font_semibold()
                                 .text_color(theme.foreground)
                                 .truncate()
@@ -7960,7 +7963,7 @@ impl Render for BaseView {
                                 .mt_1()
                                 .border_b_1()
                                 .border_color(theme.border)
-                                .text_xs()
+                                .text_caption()
                                 .font_semibold()
                                 .text_color(theme.muted_foreground)
                                 .child(format!(
@@ -8026,7 +8029,7 @@ impl Render for BaseView {
                     );
                 }
                 line = line.child(
-                    div().w(px(160.)).flex_none().text_sm().truncate().child(
+                    div().w(px(160.)).flex_none().text_label().truncate().child(
                         row.cells
                             .first()
                             .map(|c| c.text.clone())
@@ -8169,7 +8172,7 @@ impl Render for BaseView {
                                     )
                                     .child(
                                         div()
-                                            .text_xs()
+                                            .text_caption()
                                             .font_semibold()
                                             .text_color(theme.muted_foreground)
                                             .truncate()
@@ -8177,7 +8180,7 @@ impl Render for BaseView {
                                     )
                                     .child(
                                         div()
-                                            .text_xs()
+                                            .text_caption()
                                             .text_color(theme.muted_foreground)
                                             .child(format!("{count}")),
                                     ),
@@ -8209,7 +8212,7 @@ impl Render for BaseView {
                                             &eff_sizes,
                                             cix,
                                         )
-                                        .text_sm()
+                                        .text_label()
                                         .truncate()
                                         .text_color(theme.link)
                                         .cursor_pointer()
@@ -8235,7 +8238,7 @@ impl Render for BaseView {
                                             &eff_sizes,
                                             cix,
                                         )
-                                        .text_sm()
+                                        .text_label()
                                         .truncate()
                                         .text_color(theme.foreground)
                                         .cursor_pointer()
@@ -8260,7 +8263,7 @@ impl Render for BaseView {
                                         .into_any_element()
                                     } else {
                                         sized_cell(div(), &eff_sizes, cix)
-                                            .text_sm()
+                                            .text_label()
                                             .truncate()
                                             .text_color(theme.foreground)
                                             .when(matches!(cell.lit, Lit::Num(_)), |d| {
@@ -8325,7 +8328,7 @@ impl Render for BaseView {
                     .children(computed.headers.iter().enumerate().map(|(ix, _)| {
                         let cell = computed.summaries.iter().find(|(c, _, _)| *c == ix);
                         sized_cell(div(), &eff_sizes, ix)
-                            .text_xs()
+                            .text_caption()
                             .truncate()
                             // Summary values are aggregates — always
                             // numeric and right-aligned.
@@ -8348,7 +8351,7 @@ impl Render for BaseView {
                 div()
                     .px_3()
                     .py_6()
-                    .text_sm()
+                    .text_label()
                     .text_color(theme.muted_foreground)
                     .child("No notes match."),
             );
@@ -8437,7 +8440,7 @@ impl Render for BaseView {
                                 .bg(theme.muted.opacity(0.4))
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .text_caption()
                                         .text_color(theme.foreground)
                                         .child(term.clone()),
                                 )
@@ -8493,7 +8496,7 @@ impl Render for BaseView {
                     .w_full()
                     .px_3()
                     .py_1()
-                    .text_xs()
+                    .text_caption()
                     .text_color(theme.muted_foreground)
                     .child(if calendar {
                         let undated = computed

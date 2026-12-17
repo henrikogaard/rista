@@ -18,6 +18,7 @@
 use crate::accessibility::ActionExt;
 use crate::settings::{NoteMetrics, DEFAULT_LINE_HEIGHT};
 use crate::style_snippets::Typography;
+use crate::workspace_design::TypeScale as _;
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::text::{
     InlineElement, InlineRenderContext, MarkdownExtensions, MarkdownNode, MarkdownParseContext,
@@ -2879,7 +2880,7 @@ impl MarkdownPlugin for LinkCardPlugin {
                 )
                 .child(
                     div()
-                        .text_sm()
+                        .text_label()
                         .text_color(theme.muted_foreground)
                         .child(url),
                 )
@@ -2906,18 +2907,18 @@ impl MarkdownPlugin for LinkCardPlugin {
                             .px_3()
                             .py_2()
                             .gap_1()
-                            .child(div().text_sm().font_semibold().child(title))
+                            .child(div().text_label().font_semibold().child(title))
                             .when(!card.description.is_empty(), |this| {
                                 this.child(
                                     div()
-                                        .text_xs()
+                                        .text_caption()
                                         .text_color(theme.muted_foreground)
                                         .child(card.description.clone()),
                                 )
                             })
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_caption()
                                     .text_color(theme.muted_foreground)
                                     .child(card.site.clone()),
                             ),
@@ -3228,7 +3229,7 @@ impl MarkdownPlugin for PdfEmbedPlugin {
         let Some(path) = path else {
             return div()
                 .my_2()
-                .text_sm()
+                .text_label()
                 .text_color(cx.theme().muted_foreground)
                 .child(format!(
                     "{}: {}",
@@ -3251,7 +3252,7 @@ impl MarkdownPlugin for PdfEmbedPlugin {
             if views.len() >= 16 {
                 return div()
                     .my_2()
-                    .text_sm()
+                    .text_label()
                     .child(self.ctx.language.text(
                         "Too many PDF embeds in one note. Open the PDF in a tab.",
                         "For mange PDF-innbygginger i ett notat. Åpne PDF-filen i en fane.",
@@ -4009,7 +4010,7 @@ impl MarkdownPlugin for TranscludePlugin {
                 let target = embed.target.clone();
                 div()
                     .id(SharedString::from(format!("transclude-{target}")))
-                    .text_sm()
+                    .text_label()
                     .text_color(semantic_color("info.background", Some(&self.ctx), cx))
                     .cursor_pointer()
                     .child(embed.target.clone())
@@ -4302,13 +4303,13 @@ impl MarkdownPlugin for MermaidPlugin {
                 .bg(theme.secondary)
                 .child(
                     div()
-                        .text_xs()
+                        .text_caption()
                         .font_family(theme.mono_font_family.clone())
                         .text_color(theme.muted_foreground)
                         .child(mermaid.source.trim_end().to_string()),
                 )
                 .when_some(note, |this, (note, color)| {
-                    this.child(div().text_xs().text_color(color).child(note))
+                    this.child(div().text_caption().text_color(color).child(note))
                 })
                 .into_any_element()
         };
@@ -4442,7 +4443,7 @@ impl MarkdownPlugin for MathBlockPlugin {
                         .text_color(theme.foreground)
                         .child(tex_to_unicode(&math.source)),
                 )
-                .child(div().text_xs().text_color(theme.danger).child(error))
+                .child(div().text_caption().text_color(theme.danger).child(error))
                 .into_any_element(),
         };
         div()
@@ -5114,7 +5115,7 @@ impl MarkdownPlugin for FootnoteRefPlugin {
         let workspace = self.ctx.as_ref().map(|ctx| ctx.workspace.clone());
         div()
             .id(format!("fnref-{offset}"))
-            .text_xs()
+            .text_caption()
             .text_color(cx.theme().info)
             .child(format!("[{label}]"))
             .when_some(workspace, |this, workspace| {
@@ -5193,12 +5194,12 @@ impl MarkdownPlugin for FootnoteDefPlugin {
                     .w(px(30.))
                     .flex_none()
                     .pt(px(2.))
-                    .text_xs()
+                    .text_caption()
                     .text_color(theme.info)
                     .child(format!("[{label}]")),
             )
             .child(
-                div().flex_1().min_w_0().text_xs().child(
+                div().flex_1().min_w_0().text_caption().child(
                     styled_text_view(
                         SharedString::from(format!("footnote-{label}")),
                         body.clone(),

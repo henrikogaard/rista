@@ -173,14 +173,11 @@ impl Workspace {
             }
             menu
         });
-        menu.focus_handle(cx).focus(window, cx);
-        self.file_menu_sub = Some(cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
-            this.clear_file_menu();
-            cx.notify();
-        }));
-        let size = window.viewport_size();
-        let pos = point(size.width * 0.5 - px(120.), size.height * 0.5 - px(110.));
-        self.file_menu = Some((menu, pos));
-        cx.notify();
+        // Under the note's own tools, or at the top of the page in Zen.
+        let pos = match self.document_headers.get(&self.layout.focused()) {
+            Some(header) if !self.zen => header.bottom_right() - point(px(240.), px(0.)),
+            _ => point(window.viewport_size().width * 0.5 - px(110.), px(56.)),
+        };
+        self.present_workspace_menu(menu, pos, window, cx);
     }
 }

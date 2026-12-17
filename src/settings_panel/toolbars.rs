@@ -16,7 +16,7 @@ impl SettingsView {
                 .on_click(cx.listener(|this, checked, window, cx| {
                     this.update_setting(cx, |s| s.toolbar_layout.show_developer_tools = *checked, window);
                 }))))
-            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(language.text(
+            .child(div().text_caption().text_color(cx.theme().muted_foreground).child(language.text(
                 "Hiding Agent, Terminal and Tools also disables their shortcuts. Running sessions stay open.",
                 "Når du skjuler Agent, Terminal og Verktøy, slås også snarveiene av. Aktive økter fortsetter.",
             )))
@@ -37,7 +37,7 @@ impl SettingsView {
                     .text_color(cx.theme().foreground),
             );
             if bar == Bar::Status {
-                rows = rows.child(div().text_xs().text_color(cx.theme().muted_foreground).child(language.text(
+                rows = rows.child(div().text_caption().text_color(cx.theme().muted_foreground).child(language.text(
                     "Switches control the status bar. Choose Zen separately to show figures in Zen mode. Set writing goals in the command palette.",
                     "Bryterne styrer statuslinjen. Velg Zen separat for å vise tall i Zen-modus. Angi skrivemål i kommandopaletten.",
                 )));
@@ -132,7 +132,6 @@ impl SettingsView {
                         controls.child(
                             Switch::new(("pin-tool", tool as usize))
                                 .small()
-                                .color(cx.theme().muted_foreground)
                                 .checked(visible)
                                 .accessibility_label(format!("{} · {name}", bar.label(language)))
                                 .on_click(cx.listener(move |this, checked, window, cx| {

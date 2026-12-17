@@ -1,5 +1,6 @@
 use super::*;
 use crate::bookmarks::{Bookmark, BookmarkKind, DropTarget};
+use gpui_kit::assets::IconName;
 use gpui_kit::base::ElementExt;
 use std::cell::Cell;
 use std::ffi::OsStr;
@@ -350,7 +351,7 @@ impl Workspace {
                                     .when(count > 0, |row| {
                                         row.child(
                                             div()
-                                                .text_xs()
+                                                .text_caption()
                                                 .text_color(muted_foreground)
                                                 .child(format!("{count}")),
                                         )
@@ -427,75 +428,42 @@ impl Workspace {
         let view = cx.entity();
         let language = self.settings.language;
         let menu = PopupMenu::build(window, cx, move |menu, _, _| {
-            menu.item(
-                PopupMenuItem::new(
-                    language.text("Bookmark current view", "Bokmerk gjeldende visning"),
-                )
-                .on_click({
-                    let view = view.clone();
-                    move |_, window, cx| {
-                        view.update(cx, |this, cx| this.bookmark_current_view(window, cx))
-                    }
-                }),
-            )
-            .item(
-                PopupMenuItem::new(
-                    language.text("Bookmark current heading", "Bokmerk gjeldende overskrift"),
-                )
-                .on_click({
-                    let view = view.clone();
-                    move |_, window, cx| {
-                        view.update(cx, |this, cx| this.bookmark_current_heading(window, cx))
-                    }
-                }),
-            )
-            .item(
-                PopupMenuItem::new(
-                    language.text("Bookmark current block", "Bokmerk gjeldende blokk"),
-                )
-                .on_click({
-                    let view = view.clone();
-                    move |_, window, cx| {
-                        view.update(cx, |this, cx| this.bookmark_current_block(window, cx))
-                    }
-                }),
-            )
+            let row = |icon, en, nb, run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+                menu_row(&view, icon, language.text(en, nb), run)
+            };
+            menu.item(row(
+                IconName::Bookmark,
+                "Bookmark this page",
+                "Bokmerk denne siden",
+                Self::bookmark_current_view,
+            ))
+            .item(row(
+                IconName::Heading,
+                "Bookmark this heading",
+                "Bokmerk denne overskriften",
+                Self::bookmark_current_heading,
+            ))
+            .item(row(
+                IconName::TextCursorInput,
+                "Bookmark this block",
+                "Bokmerk denne blokken",
+                Self::bookmark_current_block,
+            ))
             .separator()
-            .item(
-                PopupMenuItem::new(language.text("New group", "Ny gruppe")).on_click({
-                    let view = view.clone();
-                    move |_, window, cx| {
-                        view.update(cx, |this, cx| {
-                            this.defer_bookmark_dialog(window, cx, |this, window, cx| {
-                                this.show_new_group_dialog(None, window, cx)
-                            })
-                        })
-                    }
-                }),
-            )
-            .item(
-                PopupMenuItem::new(
-                    language.text("Import vault bookmarks…", "Importer hvelvbokmerker…"),
-                )
-                .on_click({
-                    let view = view.clone();
-                    move |_, window, cx| {
-                        view.update(cx, |this, cx| this.import_vault_bookmarks(window, cx))
-                    }
-                }),
-            )
+            .item(row(
+                IconName::FolderPlus,
+                "New group…",
+                "Ny gruppe…",
+                |this, window, cx| this.show_new_group_dialog(None, window, cx),
+            ))
+            .item(row(
+                IconName::FolderInput,
+                "Import vault bookmarks…",
+                "Importer hvelvbokmerker…",
+                Self::import_vault_bookmarks,
+            ))
         });
-        menu.focus_handle(cx).focus(window, cx);
-        self.file_menu_sub = Some(cx.subscribe(
-            &menu,
-            |this, _menu, _: &gpui_kit::DismissEvent, cx| {
-                this.file_menu = None;
-                this.file_menu_sub = None;
-                cx.notify();
-            },
-        ));
-        self.file_menu = Some((menu, window.mouse_position()));
-        cx.notify();
+        self.present_workspace_menu(menu, window.mouse_position(), window, cx);
     }
 
     fn show_bookmark_menu(
@@ -513,52 +481,29 @@ impl Workspace {
             Some(BookmarkKind::Group { .. })
         );
         let menu = PopupMenu::build(window, cx, move |menu, _, _| {
-            menu.item(
-                PopupMenuItem::new(language.text("Rename…", "Gi nytt navn…")).on_click({
-                    let view = view.clone();
-                    move |_, window, cx| {
-                        view.update(cx, |this, cx| {
-                            this.defer_bookmark_dialog(window, cx, move |this, window, cx| {
-                                this.show_bookmark_rename_dialog(id, window, cx)
-                            })
-                        })
-                    }
-                }),
-            )
-            .item(
-                PopupMenuItem::new(language.text("Remove bookmark", "Fjern bokmerke")).on_click({
-                    let view = view.clone();
-                    move |_, window, cx| {
-                        view.update(cx, |this, cx| this.remove_bookmark(id, window, cx))
-                    }
-                }),
-            )
+            menu.item(menu_row(
+                &view,
+                IconName::SquarePen,
+                language.text("Rename…", "Gi nytt navn…"),
+                move |this, window, cx| this.show_bookmark_rename_dialog(id, window, cx),
+            ))
             .when(is_group, |menu| {
-                menu.item(
-                    PopupMenuItem::new(language.text("New subgroup", "Ny undergruppe")).on_click({
-                        let view = view.clone();
-                        move |_, window, cx| {
-                            view.update(cx, |this, cx| {
-                                this.defer_bookmark_dialog(window, cx, move |this, window, cx| {
-                                    this.show_new_group_dialog(Some(id), window, cx)
-                                })
-                            })
-                        }
-                    }),
-                )
+                menu.item(menu_row(
+                    &view,
+                    IconName::FolderPlus,
+                    language.text("New subgroup…", "Ny undergruppe…"),
+                    move |this, window, cx| this.show_new_group_dialog(Some(id), window, cx),
+                ))
             })
+            .separator()
+            .item(menu_row(
+                &view,
+                IconName::BookmarkMinus,
+                language.text("Remove bookmark", "Fjern bokmerke"),
+                move |this, window, cx| this.remove_bookmark(id, window, cx),
+            ))
         });
-        menu.focus_handle(cx).focus(window, cx);
-        self.file_menu_sub = Some(cx.subscribe(
-            &menu,
-            |this, _menu, _: &gpui_kit::DismissEvent, cx| {
-                this.file_menu = None;
-                this.file_menu_sub = None;
-                cx.notify();
-            },
-        ));
-        self.file_menu = Some((menu, position));
-        cx.notify();
+        self.present_workspace_menu(menu, position, window, cx);
     }
 
     fn bookmark_current_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -892,56 +837,40 @@ impl Workspace {
     ) {
         self.focus_handle.focus(window, cx);
         let input = cx.new(|cx| InputState::new(window, cx));
-        let dialog_input = input.clone();
-        let ok_input = input.clone();
-        let view = cx.entity();
-        let title = self.tr("New bookmark group", "Ny bokmerkegruppe");
-        let cancel_label = self.tr("Cancel", "Avbryt");
-        let ok_label = self.tr("OK", "OK");
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            dialog
-                .title(title)
-                .w(px(380.))
-                .button_props(
-                    gpui_kit::component::dialog::DialogButtonProps::default()
-                        .show_cancel(true)
-                        .cancel_text(cancel_label)
-                        .ok_text(ok_label),
-                )
-                .child(Input::new(&dialog_input).aria_label(title).appearance(true))
-                .on_ok({
-                    let input = ok_input.clone();
-                    let view = view.clone();
-                    move |_, _window, cx| {
-                        let name = input.read(cx).value().trim().to_string();
-                        if name.is_empty() {
-                            return false;
-                        }
-                        view.update(cx, |this, cx| {
-                            this.settings.bookmarks.add(
-                                BookmarkKind::Group {
-                                    items: Vec::new(),
-                                    collapsed: false,
-                                },
-                                Some(name),
-                                parent,
-                            );
-                            this.persist_bookmarks(cx);
-                        });
-                        true
-                    }
-                })
-                .on_cancel(|_, _, _| true)
-                .on_close({
-                    let view = view.clone();
-                    move |_, window, cx| {
-                        view.update(cx, |this, cx| this.refocus(window, cx));
-                    }
-                })
-        });
-        window.defer(cx, move |window, cx| {
-            input.update(cx, |input, cx| input.focus(window, cx))
-        });
+        let language = self.settings.language;
+        let (view, closing) = (cx.entity(), cx.entity());
+        Prompt {
+            title: language
+                .text("New bookmark group", "Ny bokmerkegruppe")
+                .into(),
+            fields: vec![(language.text("Name", "Navn"), input.clone())],
+            hint: None,
+            action: language.text("Create", "Opprett"),
+            language,
+        }
+        .open_then(
+            window,
+            cx,
+            move |_, cx| {
+                let name = input.read(cx).value().trim().to_string();
+                if name.is_empty() {
+                    return Err(language.text("Give it a name", "Gi den et navn").into());
+                }
+                view.update(cx, |this, cx| {
+                    this.settings.bookmarks.add(
+                        BookmarkKind::Group {
+                            items: Vec::new(),
+                            collapsed: false,
+                        },
+                        Some(name),
+                        parent,
+                    );
+                    this.persist_bookmarks(cx);
+                });
+                Ok(())
+            },
+            move |window, cx| closing.update(cx, |this, cx| this.refocus(window, cx)),
+        );
     }
 
     fn show_bookmark_rename_dialog(
@@ -954,63 +883,46 @@ impl Workspace {
         let Some(item) = self.settings.bookmarks.find(id) else {
             return;
         };
-        let input = cx.new(|cx| InputState::new(window, cx));
-        let dialog_input = input.clone();
-        let ok_input = input.clone();
+        let language = self.settings.language;
+        let is_group = matches!(item.kind, BookmarkKind::Group { .. });
         let initial = item
             .title
             .clone()
-            .unwrap_or_else(|| Self::bookmark_title(item, self.settings.language));
-        input.update(cx, |input, cx| input.set_value(initial, window, cx));
-        let view = cx.entity();
-        let title = self.tr("Rename bookmark", "Gi nytt navn på bokmerke");
-        let cancel_label = self.tr("Cancel", "Avbryt");
-        let ok_label = self.tr("OK", "OK");
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            dialog
-                .title(title)
-                .w(px(380.))
-                .button_props(
-                    gpui_kit::component::dialog::DialogButtonProps::default()
-                        .show_cancel(true)
-                        .cancel_text(cancel_label)
-                        .ok_text(ok_label),
+            .unwrap_or_else(|| Self::bookmark_title(item, language));
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(initial));
+        let (view, closing) = (cx.entity(), cx.entity());
+        Prompt {
+            title: language
+                .text("Rename bookmark", "Gi bokmerket nytt navn")
+                .into(),
+            fields: vec![(language.text("Name", "Navn"), input.clone())],
+            hint: (!is_group).then(|| {
+                language.text(
+                    "Leave it empty to use the note's own name.",
+                    "La feltet stå tomt for å bruke notatets eget navn.",
                 )
-                .child(Input::new(&dialog_input).aria_label(title).appearance(true))
-                .on_ok({
-                    let input = ok_input.clone();
-                    let view = view.clone();
-                    move |_, _window, cx| {
-                        let name = input.read(cx).value().trim().to_string();
-                        let is_group = view
-                            .read(cx)
-                            .settings
-                            .bookmarks
-                            .find(id)
-                            .is_some_and(|item| matches!(item.kind, BookmarkKind::Group { .. }));
-                        if is_group && name.is_empty() {
-                            return false;
-                        }
-                        view.update(cx, |this, cx| {
-                            if let Some(item) = this.settings.bookmarks.find_mut(id) {
-                                item.title = (!name.is_empty()).then_some(name);
-                            }
-                            this.persist_bookmarks(cx);
-                        });
-                        true
+            }),
+            action: language.text("Rename", "Gi nytt navn"),
+            language,
+        }
+        .open_then(
+            window,
+            cx,
+            move |_, cx| {
+                let name = input.read(cx).value().trim().to_string();
+                if is_group && name.is_empty() {
+                    return Err(language.text("Give it a name", "Gi den et navn").into());
+                }
+                view.update(cx, |this, cx| {
+                    if let Some(item) = this.settings.bookmarks.find_mut(id) {
+                        item.title = (!name.is_empty()).then_some(name);
                     }
-                })
-                .on_cancel(|_, _, _| true)
-                .on_close({
-                    let view = view.clone();
-                    move |_, window, cx| {
-                        view.update(cx, |this, cx| this.refocus(window, cx));
-                    }
-                })
-        });
-        window.defer(cx, move |window, cx| {
-            input.update(cx, |input, cx| input.focus(window, cx))
-        });
+                    this.persist_bookmarks(cx);
+                });
+                Ok(())
+            },
+            move |window, cx| closing.update(cx, |this, cx| this.refocus(window, cx)),
+        );
     }
 
     fn remove_bookmark(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
@@ -1041,16 +953,18 @@ impl Workspace {
             "Only bookmark references will be removed.",
             "Bare bokmerkereferanser fjernes.",
         );
-        let remove_label = self.tr("Remove", "Fjern");
-        let cancel_label = self.tr("Cancel", "Avbryt");
+        let language = self.settings.language;
         let dialog_view = view.clone();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
+        window.open_alert_dialog(cx, move |dialog, _, cx| {
             dialog
-                .title(title)
+                .question(
+                    title,
+                    language.text("Remove group", "Fjern gruppen"),
+                    crate::theme::destructive_action(cx),
+                    language,
+                    cx,
+                )
                 .description(description)
-                .show_cancel(true)
-                .cancel_text(cancel_label)
-                .ok_text(remove_label)
                 .on_ok({
                     let dialog_view = dialog_view.clone();
                     move |_, _window, cx| {

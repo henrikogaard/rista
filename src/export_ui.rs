@@ -144,7 +144,7 @@ impl Workspace {
                 .child(
                     v_flex()
                         .gap(ui.gap)
-                        .text_sm()
+                        .text_label()
                         .when(!summary.borrow().is_empty(), |col| {
                             col.child(div().id("export-summary").role(Role::Status)
                                 .aria_label(summary.borrow().clone())
@@ -207,7 +207,7 @@ impl Workspace {
                                 )),
                         ))
                         .when_some(error.borrow().clone(), |col, error| {
-                            col.child(div().text_sm().text_color(cx.theme().danger).child(error))
+                            col.child(div().text_label().text_color(cx.theme().danger).child(error))
                         }),
                 )
                 .on_ok({

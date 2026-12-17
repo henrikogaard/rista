@@ -491,8 +491,12 @@ impl Workspace {
         window.open_dialog(cx, move |dialog, window, cx| {
             let body = view.update(cx, |this, cx| this.panel_controls(page.clone(), window, cx));
             dialog
-                .named_dialog(lang.text("Arrange panels", "Ordne paneler"), lang)
-                .w(px(540.))
+                .named_dialog(
+                    lang.text("Arrange panels", "Ordne paneler"),
+                    DialogSize::Medium,
+                    lang,
+                    cx,
+                )
                 .child(body)
         });
     }

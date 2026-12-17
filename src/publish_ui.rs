@@ -64,12 +64,11 @@ impl Workspace {
                     lang, source, root, snapshot, destination: None, notice: None, busy: false,
                     previewed: false, confirming_removal: false, offset: 0,
                 });
-                window.open_dialog(cx, move |dialog, window, _| {
+                window.open_dialog(cx, move |dialog, _, cx| {
                     let review = review.clone();
                     let workspace = workspace.clone();
                     dialog
-                        .named_dialog(lang.text("Publish note locally", "Publiser notat lokalt"), lang)
-                        .w(px(570.).min(window.viewport_size().width - px(24.)))
+                        .named_dialog(lang.text("Publish note locally", "Publiser notat lokalt"), DialogSize::Medium, lang, cx)
                         .overlay_closable(false)
                         .child(review.clone())
                         // Only the labelled action buttons may commit or withdraw the snapshot.
@@ -232,7 +231,7 @@ impl Publication {
         const PAGE: usize = 5;
         let l = self.lang;
         let page = &snapshot.page;
-        let mut body = v_flex().w_full().gap_1().text_sm()
+        let mut body = v_flex().w_full().gap_1().text_label()
             .child(div().font_semibold().child(format!("{} · {}", l.text("Page title", "Sidetittel"), page.title)))
             .child(format!("index.html · {} B · {} PNG · {} {}",
                 page.html.len(), page.assets.len(), page.external_links.len(),
@@ -282,7 +281,7 @@ impl Publication {
                 {
                     body = body.child(
                         div()
-                            .text_xs()
+                            .text_caption()
                             .font_semibold()
                             .child(item.reason.heading(l)),
                     );
@@ -294,7 +293,7 @@ impl Publication {
                     .id(("publish-item", i))
                     .role(Role::Label)
                     .aria_label(text.clone())
-                    .text_xs()
+                    .text_caption()
                     .child(text),
             );
         }
@@ -343,9 +342,9 @@ impl Render for Publication {
         let can_publish = self.previewed && matches!(status, Some(Status::New | Status::Changed));
         let needs_preview =
             self.snapshot.is_ok() && !self.previewed && !matches!(status, Some(Status::Current));
-        let mut body = v_flex().w_full().gap_2().text_sm().child(
+        let mut body = v_flex().w_full().gap_2().text_label().child(
             div()
-                .text_xs()
+                .text_caption()
                 .text_color(cx.theme().muted_foreground)
                 .child(
                     self.source
@@ -393,7 +392,7 @@ impl Render for Publication {
                         .id("publish-link")
                         .role(Role::Label)
                         .aria_label(url.clone())
-                        .text_xs()
+                        .text_caption()
                         .child(url.replace('/', "/\u{200b}")),
                 );
             if published && !self.confirming_removal {
@@ -523,7 +522,7 @@ impl Render for Publication {
                         .id("publish-status")
                         .role(Role::Status)
                         .aria_label(text)
-                        .text_xs()
+                        .text_caption()
                         .child(text),
                 ),
                 Err(text) => content.child(alert("publish-error", text, cx)),
@@ -538,7 +537,7 @@ fn alert(id: &'static str, text: &'static str, cx: &App) -> impl IntoElement {
         .id(id)
         .role(Role::Alert)
         .aria_label(text)
-        .text_sm()
+        .text_label()
         .text_color(cx.theme().danger)
         .child(text)
 }

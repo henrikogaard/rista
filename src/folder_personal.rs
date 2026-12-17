@@ -231,13 +231,13 @@ impl Workspace {
             .w_full()
             .max_w(px(420.))
             .gap_1()
-            .child(div().text_sm().font_medium().child(self.tr(
+            .child(div().text_label().font_medium().child(self.tr(
                 "My sections in this folder",
                 "Mine seksjoner i denne mappen",
             )))
             .child(
                 div()
-                    .text_xs()
+                    .text_caption()
                     .text_color(cx.theme().muted_foreground)
                     .child(self.tr(
                         "Only you see these changes. Empty sections hide automatically.",
@@ -273,7 +273,7 @@ impl Workspace {
                 .child(
                     div()
                         .flex_1()
-                        .text_sm()
+                        .text_label()
                         .when(!visible, |d| d.text_color(cx.theme().muted_foreground))
                         .child(label),
                 );
@@ -388,7 +388,7 @@ impl Workspace {
         let heading = section.label(self.settings.language);
         let mut group = v_flex().w_full().gap_1().child(
             div()
-                .text_xs()
+                .text_caption()
                 .text_color(cx.theme().muted_foreground)
                 .child(heading),
         );
@@ -422,7 +422,7 @@ impl Workspace {
                                 div()
                                     .max_w(gpui::relative(0.4))
                                     .truncate()
-                                    .text_xs()
+                                    .text_caption()
                                     .text_color(cx.theme().muted_foreground)
                                     .child(detail),
                             ),

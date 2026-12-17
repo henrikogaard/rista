@@ -66,7 +66,7 @@ fn action_button(
             |button, shortcut| {
                 button.child(
                     div()
-                        .text_xs()
+                        .text_caption()
                         .when(id != "new_file", |hint| {
                             hint.text_color(cx.theme().muted_foreground)
                         })
@@ -257,7 +257,7 @@ impl Workspace {
             )
             .child(
                 div()
-                    .text_sm()
+                    .text_label()
                     .text_color(muted)
                     .mt_1()
                     .mb_3()
@@ -326,63 +326,53 @@ impl Workspace {
                             })),
                     ),
             )
-            .child(div().px_3().text_xs().text_color(muted).child(example));
+            .child(div().px_3().text_caption().text_color(muted).child(example));
 
-        let content = content
-            .when(!self.settings.recent_vaults.is_empty(), |list| {
-                list.child(
-                    div()
-                        .pt_3()
-                        .pb_1()
-                        .text_xs()
-                        .font_semibold()
-                        .text_color(muted)
-                        .child(self.tr("Recent vaults", "Nylig brukte hvelv")),
-                )
-                .children(
-                    self.settings
-                        .recent_vaults
-                        .iter()
-                        .enumerate()
-                        .map(|(ix, root)| {
-                            let path = root.clone();
-                            let name = path
-                                .file_name()
-                                .unwrap_or_default()
-                                .to_string_lossy()
-                                .into_owned();
-                            let location = path.display().to_string();
-                            Button::new(("welcome-recent", ix))
-                                .ghost()
-                                .w_full()
-                                .icon(assets::IconName::FolderOpen)
-                                .accessibility_label(format!("{name}, {location}"))
-                                .label(name)
-                                .tooltip(location.clone())
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_xs()
-                                        .text_color(muted)
-                                        .truncate()
-                                        .child(location),
-                                )
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.open_vault_at(path.clone(), window, cx);
-                                }))
-                        }),
-                )
-            })
-            .when_some(self.status_note.clone(), |list, message| {
-                list.child(
-                    div()
-                        .pt_2()
-                        .text_sm()
-                        .text_color(cx.theme().danger)
-                        .child(message),
-                )
-            });
+        let content = content.when(!self.settings.recent_vaults.is_empty(), |list| {
+            list.child(
+                div()
+                    .pt_3()
+                    .pb_1()
+                    .text_caption()
+                    .font_semibold()
+                    .text_color(muted)
+                    .child(self.tr("Recent vaults", "Nylig brukte hvelv")),
+            )
+            .children(
+                self.settings
+                    .recent_vaults
+                    .iter()
+                    .enumerate()
+                    .map(|(ix, root)| {
+                        let path = root.clone();
+                        let name = path
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned();
+                        let location = path.display().to_string();
+                        Button::new(("welcome-recent", ix))
+                            .ghost()
+                            .w_full()
+                            .icon(assets::IconName::FolderOpen)
+                            .accessibility_label(format!("{name}, {location}"))
+                            .label(name)
+                            .tooltip(location.clone())
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_caption()
+                                    .text_color(muted)
+                                    .truncate()
+                                    .child(location),
+                            )
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_vault_at(path.clone(), window, cx);
+                            }))
+                    }),
+            )
+        });
 
         div()
             .id("welcome")

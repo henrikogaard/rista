@@ -42,12 +42,12 @@ impl Workspace {
         };
         let message = format!("{} · {detail}", state.label(lang));
         let id = doc.entity_id().as_non_zero_u64().get();
+        let ui = Metrics::get(cx);
         let mut buttons = h_flex().max_w_full().flex_wrap().items_center().gap_1();
         let target = doc.clone();
         buttons = buttons.child(if state == State::Conflict {
             Button::new(("compare-versions", id))
                 .primary()
-                .small()
                 .label(self.tr("Compare changes…", "Sammenlign endringer…"))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.compare_versions(target.clone(), window, cx)
@@ -55,7 +55,6 @@ impl Workspace {
         } else {
             Button::new(("retry-file", id))
                 .primary()
-                .small()
                 .label(self.tr("Retry", "Prøv igjen"))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     target.update(cx, |doc, cx| {
@@ -85,7 +84,6 @@ impl Workspace {
                 .child(
                     Button::new(("save-copy", id))
                         .ghost()
-                        .small()
                         .label(self.tr("Save copy…", "Lagre kopi…"))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.save_as_for(copy.clone(), window, cx)
@@ -94,7 +92,6 @@ impl Workspace {
                 .child(
                     Button::new(("file-history", id))
                         .ghost()
-                        .small()
                         .label(self.tr("History…", "Historikk…"))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.history_for(history.clone(), window, cx)
@@ -109,20 +106,31 @@ impl Workspace {
                     .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .gap_1()
-                    .px_3()
-                    .py_1()
+                    .gap_2()
+                    .px(ui.inset)
+                    .py(px(6.))
                     .bg(cx.theme().warning.opacity(0.12))
                     .child(
-                        div()
+                        h_flex()
                             .id(("file-state", id))
                             .role(Role::Status)
-                            .aria_label(message.clone())
+                            .aria_label(message)
                             .max_w_full()
-                            .text_sm()
-                            .font_semibold()
-                            .text_color(cx.theme().foreground)
-                            .child(message),
+                            .gap(ui.gap)
+                            .text_size(ui.label + px(1.))
+                            .child(
+                                Icon::new(assets::IconName::TriangleAlert)
+                                    .with_size(ui.icon)
+                                    .flex_none()
+                                    .text_color(cx.theme().warning),
+                            )
+                            .child(div().font_medium().child(state.label(lang)))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(detail),
+                            ),
                     )
                     .child(buttons),
             )
@@ -170,7 +178,6 @@ impl Workspace {
                 let versions = versions.clone();
                 actions = actions.child(
                     Button::new(("resolve", index))
-                        .small()
                         .when(choice == Choice::Local, |b| b.with_variant(crate::theme::destructive_action(cx)))
                         .when(matches!(choice, Choice::Both(_)), |b| b.primary())
                         .label(label)
@@ -232,15 +239,14 @@ impl Workspace {
                 "Behold begge lagrer endringene i en ny fil ved siden av originalen. Diskversjonen blir liggende.",
             );
             dialog
-                .named_dialog(title.clone(), lang)
-                .w(px(680.).min(window.viewport_size().width - px(32.)))
+                .named_dialog(title.clone(), DialogSize::Large, lang, cx)
                 .child(
                     v_flex()
                         .w_full()
                         .gap_2()
-                        .child(div().text_sm().child(counts))
+                        .child(crate::dialogs::hint(counts.clone(), cx))
                         .child(changes)
-                        .child(div().text_xs().text_color(cx.theme().muted_foreground).child(explanation))
+                        .child(crate::dialogs::hint(explanation, cx))
                         .child(actions),
                 )
                 .on_close(move |_, window, cx| {
@@ -292,7 +298,7 @@ impl Workspace {
         let dismiss = moved.clone();
         h_flex().w_full().px_3().py_1().flex_wrap().items_center().gap_2()
             .bg(cx.theme().muted)
-            .child(div().id("external-move").role(Role::Status).aria_label(title.clone()).text_sm().flex_1().min_w_0().child(title))
+            .child(div().id("external-move").role(Role::Status).aria_label(title.clone()).text_label().flex_1().min_w_0().child(title))
             .child(Button::new("repair-links").primary().small()
                 .label(self.tr("Update links", "Oppdater lenker"))
                 .on_click(cx.listener(move |this, _, _, cx| {
