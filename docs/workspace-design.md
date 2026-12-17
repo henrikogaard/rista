@@ -29,7 +29,8 @@ The disclosure below the note lets you read the list in place.
 ## Arrange panels
 
 Press ⌘K, search for **Arrange panels** (**Ordne paneler**) and press Return.
-You can also use the sliders beside the vault name or the inspector heading.
+You can also choose **Arrange panels…** in the **…** menu beside Notes or
+use the sliders beside the inspector heading.
 Tab and Shift-Tab move between controls. Space activates the focused control.
 Escape closes the dialog. Changes take effect immediately.
 
@@ -37,8 +38,8 @@ Escape closes the dialog. Changes take effect immediately.
   and Calendar. Drag a name onto a row to reorder it. In either panel list,
   hover over a row or press Tab to reveal the available move arrows.
   Choose **Shown** to hide a section and **Hidden** to restore it. F6 reveals
-  and focuses Notes even when the sidebar is closed. Folder icons, folder
-  colours and file tree density can differ from the rest of the workspace.
+  and focuses Notes even when the sidebar is closed. Folder icons are
+  neutral until you turn on folder colours. Icons, colours and file tree density can differ from the rest of the workspace.
 - **Inspector** lists Properties, Outline, Links, Tasks, Tags, Local graph
   and, when developer tools are visible, Agent. **Links** includes linked
   mentions and outgoing links.
@@ -113,9 +114,10 @@ readable column at a given pane width.
   right. Notes, folder dashboards and file lists use the same pane insets.
   Changing reading width or hiding the heading rail keeps the controls
   in place. Narrow panes put the tools on a second row.
-- **Folder paths** have two actions. The name opens the folder page and
-  the chevron browses its contents. A shared fill and one vertical line
-  join the two targets. Long paths scroll horizontally in a note and
+- **Folder paths** read as plain text with a slash after each folder. The
+  name opens the folder page and the slash browses its contents. On a folder
+  page, a chevron after the last name does the same. Each target fills on
+  hover and has its own focus outline. Long paths scroll horizontally in a note and
   wrap on a folder page.
 - **Backlinks** line up with Properties in the reading column.
   Live and Preview share the same disclosure, count and list of notes.
@@ -140,26 +142,28 @@ readable column at a given pane width.
 - **Navigation beside the page** uses short marks for subheadings and
   longer marks for higher levels. Each mark has the heading's accessible
   name and a 36 × 26 px target in the outer margin. Hover brings a mark
-  forward and shows the heading. The current section has the thickest mark.
+  forward and shows the heading. The current section has a thicker mark in the accent colour.
 - **Task lists** use the same 16 px check mark inside a 24 px target in
   Live and Preview. The space around the mark is clickable too.
 - **Status** keeps unsaved changes, disk conflicts and the missing-link
   count visible even when every optional item is hidden. Activate the
-  warning to open Links. The default order starts with the file path,
-  word count and estimated reading time at 200 words per minute.
+  warning to open Links. The default order starts with the
+  word count and estimated reading time at 200 words per minute. The file
+  path, Terminal and Tools can be pinned as well.
   [Writing figures](writing-goals.md) have independent status and Zen
   controls. In Live, selection counts use the editable block. Source and
   Split use the Markdown selection. Compact windows keep the selection
   totals, omit cursor details and group actions under **More status bar actions**.
-- **Toolbars** give Local graph and Agent a single home in the title bar.
-  Narrow windows keep the first two pinned workspace buttons, medium
-  windows keep three. **More workspace actions** holds the rest when at
-  least two actions would move. Pin order stays the same. Inactive tabs
-  shorten first. In crowded strips, the count beside **New note** opens
-  a list of all notes in that pane. Choose a title with the arrow keys and
-  Return. Opening a note or resizing the window brings the selected tab
-  into view. You can still scroll sideways while **New note** stays put.
-  Document actions belong to their own pane.
+- **Toolbars** start with Agent and Inspector in the title bar and the view
+  modes and Backlinks beside the path. The **…** menus hold the rest, such as
+  Local graph, Readable width and Edit properties. Narrow windows keep the
+  first two pinned workspace buttons and medium windows keep three.
+  **More workspace actions** takes over from there. Pin order stays the same.
+  Inactive tabs shorten first. In crowded strips, the count beside
+  **New note** opens a list of all notes in that pane. Choose a title with
+  the arrow keys and Return. Opening a note or resizing the window brings the
+  selected tab into view. You can still scroll sideways while **New note**
+  stays put. Document actions belong to their own pane.
   Change their order and visibility in
   [Settings](settings.md#customize-the-toolbars-and-status-bar).
 
@@ -208,15 +212,18 @@ show the app content at Comfortable density, using the Coast Journal example.
 The calendar icon identifies the daily note. Ordinary tabs use the title alone.
 The captures come from GPUI's Metal renderer and omit macOS window controls.
 
+They show the toolbars and paths from before December 2026's reading page
+refresh. The current toolbars are shorter and folder paths are plain text.
+
 ### Check pane alignment
 
 1. Open **Logbook → The last ferry** in a copy of [Coast Journal](rendered-checks.md).
    At Comfortable density, check for 16px from the pane edge to the folder
-   button and 8px above and below it. Switch through all four modes, change
+   name and 8px above and below it. Switch through all four modes, change
    reading width, then hide the heading rail. The path and tools should stay
    in place. Open Logbook and check the same left edge in Cards and Files.
 2. Narrow the window with two editors open. Verify that the controls wrap
-   clear of the path and both halves of each folder button stay aligned.
+   clear of the path and that each folder name and slash share a baseline.
 3. Add six notes linking to `[[The last ferry]]` in the copy. Expand
    **Backlinks** and use Tab and Shift-Tab to move past the fourth
    row and back. The focused note should stay visible. Press Enter on a

@@ -158,8 +158,8 @@ this vault” grant or background lifecycle hook exists.
 
 ## Terminal
 
-**⌘J** or the status-bar **Terminal** button shows/hides the panel. The default
-shell starts in the current folder as an interactive login shell on Unix/macOS.
+**⌘J** shows/hides the panel. Pin **Terminal** under Settings → Toolbars and
+status bar to get a button for it too. The default shell starts in the current folder as an interactive login shell on Unix/macOS.
 Settings → Terminal can select an executable (blank uses `$SHELL`), an installed
 monospace/Nerd Font, and font size. Shell changes affect new sessions; typography
 changes affect existing ones. zsh loads its normal startup files and Oh My Zsh

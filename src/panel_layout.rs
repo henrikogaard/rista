@@ -84,7 +84,7 @@ impl Default for PanelLayout {
             groups: Panel::ALL.iter().copied().map(Group::single).collect(),
             hidden: vec![Panel::Graph, Panel::Agent],
             folder_icons: true,
-            folder_colors: true,
+            folder_colors: false,
             density: None,
         }
     }

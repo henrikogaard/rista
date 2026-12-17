@@ -1,23 +1,103 @@
 //! Live editing shares the document's scroll view. Measure the editor at
 //! the width left by the pane, paragraph padding and any list marker.
 use super::{live_find::FindLayout, BlockKind, LiveDocument, LiveView, RenderSlot};
-use crate::settings::NoteMetrics;
+use crate::settings::{NoteMetrics, DEFAULT_LINE_HEIGHT};
 use crate::style_snippets::Typography;
+use crate::typography::Flow;
 use gpui_kit::base::input::{DisplayMap, DisplayPoint, Rope};
 use gpui_kit::*;
 use std::cell::Cell;
 use std::rc::Rc;
 
-pub(super) fn row_spacing<E: Styled>(el: E, kind: &BlockKind, style: &Typography) -> E {
-    let gap = if kind.is_list_item() {
-        style.list_spacing
-    } else {
-        style.paragraph_spacing
-    };
-    match gap {
-        Some(value) => el.py(px(value * 0.5)),
-        None => el.py_0p5(),
+/// Room inside a row for its hover fill. The gap between rows sits outside.
+pub(super) const ROW_PAD: f32 = 2.;
+
+pub(super) fn flow(kind: &BlockKind) -> Flow {
+    match kind {
+        BlockKind::Heading(level) => Flow::Heading(*level),
+        BlockKind::ThematicBreak => Flow::Rule,
+        kind if kind.is_list_item() => Flow::Item,
+        _ => Flow::Text,
     }
+}
+
+/// `gap` is the space between the text of this row and the one above.
+pub(super) fn row_spacing<E: Styled>(el: E, gap: Option<f32>) -> E {
+    let el = el.py(px(ROW_PAD));
+    match gap {
+        Some(gap) => el.mt(px(gap - ROW_PAD * 2.)),
+        None => el,
+    }
+}
+
+/// Where a list item sits, by the rules Preview's parser and markers follow.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Nesting {
+    /// Marker columns in from the margin.
+    pub level: usize,
+    /// Level of the marker. Preview draws what a task holds as its own list.
+    pub marker: usize,
+    /// The first item under a plain one. Preview leaves no gap there.
+    pub snug: bool,
+}
+
+impl Nesting {
+    pub fn offset(self, body: f32) -> f32 {
+        self.level as f32 * Typography::item_indent(body)
+    }
+}
+
+/// `own_lists` is Preview's treatment of every list once a style sets the
+/// list spacing: each item then holds a separate list, as a task does.
+pub(super) fn nesting<'a>(
+    kinds: impl Iterator<Item = &'a BlockKind>,
+    own_lists: bool,
+) -> Vec<Nesting> {
+    // Content column, whether the item holds its own lists, and marker level.
+    let mut open: Vec<(usize, bool, usize)> = Vec::new();
+    kinds
+        .map(|kind| {
+            let width = match kind {
+                BlockKind::OrderedItem { number, .. } => number.to_string().len() + 2,
+                kind if kind.is_list_item() => 2,
+                _ => {
+                    open.clear();
+                    return Nesting::default();
+                }
+            };
+            let indent = kind.indent();
+            let depth = open.len();
+            while open.last().is_some_and(|(content, ..)| indent < *content) {
+                open.pop();
+            }
+            let level = open.len();
+            let parent = open.last().copied();
+            let marker = match parent {
+                Some((_, false, marker)) => marker + 1,
+                _ => 0,
+            };
+            let own = own_lists || matches!(kind, BlockKind::TaskItem { .. });
+            open.push((indent + width, own, marker));
+            Nesting {
+                level,
+                marker,
+                snug: level == depth && parent.is_some_and(|(_, own, _)| !own),
+            }
+        })
+        .collect()
+}
+
+/// A row's place among its neighbours.
+#[derive(Clone, Copy)]
+pub(super) struct Place {
+    pub gap: Option<f32>,
+    pub toolbar_below: bool,
+    pub nesting: Nesting,
+}
+
+pub(super) fn fold_top(level: u8, body: f32, style: &Typography) -> Pixels {
+    let leading = if level == 1 { 1.25 } else { 1.35 };
+    px(ROW_PAD + (style.heading_size(level, body) * leading - 24.) / 2.)
 }
 
 pub(super) struct BlockFont {
@@ -39,15 +119,8 @@ impl BlockFont {
             BlockKind::Heading(level) => {
                 // Match TextView's Markdown heading scale and snippet refinements.
                 let i = usize::from((*level).clamp(1, 6) - 1);
-                let scale = [1.8, 4. / 3., 17. / 15., 1., 14. / 15., 13. / 15.][i];
                 Self {
-                    size: style
-                        .heading_sizes
-                        .as_ref()
-                        .and_then(|v| v.get(i))
-                        .copied()
-                        .flatten()
-                        .unwrap_or(size * scale),
+                    size: style.heading_size(*level, size),
                     leading: if *level == 1 { 1.25 } else { 1.35 },
                     family: style.heading_font.clone().map(Into::into).unwrap_or(body),
                     weight: style
@@ -66,7 +139,14 @@ impl BlockFont {
                 } else {
                     size
                 },
-                leading: style.line_height.unwrap_or(1.5),
+                // Fenced code stays tighter than prose, as in Preview.
+                leading: style
+                    .line_height
+                    .unwrap_or(if matches!(kind, BlockKind::Code) {
+                        1.5
+                    } else {
+                        DEFAULT_LINE_HEIGHT
+                    }),
                 family: if matches!(kind, BlockKind::Code) {
                     style.code_font.clone().map(Into::into).unwrap_or(mono)
                 } else {
@@ -424,5 +504,44 @@ mod tests {
         let h2 = resolve(BlockKind::Heading(2));
         assert_eq!((h2.size, h2.leading), (28., 1.35));
         assert_eq!(h2.weight, FontWeight::SEMIBOLD);
+    }
+}
+
+#[cfg(test)]
+mod nesting_tests {
+    use super::{nesting, Typography};
+    use crate::live_editor::parse_live_document;
+
+    fn levels(raw: &str) -> Vec<(usize, usize, bool)> {
+        let blocks = parse_live_document(raw).blocks;
+        nesting(blocks.iter().map(|block| &block.kind), false)
+            .into_iter()
+            .map(|n| (n.level, n.marker, n.snug))
+            .collect()
+    }
+
+    #[test]
+    fn items_nest_by_structure_rather_than_by_spaces() {
+        let child = [(0, 0, false), (1, 1, true), (1, 1, false), (0, 0, false)];
+        assert_eq!(levels("- a\n  - b\n  - c\n- d\n"), child);
+        assert_eq!(levels("- a\n    - b\n    - c\n- d\n"), child);
+        assert_eq!(levels("1. a\n   - b\n   - c\n2. d\n"), child);
+        // What a task holds is drawn as a list of its own.
+        assert_eq!(
+            levels("- [ ] a\n  - b\n    - c\n"),
+            [(0, 0, false), (1, 0, false), (2, 1, true)]
+        );
+        // Other text ends the list.
+        assert_eq!(levels("- a\n\ntext\n\n- b\n")[2], (0, 0, false));
+    }
+
+    #[test]
+    fn markers_follow_the_text_view() {
+        let marker = Typography::list_marker;
+        assert_eq!(marker(None, 0), "•");
+        assert_eq!(marker(None, 1), "◦");
+        assert_eq!(marker(Some(3), 0), "3.");
+        assert_eq!(marker(Some(3), 1), "C.");
+        assert_eq!(marker(Some(27), 2), "a.");
     }
 }

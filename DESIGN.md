@@ -43,7 +43,8 @@ true-color escape sequences remain process-supplied content.
 
 Palette intent per token group (values in `design/tokens.json`):
 
-- **Graphite** is the quiet monochrome default. **Slate** preserves the original
+- **Graphite** is the default: neutral greys with one Fjord blue accent.
+  **Slate** preserves the original
   teal-accented Rísta palette under its new visible name.
 - **Fjord** uses cool blue accents; **Rose** uses muted rose accents.
 - **Mono** stays black-and-white; **Gruvbox** brings warm earth tones; **Nord**
@@ -55,14 +56,15 @@ Palette intent per token group (values in `design/tokens.json`):
 |---|---|---|---|
 | `background` | `#161618` | `#f5f5f7` | Canvas |
 | `foreground` | `#ededf0` | `#1d1d1f` | Primary text |
-| `accent.background` | `#2c2c2e` | `#ededf0` | Interactive fills |
-| `ring` / `caret` | `#f5f5f7` | `#1d1d1f` | Focus + cursor |
-| `primary.background` | `#f5f5f7` | `#1d1d1f` | Primary action |
+| `accent.background` | `#38383a` | `#ededf0` | Neutral interactive fills |
+| `ring` / `caret` | `#92bcf4` | `#315f9d` | Focus + cursor |
+| `primary.background` | `#92bcf4` | `#315f9d` | The accent: primary action, today, checked tasks |
 | `sidebar.background` | `#1e1e20` | `#ffffff` | Vault rail |
 | `muted.foreground` | `#a1a1a6` | `#626267` | Secondary text |
-| `success` / `warning` / `danger` | muted green/amber/red | — | Semantic only |
+| `success` / `warning` / `danger` | green/amber/red | — | Semantic only |
 
-Graphite is the default monochrome palette; Slate retains the original
+Graphite is the default palette. Its blue marks links, focus, today, the
+current heading and checked tasks; everything else stays neutral. Slate retains the original
 teal-accented Rísta colors, while Fjord and Rose preserve their cool blue and
 muted rose identities. Mono is black-and-white. Gruvbox, Nord, Solarized, and
 Catppuccin each provide a paired light and dark adaptation. Light and dark
@@ -106,8 +108,8 @@ Syntax colours live under `highlight.syntax`; retain that nested object.
 
 [Writing typography](docs/typography.md) sets independent local fonts and
 sizes for prose, headings, fenced code, Source and the interface. The UI
-defaults to the theme font at 13 px. Live and Preview default to 14 px prose
-with 1.5 leading and heading weight 600. Source and code use a monospace
+defaults to the theme font at 13 px. Live and Preview default to 16 px prose
+with 1.6 leading and heading weight 600. Source and code use a monospace
 fallback such as Menlo.
 
 ## Spacing & radius
@@ -133,7 +135,8 @@ fallback such as Menlo.
   workspace actions, including the command palette. The open vault's name
   sits at the top of the sidebar.
 - **Page header** — anchor the path to the left edge of the pane and the
-  tools to the right. Use the same 12/16/20px insets as the side panels
+  tools to the right. The path is plain text with a slash between folders.
+  Rarely used tools wait in the **…** menu until someone pins them. Use the same 12/16/20px insets as the side panels
   and 8px above and below the controls. In narrow panes, wrap the tools
   below the path. Changing the reading width must leave the controls in place.
 - **Note** — keep Live, Source, Split and Preview together, followed by
@@ -141,8 +144,12 @@ fallback such as Menlo.
   shape and a name in the accessibility tree. Split shows the same document
   twice. Independent editor panes have their own tabs and view modes.
 - **Live** — display the cover, collapsible properties, title and note body.
+  The cover is a rounded image inside the reading column. Collapsed
+  properties show their values as small tags. Live and Preview share one
+  set of gaps between blocks, so switching modes keeps the text in place.
   Suppress the extra title when the first heading repeats it. Keep the
-  selection toolbar above the text and the heading rail at the outer edge.
+  selection toolbar beside the selected text, below it when a heading comes
+  before the block, and the heading rail at the outer edge.
   Test with a narrow column, large type and a long title.
 - **File tree** — `TreeItem` folders before files, depth ≤ 12, dotfiles and
   `.git/node_modules/target/dist` hidden. Context menu: New file here / Rename / Delete.
@@ -154,19 +161,20 @@ fallback such as Menlo.
   Cmd-click opens a separate tab. Dirty, conflicted, and pinned documents
   cannot be replaced.
   Preview status is session-local; restored tabs are retained.
-- **Command palette** — centered `Command` dialog with contextual commands
+- **Command palette** — centered `Command` in a single frame with contextual commands
   first, followed by recent items, headings, notes, available tools and settings.
 - **Quick switcher** — sidebar file and folder navigation uses the same
   result rows as the palette. Both pickers link to vault-content search.
   Shortcut hints follow the active keymap and omit unbound keystrokes.
 - **Dialogs** — `open_dialog` for palette/search; `open_alert_dialog` for
   destructive confirms; `open_sheet_at(Placement::Right)` for settings.
-- **Status bar** — use a quiet row for the path, position, selection, word
-  count and reading time. Keep warnings visible. Group optional actions in
+- **Status bar** — use a quiet row for the word count, reading time, goals,
+  selection and position. The path and developer tools can be pinned too. Keep warnings visible. Group optional actions in
   **More status bar actions** when the window is narrow.
 - **Terminal** — independent rounded canvas below the editor, matching its
   surface and gutters. The resize grip appears only on hover or drag.
-- **Zen mode** — hides workspace controls. Writers can opt into individual
+- **Zen mode** — hides workspace controls, the page header, the heading rail
+  and backlinks, leaving only the note. Writers can opt into individual
   [writing statistics](docs/writing-goals.md) independently of the status bar.
 
 ## Markdown preview rendering

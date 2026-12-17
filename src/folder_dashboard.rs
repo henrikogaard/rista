@@ -367,20 +367,18 @@ impl Workspace {
                 crumbs.push(target.clone());
             }
         }
+        let last = crumbs.len() - 1;
         h_flex()
             .max_w_full()
             .flex_wrap()
-            .gap_1()
+            .ml(px(-4.))
             .items_center()
-            .children(crumbs.into_iter().enumerate().map(|(ix, target)| {
-                h_flex()
-                    .gap_1()
-                    .items_center()
-                    .when(ix > 0, |row| {
-                        row.child(div().text_color(cx.theme().muted_foreground).child("›"))
-                    })
-                    .child(self.folder_crumb(ix, target, cx))
-            }))
+            .children(
+                crumbs
+                    .into_iter()
+                    .enumerate()
+                    .map(|(ix, target)| self.folder_crumb(ix, target, ix == last, cx)),
+            )
     }
 
     pub(super) fn render_folder_page(
@@ -733,7 +731,11 @@ impl Workspace {
                             .w_full()
                             .items_center()
                             .when_some(page.banner.clone(), |d, banner| {
-                                d.child(render_banner(&banner))
+                                d.child(render_banner(
+                                    &banner,
+                                    div().max_w(px(1060.)).px(ui.margin),
+                                    cx,
+                                ))
                             })
                             .child(content),
                     )

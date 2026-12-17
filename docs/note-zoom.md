@@ -9,7 +9,7 @@ applies across notes and windows and survives a restart.
 | --- | --- | --- |
 | Zoom In | ⌘= or ⌘+ | Increase by 1 px |
 | Zoom Out | ⌘− | Decrease by 1 px |
-| Reset Zoom | ⌘0 | Return to 14 px |
+| Reset Zoom | ⌘0 | Return to 16 px |
 
 On a Norwegian keyboard, press ⌘⇧0 to enter ⌘=. Zoom keeps the current view
 mode. Custom shortcuts take precedence. When a Canvas board has focus, its

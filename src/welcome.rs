@@ -77,6 +77,54 @@ fn action_button(
         )
 }
 
+/// The carved R from the app icon, in a theme color.
+fn brand_mark(height: f32, color: Hsla) -> Div {
+    // Coordinates from public/logos/rista-mark.svg.
+    const STEM: &[(f32, f32)] = &[
+        (72., 58.),
+        (138., 58.),
+        (182., 98.),
+        (182., 126.),
+        (148., 156.),
+        (108., 156.),
+        (108., 198.),
+        (72., 198.),
+    ];
+    const BOWL: &[(f32, f32)] = &[
+        (108., 90.),
+        (108., 126.),
+        (133., 126.),
+        (148., 113.),
+        (123., 90.),
+    ];
+    const LEG: &[(f32, f32)] = &[(122., 164.), (160., 164.), (192., 198.), (149., 198.)];
+    let scale = height / 140.;
+    div().w(px(120. * scale)).h(px(height)).flex_none().child(
+        canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                let mut path = PathBuilder::fill();
+                for shape in [STEM, BOWL, LEG] {
+                    for (ix, &(x, y)) in shape.iter().enumerate() {
+                        let at =
+                            bounds.origin + point(px((x - 72.) * scale), px((y - 58.) * scale));
+                        if ix == 0 {
+                            path.move_to(at);
+                        } else {
+                            path.line_to(at);
+                        }
+                    }
+                    path.close();
+                }
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, color);
+                }
+            },
+        )
+        .size_full(),
+    )
+}
+
 impl Workspace {
     pub(super) fn prompt_new_vault(
         &mut self,
@@ -148,11 +196,7 @@ impl Workspace {
                 .items_center()
                 .justify_center()
                 .gap_2()
-                .child(
-                    Icon::new(assets::IconName::BookOpen)
-                        .size_8()
-                        .text_color(muted),
-                )
+                .child(brand_mark(36., muted).mb_2())
                 .child(
                     action_button(
                         "quick_open",
@@ -208,7 +252,7 @@ impl Workspace {
                 h_flex()
                     .items_center()
                     .gap_2()
-                    .child(Icon::new(assets::IconName::BookOpen).size_6())
+                    .child(brand_mark(24., cx.theme().foreground))
                     .child(div().text_xl().font_semibold().child("Rísta")),
             )
             .child(

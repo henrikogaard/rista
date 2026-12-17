@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Read and write at 16 px with more air between lines. Live and Preview now share the same spacing, so text stays in place when you switch. ⌘0 returns an older profile to the new size.
+- See one calm accent: Graphite uses Fjord blue for links, focus, today, the current heading and checked tasks. Folder icons are neutral by default. Turn folder colours back on in **Arrange panels**.
+- Covers are rounded images inside the reading column, callouts use a soft fill without a border, and collapsed properties show their values as small tags. Animated GIF covers show their first frame.
+- Shorter toolbars: rarely used tools moved to the **…** menus, where they can be pinned from Settings. File path, Terminal and Tools left the status bar and can be pinned back the same way. Customised toolbars stay as they were.
+- The folder path is plain text, the file tree and calendar line up, and table columns follow their contents.
+- Zen mode hides the path, page tools, heading rail and backlinks.
+- The command palette has a single frame and a visible selected row in every dark palette. The selection toolbar opens beside the selected text.
+- Fix strikethrough, which was invisible in Live.
+
 ## v0.5.0 — 2026-12-15
 
 ### Writing and navigation

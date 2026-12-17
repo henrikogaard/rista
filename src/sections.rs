@@ -455,7 +455,8 @@ impl Workspace {
     }
 
     pub(super) fn focus_rail(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.settings.view_mode, ViewMode::Live | ViewMode::Preview)
+        if self.zen
+            || !matches!(self.settings.view_mode, ViewMode::Live | ViewMode::Preview)
             || self.doc_headings(cx).len() < 2
         {
             self.defer_dialog(Self::show_outline, window, cx);
@@ -476,7 +477,10 @@ impl Workspace {
         content: AnyElement,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if !self.settings.show_heading_rail || !matches!(mode, ViewMode::Live | ViewMode::Preview) {
+        if self.zen
+            || !self.settings.show_heading_rail
+            || !matches!(mode, ViewMode::Live | ViewMode::Preview)
+        {
             return content;
         }
         let Some(tab) = self
@@ -572,15 +576,25 @@ impl Workspace {
                         div()
                             .rounded_full()
                             .w(px(20. - 2. * level as f32))
-                            .h(px(if active { 4. } else { 1. }))
-                            .bg(if active || focused {
+                            .h(px(if active { 3. } else { 1. }))
+                            .bg(if active {
+                                theme.primary
+                            } else if focused {
                                 theme.foreground
                             } else {
                                 theme.muted_foreground.opacity(0.8)
                             })
                             .group_hover("heading-tick", |tick| {
-                                tick.bg(theme.foreground)
-                                    .h(px(if active { 4. } else { 2. }))
+                                tick.bg(if active {
+                                    theme.primary
+                                } else {
+                                    theme.foreground
+                                })
+                                .h(px(if active {
+                                    3.
+                                } else {
+                                    2.
+                                }))
                             }),
                     )
                     .on_click(cx.listener(move |ws, _, window, cx| {

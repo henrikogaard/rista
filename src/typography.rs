@@ -162,7 +162,108 @@ impl Page {
     }
 }
 
+/// What a row of the page holds, for the space between two rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Flow {
+    Heading(u8),
+    Rule,
+    Item,
+    Text,
+}
+
 impl Typography {
+    // GPUI's text view lays out Preview from these ratios (`heading_metrics`
+    // and `rule_space` in gpui-base). Live draws one row per block, so it
+    // needs the same figures to keep a note still when the view changes.
+    const HEADING_SCALE: [f32; 6] = [1.8, 4. / 3., 17. / 15., 1., 14. / 15., 13. / 15.];
+    const SECTION_GAP: [f32; 6] = [1.1, 1.6, 1.4, 1.4, 1.4, 1.4];
+
+    fn heading_index(level: u8) -> usize {
+        usize::from(level.clamp(1, 6) - 1)
+    }
+
+    pub fn heading_size(&self, level: u8, body: f32) -> f32 {
+        let i = Self::heading_index(level);
+        self.heading_sizes
+            .as_ref()
+            .and_then(|sizes| sizes.get(i))
+            .copied()
+            .flatten()
+            .unwrap_or(body * Self::HEADING_SCALE[i])
+    }
+
+    pub fn paragraph_gap(&self, body: f32) -> f32 {
+        self.paragraph_spacing.unwrap_or(body * 0.75)
+    }
+
+    pub fn item_gap(&self, body: f32) -> f32 {
+        self.list_spacing.unwrap_or(body * 0.25)
+    }
+
+    /// The column that list markers and check marks hang in.
+    pub fn item_indent(body: f32) -> f32 {
+        (body * 1.4).max(22.)
+    }
+
+    /// The space between two rows. Adjacent gaps collapse, like CSS margins.
+    pub fn flow_gap(&self, body: f32, above: Flow, below: Flow) -> f32 {
+        let rule = body * 1.6;
+        let after = match above {
+            Flow::Heading(level) => self.heading_size(level, body) * 0.35,
+            Flow::Rule => rule,
+            Flow::Item if below == Flow::Item => self.item_gap(body),
+            Flow::Item | Flow::Text => self.paragraph_gap(body),
+        };
+        match (above, below) {
+            (Flow::Heading(_), Flow::Heading(level)) => {
+                after + self.heading_size(level, body) * 0.25
+            }
+            (_, Flow::Heading(level)) => after.max(
+                self.heading_size(level, body) * Self::SECTION_GAP[Self::heading_index(level)],
+            ),
+            (_, Flow::Rule) => after.max(rule),
+            _ => after,
+        }
+    }
+
+    /// Hang a 24 px check target in the marker column, with its 16 px mark on
+    /// the text edge and centred on the first line.
+    pub fn item_check(metrics: crate::settings::NoteMetrics, check: impl IntoElement) -> Div {
+        div()
+            .flex_none()
+            .w(px(Self::item_indent(metrics.size)))
+            .h(px(metrics.size * metrics.line_height))
+            .flex()
+            .items_center()
+            .child(div().flex_none().ml(px(-4.)).child(check))
+    }
+
+    /// The marker GPUI's text view gives a list item at this level.
+    pub fn list_marker(number: Option<u64>, level: usize) -> String {
+        const BULLETS: [&str; 5] = ["•", "◦", "▪", "‣", "⁃"];
+        let Some(number) = number else {
+            return BULLETS[level.min(BULLETS.len() - 1)].into();
+        };
+        if level == 0 || number == 0 {
+            return format!("{number}.");
+        }
+        let first = if level == 1 { b'A' } else { b'a' };
+        format!("{}.", char::from(first + ((number - 1) % 26) as u8))
+    }
+
+    /// The bullet or number beside a list item, in both Live and Preview.
+    pub fn item_marker(body: f32, text: impl Into<SharedString>, color: Hsla) -> Div {
+        let indent = Self::item_indent(body);
+        div()
+            .flex_none()
+            .min_w(px(indent))
+            .pr(px(body * 0.42))
+            .text_right()
+            .text_size(px(body))
+            .text_color(color)
+            .child(text.into())
+    }
+
     pub fn spaced<E: Styled + FluentBuilder>(&self, el: E) -> E {
         el.when_some(self.letter_spacing.filter(|v| *v > 0.), |el, v| {
             el.font_features(spacing::features(v))
@@ -286,6 +387,34 @@ mod tests {
     }
 
     #[test]
+    fn rows_share_the_text_views_rhythm() {
+        use super::Flow::*;
+        let auto = Typography::default();
+        let gap = |above, below| auto.flow_gap(16., above, below);
+        assert_eq!(gap(Text, Text), 12.);
+        assert_eq!(gap(Item, Item), 4.);
+        assert_eq!(gap(Item, Text), 12.);
+        // A new section stands clear of the one before and close to its own
+        // text. Gaps collapse instead of adding up.
+        let section = gap(Text, Heading(2));
+        assert!((section - 16. * 4. / 3. * 1.6).abs() < 0.01);
+        assert_eq!(section, gap(Item, Heading(2)));
+        assert!(gap(Heading(2), Text) < gap(Text, Text));
+        assert!(gap(Heading(1), Heading(2)) < section);
+        assert_eq!(gap(Text, Rule), gap(Rule, Text));
+        let chosen = Typography {
+            paragraph_spacing: Some(30.),
+            list_spacing: Some(0.),
+            heading_sizes: Some(vec![None, Some(10.)]),
+            ..Default::default()
+        };
+        assert_eq!(chosen.flow_gap(16., Text, Text), 30.);
+        assert_eq!(chosen.flow_gap(16., Item, Item), 0.);
+        assert_eq!(chosen.flow_gap(16., Text, Heading(2)), 30.);
+        assert_eq!(chosen.flow_gap(16., Heading(2), Text), 3.5);
+    }
+
+    #[test]
     fn writing_typography_keeps_old_profiles_and_ignores_bad_preferences() {
         let old: Settings = serde_json::from_str(
             r#"{"editor_font_size":22,"editor_font_family":"Menlo","ui_font_size":11}"#,
@@ -363,7 +492,7 @@ mod tests {
         );
         Choices::from(&Settings::default()).apply(&mut saved);
         assert!(!saved.soft_wrap);
-        assert_eq!(saved.editor_font_size, 14.);
+        assert_eq!(saved.editor_font_size, crate::settings::DEFAULT_NOTE_SIZE);
         assert_eq!(saved.typography, Typography::default());
         Choices::from(&s).apply(&mut saved);
         assert_eq!(saved.column_width, Some(680.));

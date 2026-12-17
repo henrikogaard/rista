@@ -28,7 +28,7 @@ fn editing_a_vault_never_writes_effective_preferences_to_app_defaults() {
 #[test]
 fn old_settings_survive_conflicting_windows_restart_and_reset() {
     let app: Settings = serde_json::from_str(
-        r#"{"editor_font_size":16,"daily_dir":"Journal","dark_theme":"Fjord Night","terminal_shell":"/private/shell","last_vault":"/other"}"#,
+        r#"{"editor_font_size":15,"daily_dir":"Journal","dark_theme":"Fjord Night","terminal_shell":"/private/shell","last_vault":"/other"}"#,
     ).unwrap();
     let work = Path::new("/work");
     let home = Path::new("/home");
@@ -51,7 +51,7 @@ fn old_settings_survive_conflicting_windows_restart_and_reset() {
     );
     assert!(!prefs.to_string().contains("/private"));
     assert_eq!(restored.daily_dir, "Journal");
-    assert_eq!(restored.editor_font_size, 16.);
+    assert_eq!(restored.editor_font_size, 15.);
     let mut local = restored.clone().for_vault(Some(work));
     assert_eq!(local.daily_dir, "Work log");
     assert_eq!(local.dark_theme, "Slate Night");
@@ -68,11 +68,11 @@ fn old_settings_survive_conflicting_windows_restart_and_reset() {
     let home_view = restored.clone().for_vault(Some(home));
     assert_eq!(home_view.appearance, Appearance::Light);
     assert_eq!(home_view.daily_dir, "Diary");
-    assert_eq!(home_view.editor_font_size, 16.);
+    assert_eq!(home_view.editor_font_size, 15.);
     reset(&mut restored, Some(work), "editor_font_size");
-    assert_eq!(restored.clone().for_vault(Some(work)).editor_font_size, 16.);
+    assert_eq!(restored.clone().for_vault(Some(work)).editor_font_size, 15.);
     reset(&mut restored, None, "editor_font_size");
-    assert_eq!(restored.clone().for_vault(Some(work)).editor_font_size, 14.);
+    assert_eq!(restored.clone().for_vault(Some(work)).editor_font_size, 16.);
     assert_eq!(restored.clone().for_vault(Some(home)).daily_dir, "Diary");
     assert_eq!(restored.for_vault(None).dark_theme, "Fjord Night");
 }

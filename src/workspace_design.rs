@@ -55,6 +55,9 @@ impl Density {
 
 /// The outer square reserves a full pointer and focus target. Only the
 /// centred mark participates in the line of text, in both Live and Preview.
+/// How strongly the accent tints a fill that carries ordinary text.
+pub(crate) const TINT: f32 = 0.14;
+
 pub(crate) fn task_checkbox(
     id: impl Into<ElementId>,
     checked: bool,
@@ -72,10 +75,10 @@ pub(crate) fn task_checkbox(
         .rounded(px(3.))
         .border_color(theme.muted_foreground)
         .when(checked, |mark| {
-            mark.border_color(theme.accent).bg(theme.accent).child(
+            mark.border_color(theme.primary).bg(theme.primary).child(
                 Icon::new(IconName::Check)
                     .size_3()
-                    .text_color(theme.accent_foreground),
+                    .text_color(theme.primary_foreground),
             )
         });
     div()

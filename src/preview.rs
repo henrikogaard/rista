@@ -16,6 +16,8 @@
 //!   rendered by the workspace above the preview.
 
 use crate::accessibility::ActionExt;
+use crate::settings::{NoteMetrics, DEFAULT_LINE_HEIGHT};
+use crate::style_snippets::Typography;
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::text::{
     InlineElement, InlineRenderContext, MarkdownExtensions, MarkdownNode, MarkdownParseContext,
@@ -69,6 +71,19 @@ pub type PdfEmbedViews =
 
 fn resolved_color(ctx: &PreviewCtx, role: &str, fallback: Hsla) -> Hsla {
     ctx.style.colors.get(role).copied().unwrap_or(fallback)
+}
+
+/// Text outside a note, such as a folder introduction, follows the interface.
+fn note_metrics(ctx: Option<&PreviewCtx>, cx: &App) -> NoteMetrics {
+    let typography = ctx.map(|ctx| &ctx.style.typography);
+    NoteMetrics {
+        size: typography
+            .and_then(|t| t.body_size)
+            .unwrap_or(f32::from(cx.theme().font_size)),
+        line_height: typography
+            .and_then(|t| t.line_height)
+            .unwrap_or(DEFAULT_LINE_HEIGHT),
+    }
 }
 
 pub fn text_style(ctx: &PreviewCtx, cx: &App) -> gpui_kit::base::TextViewStyle {
@@ -141,9 +156,8 @@ pub fn text_style(ctx: &PreviewCtx, cx: &App) -> gpui_kit::base::TextViewStyle {
             refinement
         });
     }
-    if let Some(gap) = typography.paragraph_spacing {
-        style = style.with_paragraph_gap(rems(gap / f32::from(theme.font_size)));
-    }
+    let gap = typography.paragraph_gap(note_metrics(Some(ctx), cx).size);
+    style = style.with_paragraph_gap(rems(gap / f32::from(theme.font_size)));
     if let Some(family) = &typography.code_font {
         code_block = code_block.font_family(family.clone());
     }
@@ -151,6 +165,13 @@ pub fn text_style(ctx: &PreviewCtx, cx: &App) -> gpui_kit::base::TextViewStyle {
         code_block = code_block.text_size(px(size));
     }
     style.with_code_block(code_block.line_height(relative(typography.line_height.unwrap_or(1.5))))
+}
+
+/// A done task steps back so the open ones stand out.
+pub(crate) fn done_style(ctx: &PreviewCtx, cx: &App) -> gpui_kit::base::TextViewStyle {
+    let style = text_style(ctx, cx);
+    let muted = style.muted_foreground();
+    style.with_foreground(muted)
 }
 
 pub fn styled_text_view(
@@ -539,6 +560,53 @@ mod navigation_tests {
         headings, match_navigation_blocks, navigation_blocks, parse_tag_link, preprocess_mapped,
         slice_section, Transclude,
     };
+
+    #[test]
+    fn folded_properties_show_values_and_skip_the_ones_seen_elsewhere() {
+        let yaml = "title: The last ferry\ncover: coast.svg\nstatus: draft\ntags: [fieldwork, '#islands']\nrelated: ['[[Places/Herføl]]']\npinned: true\ndone: false\nrating: 4\nempty: ''\n";
+        let map: serde_yaml::Mapping = serde_yaml::from_str(yaml).unwrap();
+        let entries: Vec<_> = map
+            .iter()
+            .map(|(k, v)| {
+                let key = k.as_str().unwrap();
+                let links = super::prop_links(v);
+                (
+                    key.to_owned(),
+                    super::prop_edit_text(v),
+                    super::prop_display(v),
+                    links.clone(),
+                    super::prop_kind(key, v, links.is_some()),
+                )
+            })
+            .collect();
+        let tags = super::property_tags(&entries);
+        assert_eq!(
+            tags.iter().map(|t| t.label.as_str()).collect::<Vec<_>>(),
+            [
+                "draft",
+                "fieldwork",
+                "islands",
+                "Herføl",
+                "pinned",
+                "rating 4"
+            ]
+        );
+        assert_eq!(tags[3].link.as_deref(), Some("Places/Herføl"));
+        assert_eq!(tags[0].edit, "draft");
+    }
+
+    #[test]
+    fn table_columns_fit_their_longest_cell_and_word() {
+        let row = |cells: &[&str]| cells.iter().map(|c| c.to_string()).collect::<Vec<_>>();
+        let prose = "Cross on the morning boat and follow the granite paths";
+        let rows = [row(&["Day", "Plan"]), row(&["12", prose, "Skjærhalden"])];
+        let columns: Vec<_> = super::table_columns(&rows)
+            .iter()
+            .map(|c| (c.share, c.word))
+            .collect();
+        assert_eq!(columns, [(8., 3.), (48., 7.), (11., 11.)]);
+        assert!(super::table_columns(&[]).is_empty());
+    }
 
     #[test]
     fn list_gap_preserves_relative_indentation_when_reparsing_items() {
@@ -1622,6 +1690,15 @@ impl CalloutFolds {
     }
 }
 
+/// Key, editable text, display text, link targets and type glyph.
+type PropEntry = (
+    String,
+    String,
+    String,
+    Option<Vec<String>>,
+    assets::IconName,
+);
+
 /// Frontmatter rendered the reference-editor style: a compact, collapsible
 /// "Properties" strip instead of a raw YAML table. Properties are the
 /// data behind bases, so they stay visible — just not noisy.
@@ -1672,16 +1749,7 @@ impl MarkdownPlugin for PropertiesPlugin {
 
     fn render(&self, node: &MarkdownNode, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (entries, key) = node
-            .data::<(
-                Vec<(
-                    String,
-                    String,
-                    String,
-                    Option<Vec<String>>,
-                    assets::IconName,
-                )>,
-                usize,
-            )>()
+            .data::<(Vec<PropEntry>, usize)>()
             .expect("properties node data");
         let ui = crate::workspace_design::Metrics::get(cx);
         let theme = cx.theme();
@@ -1718,8 +1786,17 @@ impl MarkdownPlugin for PropertiesPlugin {
             .as_ref()
             .filter(|ctx| ctx.depth == 0)
             .map(|ctx| ctx.workspace.clone());
+        if folded {
+            let toggle = move |window: &mut Window| {
+                folds.toggle(key, default_folded);
+                window.refresh();
+            };
+            return self
+                .tags(entries, edit_ctx, tag_color, toggle, key, cx)
+                .into_any_element();
+        }
         let mut rows = v_flex().w_full();
-        if !folded {
+        {
             for (ix, (k, edit, v, links, kind)) in entries.iter().enumerate() {
                 let mut key_cell = h_flex()
                     .id(("property-key", ix))
@@ -2019,16 +2096,14 @@ impl MarkdownPlugin for PropertiesPlugin {
         }
         v_flex()
             .w_full()
-            .mb(ui.gap)
-            .when(!folded, |card| {
-                card.border_b_1().border_color(theme.border.opacity(0.65))
-            })
+            .border_b_1()
+            .border_color(theme.border.opacity(0.65))
             .overflow_hidden()
             .child(
                 h_flex()
                     .id(("properties-header", key))
                     .named_action(language.text("Properties", "Egenskaper"), theme.ring)
-                    .aria_expanded(!folded)
+                    .aria_expanded(true)
                     .aria_value(entries.len().to_string())
                     .w_full()
                     .min_h(ui.row)
@@ -2043,13 +2118,9 @@ impl MarkdownPlugin for PropertiesPlugin {
                         window.refresh();
                     })
                     .child(
-                        Icon::new(if folded {
-                            gpui_kit::component::IconName::ChevronRight
-                        } else {
-                            gpui_kit::component::IconName::ChevronDown
-                        })
-                        .size_4()
-                        .text_color(theme.muted_foreground),
+                        Icon::new(gpui_kit::component::IconName::ChevronDown)
+                            .size_4()
+                            .text_color(theme.muted_foreground),
                     )
                     .child(
                         div()
@@ -2067,6 +2138,200 @@ impl MarkdownPlugin for PropertiesPlugin {
             )
             .child(rows)
             .into_any_element()
+    }
+}
+
+/// A property on one line: its key, its value and how to act on it.
+#[derive(Debug, PartialEq)]
+struct PropTag {
+    key: String,
+    edit: String,
+    label: String,
+    link: Option<String>,
+}
+
+/// Keys that already show elsewhere on the page, or only style it.
+const QUIET_PROPERTIES: &[&str] = &[
+    "title",
+    "aliases",
+    "alias",
+    "cssclasses",
+    "cssclass",
+    "cover",
+    "banner",
+    "banner_y",
+    "banner_icon",
+    "icon",
+];
+
+fn property_tags(entries: &[PropEntry]) -> Vec<PropTag> {
+    let mut tags = Vec::new();
+    for (key, edit, value, links, kind) in entries {
+        if QUIET_PROPERTIES.contains(&key.to_lowercase().as_str()) {
+            continue;
+        }
+        let mut push = |label: String, link: Option<String>| {
+            if !label.is_empty() {
+                tags.push(PropTag {
+                    key: key.clone(),
+                    edit: edit.clone(),
+                    label,
+                    link,
+                });
+            }
+        };
+        if let Some(links) = links {
+            for target in links {
+                let label = target.rsplit('/').next().unwrap_or(target);
+                push(label.to_owned(), Some(target.clone()));
+            }
+        } else if key == "tags" {
+            for tag in value.split(',') {
+                push(tag.trim().trim_start_matches('#').to_owned(), None);
+            }
+        } else if *kind == assets::IconName::SquareCheck {
+            // A bare "true" says nothing without its name.
+            if value == "true" {
+                push(key.clone(), None);
+            }
+        } else if matches!(kind, assets::IconName::Hash) {
+            push(format!("{key} {value}"), None);
+        } else {
+            push(value.clone(), None);
+        }
+    }
+    tags
+}
+
+impl PropertiesPlugin {
+    /// The folded card: one line of small tags that open, search or edit.
+    fn tags(
+        &self,
+        entries: &[PropEntry],
+        workspace: Option<WeakEntity<crate::app::Workspace>>,
+        tag_color: Hsla,
+        toggle: impl Fn(&mut Window) + 'static,
+        key: usize,
+        cx: &App,
+    ) -> Div {
+        const SHOWN: usize = 8;
+        let ui = crate::workspace_design::Metrics::get(cx);
+        let theme = cx.theme().colors;
+        let language = self
+            .ctx
+            .as_ref()
+            .map(|ctx| ctx.language)
+            .unwrap_or_default();
+        let tags = property_tags(entries);
+        let hidden = tags.len().saturating_sub(SHOWN);
+        // A theme or snippet can give tags their own colour.
+        let own_tag_color = self
+            .ctx
+            .as_ref()
+            .is_some_and(|ctx| ctx.style.tag_token.is_some())
+            || crate::theme::note_color("rista.tag", cx).is_some();
+        let label = language.text("Properties", "Egenskaper");
+        h_flex()
+            .w_full()
+            .min_h(ui.row)
+            .flex_wrap()
+            .gap(px(6.))
+            .items_center()
+            .text_size(ui.label)
+            .children(tags.into_iter().take(SHOWN).enumerate().map(|(ix, tag)| {
+                let is_tag = tag.key == "tags";
+                let (fill, text) = if tag.key.eq_ignore_ascii_case("status") {
+                    (
+                        theme.primary.opacity(crate::workspace_design::TINT),
+                        theme.foreground,
+                    )
+                } else if is_tag && own_tag_color {
+                    (tag_color.opacity(0.12), tag_color)
+                } else {
+                    (theme.muted, theme.secondary_foreground)
+                };
+                let chip = div()
+                    .id(("property-tag", ix))
+                    .max_w(px(240.))
+                    .h(px(24.))
+                    .flex()
+                    .items_center()
+                    .px_2()
+                    .rounded(px(6.))
+                    .bg(fill)
+                    .text_color(text)
+                    .child(div().truncate().child(tag.label.clone()));
+                let Some(workspace) = workspace.clone() else {
+                    return chip;
+                };
+                let action = if is_tag {
+                    format!("#{}", tag.label)
+                } else {
+                    tag.key.clone()
+                };
+                let tip: SharedString = format!("{}: {}", tag.key, tag.label).into();
+                chip.named_action(action, theme.ring)
+                    .aria_value(tag.label.clone())
+                    .when(is_tag || tag.link.is_some(), |chip| chip.role(Role::Link))
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                    })
+                    .cursor_pointer()
+                    .hover(|chip| chip.underline())
+                    .on_click(move |event, window, cx| {
+                        cx.stop_propagation();
+                        let Some(ws) = workspace.upgrade() else {
+                            return;
+                        };
+                        if let Some(target) = &tag.link {
+                            ws.update(cx, |ws, cx| {
+                                if event.modifiers().secondary() {
+                                    ws.open_wikilink_new_tab(target, window, cx);
+                                } else {
+                                    ws.open_wikilink(target, window, cx);
+                                }
+                            });
+                        } else if is_tag {
+                            let query = format!("#{}", tag.label);
+                            crate::search::open_project_search_for(ws, Some(&query), window, cx);
+                        } else {
+                            ws.update(cx, |ws, cx| {
+                                ws.edit_active_property(
+                                    tag.key.clone(),
+                                    tag.edit.clone(),
+                                    window,
+                                    cx,
+                                );
+                            });
+                        }
+                    })
+            }))
+            .child(
+                h_flex()
+                    // The expanded card's header, so keyboard focus survives.
+                    .id(("properties-header", key))
+                    .named_action(label, theme.ring)
+                    .aria_expanded(false)
+                    .aria_value(entries.len().to_string())
+                    .min_w(px(24.))
+                    .px_1()
+                    .gap_0p5()
+                    .justify_center()
+                    .items_center()
+                    .rounded(cx.theme().radius)
+                    .text_color(theme.muted_foreground)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.muted).text_color(theme.foreground))
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx)
+                    })
+                    .when(hidden > 0, |more| more.child(format!("+{hidden}")))
+                    .child(Icon::new(gpui_kit::component::IconName::ChevronDown).size_3p5())
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        toggle(window);
+                    }),
+            )
     }
 }
 
@@ -2250,6 +2515,7 @@ impl MarkdownPlugin for CalloutPlugin {
         let callout = node.data::<Callout>().expect("callout node data");
         let accent = callout_accent(&callout.kind, self.ctx.as_ref(), cx);
         let foreground = semantic_color("foreground", self.ctx.as_ref(), cx);
+        let body_size = note_metrics(self.ctx.as_ref(), cx).size;
         let folded = callout
             .foldable
             .is_some_and(|default| self.folds.is_folded(callout.key, default));
@@ -2260,9 +2526,15 @@ impl MarkdownPlugin for CalloutPlugin {
         let mut header = h_flex()
             .id(("callout-header", key))
             .w_full()
-            .px_3p5()
-            .pt_2p5()
-            .pb_1p5()
+            .px_4()
+            .pt_3()
+            .map(|header| {
+                if folded || callout.body.trim().is_empty() {
+                    header.pb_3()
+                } else {
+                    header.pb_1()
+                }
+            })
             .gap_2()
             .items_center();
         if callout.foldable.is_some() {
@@ -2290,29 +2562,25 @@ impl MarkdownPlugin for CalloutPlugin {
             )
             .child(
                 div()
-                    .text_sm()
+                    .text_size(px(body_size * 0.875))
                     .font_semibold()
                     .text_color(accent)
                     .child(callout.title.clone()),
             );
 
-        let is_dark = cx.theme().is_dark();
         v_flex()
             .w_full()
-            .my_2()
             .rounded(px(8.))
-            .bg(accent.opacity(if is_dark { 0.11 } else { 0.07 }))
-            .border_1()
-            .border_color(accent.opacity(if is_dark { 0.26 } else { 0.22 }))
+            .bg(callout_fill(accent, cx))
             .overflow_hidden()
             .child(header)
             .when(!folded && !callout.body.trim().is_empty(), |this| {
                 this.child(
                     div()
                         .w_full()
-                        .px_3p5()
-                        .pb_2p5()
-                        .text_sm()
+                        .px_4()
+                        .pb_3()
+                        .text_size(px(body_size))
                         .text_color(foreground)
                         .child(
                             styled_text_view(
@@ -2414,6 +2682,11 @@ fn callout_icon(kind: &str) -> gpui_kit::component::IconName {
         "quote" | "cite" => BookOpen,
         _ => Info,
     }
+}
+
+/// Callouts are a flat tint. Their icon and title carry the stronger colour.
+pub(crate) fn callout_fill(accent: Hsla, cx: &App) -> Hsla {
+    accent.opacity(if cx.theme().is_dark() { 0.11 } else { 0.08 })
 }
 
 fn callout_accent(kind: &str, ctx: Option<&PreviewCtx>, cx: &App) -> gpui_kit::Hsla {
@@ -3162,7 +3435,36 @@ struct EditableTable {
     cols: usize,
     /// GFM column alignment from the `---` separator row.
     align: Vec<mdast::AlignKind>,
+    columns: Vec<TableColumn>,
 }
+
+/// Sizes in characters. Short columns such as dates and counts give their
+/// room to the prose, but no column gets narrower than its longest word.
+#[derive(Debug, PartialEq)]
+struct TableColumn {
+    share: f32,
+    word: f32,
+}
+
+fn table_columns(rows: &[Vec<String>]) -> Vec<TableColumn> {
+    let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
+    (0..cols)
+        .map(|col| {
+            let cells = || rows.iter().filter_map(|row| row.get(col));
+            let longest = cells().map(|cell| cell.chars().count()).max();
+            let word = cells()
+                .flat_map(|cell| cell.split_whitespace())
+                .map(|word| word.chars().count())
+                .max();
+            TableColumn {
+                share: longest.unwrap_or(0).clamp(8, 48) as f32,
+                word: word.unwrap_or(0).min(20) as f32,
+            }
+        })
+        .collect()
+}
+
+const TABLE_GROUP: &str = "note-table";
 
 struct TablePlugin {
     ctx: PreviewCtx,
@@ -3213,6 +3515,17 @@ impl MarkdownPlugin for TablePlugin {
                     .collect()
             })
             .collect::<Vec<Vec<EditableCell>>>();
+        let text: Vec<Vec<String>> = table
+            .children
+            .iter()
+            .map(|row| {
+                row.children()
+                    .into_iter()
+                    .flatten()
+                    .map(mdast_plain_text)
+                    .collect()
+            })
+            .collect();
         let start = rows
             .first()
             .and_then(|r| r.first())
@@ -3232,6 +3545,7 @@ impl MarkdownPlugin for TablePlugin {
                 end,
                 cols,
                 align: table.align.clone(),
+                columns: table_columns(&text),
             },
         ))
     }
@@ -3247,10 +3561,18 @@ impl MarkdownPlugin for TablePlugin {
             theme.table_head_foreground,
         );
         let last = table.rows.len().saturating_sub(1);
+        let em = note_metrics(Some(&self.ctx), cx).size;
         let row_border = theme.border.opacity(0.5);
+        // Header words are bold, so allow for wide letters.
+        let width = |ix: usize| {
+            table
+                .columns
+                .get(ix)
+                .map_or(0., |col| col.word * em * 0.62 + 24.)
+        };
         let mut tbl = v_flex()
             .w_full()
-            .my_3()
+            .min_w(px((0..table.columns.len()).map(width).sum::<f32>() + 2.))
             .border_1()
             .border_color(row_border)
             .rounded(theme.radius)
@@ -3277,11 +3599,11 @@ impl MarkdownPlugin for TablePlugin {
                 r = r.child(
                     div()
                         .id(("table-cell", rix * 4096 + cix))
-                        .flex_1()
-                        .min_w_0()
+                        .flex_basis(px(0.))
+                        .flex_grow(table.columns.get(cix).map_or(8., |col| col.share))
+                        .min_w(px(width(cix)))
                         .px_3()
                         .py_2()
-                        .text_sm()
                         .map(|cell| match table.align.get(cix) {
                             Some(mdast::AlignKind::Right) => cell.text_right(),
                             Some(mdast::AlignKind::Center) => cell.text_center(),
@@ -3316,65 +3638,76 @@ impl MarkdownPlugin for TablePlugin {
                         }),
                 );
             }
-            if rix == 0 {
-                // Trailing "+" cell on the header — appends an empty
-                // column (sep row gets `---`).
-                let workspace = self.ctx.workspace.clone();
-                let (start, end) = (
-                    table.start + self.ctx.line_offset,
-                    table.end + self.ctx.line_offset,
-                );
-                r = r.child(
-                    div()
-                        .id("table-add-col")
-                        .w(px(28.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme.muted.opacity(0.35)))
-                        .child("+")
-                        .on_click(move |_, window, cx| {
-                            cx.stop_propagation();
-                            let _ = workspace
-                                .update(cx, |ws, cx| ws.add_table_col(start, end, window, cx));
-                        }),
-                );
-            } else {
-                // Matches the header's "+" cell so columns line up.
-                r = r.child(div().w(px(28.)).flex_none());
-            }
             tbl = tbl.child(r);
         }
-        // "+ New row" footer — splices `|  |  |…` after the table's
-        // last source line.
-        {
+        let (start, end, cols) = (
+            table.start + self.ctx.line_offset,
+            table.end + self.ctx.line_offset,
+            table.cols,
+        );
+        let language = self.ctx.language;
+        // The two handles sit on the frame and appear with the pointer or
+        // keyboard focus, so a table at rest holds only the note's own rows.
+        let handle = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .named_action(label, theme.ring)
+                .absolute()
+                .size(px(24.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(theme.popover)
+                .border_1()
+                .border_color(theme.border)
+                .text_color(theme.muted_foreground)
+                .cursor_pointer()
+                .opacity(0.)
+                .group_hover(TABLE_GROUP, |s| s.opacity(1.))
+                .focus_visible(|s| s.opacity(1.).border_2().border_color(theme.ring))
+                .hover(|s| s.opacity(1.).text_color(theme.foreground))
+                .child(Icon::new(assets::IconName::Plus).size(px(12.)))
+        };
+        let add_col = {
             let workspace = self.ctx.workspace.clone();
-            let (end, cols) = (table.end + self.ctx.line_offset, table.cols);
-            tbl = tbl.child(
+            handle(
+                "table-add-col",
+                language.text("Add column", "Legg til kolonne"),
+            )
+            .top(px(8.))
+            .right(px(-8.))
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                let _ = workspace.update(cx, |ws, cx| ws.add_table_col(start, end, window, cx));
+            })
+        };
+        let add_row = {
+            let workspace = self.ctx.workspace.clone();
+            handle("table-add-row", language.text("Add row", "Legg til rad"))
+                .bottom(px(-12.))
+                .left(px(12.))
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    let _ = workspace.update(cx, |ws, cx| ws.add_table_row(end, cols, window, cx));
+                })
+        };
+        div()
+            .relative()
+            .w_full()
+            .group(TABLE_GROUP)
+            .child(
+                // Columns that cannot fit the page scroll instead of vanishing.
                 div()
-                    .id("table-add-row")
+                    .id(("table-scroll", start))
                     .w_full()
-                    .px_3()
-                    .py_1p5()
-                    .border_t_1()
-                    .border_color(row_border)
-                    .text_xs()
-                    .text_color(theme.muted_foreground.opacity(0.8))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme.muted.opacity(0.35)).text_color(theme.foreground))
-                    .child("+ New row")
-                    .on_click(move |_, window, cx| {
-                        cx.stop_propagation();
-                        let _ =
-                            workspace.update(cx, |ws, cx| ws.add_table_row(end, cols, window, cx));
-                    }),
-            );
-        }
-        tbl.into_any_element()
+                    .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
+                    .child(tbl),
+            )
+            .child(add_col)
+            .child(add_row)
+            .into_any_element()
     }
 }
 
@@ -3635,6 +3968,10 @@ impl MarkdownPlugin for TranscludePlugin {
                 let mut nested = self.ctx.clone();
                 nested.depth += 1;
                 nested.line_offset = 0;
+                let (size, leading) = (
+                    self.ctx.style.typography.body_size,
+                    self.ctx.style.typography.line_height,
+                );
                 if let Some(catalog) = &nested.catalog {
                     nested.style = std::sync::Arc::new(crate::typography::note(
                         crate::style_snippets::resolve(
@@ -3646,6 +3983,11 @@ impl MarkdownPlugin for TranscludePlugin {
                         cx,
                     ));
                 }
+                // The embed's prose inherits the page's size and leading, so
+                // its lists and callouts have to measure with them too.
+                let typography = &mut std::sync::Arc::make_mut(&mut nested.style).typography;
+                typography.body_size = typography.body_size.or(size);
+                typography.line_height = typography.line_height.or(leading);
                 // `this` inside the transcluded note's embeds is the
                 // transcluded file, not the page hosting it.
                 nested.doc_path = resolved.clone();
@@ -4653,15 +4995,13 @@ impl MarkdownPlugin for TaskListPlugin {
     fn render(&self, node: &MarkdownNode, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let list = node.data::<TaskList>().expect("task-list node data");
         let theme = cx.theme();
-        let gap = self
+        let typography = self
             .ctx
             .as_ref()
-            .and_then(|ctx| ctx.style.typography.list_spacing);
-        let mut rows = v_flex()
-            .w_full()
-            .my_1()
-            .gap_0p5()
-            .when_some(gap, |el, gap| el.gap(px(gap)));
+            .map(|ctx| ctx.style.typography.clone())
+            .unwrap_or_default();
+        let metrics = note_metrics(self.ctx.as_ref(), cx);
+        let mut rows = v_flex().w_full().gap(px(typography.item_gap(metrics.size)));
         for (ix, item) in list.items.iter().enumerate() {
             let ordinal = list.start as usize + ix;
             let marker_el = match item.checked {
@@ -4684,66 +5024,53 @@ impl MarkdownPlugin for TaskListPlugin {
                                 .update(cx, |ws, cx| ws.toggle_task_pub(actual_line, window, cx));
                         });
                     }
-                    cb.into_any_element()
+                    Typography::item_check(metrics, cb)
                 }
-                None if list.ordered => div()
-                    .min_w(px(20.))
-                    .flex_none()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(format!("{ordinal}."))
-                    .into_any_element(),
-                None => div()
-                    .w(px(16.))
-                    .flex_none()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .text_center()
-                    .child("•")
-                    .into_any_element(),
-            };
-            // Checked items strike their first line — `~~` is inline-level
-            // so it can't wrap block content; the first line is the visible
-            // item text anyway.
-            let body = match item.checked {
-                Some(true) => {
-                    let (first, rest) = item
-                        .body
-                        .split_once('\n')
-                        .map(|(a, b)| (a.to_string(), format!("\n{b}")))
-                        .unwrap_or((item.body.clone(), String::new()));
-                    format!("~~{first}~~{rest}")
+                None => {
+                    let marker = Typography::list_marker(list.ordered.then_some(ordinal as u64), 0);
+                    Typography::item_marker(metrics.size, marker, theme.muted_foreground)
                 }
-                _ => item.body.clone(),
             };
-            rows = rows.child(
-                h_flex()
-                    .w_full()
-                    .items_start()
-                    .gap_1p5()
-                    .child(marker_el)
-                    .child(
+            rows =
+                rows.child(
+                    h_flex().w_full().items_start().child(marker_el).child(
                         div().flex_1().min_w_0().child(
-                            styled_text_view(("task-item", ix), body, self.ctx.as_ref(), cx)
-                                .when_some(self.ctx.as_ref(), |view, ctx| {
-                                    let workspace = ctx.workspace.clone();
-                                    view.on_link_click(move |link, _, window, cx| {
-                                        crate::live_editor::LiveView::handle_link_click(
-                                            workspace.clone(),
-                                            link.clone(),
-                                            window,
-                                            cx,
-                                        );
-                                    })
+                            styled_text_view(
+                                ("task-item", ix),
+                                item.body.clone(),
+                                self.ctx.as_ref(),
+                                cx,
+                            )
+                            .when_some(self.ctx.as_ref(), |view, ctx| {
+                                let mut style = if item.checked == Some(true) {
+                                    done_style(ctx, cx)
+                                } else {
+                                    text_style(ctx, cx)
+                                };
+                                // A nested list follows its parent like any other
+                                // item, unless blank lines set paragraphs apart.
+                                if !item.body.contains("\n\n") {
+                                    let gap = typography.item_gap(metrics.size);
+                                    style = style
+                                        .with_paragraph_gap(rems(gap / f32::from(theme.font_size)));
+                                }
+                                view.style(style)
+                            })
+                            .when_some(self.ctx.as_ref(), |view, ctx| {
+                                let workspace = ctx.workspace.clone();
+                                view.on_link_click(move |link, _, window, cx| {
+                                    crate::live_editor::LiveView::handle_link_click(
+                                        workspace.clone(),
+                                        link.clone(),
+                                        window,
+                                        cx,
+                                    );
                                 })
-                                .markdown_extensions(extensions(
-                                    &self.folds,
-                                    self.ctx.as_ref(),
-                                    false,
-                                )),
+                            })
+                            .markdown_extensions(extensions(&self.folds, self.ctx.as_ref(), false)),
                         ),
                     ),
-            );
+                );
         }
         rows
     }
