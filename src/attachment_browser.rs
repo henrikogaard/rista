@@ -553,7 +553,7 @@ impl Render for Browser {
             .child(
                 Button::new("move-attachment")
                     .small()
-                    .label(lang.text("Rename / move…", "Gi nytt navn / flytt…"))
+                    .label(lang.text("Rename or move…", "Gi nytt navn eller flytt…"))
                     .disabled(file.uncertain)
                     .on_click(cx.listener(|this, _, window, cx| this.begin_move(window, cx))),
             );

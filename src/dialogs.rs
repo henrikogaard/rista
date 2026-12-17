@@ -187,16 +187,34 @@ pub(crate) fn dialog_footer(
 
 pub(crate) fn dialog_footer_enabled(
     cancel: &'static str,
-    (confirm_id, confirm_label): (&'static str, &'static str),
+    action: (&'static str, &'static str),
     confirm: DialogConfirm,
     enabled: bool,
 ) -> DialogFooter {
+    footer_then(cancel, action, confirm, enabled, Rc::new(|_, _| {}))
+}
+
+/// What a dialog still has to do once it is gone, such as putting the
+/// keyboard back where it was.
+type DialogClosed = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// The buttons close the dialog themselves, which skips its `on_close`, so
+/// they run `closed` as well.
+fn footer_then(
+    cancel: &'static str,
+    (confirm_id, confirm_label): (&'static str, &'static str),
+    confirm: DialogConfirm,
+    enabled: bool,
+    closed: DialogClosed,
+) -> DialogFooter {
     DialogFooter::new()
-        .child(
-            Button::new("dialog-cancel")
-                .label(cancel)
-                .on_click(|_, window, cx| window.close_dialog(cx)),
-        )
+        .child(Button::new("dialog-cancel").label(cancel).on_click({
+            let closed = closed.clone();
+            move |_, window, cx| {
+                window.close_dialog(cx);
+                closed(window, cx);
+            }
+        }))
         .child(
             Button::new(confirm_id)
                 .label(confirm_label)
@@ -205,6 +223,7 @@ pub(crate) fn dialog_footer_enabled(
                 .on_click(move |event, window, cx| {
                     if confirm(event, window, cx) {
                         window.close_dialog(cx);
+                        closed(window, cx);
                     }
                 }),
         )
@@ -240,7 +259,7 @@ impl Prompt {
         confirm: impl Fn(&mut Window, &mut App) -> Result<(), SharedString> + 'static,
         closed: impl Fn(&mut Window, &mut App) + 'static,
     ) {
-        let closed = Rc::new(closed);
+        let closed: DialogClosed = Rc::new(closed);
         let Self {
             title,
             fields,
@@ -301,10 +320,12 @@ impl Prompt {
                             )
                         }),
                 )
-                .footer(dialog_footer(
+                .footer(footer_then(
                     language.text("Cancel", "Avbryt"),
                     ("prompt-confirm", action),
                     confirm.clone(),
+                    true,
+                    closed.clone(),
                 ))
                 .on_ok({
                     let confirm = confirm.clone();
@@ -502,13 +523,16 @@ pub(crate) fn switch_row(
         )
 }
 
-/// The single button of a dialog that only reports something.
+/// The single button of a dialog that only reports something. It ends the
+/// dialog the way Escape does, so what the dialog does on closing still runs.
 pub(crate) fn closing_footer(language: Language) -> DialogFooter {
     DialogFooter::new().child(
         Button::new("dialog-done")
             .label(language.text("Close", "Lukk"))
             .primary()
-            .on_click(|_, window, cx| window.close_dialog(cx)),
+            .on_click(|_, window, cx| {
+                window.dispatch_action(Box::new(gpui_kit::base::actions::Cancel), cx)
+            }),
     )
 }
 

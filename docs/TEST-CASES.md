@@ -55,7 +55,7 @@ as needed for the affected features.
 - [ ] Check representative supported math notation; do not treat this as full TeX coverage.
 - [ ] Check vault indexing and wikilink aliases after file create, rename, delete, and recreate operations.
 - [ ] In **Browse attachments…**, filter by path, type, size and usage. Include a shared cover, duplicate basenames, a PDF, a Canvas file card and an unused image. Check the note line and Canvas card jumps, keyboard preview, and Unknown for ambiguous links and unreadable sources. Review a rename, try an occupied path, then change a referring note externally before confirming. Check safe refusal, retry, compare references after reopening the browser and verify exact bytes after **Undo last move**.
-- [ ] Link to `Reference/Skagen lighthouse.md` from another note with `[[Reference/Skagen lighthouse]]` and `[map](Reference/Skagen%20lighthouse.md)`. Drag the file to Journal. Check the saved paths, inspector and CLI, reopen the note, follow both links, then use **Undo last move** and compare the original bytes. Repeat with **Rename / move**, a nested folder containing a Canvas and an attachment, and Inbox **Move to…** and **Undo**.
+- [ ] Link to `Reference/Skagen lighthouse.md` from another note with `[[Reference/Skagen lighthouse]]` and `[map](Reference/Skagen%20lighthouse.md)`. Drag the file to Journal. Check the saved paths, inspector and CLI, reopen the note, follow both links, then use **Undo last move** and compare the original bytes. Repeat with **Rename or move…**, a nested folder containing a Canvas and an attachment, and Inbox **Move to…** and **Undo**.
 - [ ] Try an ambiguous bare link, a dirty referring tab in another window, and a disk edit before Undo. Confirm the operation stops without overwriting edits.
 - [ ] Check `.base` query/formula results in table, cards, gallery, kanban, board, and calendar views.
 - [ ] Give six notes the same calendar date with no daily note for that date. Open **+4 more** and dismiss with Escape. Reopen by keyboard, Tab to a hidden note and press Enter. Verify the correct note opens and no file was created or changed. Click the bare date to check the separate daily-note action.
@@ -65,7 +65,7 @@ as needed for the affected features.
 
 ## Dialogs, menus and messages
 
-- [ ] Rename a note, a database cell and a tag. Check that **Save**, **Rename** or Return commits, that Cancel and Escape change nothing, and that a name already in use stays in the field with the reason below it.
+- [ ] Rename a note, a database cell and a tag. Check that **Save**, **Rename** or Return commits, that Cancel and Escape change nothing, and that a name with `:` or `..` stays in the field with the reason below it. A name already in use closes the prompt, and a message says why nothing moved.
 - [ ] Right-click a file, a tab and a canvas card, and open the **…** menus, in English and Norwegian. Every row should have an icon and the right shortcut. The menu should not cover the button that opened it.
 - [ ] In **Edit task due date…**, **Go to date…** and **Schedule task…**, write a date in words, then click a day in another month. Check that the line under the field names the day you chose.
 - [ ] Trigger a short and a long message. Each should appear above the status bar, stay long enough to read, go away by itself and leave typing focus in the note.

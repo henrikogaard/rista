@@ -64,8 +64,9 @@ installed built-in presets followed by installed configured agents. A preset is
 installed when its program below is found on the agent PATH; a launcher such as
 `npx` alone does not count. A configured agent is installed when `program` is
 an executable absolute path or a name found on that PATH. Rísta checks again
-each time the panel or picker opens. With no installed agents, choose
-**Set up an agent…** for installation instructions or the extensions folder.
+each time the panel or picker opens. With no installed agents, the panel
+lists the agents it knows. Choose one for its installation steps, then
+**Check again**.
 Once an agent is available, **Show setup for other agents** opens instructions for the remaining tools.
 Choose a name to read its steps. Switching instructions leaves the active
 conversation and its selected agent unchanged. The IDs `vibe`,

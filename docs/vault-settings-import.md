@@ -61,7 +61,7 @@ Link format supports shortest, relative, and vault-relative targets for generate
 
 ## Moving linked files
 
-Dragging in the explorer, using **Rename / move**, editing a note title, and moving a note out of Inbox all check links before moving a vault entry. Rísta updates the affected Markdown paths, wikilinks, embeds and Canvas references, including links inside a moved folder. A short name stays short when it still resolves to the same file. For an ambiguous name, qualify the link with its folder and try again. Save or resolve conflicting edits in affected tabs first.
+Dragging in the explorer, using **Rename or move…**, editing a note title, and moving a note out of Inbox all check links before moving a vault entry. Rísta updates the affected Markdown paths, wikilinks, embeds and Canvas references, including links inside a moved folder. A short name stays short when it still resolves to the same file. For an ambiguous name, qualify the link with its folder and try again. Save or resolve conflicting edits in affected tabs first.
 
 Use **Undo last move** in the explorer for a drag or rename, or **Undo** in Inbox for a capture. Undo restores the original file locations and reference text together. It stops if a rewritten file changed or the old location is occupied. The move history belongs to the current vault session.
 

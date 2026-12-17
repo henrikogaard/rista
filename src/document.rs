@@ -3051,7 +3051,7 @@ impl Document {
         })
     }
 
-    /// Editor menu "Highlight color": recolor the highlight at the caret,
+    /// Editor menu "Highlight colour": recolor the highlight at the caret,
     /// highlight the selection in that color, or start an empty one.
     pub fn set_highlight_color(
         &mut self,

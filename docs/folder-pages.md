@@ -133,7 +133,7 @@ Cards cover keys. It excludes hidden and ignored paths, symlinks, unsaved
 changes, arbitrary HTML, plugin data and other file formats. Check those
 sources separately before relying on an unused result.
 
-Choose **Rename / move…**, enter the complete vault-relative destination
+Choose **Rename or move…**, enter the complete vault-relative destination
 including the original extension, then choose **Review changes**. A bare
 filename here means the vault root. Check the affected files before choosing
 **Move and update links**. Existing destinations, ambiguous references,

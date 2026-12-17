@@ -65,6 +65,8 @@ impl Workspace {
                     l,
                     cx,
                 )
+                // The panel is tall, so it starts near the top of a short window.
+                .margin_top(px(20.))
                 .child(panel.clone())
                 .on_close(move |_, window, cx| {
                     let _ = owner.update(cx, |ws, cx| ws.focus_active_pane_after_mount(window, cx));

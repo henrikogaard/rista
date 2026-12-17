@@ -3730,8 +3730,8 @@ impl Render for CanvasView {
                 MouseButton::Right,
                 cx.listener(|this, event: &MouseDownEvent, _, _| {
                     let position = this.window_to_board(event.position);
-                    this.context_card = this.hit_node(position);
-                    if this.context_card.is_none() && this.hit_edge(position).is_none() {
+                    let card = this.hit_node(position);
+                    if card.is_none() && this.hit_edge(position).is_none() {
                         this.context_position = Some((
                             ((f64::from(position.x) - this.viewport.x) / this.zoom).round() as i64
                                 - 140,
@@ -3739,6 +3739,9 @@ impl Render for CanvasView {
                                 - 90,
                         ));
                     }
+                    // A card being edited keeps the menu it had: its editor's.
+                    let editing = this.editing.as_ref().map(|edit| &edit.node_id);
+                    this.context_card = card.filter(|id| editing != Some(id));
                 }),
             )
             .child(grid_canvas.absolute().size_full())

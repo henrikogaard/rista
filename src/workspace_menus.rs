@@ -321,6 +321,25 @@ impl Workspace {
             )
             .shortcut("split_pane_down"),
         )
+        .item(
+            menu_row(
+                view,
+                IconName::ArrowRight,
+                language.text("Next pane", "Neste redigeringsfelt"),
+                |this, window, cx| this.cycle_pane(1, window, cx),
+            )
+            .shortcut("next_pane"),
+        )
+        .item(
+            menu_row(
+                view,
+                IconName::ArrowLeft,
+                language.text("Previous pane", "Forrige redigeringsfelt"),
+                |this, window, cx| this.cycle_pane(-1, window, cx),
+            )
+            .shortcut("previous_pane"),
+        )
+        .separator()
         .item(new_window_row(view, path, language))
         .item(
             menu_row(
