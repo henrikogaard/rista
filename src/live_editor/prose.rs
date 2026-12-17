@@ -9,6 +9,15 @@ use markdown::mdast::Node;
 use std::{ops::Range, rc::Rc};
 use unicode_segmentation::UnicodeSegmentation;
 
+/// Underline links faintly. The colour already tells them from the prose.
+fn link_underline(color: Hsla) -> UnderlineStyle {
+    UnderlineStyle {
+        thickness: px(1.),
+        color: Some(color.opacity(0.4)),
+        ..Default::default()
+    }
+}
+
 #[derive(Default)]
 struct Prose {
     text: String,
@@ -96,7 +105,12 @@ impl Prose {
             }
             Node::Emphasis(_) => highlight.font_style = Some(FontStyle::Italic),
             Node::Strong(_) => highlight.font_weight = Some(FontWeight::BOLD),
-            Node::Delete(_) => highlight.strikethrough = Some(StrikethroughStyle::default()),
+            Node::Delete(_) => {
+                highlight.strikethrough = Some(StrikethroughStyle {
+                    thickness: px(1.),
+                    ..Default::default()
+                })
+            }
             Node::Link(l) => link = Some(l.url.clone()),
             Node::LinkReference(l) => {
                 link = Some(nodes.iter().find_map(|n| match n {
@@ -148,10 +162,7 @@ impl Prose {
         if let Some(url) = link {
             self.links.push((range.clone(), url.into()));
             highlight.color = Some(style.link());
-            highlight.underline = Some(UnderlineStyle {
-                thickness: px(1.),
-                ..Default::default()
-            });
+            highlight.underline = Some(link_underline(style.link()));
         }
         if highlight != HighlightStyle::default() {
             self.highlights.push((range, highlight));
@@ -265,17 +276,10 @@ impl LiveView {
                 .find(|(r, h)| r == span && h.underline.is_some())
             {
                 style.color = Some(color);
+                style.underline = Some(link_underline(color));
             }
         }
-        if matches!(block.kind, BlockKind::TaskItem { checked: true, .. }) {
-            prose.highlights.push((
-                0..prose.text.len(),
-                HighlightStyle {
-                    strikethrough: Some(StrikethroughStyle::default()),
-                    ..Default::default()
-                },
-            ));
-        }
+        let done = matches!(block.kind, BlockKind::TaskItem { checked: true, .. });
         let mut selection = Vec::new();
         if let Some(drag) = self.drag {
             let range = drag.range();
@@ -315,7 +319,12 @@ impl LiveView {
             .id(("live-prose", block.range.start))
             .w_full()
             .whitespace_normal()
-            .text_color(style.foreground())
+            // A done task steps back so the open ones stand out.
+            .text_color(if done {
+                style.muted_foreground()
+            } else {
+                style.foreground()
+            })
             .text_size(px(size))
             .when_some(
                 self.doc

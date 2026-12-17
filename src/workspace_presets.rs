@@ -95,6 +95,7 @@ impl Preset {
                 }
             }
             Kind::Knowledge => {
+                toolbar.set_pinned(Tool::Graph, true);
                 layout.hide(Panel::Tags);
                 layout.hide(Panel::Tasks);
                 layout.tab(Panel::Properties, Panel::Outline);
@@ -119,6 +120,9 @@ impl Preset {
             }
             Kind::Developer => {
                 toolbar = ToolbarLayout::default();
+                for tool in [Tool::Path, Tool::Terminal, Tool::Tools] {
+                    toolbar.set_pinned(tool, true);
+                }
                 layout.density = Some(Density::Compact);
                 mode = ViewMode::Source;
             }

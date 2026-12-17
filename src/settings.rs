@@ -413,7 +413,8 @@ impl Period {
     }
 }
 
-pub const DEFAULT_NOTE_SIZE: f32 = 14.;
+pub const DEFAULT_NOTE_SIZE: f32 = 16.;
+pub const DEFAULT_LINE_HEIGHT: f32 = 1.6;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct NoteMetrics {
@@ -435,7 +436,7 @@ impl Settings {
     ) -> NoteMetrics {
         NoteMetrics {
             size: typography.body_size.unwrap_or(self.editor_font_size),
-            line_height: typography.line_height.unwrap_or(1.5),
+            line_height: typography.line_height.unwrap_or(DEFAULT_LINE_HEIGHT),
         }
     }
 
@@ -754,7 +755,7 @@ mod tests {
             settings.note_metrics(&typography),
             NoteMetrics {
                 size: 22.,
-                line_height: 1.5
+                line_height: DEFAULT_LINE_HEIGHT
             }
         );
         settings.ui_font_size = 14.;

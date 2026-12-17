@@ -191,6 +191,13 @@ pub(super) fn path_item(path: &Path, root: Option<&Path>) -> CommandItem {
         })
 }
 
+/// A picker draws its own frame, so the dialog around it adds none.
+pub(super) fn picker_dialog(
+    dialog: gpui_kit::component::dialog::Dialog,
+) -> gpui_kit::component::dialog::Dialog {
+    dialog.w(px(600.)).close_button(false).p_0().border_0()
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Picker {
     Commands,

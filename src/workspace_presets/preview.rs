@@ -231,11 +231,11 @@ mod tests {
         let mut next = current.clone();
         next.set_pinned(Tool::Agent, false);
         assert!(changed_controls(&current, &next, Language::English).is_empty());
-        next.set_pinned(Tool::Path, false);
+        next.set_pinned(Tool::Words, false);
         next.set_pinned(Tool::Characters, true);
         assert_eq!(
             changed_controls(&current, &next, Language::Norwegian),
-            ["Viser · Antall tegn", "Skjuler · Filsti"]
+            ["Viser · Antall tegn", "Skjuler · Antall ord"]
         );
     }
 }

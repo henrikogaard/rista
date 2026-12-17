@@ -8226,6 +8226,10 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(crate) fn in_zen(&self) -> bool {
+        self.zen
+    }
+
     fn on_toggle_zen(&mut self, _: &ToggleZen, _w: &mut Window, cx: &mut Context<Self>) {
         self.peek = None;
         self.zen = !self.zen;
@@ -8852,10 +8856,8 @@ impl Workspace {
                         ))
                 })
                 .max_h(px(460.));
-            dialog
-                .w(px(600.))
+            discovery::picker_dialog(dialog)
                 .overlay_closable(true)
-                .close_button(false)
                 .child(
                     discovery::Picker::Commands.render(
                         &view,
@@ -12282,10 +12284,10 @@ impl Workspace {
                                         .items_center()
                                         .justify_center()
                                         .rounded(px(5.))
-                                        .bg(theme.muted)
-                                        .text_size(ui.caption)
+                                        .bg(theme.primary.opacity(crate::workspace_design::TINT))
+                                        .text_size(px(10.))
                                         .font_semibold()
-                                        .text_color(theme.secondary_foreground)
+                                        .text_color(theme.foreground)
                                         .child(monogram),
                                 )
                                 .map(|switcher| {
@@ -12905,51 +12907,55 @@ impl Workspace {
             let has_note = have.contains(&stamp);
             let is_today = date == today;
             let is_active_note = active_stem.as_deref() == Some(stamp.as_str());
-            let dot_color = if is_today || is_active_note {
-                theme.red.opacity(0.95)
-            } else {
-                theme.red.opacity(0.75)
-            };
             div()
                 .id(("cal-day", idx))
                 .role(Role::Button)
                 .aria_label(format!("{} {stamp}", self.tr("Daily note", "Dagsnotat")))
                 .aria_selected(is_active_note)
+                .relative()
                 .flex_1()
                 .h(px(26.))
                 .flex()
-                .flex_col()
                 .items_center()
                 .justify_center()
-                .gap(px(2.))
                 .rounded(px(5.))
                 .cursor_pointer()
                 .text_size(px(11.))
                 .line_height(px(12.))
-                .text_color(if is_today || is_active_note {
+                .text_color(if is_today {
+                    theme.primary_foreground
+                } else if is_active_note {
                     theme.foreground
                 } else if in_month {
                     theme.sidebar_foreground
                 } else {
                     theme.muted_foreground
                 })
-                .when(is_today || is_active_note, |d| {
-                    d.font_semibold()
-                        .bg(theme.muted.opacity(0.85))
-                        .border_1()
-                        .border_color(theme.border.opacity(0.7))
+                .when(is_today, |d| d.font_semibold().bg(theme.primary))
+                .when(is_active_note && !is_today, |d| {
+                    d.font_semibold().bg(theme.muted)
                 })
                 .when(!is_today && !is_active_note, |d| {
                     d.hover(|s| s.bg(theme.muted.opacity(0.45)))
                 })
                 .child(date.day().to_string())
-                .child(
-                    div()
-                        .w(px(3.))
-                        .h(px(3.))
-                        .rounded_full()
-                        .when(has_note, |dot| dot.bg(dot_color)),
-                )
+                // Outside the flow, so days with a note keep the same baseline.
+                .when(has_note, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .bottom(px(3.))
+                            .left(relative(0.5))
+                            .ml(px(-1.5))
+                            .size(px(3.))
+                            .rounded_full()
+                            .bg(if is_today {
+                                theme.primary_foreground
+                            } else {
+                                theme.primary
+                            }),
+                    )
+                })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_daily_at(date, window, cx);
                 }))
@@ -12975,8 +12981,9 @@ impl Workspace {
                 .rounded(px(4.))
                 .cursor_pointer()
                 .text_size(px(10.))
+                .line_height(px(12.))
                 .text_color(if has_note {
-                    theme.info
+                    theme.primary
                 } else {
                     theme.muted_foreground
                 })
@@ -13073,9 +13080,9 @@ impl Workspace {
                                     .items_center()
                                     .child(
                                         div()
-                                            .text_xs()
+                                            .text_size(Metrics::get(cx).label)
                                             .font_medium()
-                                            .text_color(theme.foreground.opacity(0.9))
+                                            .text_color(theme.foreground)
                                             .child(month_name),
                                     )
                                     .child(
@@ -13573,6 +13580,11 @@ impl Workspace {
         let new_folder = hotkeys::hint(cx, "new_folder", language.text("New folder", "Ny mappe"));
         let new_canvas =
             hotkeys::hint(cx, "new_canvas", language.text("New canvas", "Nytt lerret"));
+        let quick_open = hotkeys::hint(
+            cx,
+            "quick_open",
+            language.text("Open file or folder…", "Åpne fil eller mappe…"),
+        );
         let menu = PopupMenu::build(window, cx, move |menu, _, _| {
             menu.item(
                 PopupMenuItem::new(new_file)
@@ -13613,6 +13625,33 @@ impl Workspace {
                             let view = view.clone();
                             window.on_next_frame(move |window, cx| {
                                 view.update(cx, |ws, cx| ws.show_bookmark_actions(window, cx))
+                            });
+                        }
+                    }),
+            )
+            .separator()
+            .item(
+                PopupMenuItem::new(quick_open)
+                    .icon(assets::IconName::FolderSearch)
+                    .on_click({
+                        let view = view.clone();
+                        move |_, window, _| {
+                            let view = view.clone();
+                            window.on_next_frame(move |window, cx| {
+                                view.update(cx, |ws, cx| ws.on_quick_open(&QuickOpen, window, cx))
+                            });
+                        }
+                    }),
+            )
+            .item(
+                PopupMenuItem::new(language.text("Arrange panels…", "Ordne paneler…"))
+                    .icon(assets::IconName::SlidersHorizontal)
+                    .on_click({
+                        let view = view.clone();
+                        move |_, window, _| {
+                            let view = view.clone();
+                            window.on_next_frame(move |window, cx| {
+                                view.update(cx, |ws, cx| ws.arrange_panels(window, cx))
                             });
                         }
                     }),
@@ -13795,13 +13834,13 @@ impl Workspace {
                             .id("sidebar-vault-switcher")
                             .named_action(self.tr("Switch vault", "Bytt hvelv"), theme.ring)
                             .aria_value(vault_name.clone())
-                            .flex_1()
                             .min_w_0()
-                            .gap_1()
+                            .gap_1p5()
                             .items_center()
                             .px_1()
                             .py_0p5()
                             .ml(px(-4.))
+                            .mr_auto()
                             .rounded(cx.theme().radius)
                             .cursor_pointer()
                             .hover(|s| s.bg(theme.muted.opacity(0.45)))
@@ -13814,10 +13853,24 @@ impl Workspace {
                             }))
                             .child(
                                 div()
+                                    .size(px(20.))
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(5.))
+                                    .bg(theme.primary.opacity(crate::workspace_design::TINT))
+                                    .text_size(px(10.))
+                                    .font_semibold()
+                                    .text_color(theme.foreground)
+                                    .child(vault_monogram(&vault_name)),
+                            )
+                            .child(
+                                div()
                                     .min_w_0()
                                     .truncate()
-                                    .text_sm()
-                                    .font_medium()
+                                    .text_size(ui.label + px(1.))
+                                    .font_semibold()
                                     .text_color(theme.foreground)
                                     .child(vault_name),
                             )
@@ -13827,33 +13880,6 @@ impl Workspace {
                                     .flex_shrink_0()
                                     .text_color(theme.muted_foreground),
                             ),
-                    )
-                    .child(
-                        ui.tool(
-                            "sidebar-arrange",
-                            assets::IconName::SlidersHorizontal,
-                            self.tr("Arrange panels", "Ordne paneler"),
-                        )
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.arrange_panels(window, cx)),
-                        ),
-                    )
-                    .child(
-                        ui.tool(
-                            "sidebar-quick-search",
-                            assets::IconName::FolderSearch,
-                            hotkeys::hint(
-                                cx,
-                                "quick_open",
-                                self.tr(
-                                    "Quick switcher · Files and folders",
-                                    "Hurtigåpning · Filer og mapper",
-                                ),
-                            ),
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.on_quick_open(&QuickOpen, window, cx);
-                        })),
                     )
                     .child(
                         ui.tool(
@@ -13871,111 +13897,87 @@ impl Workspace {
                     ),
             );
         let mut navigation = Some(
-            v_flex()
-                .w_full()
-                .flex_shrink_0()
-                .pb_1()
-                .child(
-                    h_flex()
-                        .w_full()
-                        .min_h(ui.row)
-                        .flex_shrink_0()
-                        .px(ui.inset)
-                        .items_center()
-                        .justify_between()
-                        .child(ui.section(self.tr("Workspace", "Arbeidsområde"), cx)),
-                )
-                .child(
-                    h_flex()
-                        .w_full()
-                        .px(ui.gap)
-                        .pb_1()
-                        .justify_between()
-                        .items_center()
-                        .child(
-                            ui.choice(
-                                rail_tool(
-                                    "vault-home",
-                                    assets::IconName::House,
-                                    self.tr("Home dashboard", "Hjem-oversikt"),
-                                ),
-                                home_active,
-                                cx,
-                            )
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    if let Some(root) = this.vault.read(cx).root.clone() {
-                                        this.open_folder_page(root, window, cx);
-                                    }
-                                },
-                            )),
-                        )
-                        .child(
+            v_flex().w_full().flex_shrink_0().pb_1().child(
+                h_flex()
+                    .w_full()
+                    .px(ui.gap)
+                    .pb_1()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        ui.choice(
                             rail_tool(
-                                "workspace-daily-note",
-                                assets::IconName::CalendarDays,
-                                self.tr("Today's daily note", "Dagens notat"),
-                            )
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.on_open_daily(&OpenDailyNote, window, cx);
-                                },
-                            )),
+                                "vault-home",
+                                assets::IconName::House,
+                                self.tr("Home dashboard", "Hjem-oversikt"),
+                            ),
+                            home_active,
+                            cx,
                         )
-                        .child(
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if let Some(root) = this.vault.read(cx).root.clone() {
+                                this.open_folder_page(root, window, cx);
+                            }
+                        })),
+                    )
+                    .child(
+                        rail_tool(
+                            "workspace-daily-note",
+                            assets::IconName::CalendarDays,
+                            self.tr("Today's daily note", "Dagens notat"),
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.on_open_daily(&OpenDailyNote, window, cx);
+                        })),
+                    )
+                    .child(
+                        rail_tool(
+                            "workspace-inbox",
+                            assets::IconName::Inbox,
+                            self.tr("Inbox", "Innboks"),
+                        )
+                        .when(inbox_count > 0, |btn| btn.label(inbox_count.to_string()))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.on_open_inbox(&OpenInbox, window, cx);
+                        })),
+                    )
+                    .child(
+                        rail_tool(
+                            "workspace-tasks",
+                            assets::IconName::ListTodo,
+                            self.tr("Tasks", "Oppgaver"),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.tasks_open = true;
+                            this.settings.panes.tasks = true;
+                            this.show_panel(Panel::Tasks, cx);
+                        })),
+                    )
+                    .child(
+                        ui.choice(
                             rail_tool(
-                                "workspace-inbox",
-                                assets::IconName::Inbox,
-                                self.tr("Inbox", "Innboks"),
-                            )
-                            .when(inbox_count > 0, |btn| btn.label(inbox_count.to_string()))
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.on_open_inbox(&OpenInbox, window, cx);
-                                },
-                            )),
+                                "workspace-graph",
+                                assets::IconName::Waypoints,
+                                self.tr("Graph view", "Grafvisning"),
+                            ),
+                            self.graph.is_some(),
+                            cx,
                         )
-                        .child(
-                            rail_tool(
-                                "workspace-tasks",
-                                assets::IconName::ListTodo,
-                                self.tr("Tasks", "Oppgaver"),
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.tasks_open = true;
-                                this.settings.panes.tasks = true;
-                                this.show_panel(Panel::Tasks, cx);
-                            })),
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.on_open_graph(&OpenGraph, window, cx);
+                        })),
+                    )
+                    .child(
+                        rail_tool(
+                            "workspace-capture",
+                            assets::IconName::SquarePen,
+                            self.tr("Quick capture", "Hurtignotat"),
                         )
-                        .child(
-                            ui.choice(
-                                rail_tool(
-                                    "workspace-graph",
-                                    assets::IconName::Waypoints,
-                                    self.tr("Graph view", "Grafvisning"),
-                                ),
-                                self.graph.is_some(),
-                                cx,
-                            )
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.on_open_graph(&OpenGraph, window, cx);
-                                },
-                            )),
-                        )
-                        .child(
-                            rail_tool(
-                                "workspace-capture",
-                                assets::IconName::SquarePen,
-                                self.tr("Quick capture", "Hurtignotat"),
-                            )
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.on_quick_capture(&QuickCapture, window, cx);
-                                },
-                            )),
-                        ),
-                ),
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.on_quick_capture(&QuickCapture, window, cx);
+                        })),
+                    ),
+            ),
         );
         let mut notes = Some(v_flex().flex_1().min_h_0()
             .child(
@@ -14086,24 +14088,16 @@ impl Workspace {
                                             ))
                                         } else {
                                             match ext.as_deref() {
-                                                Some("base") => Some((
-                                                    assets::IconName::Database,
-                                                    theme.cyan.opacity(0.85),
-                                                )),
-                                                Some("canvas") => Some((
-                                                    assets::IconName::LayoutDashboard,
-                                                    theme.magenta.opacity(0.85),
-                                                )),
-                                                Some(e) if IMAGE_EXTS.contains(&e) => Some((
-                                                    assets::IconName::FileImage,
-                                                    theme.green.opacity(0.85),
-                                                )),
-                                                _ if depth == 0 => Some((
-                                                    assets::IconName::FileText,
-                                                    theme.muted_foreground,
-                                                )),
-                                                _ => None,
+                                                Some("base") => Some(assets::IconName::Database),
+                                                Some("canvas") => {
+                                                    Some(assets::IconName::LayoutDashboard)
+                                                }
+                                                Some(e) if IMAGE_EXTS.contains(&e) => {
+                                                    Some(assets::IconName::FileImage)
+                                                }
+                                                _ => Some(assets::IconName::FileText),
                                             }
+                                            .map(|icon| (icon, theme.muted_foreground))
                                         };
                                         let row = ListItem::new(ix)
                                             .when(is_file, |row| row.role(Role::Button)
@@ -14141,7 +14135,7 @@ impl Workspace {
                                                 theme.sidebar_foreground
                                             })
                                             .when(is_active && !entry_state.is_selected(), |row| {
-                                                row.font_medium().bg(theme.muted.opacity(0.55))
+                                                row.font_medium().bg(theme.muted)
                                             })
                                             .selected(entry_state.is_selected())
                                             .secondary_selected(entry_state.is_right_clicked())
@@ -14153,11 +14147,11 @@ impl Workspace {
                                                     .items_center()
                                                     .children((0..depth).map(|_| {
                                                         div()
-                                                            .w(px(12.))
+                                                            .w(px(TREE_STEP))
                                                             .h_full()
                                                             .flex_shrink_0()
-                                                            .flex()
-                                                            .justify_center()
+                                                            // Under the parent's chevron.
+                                                            .pl(px(TREE_CHEVRON / 2.))
                                                             .child(
                                                                 div()
                                                                     .w(px(1.))
@@ -14165,15 +14159,17 @@ impl Workspace {
                                                                     .bg(theme.border.opacity(0.28)),
                                                             )
                                                     }))
-                                                    .when(entry.is_folder(), |row| {
-                                                        row.child(
-                                                            div()
-                                                                .w(px(14.))
-                                                                .flex_shrink_0()
-                                                                .flex()
-                                                                .items_center()
-                                                                .justify_center()
-                                                                .child(
+                                                    // Files reserve the chevron's room, so the
+                                                    // icons and names of one level line up.
+                                                    .child(
+                                                        div()
+                                                            .w(px(TREE_CHEVRON))
+                                                            .flex_shrink_0()
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .when(entry.is_folder(), |slot| {
+                                                                slot.child(
                                                                     Icon::new(
                                                                         if entry.is_expanded() {
                                                                             assets::IconName::ChevronDown
@@ -14187,9 +14183,9 @@ impl Workspace {
                                                                     } else {
                                                                         folder_icon_color
                                                                     }),
-                                                                ),
-                                                        )
-                                                    })
+                                                                )
+                                                            }),
+                                                    )
                                                     .when_some(file_icon, |row, (icon, tint)| {
                                                         row.child(
                                                             div()
@@ -14479,11 +14475,12 @@ impl Workspace {
                 .map(|catalog| catalog.snapshot.clone()),
             enabled_style_snippets: self.settings.enabled_style_snippets.clone(),
         };
-        let theme = cx.theme();
         let note_classes = doc.read(cx).css_classes.clone();
         let page = self.settings.page(&base_ctx.style, &note_classes);
         let metrics = self.settings.note_metrics(&base_ctx.style.typography);
         let preview_group = self.layout.focused();
+        let add_property = !has_frontmatter
+            && self.settings.properties_visibility != crate::settings::PropertiesVisibility::Hidden;
         v_flex()
             .id("note-preview")
             .role(Role::Document)
@@ -14519,34 +14516,23 @@ impl Workspace {
                 base_ctx.style.colors.get("background").copied(),
                 |this, color| this.bg(color),
             )
-            .when_some(banner, |this, banner| this.child(render_banner(&banner)))
-            .when(
-                !has_frontmatter
-                    && self.settings.properties_visibility
-                        != crate::settings::PropertiesVisibility::Hidden,
-                |this| {
-                    this.child(
-                        div()
-                            .id("properties-empty")
-                            .w_full()
-                            .map(|el| page.column(el))
-                            .py_1()
-                            .mt_1()
-                            .cursor_pointer()
-                            .rounded(px(6.))
-                            .hover(|row| row.bg(theme.muted.opacity(0.35)))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(self.tr("+ Add property", "+ Legg til egenskap")),
-                            )
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.show_add_property_dialog(window, cx);
-                            })),
-                    )
-                },
-            )
+            .when_some(banner, |this, banner| {
+                this.child(render_banner(&banner, page.column(div()), cx))
+            })
+            .when(add_property, |this| {
+                this.child(
+                    page.column(div()).w_full().child(
+                        crate::properties::add_property_row(
+                            "properties-empty",
+                            self.settings.language,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.show_add_property_dialog(window, cx)
+                        })),
+                    ),
+                )
+            })
             .child(
                 div()
                     .relative()
@@ -14603,17 +14589,21 @@ impl Workspace {
                             .w_full()
                             .h_full()
                             .map(|el| page.column(el))
-                            .py_4(),
+                            .py_4()
+                            // The add-property row is already the top margin.
+                            .when(add_property, |el| el.pt_0()),
                     ),
             )
-            .children(render_linked_mentions(
-                doc,
-                page,
-                self.vault.read(cx).root.as_deref(),
-                self.settings.language,
-                view.downgrade(),
-                cx,
-            ))
+            .when(!self.zen, |this| {
+                this.children(render_linked_mentions(
+                    doc,
+                    page,
+                    self.vault.read(cx).root.as_deref(),
+                    self.settings.language,
+                    view.downgrade(),
+                    cx,
+                ))
+            })
             .on_prepaint(move |_, _, cx| {
                 // Inline plugins are measured at max-content, so percentages
                 // cannot constrain an image to the actual text column.
@@ -14836,15 +14826,13 @@ impl Workspace {
                     .and_then(|ext| ext.to_str())
                     .map(str::to_ascii_lowercase);
                 let icon = if doc.is_canvas {
-                    Some((assets::IconName::LayoutDashboard, theme.magenta))
+                    Some(assets::IconName::LayoutDashboard)
                 } else if is_daily {
-                    Some((assets::IconName::CalendarDays, theme.yellow))
+                    Some(assets::IconName::CalendarDays)
                 } else {
                     match ext.as_deref() {
-                        Some("base") => Some((assets::IconName::Database, theme.cyan)),
-                        Some(ext) if IMAGE_EXTS.contains(&ext) => {
-                            Some((assets::IconName::FileImage, theme.green))
-                        }
+                        Some("base") => Some(assets::IconName::Database),
+                        Some(ext) if IMAGE_EXTS.contains(&ext) => Some(assets::IconName::FileImage),
                         _ => None,
                     }
                 };
@@ -14902,12 +14890,12 @@ impl Workspace {
                     el.hover(|s| s.bg(theme.muted.opacity(0.55)).text_color(theme.foreground))
                         .active(|s| s.bg(theme.muted))
                 })
-                .when_some(icon, |tab, (icon, tint)| {
+                .when_some(icon, |tab, icon| {
                     tab.child(
                         Icon::new(icon)
                             .with_size(ui.caption + px(1.))
                             .flex_shrink_0()
-                            .text_color(tint),
+                            .text_color(theme.muted_foreground),
                     )
                 })
                 .child(
@@ -15750,6 +15738,9 @@ impl Workspace {
         doc: &Entity<Document>,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
+        if self.zen {
+            return None;
+        }
         let ui = Metrics::get(cx);
         let theme = cx.theme().colors;
         let (path, mentions_count) = {
@@ -15762,7 +15753,8 @@ impl Workspace {
             .id("document-path")
             .flex_1()
             .min_w(px(140.))
-            .gap_1()
+            // Line the first name up with the pane's inset, outside its fill.
+            .ml(px(-4.))
             .items_center()
             .overflow_x_scroll()
             .text_size(ui.label)
@@ -15778,9 +15770,7 @@ impl Workspace {
                         .map(|s| s.to_string_lossy().to_string())
                         .unwrap_or_else(|| name.to_string());
                     if segs.is_empty() {
-                        crumbs = crumbs
-                            .child(self.folder_crumb(0, root, cx))
-                            .child(div().text_color(theme.muted_foreground).child("›"));
+                        crumbs = crumbs.child(self.folder_crumb(0, root, false, cx));
                     } else {
                         let mut acc = String::new();
                         for (ix, seg) in segs.iter().enumerate() {
@@ -15789,9 +15779,7 @@ impl Workspace {
                             }
                             acc.push_str(seg);
                             let target = root.join(&acc);
-                            crumbs = crumbs
-                                .child(self.folder_crumb(ix + 1, target, cx))
-                                .child(div().text_color(theme.muted_foreground).child("›"));
+                            crumbs = crumbs.child(self.folder_crumb(ix + 1, target, false, cx));
                         }
                     }
                     crumbs = crumbs.child(
@@ -15803,6 +15791,7 @@ impl Workspace {
                             )
                             .min_w(ui.target)
                             .min_h(ui.target)
+                            .px(px(4.))
                             .flex()
                             .items_center()
                             .truncate()
@@ -17332,38 +17321,70 @@ impl Workspace {
 
 /// Leave room for actual text in short panes. The crop follows the rendered
 /// height, including when a split or the Find bar reduces the available space.
-pub(crate) fn render_banner(banner: &preview::BannerSpec) -> Div {
-    let source: ImageSource = match &banner.source {
-        preview::BannerSource::File(path) => path.clone().into(),
-        preview::BannerSource::Remote(url) => url.clone().into(),
+/// `column` supplies the width and side padding of the text below.
+pub(crate) fn render_banner(banner: &preview::BannerSpec, column: Div, cx: &App) -> Div {
+    let source = match &banner.source {
+        preview::BannerSource::File(path) => Resource::Path(path.clone().into()),
+        preview::BannerSource::Remote(url) => Resource::Uri(url.clone().into()),
     };
     let y = banner.y.unwrap_or(0.5).clamp(0.0, 1.0);
-    div()
+    let radius = cx.theme().radius_lg;
+    let picture = canvas(
+        |_, _, _| (),
+        move |bounds, _, window, cx| {
+            let Some(Ok(data)) = window.use_asset::<ImgResourceLoader>(&source, cx) else {
+                return;
+            };
+            // An image element rounds the whole picture, not the visible crop.
+            let image = cover_bounds(bounds, data.size(0), y);
+            let _ = window.paint_image(bounds, image, Corners::all(radius), data, 0, false);
+        },
+    );
+    column
         .w_full()
-        .h(px(160.))
-        .max_h(relative(0.25))
+        .h(px(176.))
+        .max_h(relative(0.27))
+        .pt(px(8.))
         .flex_none()
-        .overflow_hidden()
-        .relative()
         .child(
-            img(source)
-                .absolute()
-                .w_full()
-                .h(relative(2.))
-                .object_fit(ObjectFit::Cover)
-                .top(relative(-y)),
+            div()
+                .relative()
+                .size_full()
+                .child(picture.size_full())
+                .when_some(banner.icon.clone(), |this, icon| {
+                    this.child(
+                        div()
+                            .absolute()
+                            .bottom(px(8.))
+                            .left(px(16.))
+                            .text_3xl()
+                            .child(icon),
+                    )
+                }),
         )
-        .when_some(banner.icon.clone(), |this, icon| {
-            this.child(
-                div()
-                    .absolute()
-                    .bottom(px(6.))
-                    .left(px(24.))
-                    .text_3xl()
-                    .child(icon),
-            )
-        })
 }
+
+/// Scale an image to cover `frame`. `y` picks the part that stays in view when
+/// the image is taller than the frame, from 0 for its top to 1 for its bottom.
+fn cover_bounds(frame: Bounds<Pixels>, image: Size<DevicePixels>, y: f32) -> Bounds<Pixels> {
+    let (w, h) = (
+        (i32::from(image.width) as f32).max(1.),
+        (i32::from(image.height) as f32).max(1.),
+    );
+    let scale = (f32::from(frame.size.width) / w).max(f32::from(frame.size.height) / h);
+    let scaled = size(px(w * scale), px(h * scale));
+    Bounds::new(
+        point(
+            frame.left() - (scaled.width - frame.size.width) / 2.,
+            frame.top() - (scaled.height - frame.size.height) * y,
+        ),
+        scaled,
+    )
+}
+
+/// Indent per level and the room for a folder's chevron, in the file tree.
+const TREE_STEP: f32 = 16.;
+const TREE_CHEVRON: f32 = 14.;
 
 fn vault_monogram(name: &str) -> String {
     let words: Vec<&str> = name
@@ -18323,6 +18344,21 @@ mod import_tests {
 
         std::fs::remove_dir_all(root).unwrap();
         std::fs::remove_dir_all(outside).unwrap();
+    }
+
+    #[test]
+    fn covers_fill_the_frame_and_follow_the_focal_point() {
+        use gpui_kit::{point, px, size, Bounds, DevicePixels};
+        let frame = Bounds::new(point(px(10.), px(20.)), size(px(600.), px(150.)));
+        let crop = |w, h, y| super::cover_bounds(frame, size(DevicePixels(w), DevicePixels(h)), y);
+        let top = crop(1200, 600, 0.);
+        assert_eq!(top.size, size(px(600.), px(300.)));
+        assert_eq!(top.top(), frame.top());
+        assert_eq!(crop(1200, 600, 1.).bottom(), frame.bottom());
+        // A wide, short image crops at the sides instead.
+        let wide = crop(3000, 150, 0.);
+        assert_eq!(wide.size, size(px(3000.), px(150.)));
+        assert_eq!(wide.center(), frame.center());
     }
 
     #[test]

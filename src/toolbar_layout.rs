@@ -63,6 +63,24 @@ impl Bar {
         }
     }
 
+    /// The original pins leave the rarely used tools to each bar's "…" menu.
+    fn default_pins(self) -> &'static [Tool] {
+        use Tool::*;
+        match self {
+            Self::Workspace => &[Agent, Inspector],
+            Self::Document => &[Live, Source, Split, Preview, Backlinks],
+            Self::Status => &[
+                Words,
+                ReadingTime,
+                DocumentGoal,
+                SessionGoal,
+                Selection,
+                Cursor,
+                Follow,
+            ],
+        }
+    }
+
     pub fn label(self, language: Language) -> &'static str {
         match self {
             Self::Workspace => {
@@ -140,6 +158,17 @@ impl From<serde_json::Value> for ToolbarLayout {
                     layout.set_pinned(tool, true);
                 }
             }
+            // Version 0.5 pinned every tool. Nobody chose that list, so it
+            // moves to the shorter one. Any other selection or order stays.
+            let untouched = Bar::ALL.into_iter().flat_map(Bar::tools).copied();
+            if layout
+                .pinned
+                .iter()
+                .copied()
+                .eq(untouched.filter(|&t| t != Tool::Characters))
+            {
+                layout.pinned = Self::writing().pinned;
+            }
             // Older windows bundled the selection with the cursor. Preserve
             // hidden bars and offer progress alongside existing writing totals.
             if value.get("zen_figures").is_none() {
@@ -176,9 +205,8 @@ impl ToolbarLayout {
             show_developer_tools: false,
             pinned: Bar::ALL
                 .into_iter()
-                .flat_map(Bar::tools)
+                .flat_map(Bar::default_pins)
                 .copied()
-                .filter(|&t| t != Tool::Characters)
                 .collect(),
             zen_figures: Vec::new(),
         }
@@ -198,6 +226,18 @@ impl ToolbarLayout {
             .iter()
             .copied()
             .filter(move |&tool| bar.tools().contains(&tool) && self.available(tool))
+    }
+
+    /// Tools for the bar's "…" menu. A bar without pins has no menu either.
+    pub fn unpinned(&self, bar: Bar) -> Vec<Tool> {
+        if self.visible(bar).next().is_none() {
+            return Vec::new();
+        }
+        bar.tools()
+            .iter()
+            .copied()
+            .filter(|&tool| !self.pinned(tool) && self.available(tool))
+            .collect()
     }
 
     pub fn pinned(&self, tool: Tool) -> bool {
@@ -307,10 +347,37 @@ mod tests {
             );
         }
         assert_eq!(
-            layout.visible(Bar::Status).take(3).collect::<Vec<_>>(),
-            [Path, Words, ReadingTime]
+            layout.visible(Bar::Status).take(2).collect::<Vec<_>>(),
+            [Words, ReadingTime]
         );
+        assert_eq!(
+            layout.unpinned(Bar::Workspace),
+            [Graph, Palette, Layouts, Appearance]
+        );
+        assert_eq!(layout.unpinned(Bar::Document), [Width, Properties]);
         assert_eq!(serde_json::from_str::<ToolbarLayout>("{}").unwrap(), layout);
+    }
+
+    #[test]
+    fn only_the_untouched_old_pins_move_to_the_shorter_list() {
+        let everything: Vec<_> = Bar::ALL
+            .into_iter()
+            .flat_map(Bar::tools)
+            .copied()
+            .filter(|&t| t != Characters)
+            .collect();
+        let load = |pinned: &[Tool]| -> ToolbarLayout {
+            serde_json::from_value(serde_json::json!({"pinned": pinned, "zen_figures": []}))
+                .unwrap()
+        };
+        assert_eq!(load(&everything), ToolbarLayout::default());
+        let mut chosen = everything.clone();
+        chosen.swap(0, 1);
+        assert_eq!(load(&chosen).pinned, chosen);
+        chosen.retain(|&t| t != Palette);
+        assert_eq!(load(&chosen).pinned, chosen);
+        // Hiding a whole bar hides its menu too.
+        assert!(load(&[Words]).unpinned(Bar::Document).is_empty());
     }
 
     #[test]
@@ -321,15 +388,15 @@ mod tests {
         assert!(!layout
             .visible(Bar::Status)
             .any(|t| matches!(t, Terminal | Tools)));
-        layout.move_by(Bar::Workspace, Inspector, -1);
-        layout.move_by(Bar::Workspace, Inspector, -1);
+        layout.set_pinned(Graph, true);
+        layout.move_by(Bar::Workspace, Graph, -1);
         layout.set_pinned(Live, false);
         layout.set_pinned(Live, true);
         assert_eq!(layout.visible(Bar::Document).next_back(), Some(Live));
         layout.show_developer_tools = true;
         assert_eq!(
-            layout.visible(Bar::Workspace).take(3).collect::<Vec<_>>(),
-            [Inspector, Agent, Graph]
+            layout.visible(Bar::Workspace).collect::<Vec<_>>(),
+            [Agent, Graph, Inspector]
         );
         assert_eq!(
             serde_json::from_value::<ToolbarLayout>(serde_json::to_value(&layout).unwrap())

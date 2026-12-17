@@ -581,7 +581,7 @@ impl Workspace {
                     });
                 });
             });
-            let dialog = dialog.w(px(600.)).close_button(false);
+            let dialog = discovery::picker_dialog(dialog);
             if quick {
                 dialog.child(discovery::Picker::Files.render(&picker_view, &state, command))
             } else {
@@ -619,11 +619,18 @@ impl Workspace {
         self.open_path_switcher(paths, folder, PathPicker::Browse, window, cx);
     }
 
-    /// A folder name opens the page. The adjacent chevron browses its children.
-    /// Both targets share one background, outer radius and straight divider.
-    pub(super) fn folder_crumb(&self, id: usize, folder: PathBuf, cx: &mut Context<Self>) -> Div {
+    /// A folder name opens its page. The mark after it browses what is inside:
+    /// the slash before the next name or, at the end of a path, a chevron.
+    pub(super) fn folder_crumb(
+        &self,
+        id: usize,
+        folder: PathBuf,
+        last: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let ui = Metrics::get(cx);
         let theme = cx.theme().colors;
+        let radius = cx.theme().radius;
         let target = folder.clone();
         let name = folder
             .file_name()
@@ -632,41 +639,51 @@ impl Workspace {
             .into_owned();
         let open = format!("{} {name}", self.tr("Open folder", "Åpne mappe"));
         let browse = format!("{} {name}", self.tr("Browse folder", "Bla i mappe"));
+        let tip: SharedString = browse.clone().into();
         let segment = |id: ElementId, label: String| {
             h_flex()
                 .id(id)
                 .named_action(label, theme.ring)
                 .h(ui.target)
-                .min_w(ui.target)
                 .items_center()
                 .justify_center()
-                .text_color(theme.foreground)
+                .rounded(radius)
+                .text_size(ui.label)
+                .text_color(if last {
+                    theme.foreground
+                } else {
+                    theme.muted_foreground
+                })
                 .cursor_pointer()
-                .hover(move |style| style.bg(theme.border))
+                .hover(move |style| style.bg(theme.muted).text_color(theme.foreground))
         };
-        let radius = cx.theme().radius;
         h_flex()
             .flex_none()
             .h(ui.target)
             .items_center()
-            .rounded(radius)
-            .bg(theme.muted)
             .child(
                 segment(("open-folder-crumb", id).into(), open)
-                    .rounded_l(radius)
-                    .px(ui.gap)
-                    .text_size(ui.label)
+                    .px(px(4.))
                     .child(div().max_w(px(152.)).truncate().child(name))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_folder_page(target.clone(), window, cx)
                     })),
             )
-            .child(div().w(px(1.)).h_full().bg(theme.border))
             .child(
                 segment(("browse-siblings", id).into(), browse)
-                    .rounded_r(radius)
                     .w(ui.target)
-                    .child(Icon::new(assets::IconName::ChevronDown).with_size(ui.icon))
+                    .mx(px(-4.))
+                    .text_color(theme.muted_foreground)
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                    })
+                    .map(|mark| {
+                        if last {
+                            mark.child(Icon::new(assets::IconName::ChevronDown).size_3())
+                        } else {
+                            mark.child("/")
+                        }
+                    })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_siblings(folder.clone(), window, cx)
                     })),

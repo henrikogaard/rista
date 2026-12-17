@@ -218,7 +218,12 @@ impl Workspace {
             .toolbar_layout
             .visible(Bar::Workspace)
             .collect();
-        let overflow = tools.split_off(workspace_tool_count(width, tools.len()));
+        let unpinned = self.settings.toolbar_layout.unpinned(Bar::Workspace);
+        // Tools without a pin already put the menu in the bar, so it takes a slot.
+        let slots = tools.len() + usize::from(!unpinned.is_empty());
+        let keep = workspace_tool_count(width, slots).min(tools.len());
+        let mut overflow = tools.split_off(keep);
+        overflow.extend(unpinned);
         let ui = Metrics::get(cx);
         let mut previous = None;
         h_flex()
@@ -317,14 +322,17 @@ impl Workspace {
         if tools.is_empty() {
             return None;
         }
-        let overflow = self
+        let unpinned = self.settings.toolbar_layout.unpinned(Bar::Document);
+        let mut overflow = self
             .document_widths
             .get(&group)
             .map(|&width| {
-                let keep = visible_tools(tools.as_slice(), ui, width, mentions);
+                let menu = !unpinned.is_empty();
+                let keep = visible_tools(tools.as_slice(), ui, width, mentions, menu);
                 tools.split_off(keep)
             })
             .unwrap_or_default();
+        overflow.extend(unpinned);
         let mut row = h_flex()
             .flex_shrink_0()
             .max_w_full()
@@ -510,6 +518,10 @@ impl Workspace {
             );
         }
         let mut overflow = vec![];
+        // The path fills the middle of the bar. Without it, keep the figures right.
+        if !self.settings.toolbar_layout.pinned(Tool::Path) || doc.is_none() {
+            row = row.child(div().flex_1());
+        }
         for tool in self.settings.toolbar_layout.visible(Bar::Status) {
             match tool {
                 Tool::Path => {
@@ -607,7 +619,8 @@ fn workspace_tool_count(width: Pixels, pinned: usize) -> usize {
 
 /// Reserve one full hit target for overflow. Keep the user's pin order
 /// even when the visible actions include several separated mode groups.
-fn visible_tools(tools: &[Tool], ui: Metrics, width: Pixels, mentions: usize) -> usize {
+/// `menu` means the "…" button is there anyway, for tools without a pin.
+fn visible_tools(tools: &[Tool], ui: Metrics, width: Pixels, mentions: usize, menu: bool) -> usize {
     let row = width - ui.inset * 2.;
     // Reserve a folder button and a readable title before placing secondary
     // actions. In the narrowest groups the header wraps the tools as one row.
@@ -639,7 +652,7 @@ fn visible_tools(tools: &[Tool], ui: Metrics, width: Pixels, mentions: usize) ->
             keep = i + 1;
         }
     }
-    if used <= available {
+    if !menu && used <= available {
         tools.len()
     } else {
         keep
@@ -654,7 +667,10 @@ mod tests {
     fn spacious_document_keeps_room_for_the_crumb_title() {
         use super::{px, visible_tools, Bar};
         let ui = crate::workspace_design::Density::Spacious.metrics(16.);
-        assert_eq!(visible_tools(Bar::Document.tools(), ui, px(444.), 4), 4);
+        assert_eq!(
+            visible_tools(Bar::Document.tools(), ui, px(444.), 4, false),
+            4
+        );
     }
 
     #[test]
@@ -662,12 +678,20 @@ mod tests {
         use super::{px, visible_tools, Bar, Tool};
         let ui = crate::workspace_design::Density::Spacious.metrics(13.);
         let tools = Bar::Document.tools();
-        assert_eq!(visible_tools(tools, ui, px(282.), 4), 5);
-        assert_eq!(visible_tools(tools, ui, px(192.), 4), 3);
-        assert_eq!(visible_tools(tools, ui, px(440.), 4), 4);
-        assert_eq!(visible_tools(tools, ui, px(720.), 4), 7);
+        assert_eq!(visible_tools(tools, ui, px(282.), 4, false), 5);
+        assert_eq!(visible_tools(tools, ui, px(192.), 4, false), 3);
+        assert_eq!(visible_tools(tools, ui, px(440.), 4, false), 4);
+        assert_eq!(visible_tools(tools, ui, px(720.), 4, false), 7);
+        assert_eq!(visible_tools(&tools[..5], ui, px(192.), 4, true), 3);
+        assert_eq!(visible_tools(&tools[..5], ui, px(720.), 4, true), 5);
         assert_eq!(
-            visible_tools(&[Tool::Backlinks, Tool::Properties], ui, px(132.), 100),
+            visible_tools(
+                &[Tool::Backlinks, Tool::Properties],
+                ui,
+                px(132.),
+                100,
+                false
+            ),
             0
         );
     }

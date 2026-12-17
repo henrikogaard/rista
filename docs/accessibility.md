@@ -35,11 +35,11 @@ box, sidebar, popover, muted and accent surfaces.
 
 | Pair | Night | Day |
 | --- | ---: | ---: |
-| Muted text on chrome | 5.42∶1 | 5.19∶1 |
-| Focus ring on chrome | 12.80∶1 | 14.40∶1 |
+| Muted text on chrome | 4.55∶1 | 5.19∶1 |
+| Focus ring on chrome | 5.97∶1 | 5.52∶1 |
 | Hint on editor background | 6.47∶1 | 6.07∶1 |
-| Selection on editor background | 3.04∶1 | 3.48∶1 |
-| Editor foreground on selection | 4.69∶1 | 4.83∶1 |
+| Selection on editor background | 3.07∶1 | 3.13∶1 |
+| Editor foreground on selection | 4.64∶1 | 5.38∶1 |
 
 These measurements cover the specified opaque token pairs. Syntax colors,
 translucent overlays, other palettes and custom themes can differ.

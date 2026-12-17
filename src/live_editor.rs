@@ -11,6 +11,9 @@ use crate::app::Workspace;
 use crate::document::Document;
 use crate::preview;
 use crate::sentence_focus::{Dimming, FocusLayer, Typewriter};
+use crate::settings::NoteMetrics;
+use crate::style_snippets::Typography;
+use crate::typography::Flow;
 use gpui_kit::assets;
 use gpui_kit::base::{ElementExt, StyledExt};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -1952,9 +1955,32 @@ impl LiveView {
         cx.notify();
     }
 
+    /// Where the toolbar sits next to the selected text, from the block's
+    /// first character. `None` until that text has been laid out.
+    fn toolbar_place(&self, below: bool, cx: &App) -> Option<(Pixels, Pixels)> {
+        const ROOM: Pixels = px(340.);
+        let editor = self.block_editor.read(cx);
+        let selected = editor.selected_range();
+        let at = |offset: usize| editor.range_to_bounds(&(offset..offset));
+        let (first, start, end) = (at(0)?, at(selected.start)?, at(selected.end)?);
+        let x = if start.top() == end.top() {
+            let last = self.scroll.bounds().right() - first.left() - ROOM;
+            (start.left() - first.left()).min(last).max(px(0.))
+        } else {
+            px(0.)
+        };
+        let y = if below {
+            end.bottom() - first.top() + px(6.)
+        } else {
+            start.top() - first.top() - px(36.)
+        };
+        Some((x, y))
+    }
+
     fn render_selection_toolbar(
         &self,
         place_below: bool,
+        indent: f32,
         language: crate::settings::Language,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
@@ -1967,12 +1993,19 @@ impl LiveView {
             .upgrade()
             .is_some_and(|ws| ws.read(cx).settings().toolbar_layout.show_developer_tools);
         let theme = cx.theme().colors;
+        let place = self.toolbar_place(place_below, cx);
         Some(
             h_flex()
                 .absolute()
-                .left_0()
-                .when(place_below, |el| el.bottom(px(-36.)))
-                .when(!place_below, |el| el.top(px(-36.)))
+                .when_some(place, |el, (x, y)| el.left(x + px(indent)).top(y))
+                .when(place.is_none(), |el| {
+                    let el = el.left_0();
+                    if place_below {
+                        el.bottom(px(-36.))
+                    } else {
+                        el.top(px(-36.))
+                    }
+                })
                 .px_1p5()
                 .py_0p5()
                 .gap_0p5()
@@ -2140,6 +2173,8 @@ impl LiveView {
         kind: &BlockKind,
         actual_line: Option<usize>,
         active: bool,
+        metrics: NoteMetrics,
+        level: usize,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let theme = cx.theme();
@@ -2186,28 +2221,23 @@ impl LiveView {
                             let _ = ws.update(cx, |ws, cx| ws.toggle_task_pub(line, window, cx));
                         });
                 }
-                Some(cb.into_any_element())
+                Some(Typography::item_check(metrics, cb).into_any_element())
             }
             BlockKind::BulletItem { .. } => Some(
-                div()
-                    .w(px(16.))
-                    .mt(px(2.))
-                    .flex_none()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .text_center()
-                    .child("•")
-                    .into_any_element(),
+                Typography::item_marker(
+                    metrics.size,
+                    Typography::list_marker(None, level),
+                    theme.muted_foreground,
+                )
+                .into_any_element(),
             ),
             BlockKind::OrderedItem { number, .. } => Some(
-                div()
-                    .min_w(px(20.))
-                    .mt(px(2.))
-                    .flex_none()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(format!("{number}."))
-                    .into_any_element(),
+                Typography::item_marker(
+                    metrics.size,
+                    Typography::list_marker(Some(*number), level),
+                    theme.muted_foreground,
+                )
+                .into_any_element(),
             ),
             _ => None,
         }
@@ -2217,20 +2247,33 @@ impl LiveView {
         &self,
         slot_ix: usize,
         kind: &BlockKind,
-        body_font_size: f32,
-        body_font: Option<SharedString>,
-        language: crate::settings::Language,
+        place: layout::Place,
+        metrics: NoteMetrics,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let layout::Place {
+            gap,
+            toolbar_below,
+            nesting,
+        } = place;
         let theme = cx.theme().colors;
+        let language = self
+            .workspace
+            .upgrade()
+            .map(|ws| ws.read(cx).language())
+            .unwrap_or_default();
+        let typography = &self.doc.read(cx).resolved_style.typography;
         let font = layout::BlockFont::new(
             kind,
-            body_font_size,
-            body_font.unwrap_or_else(|| cx.theme().font_family.clone()),
+            metrics.size,
+            typography
+                .body_font
+                .clone()
+                .map(SharedString::from)
+                .unwrap_or_else(|| cx.theme().font_family.clone()),
             cx.theme().mono_font_family.clone(),
-            &self.doc.read(cx).resolved_style.typography,
+            typography,
         );
-        let toolbar = self.render_selection_toolbar(slot_ix == 0, language, cx);
         let editor = Editor::new(&self.block_editor)
             .aria_label(language.text("Live editor", "Direkteredigering"))
             .appearance(false)
@@ -2241,8 +2284,15 @@ impl LiveView {
             .font_weight(font.weight)
             .font_family(font.family.clone());
 
-        let indent_px = (kind.indent() as f32) * 10.0;
-        let list_gutter = self.render_list_gutter(kind, None, true, cx);
+        let indent_px = nesting.offset(metrics.size);
+        let list_gutter = self.render_list_gutter(kind, None, true, metrics, nesting.marker, cx);
+        let marker = if list_gutter.is_some() {
+            Typography::item_indent(metrics.size)
+        } else {
+            0.
+        };
+        let toolbar =
+            self.render_selection_toolbar(toolbar_below, indent_px + marker, language, cx);
 
         let editor_wrap = div()
             .id("live-active-editor-wrap")
@@ -2396,7 +2446,6 @@ impl LiveView {
         let block_surface = h_flex()
             .w_full()
             .items_start()
-            .gap_1p5()
             .when(indent_px > 0.0, |row| row.pl(px(indent_px)))
             .when(matches!(kind, BlockKind::Code), |box_el| {
                 box_el
@@ -2412,11 +2461,7 @@ impl LiveView {
                     .rounded(px(8.))
                     .px_3()
                     .py_2()
-                    .bg(theme
-                        .blue
-                        .opacity(if cx.theme().is_dark() { 0.1 } else { 0.06 }))
-                    .border_1()
-                    .border_color(theme.blue.opacity(0.32))
+                    .bg(preview::callout_fill(theme.info, cx))
             })
             .when(is_quote, |box_el| {
                 box_el
@@ -2432,12 +2477,12 @@ impl LiveView {
             .id(("live-active-block", slot_ix))
             .relative()
             .w_full()
-            .map(|el| layout::row_spacing(el, kind, &self.doc.read(cx).resolved_style.typography))
+            .map(|el| layout::row_spacing(el, gap))
             .child(block_surface)
-            // The first row's toolbar extends over the next block. Paint it
+            // A toolbar below its text can cover the next block. Paint it
             // after that block and keep the covered links out of hit testing.
             .when_some(toolbar, |container, bar| {
-                if slot_ix == 0 {
+                if toolbar_below {
                     container.child(deferred(bar.occlude()))
                 } else {
                     container.child(bar)
@@ -2559,7 +2604,6 @@ impl Render for LiveView {
             enabled_style_snippets,
         };
 
-        let ui = crate::workspace_design::Metrics::get(cx);
         let mut column = v_flex()
             .line_height(relative(metrics.line_height))
             .w_full()
@@ -2567,8 +2611,27 @@ impl Render for LiveView {
             .flex_shrink_0()
             .map(|el| page.column(el))
             .map(|el| style.typography.spaced(el))
-            .pt_4()
             .pb_8();
+        // The kind of row above the next one, so the gaps between the title,
+        // the properties and the text follow the same rhythm as the note.
+        let mut above = None;
+
+        // ── Add property (notes without frontmatter) ──
+        if parsed.frontmatter.is_none()
+            && properties_visibility != crate::settings::PropertiesVisibility::Hidden
+        {
+            let ws = self.workspace.clone();
+            column = column.child(
+                crate::properties::add_property_row("live-properties-empty", settings_language, cx)
+                    .mb(px(-layout::ROW_PAD))
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        let _ = ws.update(cx, |ws, cx| ws.show_add_property_dialog(window, cx));
+                    }),
+            );
+        } else {
+            column = column.pt_4();
+        }
 
         // ── Inline Editable Title (when the note doesn't already start with a matching H1) ──
         if show_inline_title && !self.doc.read(cx).is_untitled() {
@@ -2579,6 +2642,7 @@ impl Render for LiveView {
                 cx.theme().mono_font_family.clone(),
                 &style.typography,
             );
+            above = Some(Flow::Heading(1));
             let title_style = StyleRefinement::default()
                 .text_size(px(title.size))
                 .font_family(title.family)
@@ -2589,7 +2653,6 @@ impl Render for LiveView {
                     div()
                         .id("live-title-edit-wrap")
                         .w_full()
-                        .mb_2()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(
@@ -2610,7 +2673,6 @@ impl Render for LiveView {
                         )
                         .aria_value(doc_title.clone())
                         .w_full()
-                        .mb_2()
                         .cursor_text()
                         .rounded(px(6.))
                         .hover(|s| s.bg(theme.muted.opacity(0.25)))
@@ -2635,46 +2697,18 @@ impl Render for LiveView {
                         .markdown_extensions(preview::extensions(&folds, Some(&fm_ctx), true))
                         .selectable(false)
                         .w_full();
+                let gap = above.replace(Flow::Text).map_or(0., |above| {
+                    style.typography.flow_gap(body_font_size, above, Flow::Text)
+                });
                 column = column.child(
                     div()
                         .id("live-properties-wrap")
                         .w_full()
-                        .mb_2()
+                        .pb(px(layout::ROW_PAD))
+                        .mt(px(gap))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(fm_view),
-                );
-            } else {
-                column = column.child(
-                    div()
-                        .id("live-properties-empty")
-                        .named_action(
-                            settings_language.text("Add property", "Legg til egenskap"),
-                            theme.ring,
-                        )
-                        .w_full()
-                        .mb_2()
-                        .py_1()
-                        .cursor_pointer()
-                        .rounded(px(6.))
-                        .hover(|row| row.bg(theme.muted.opacity(0.3)))
-                        .child(
-                            div()
-                                .text_size(ui.label)
-                                .text_color(theme.muted_foreground)
-                                .child(
-                                    settings_language.text("+ Add property", "+ Legg til egenskap"),
-                                ),
-                        )
-                        .on_click({
-                            let ws = self.workspace.clone();
-                            move |_, window, cx| {
-                                cx.stop_propagation();
-                                if let Some(ws) = ws.upgrade() {
-                                    ws.update(cx, |ws, cx| ws.show_add_property_dialog(window, cx));
-                                }
-                            }
-                        }),
                 );
             }
         }
@@ -2706,16 +2740,35 @@ impl Render for LiveView {
 
         // ── Live Blocks (matched strictly by byte span; never duplicated) ──
         let empty_line_h = (body_font_size * metrics.line_height).round();
+        let nesting = layout::nesting(
+            parsed.blocks.iter().map(|block| &block.kind),
+            style.typography.list_spacing.is_some(),
+        );
         for (slot_ix, slot) in slots.iter().enumerate() {
-            // A section break belongs to its heading, including while editing it.
-            let kind = match slot {
-                RenderSlot::Active { kind, .. } => Some(kind),
-                RenderSlot::Block { index, .. } => Some(&parsed.blocks[*index].kind),
-                RenderSlot::EmptyLine { .. } => None,
+            // A blank line takes the room of the paragraph that typing in it starts.
+            let flow = match slot {
+                RenderSlot::Active { kind, .. } => layout::flow(kind),
+                RenderSlot::Block { index, .. } => layout::flow(&parsed.blocks[*index].kind),
+                RenderSlot::EmptyLine { .. } => Flow::Text,
             };
-            if slot_ix > 0 && matches!(kind, Some(BlockKind::Heading(_))) {
-                column = column.child(div().h(ui.gap).flex_none());
+            // Below the text, the selection toolbar leaves a title readable.
+            let toolbar_below = !matches!(above, Some(Flow::Item | Flow::Text | Flow::Rule));
+            let nesting = match slot {
+                RenderSlot::Active { range, .. } => parsed
+                    .blocks
+                    .binary_search_by_key(&range.start, |block| block.range.start)
+                    .ok(),
+                RenderSlot::Block { index, .. } => Some(*index),
+                RenderSlot::EmptyLine { .. } => None,
             }
+            .map_or_else(Default::default, |ix| nesting[ix]);
+            let gap = above.replace(flow).map(|above| {
+                if nesting.snug && above == Flow::Item {
+                    0.
+                } else {
+                    style.typography.flow_gap(body_font_size, above, flow)
+                }
+            });
             let (block_ix, collapsed_count) = match slot {
                 RenderSlot::Active { range, kind } => {
                     let heading_line = parsed
@@ -2725,14 +2778,12 @@ impl Render for LiveView {
                         .map(|ix| &parsed.blocks[ix])
                         .filter(|block| matches!(block.kind, BlockKind::Heading(_)))
                         .map(|block| block.start_line);
-                    let row = self.render_active_block(
-                        slot_ix,
-                        kind,
-                        body_font_size,
-                        style.typography.body_font.clone().map(SharedString::from),
-                        settings_language,
-                        cx,
-                    );
+                    let place = layout::Place {
+                        gap,
+                        toolbar_below,
+                        nesting,
+                    };
+                    let row = self.render_active_block(slot_ix, kind, place, metrics, cx);
                     column =
                         column.child(row.on_prepaint(self.measure_section(heading_line, true)));
                     continue;
@@ -2743,10 +2794,11 @@ impl Render for LiveView {
                         div()
                             .id(("live-empty-line", slot_ix))
                             .w_full()
-                            .h(px(empty_line_h))
+                            .map(|el| layout::row_spacing(el, gap))
                             .rounded(px(6.))
                             .cursor_text()
                             .hover(|s| s.bg(theme.muted.opacity(0.10)))
+                            .child(div().h(px(empty_line_h)))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.activate_empty_line(offset, window, cx);
@@ -2785,9 +2837,6 @@ impl Render for LiveView {
                 .prose(block, &body, &prepared, &block_ctx, body_font_size, cx)
                 .unwrap_or_else(|| {
                     let source = match block.kind {
-                        BlockKind::TaskItem { checked: true, .. } if !body.is_empty() => {
-                            prepare(&format!("~~{body}~~"))
-                        }
                         BlockKind::Code | BlockKind::ThematicBreak => preview::preprocess(
                             &block.source,
                             &doc_path,
@@ -2802,7 +2851,13 @@ impl Render for LiveView {
                         SharedString::from(format!("live-block-{}-{}", block_ix, block.start_line)),
                         source,
                     )
-                    .style(preview::text_style(&block_ctx, cx))
+                    .style(
+                        if matches!(block.kind, BlockKind::TaskItem { checked: true, .. }) {
+                            preview::done_style(&block_ctx, cx)
+                        } else {
+                            preview::text_style(&block_ctx, cx)
+                        },
+                    )
                     .when_some(style.typography.body_font.clone(), |el, font| {
                         el.font_family(font)
                     })
@@ -2816,16 +2871,44 @@ impl Render for LiveView {
                         Self::handle_link_click(ws_for_links.clone(), link.clone(), window, cx);
                     })
                     .w_full()
+                    .map(|view| {
+                        // The text view leaves a gap before the reference
+                        // definitions added above, although they show nothing.
+                        let text = if is_item { &body } else { &block.source };
+                        let gap = if parsed.reference_definitions.is_empty()
+                            || !text.contains('[')
+                            || matches!(block.kind, BlockKind::Code | BlockKind::ThematicBreak)
+                        {
+                            0.
+                        } else {
+                            style.typography.flow_gap(
+                                body_font_size,
+                                match layout::flow(&block.kind) {
+                                    Flow::Item => Flow::Text,
+                                    flow => flow,
+                                },
+                                Flow::Text,
+                            )
+                        };
+                        v_flex()
+                            .w_full()
+                            .child(div().w_full().mb(px(-gap)).child(view))
+                    })
                     .into_any_element()
                 });
             let block_body_el = if is_item {
-                let gutter =
-                    self.render_list_gutter(&block.kind, Some(block.start_line), false, cx);
-                let indent_px = (block.kind.indent() as f32) * 10.0;
+                let gutter = self.render_list_gutter(
+                    &block.kind,
+                    Some(block.start_line),
+                    false,
+                    metrics,
+                    nesting.marker,
+                    cx,
+                );
+                let indent_px = nesting.offset(body_font_size);
                 h_flex()
                     .w_full()
                     .items_start()
-                    .gap_1p5()
                     .when(indent_px > 0.0, |r| r.pl(px(indent_px)))
                     .when_some(gutter, |r, g| r.child(g))
                     .child(div().flex_1().min_w_0().child(text_el))
@@ -2842,11 +2925,12 @@ impl Render for LiveView {
                 BlockKind::Heading(lvl) => Some(lvl),
                 _ => None,
             };
-            let fold_top = match heading_level {
-                Some(1) => px(10.),
-                Some(2) => px(8.),
-                _ => px(5.),
-            };
+            // Centre the 24 px target on the heading's first line.
+            let fold_top = layout::fold_top(
+                heading_level.unwrap_or(1),
+                body_font_size,
+                &style.typography,
+            );
 
             let mut row = h_flex()
                 .id(("live-block-row", block_ix))
@@ -2863,7 +2947,7 @@ impl Render for LiveView {
                 .w_full()
                 .items_start()
                 .rounded(px(6.))
-                .map(|el| layout::row_spacing(el, &block.kind, &style.typography))
+                .map(|el| layout::row_spacing(el, gap))
                 .cursor_text()
                 .hover(|s| s.bg(theme.muted.opacity(0.14)))
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -2959,21 +3043,39 @@ impl Render for LiveView {
                         })),
                 );
             } else if is_table {
+                let raw_label =
+                    settings_language.text("Edit table Markdown", "Rediger tabell-Markdown");
                 row = row.child(
-                    div().absolute().top(px(14.)).right(px(-26.)).child(
-                        Button::new(("live-table-raw", block_ix))
-                            .ghost()
-                            .xsmall()
-                            .icon(assets::IconName::Code)
-                            .named_icon(
-                                settings_language
-                                    .text("Edit table Markdown", "Rediger tabell-Markdown"),
-                            )
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.activate_block_index(block_ix, false, window, cx);
-                            })),
-                    ),
+                    // Below the table's own "+". It appears with the pointer
+                    // on the table or the button, and with keyboard focus.
+                    div()
+                        .id(("live-table-raw", block_ix))
+                        .named_action(raw_label, theme.ring)
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(raw_label).build(window, cx)
+                        })
+                        .absolute()
+                        .top(px(36.))
+                        .right(px(-24.))
+                        .size(px(24.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .text_color(theme.muted_foreground)
+                        .opacity(0.)
+                        .group_hover(SharedString::from(format!("live-blk-{block_ix}")), |s| {
+                            s.opacity(1.)
+                        })
+                        .focus_visible(|s| s.opacity(1.).border_2().border_color(theme.ring))
+                        .hover(|s| s.opacity(1.).bg(theme.muted).text_color(theme.foreground))
+                        .child(Icon::new(assets::IconName::Code).size_3p5())
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.activate_block_index(block_ix, false, window, cx);
+                        })),
                 );
             }
 
@@ -3056,19 +3158,23 @@ impl Render for LiveView {
                                     this.deactivate_block(window, cx);
                                 }
                             }))
-                            .when_some(banner, |el, b| el.child(crate::app::render_banner(&b)))
+                            .when_some(banner, |el, b| {
+                                el.child(crate::app::render_banner(&b, page.column(div()), cx))
+                            })
                             .child(column),
                     )
                     .vertical_scrollbar(&self.scroll),
             )
-            .children(crate::app::render_linked_mentions(
-                &self.doc,
-                page,
-                vault_root.as_deref(),
-                settings_language,
-                self.workspace.clone(),
-                cx,
-            ))
+            .when(!workspace.read(cx).in_zen(), |this| {
+                this.children(crate::app::render_linked_mentions(
+                    &self.doc,
+                    page,
+                    vault_root.as_deref(),
+                    settings_language,
+                    self.workspace.clone(),
+                    cx,
+                ))
+            })
             .into_any_element()
     }
 }

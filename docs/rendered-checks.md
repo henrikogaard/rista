@@ -83,7 +83,7 @@ list unchecked in the repository and put results in the run's evidence folder.
   Check narrow and wide windows, large type, visible keyboard focus and
   clipped labels. Reopen and check which settings persisted.
 - [ ] **Write and reopen.** In the disposable copy, open **Start here**.
-  Confirm the status bar path is `Start here.md`, then press `⌘2`, `⌘A`,
+  Confirm the page header shows **Coast Journal / Start here**, then press `⌘2`, `⌘A`,
   type a single lowercase `x` and press `⌘S`. Undo, save and compare the
   original bytes. Redo, save and quit. Reopen the same copy, confirm the
   single character and quit again.

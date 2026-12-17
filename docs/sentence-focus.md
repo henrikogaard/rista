@@ -8,7 +8,7 @@ one, or Escape to return to the editor. It also works in Zen.
 | --- | --- | --- |
 | Toggle sentence focus | ⌥⌘J | Dim text outside the sentence you are editing. |
 | Toggle typewriter mode | ⌥⌘T | Keep the caret near the vertical centre while you write. |
-| Toggle Zen mode | ⇧⌘Return | Hide workspace controls to give the note more room. |
+| Toggle Zen mode | ⇧⌘Return | Hide workspace controls, the path, the heading rail and backlinks. |
 
 Use any combination. Repeat a shortcut to turn that mode off. In **Writing
 focus…**, choose **Gentle**, **Balanced** or **Strong** to change how much

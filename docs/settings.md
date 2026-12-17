@@ -71,8 +71,13 @@ would produce today.
 
 Open **Toolbars and status bar** or search for `toolbar` or `verktøylinje`.
 Each window remembers its own choices, including when you save a workspace.
+The original pins are short. Workspace and document tools without a pin wait
+in the **…** menu at the end of their bar. Hiding every tool in a bar hides
+its menu too. A window that still has every version 0.5 pin in the original
+order moves to the shorter list. Any other selection stays as it was.
 
-- Turn an item's switch off to hide it. Its shortcut still works. Turn the
+- Turn an item's switch off to move it to the **…** menu, or to hide it
+  from the status bar. Its shortcut still works. Turn the
   switch back on at the end of its group to show it again.
 - Hover over a pinned item or press Tab to reveal **Move up** and
   **Move down**. These actions move the item left or right.

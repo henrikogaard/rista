@@ -10,14 +10,14 @@ whole sample. No setting writes to the Markdown file.
 
 1. Under **Fonts**, search for **Georgia** in the Prose menu and choose **17** in the size menu beside it.
 2. Choose **Avenir Next** for Headings. Leave the sizes on **Levels** at Auto to scale them with the prose.
-3. Under **Page**, choose **1.6** for Line height and **680** for Column width. Keep Centred alignment.
-4. Close the sheet. Try **View → Zoom In** and **⌘−** to zoom. **⌘0** returns the shared size to 14 px. The families, line height and width stay in place.
+3. Under **Page**, choose **1.7** for Line height and **680** for Column width. Keep Centred alignment.
+4. Close the sheet. Try **View → Zoom In** and **⌘−** to zoom. **⌘0** returns the shared size to 16 px. The families, line height and width stay in place.
 
 ## Which text changes
 
 | Control | Applies to | Default |
 | --- | --- | --- |
-| Prose | Live and Preview, including the rendered side of Split | Theme family, 14 px |
+| Prose | Live and Preview, including the rendered side of Split | Theme family, 16 px |
 | Headings | The six Markdown heading levels in rendered notes and Live editing | Prose family, scaled sizes, weight 600 |
 | Code | Fenced blocks in rendered notes and Live editing | Monospace, prose size |
 | Source | Raw Markdown, including the source side of Split | SF Mono or a local substitute, prose size |
@@ -36,7 +36,7 @@ family remains selected so it can work again when available.
 
 ## Page and spacing
 
-Line height defaults to 1.5 times the font size. Letter spacing adds up to
+Line height defaults to 1.6 times the font size. Letter spacing adds up to
 3 px to each shaped cluster's advance without changing text, links or copied content.
 Paragraph and list gaps affect rendered blocks, including the active Live
 row. Blank lines in the file stay editable. Heading leading remains tighter

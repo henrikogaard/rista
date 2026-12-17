@@ -140,7 +140,17 @@ fn the_page_swatch_controls_the_writing_surface_independently_of_the_sidebar() {
         assert_eq!(variant["colors"]["group_box.background"], "#253957");
         assert_eq!(variant["highlight"]["editor.background"], "#253957");
         assert_eq!(pair::color(variant, page, &defaults.0[i]), ink);
+        // Callouts follow the accent. A grey accent would hide them, so those
+        // palettes fall back to blue.
+        let callout =
+            |variant: &serde_json::Value| pair::color(variant, "rista.callout", &defaults.0[i]);
+        assert_eq!(
+            callout(variant),
+            pair::color(variant, "info.background", &defaults.0[i])
+        );
+        let grey = Hsla::parse_hex("#808080").unwrap();
+        pair::set(variant, "info.background", grey);
         let blue = pair::color(variant, "base.blue", &defaults.0[i]);
-        assert_eq!(pair::color(variant, "rista.callout", &defaults.0[i]), blue);
+        assert_eq!(callout(variant), blue);
     }
 }

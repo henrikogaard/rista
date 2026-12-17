@@ -2,7 +2,7 @@
 //! round-trips through the note's `--- YAML ---` block, plus a vault-wide
 //! tag index (`tags:` frontmatter + inline `#tags`).
 
-use crate::accessibility::DialogExt;
+use crate::accessibility::{ActionExt, DialogExt};
 use crate::document::Document;
 use crate::settings::Language;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -699,6 +699,31 @@ fn row_kind(control: PropertyControl, value: &Value) -> PropKind {
         Value::Null => kind_for(control, value),
         _ => kind_of(value),
     }
+}
+
+/// Notes without frontmatter keep this row in the space above the title. It
+/// shows with the pointer or keyboard focus and is always in the
+/// accessibility tree.
+pub(crate) fn add_property_row(id: &'static str, language: Language, cx: &App) -> Stateful<Div> {
+    let theme = cx.theme().colors;
+    div()
+        .id(id)
+        .named_action(
+            language.text("Add property", "Legg til egenskap"),
+            theme.ring,
+        )
+        .w_full()
+        .h(px(24.))
+        .flex()
+        .items_center()
+        .rounded(cx.theme().radius)
+        .cursor_pointer()
+        .text_size(crate::workspace_design::Metrics::get(cx).label)
+        .text_color(theme.muted_foreground)
+        .opacity(0.)
+        .hover(|row| row.opacity(1.).text_color(theme.foreground))
+        .focus_visible(move |row| row.opacity(1.).border_2().border_color(theme.ring))
+        .child(language.text("+ Add property", "+ Legg til egenskap"))
 }
 
 // ------------------------------------------------------------------
