@@ -2,7 +2,7 @@
 
 Open **Edit → Prose Assistance…** (⌘; on macOS) or choose **Prose assistance…**
 from the command palette (⌘K). Use Live, Source or the editor in Split.
-Tab and Shift-Tab move between buttons. Space activates a button. Escape
+Tab and Shift-Tab move between the controls. Space flips a switch. Escape
 returns to the note. Existing shortcuts take priority if ⌘; is already in use.
 
 ## While typing
@@ -20,7 +20,7 @@ characters.
 ## Review a note
 
 - **Spelling** uses the existing macOS dictionaries and your spelling
-  preferences. Choose **Languages…** to check more than one language or
+  preferences. Use **Choose…** beside Languages to check more than one language or
   return to **System languages**. A word accepted by any selected dictionary
   passes. Remove unavailable entries to resume checking. Other platforms
   can use the local grammar and punctuation rules without spelling.
@@ -32,7 +32,7 @@ characters.
 - Review begins at the caret and wraps around. Select a replacement to
   apply just that suggestion, then use ⌘Z to undo. Ignore skips a grammar
   suggestion for this review or ignores a spelling in the open document.
-  Turn either check off with its button.
+  Turn either check off with its switch.
 
 The rules run locally. Rísta passes extracted words to the macOS spelling
 service and makes no network request. Code, math, links, URLs, tags and
@@ -43,7 +43,7 @@ be skipped. No check updates a file by itself. Edits use normal note saving.
 
 Velg **Edit → Skrivehjelp…** (⌘; på Mac) eller søk etter **Skrivehjelp**
 i kommandopaletten (⌘K). Bruk direktevisning, kildevisning eller
-redigeringsfeltet i delt visning. Flytt mellom knappene med Tab og
+redigeringsfeltet i delt visning. Flytt mellom valgene med Tab og
 Skift-Tab, velg med mellomrom og gå tilbake med Escape. Egne hurtigtaster
 har forrang hvis ⌘; allerede er i bruk.
 
@@ -62,7 +62,7 @@ er ferdig, beholdes tegnene du skrev.
 ## Se gjennom et notat
 
 - **Stavekontroll** bruker ordbøkene i macOS og beholder språkvalgene dine.
-  Velg **Språk…** for å kombinere flere språk eller gå tilbake til
+  Bruk **Velg…** ved Språk for å kombinere flere språk eller gå tilbake til
   **Systemspråk**. Det holder at én ordbok godtar ordet. Fjern utilgjengelige
   språk for å fortsette kontrollen. På andre plattformer kan du bruke
   grammatikk og tegnsetting uten stavekontroll.
@@ -74,7 +74,7 @@ er ferdig, beholdes tegnene du skrev.
 - Gjennomgangen starter ved markøren og fortsetter fra toppen etter siste
   linje. Velg en erstatning for å bruke ett forslag. Angre med ⌘Z. Ignorer
   hopper over et grammatikkforslag i denne gjennomgangen eller ser bort fra
-  en skrivemåte i det åpne notatet. Slå av hver kontroll med samme knapp.
+  en skrivemåte i det åpne notatet. Slå av hver kontroll med bryteren.
 
 Reglene kjører lokalt. Rísta sender enkeltord til stavekontrollen i macOS
 uten å bruke nettet. Kode, matematikk, lenker, nettadresser, emneknagger

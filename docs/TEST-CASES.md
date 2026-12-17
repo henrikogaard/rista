@@ -63,6 +63,14 @@ as needed for the affected features.
 - [ ] Re-run preview and `.base` regression after changing a note's frontmatter properties.
 - [ ] In a timeline view, change a note's date and verify that it moves to the corresponding month.
 
+## Dialogs, menus and messages
+
+- [ ] Rename a note, a database cell and a tag. Check that **Save**, **Rename** or Return commits, that Cancel and Escape change nothing, and that a name already in use stays in the field with the reason below it.
+- [ ] Right-click a file, a tab and a canvas card, and open the **…** menus, in English and Norwegian. Every row should have an icon and the right shortcut. The menu should not cover the button that opened it.
+- [ ] In **Edit task due date…**, **Go to date…** and **Schedule task…**, write a date in words, then click a day in another month. Check that the line under the field names the day you chose.
+- [ ] Trigger a short and a long message. Each should appear above the status bar, stay long enough to read, go away by itself and leave typing focus in the note.
+- [ ] Press **⌘N** with and without a vault open. An empty note should be ready for typing at once.
+
 ## Themes, input, and accessibility
 
 - [ ] Repeat representative editor, preview, vault, and `.base` cases in both dark and light themes.

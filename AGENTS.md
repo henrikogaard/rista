@@ -68,6 +68,11 @@ rista/
 ├── src/
 │   ├── main.rs            # Bootstrap, menus, key bindings, file URLs, reopen
 │   ├── app.rs             # Workspace, tabs, vault UI, and interactions
+│   ├── workspace_design.rs # Spacing, type sizes and shared controls
+│   ├── workspace_menus.rs # File, tab, notes and vault menus
+│   ├── dialogs.rs         # The frame, prompts and rows every dialog uses
+│   ├── menus.rs           # Menu rows with icons and shortcuts
+│   ├── date_field.rs      # Typed or clicked dates
 │   ├── document.rs        # Editor, dirty baseline, conflicts, autosave/preview
 │   ├── live_editor.rs     # Live Markdown blocks, focused editor and toolbar
 │   ├── editor_layout.rs   # Pane groups, tabs and view modes

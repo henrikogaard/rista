@@ -40,7 +40,7 @@ status: draft
 
 * An explicit choice wins. Ordinary new notes use only their exact folder's
   rule, including notes created from missing links. To change one, select
-  the saved folder in **Workflow** or choose **Template for new notes…**
+  the saved folder in **For** or choose **Template for new notes…**
   on that folder. Save **No template** to clear the rule. A Base that supplies
   its own properties keeps them. Unique notes use their own template.
 * Period commands use just that period's rule. **Default** looks for
@@ -98,7 +98,7 @@ Bruk gjerne [eksempelet ovenfor](#template-workflows).
 
 Et direkte valg har forrang. Nye notater, også fra manglende lenker, bruker
 bare regelen for akkurat den mappen. Velg en lagret mappe under
-**Arbeidsflyt** eller **Mal for nye notater…** på mappen. Lagre **Ingen mal**
+**Gjelder** eller **Mal for nye notater…** på mappen. Lagre **Ingen mal**
 for å fjerne regelen. En Base med egne egenskaper beholder dem. Unike
 notater har en egen mal.
 
