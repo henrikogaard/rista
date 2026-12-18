@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## v0.6.0 — 2026-12-18
+
+### Look and reading
 
 - Read and write at 16 px with more air between lines. Live and Preview now share the same spacing, so text stays in place when you switch. ⌘0 returns an older profile to the new size.
 - See one calm accent: Graphite uses Fjord blue for links, focus, today, the current heading and checked tasks. Folder icons are neutral by default. Turn folder colours back on in **Arrange panels**.
@@ -8,23 +10,37 @@
 - Shorter toolbars: rarely used tools moved to the **…** menus, where they can be pinned from Settings. File path, Terminal and Tools left the status bar and can be pinned back the same way. Customised toolbars stay as they were.
 - The folder path is plain text, the file tree and calendar line up, and table columns follow their contents.
 - Zen mode hides the path, page tools, heading rail and backlinks.
-- The command palette has a single frame and a visible selected row in every dark palette. The selection toolbar opens beside the selected text.
-- Fix strikethrough, which was invisible in Live.
+- Rest the pointer on the heading marks at a note's edge to see the headings by name, and click one to go there. With notes side by side, the tool icons of the pane you are not in step back.
+
+### Settings, dialogs and menus
+
 - Dialogs share one look: the same title row, three widths, and **Cancel** before the action. Every menu row has an icon, a name and its shortcut. Messages appear in a small card above the status bar and go away by themselves.
+- Settings is one window in the middle of the app, with search and twelve categories. Vault preferences, typography, workspace presets, saved layouts, panel arrangement, preference transfer and plugins are pages in it. Pick a palette from cards drawn in its own colours.
+- The command palette has a single frame and a visible selected row in every dark palette. The selection toolbar opens beside the selected text.
 - Type a date in words or digits, or click a day, in **Go to date**, **Schedule task** and **Due date**. A line under the field names the day it means.
 - **⌘N** opens an empty note at once. **New canvas** is in the Notes **…** menu, the File menu and the palette. Recent vaults are a menu under the vault name.
-- Settings is one window in the middle of the app, with search and twelve categories. Vault preferences, typography, workspace presets, saved layouts, panel arrangement, preference transfer and plugins are pages in it. Pick a palette from cards drawn in its own colours.
+- Rísta's items in the macOS menus follow the app's language. The titles File, Edit, View and Window stay English, because macOS finds them by name to add its own items.
+
+### Pages, databases and export
+
 - Databases: right-click a view's tab or a column heading for its choices. **Filter**, **+ View** and **+** open menus. File fields read as words, and a filter reads as a sentence above the rows. Tables scroll sideways, the timeline has a day axis, and an empty view says why it is empty.
 - **Tasks** and **Inbox** are pages beside your notes. A new **Maintenance** page gathers broken links, attachments, vault compatibility and deleted files.
 - One **Export** window covers PDF, HTML, Word, web page and website. A note's **…** menu offers **Export…**, **Page history**, **Insert template…** and **Merge into another note…**.
 - **Show tags**, **Show outline** and **Show backlinks** open the inspector, and **Edit properties** opens the properties in the note.
+
+### Writing and finding
+
 - Find in a note sits in the note's header with a count and arrows, so the text stays in place. PDFs have the same Find, page margins and icon tools.
 - Suggestions after `/` and `[[` describe each row in words, show a note's folder and colour only the letters you typed. Hover a link to see the note's name, folder and first lines.
 - Live dims links to notes that do not exist, colours footnotes the note defines and typesets a formula written on one line. Code blocks are coloured for Bash, CSS, HTML, JavaScript, Python, Rust, TOML, TypeScript and YAML.
 - Vault search shows its options and order. Graph dots grow with a note's links, and an image card on a canvas shows the whole picture.
-- Rest the pointer on the heading marks at a note's edge to see the headings by name, and click one to go there. With notes side by side, the tool icons of the pane you are not in step back.
-- Rísta's items in the macOS menus follow the app's language. The titles File, Edit, View and Window stay English, because macOS finds them by name to add its own items.
+
+### Fixes
+
+- Fix strikethrough, which was invisible in Live.
 - Fix a crash on right-click in Source, **Bold** changing properties, and a sidebar search button that sat outside the sidebar.
+
+The downloadable ZIP and DMG are for Apple Silicon Macs. The [platform guides](docs/README.md) cover the separate mobile projects and experimental Linux and Windows builds.
 
 ## v0.5.0 — 2026-12-15
 
