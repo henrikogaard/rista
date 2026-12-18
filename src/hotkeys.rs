@@ -1901,10 +1901,12 @@ mod tests {
     fn menu_items_follow_the_language_and_the_titles_stay_english() {
         let english = crate::menus(super::Language::English, true);
         let norwegian = crate::menus(super::Language::Norwegian, true);
-        assert_eq!(english.len(), norwegian.len());
+        // macOS finds File, Edit, View and Window by these names.
+        for menus in [&english, &norwegian] {
+            let titles: Vec<_> = menus.iter().map(|menu| menu.name.to_string()).collect();
+            assert_eq!(titles, ["Rísta", "File", "Edit", "View", "Window"]);
+        }
         for (en, nb) in english.iter().zip(&norwegian) {
-            // macOS finds File, Edit, View and Window by these names.
-            assert_eq!(en.name, nb.name);
             assert_eq!(en.items.len(), nb.items.len());
             for (en, nb) in en.items.iter().zip(&nb.items) {
                 match (en, nb) {
@@ -1915,7 +1917,8 @@ mod tests {
                     (gpui_kit::MenuItem::SystemMenu(en), gpui_kit::MenuItem::SystemMenu(nb)) => {
                         assert_ne!(en.name, nb.name)
                     }
-                    _ => {}
+                    // A separator or a submenu sits in the same place in both.
+                    (en, nb) => assert_eq!(std::mem::discriminant(en), std::mem::discriminant(nb)),
                 }
             }
         }

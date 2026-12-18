@@ -178,9 +178,11 @@ review. See [Prose assistance](prose-assistance.md) for limits.
 
 Live and Preview reserve a separate strip for notes with at least two
 headings. Scroll the strip to reach every heading. Shorter marks indicate
-deeper headings and a thicker mark identifies the current section. Point at
-the strip to list the headings by name beside it, indented by level, with
-the current one filled. Click a name or a mark to go there. Assistive
+deeper headings and a thicker mark identifies the current section. Rest the
+pointer on the strip to list the headings by name beside it, indented by
+level, with the current one filled. The list waits a moment, so a pointer
+that only crosses the strip opens nothing. Click a name or a mark to go
+there. Assistive
 technology reads each mark's title, level and source line. A note can start
 with a preamble before the first section.
 

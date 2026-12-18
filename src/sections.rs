@@ -28,15 +28,68 @@ pub(super) struct Sections {
     last_outline: Cell<Option<usize>>,
     focus: FocusHandle,
     keyboard: Option<usize>,
-    /// The pointer is over the rail, or over the list of headings it opens.
-    over_rail: Cell<bool>,
-    over_list: Cell<bool>,
+    pointing: Pointing,
     _subscriptions: [Subscription; 2],
 }
 
 /// Width of the rail's column, and of the list of headings it opens.
 const RAIL_WIDTH: f32 = 36.;
 const LIST_WIDTH: f32 = 240.;
+/// How long the pointer stays on the rail before the list opens, so one
+/// that only crosses on its way to the next pane opens nothing.
+const LIST_DELAY: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// Where the pointer is around the rail, and whether its list is open.
+#[derive(Default)]
+struct Pointing {
+    /// It is on the rail, and came there with no button held.
+    rail: Cell<bool>,
+    /// It is over the open list.
+    list: Cell<bool>,
+    listed: Cell<bool>,
+    /// Numbers each arrival on the rail, so an old wait opens nothing.
+    arrival: Cell<u32>,
+}
+
+impl Pointing {
+    fn arrive(&self) -> u32 {
+        let arrival = self.arrival.get().wrapping_add(1);
+        self.arrival.set(arrival);
+        arrival
+    }
+
+    /// Open the list for the arrival that waited, if the pointer stayed.
+    fn open(&self, arrival: u32) -> bool {
+        let stayed = self.rail.get() && self.arrival.get() == arrival;
+        if stayed {
+            self.listed.set(true);
+        }
+        stayed
+    }
+
+    /// The list stays while the pointer is on the rail or the list. Once
+    /// it has left both, the next visit waits again.
+    fn shows(&self) -> bool {
+        if !self.rail.get() && !self.list.get() {
+            self.listed.set(false);
+        }
+        self.listed.get()
+    }
+
+    fn clear(&self) {
+        self.rail.set(false);
+        self.list.set(false);
+        self.listed.set(false);
+        self.arrive();
+    }
+}
+
+fn pointing(ws: &Workspace, doc: EntityId) -> Option<&Pointing> {
+    ws.docs
+        .iter()
+        .find(|tab| tab.entity.entity_id() == doc)
+        .map(|tab| &tab.sections.pointing)
+}
 
 impl Sections {
     pub(super) fn new(
@@ -106,8 +159,7 @@ impl Sections {
             last_outline: Cell::new(None),
             focus,
             keyboard: None,
-            over_rail: Cell::new(false),
-            over_list: Cell::new(false),
+            pointing: Pointing::default(),
             _subscriptions: [on_focus, on_blur],
         }
     }
@@ -489,8 +541,7 @@ impl Workspace {
     /// it was, so no hover event arrives to close the list of headings.
     pub(super) fn close_heading_lists(&self) {
         for tab in &self.docs {
-            tab.sections.over_rail.set(false);
-            tab.sections.over_list.set(false);
+            tab.sections.pointing.clear();
         }
     }
 
@@ -501,12 +552,6 @@ impl Workspace {
         content: AnyElement,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if self.zen
-            || !self.settings.show_heading_rail
-            || !matches!(mode, ViewMode::Live | ViewMode::Preview)
-        {
-            return content;
-        }
         let Some(tab) = self
             .docs
             .iter()
@@ -514,10 +559,17 @@ impl Workspace {
         else {
             return content;
         };
-        let headings = tab.headings(cx);
-        if headings.len() < 2 {
+        let railed = !self.zen
+            && self.settings.show_heading_rail
+            && matches!(mode, ViewMode::Live | ViewMode::Preview);
+        let headings = railed
+            .then(|| tab.headings(cx))
+            .filter(|headings| headings.len() >= 2);
+        let Some(headings) = headings else {
+            // A rail that is gone sends no word that the pointer left it.
+            tab.sections.pointing.clear();
             return content;
-        }
+        };
         let sections = &tab.sections;
         let current = tab.current_heading(mode, cx);
         let keyboard = sections.keyboard.map(|ix| ix.min(headings.len() - 1));
@@ -530,21 +582,9 @@ impl Workspace {
         let id = doc.entity_id();
         let theme = cx.theme();
         let language = self.settings.language;
-        // The marks say little on their own. Under the pointer they open the
-        // headings they stand for, as a list beside the rail.
-        let listed = sections.over_rail.get() || sections.over_list.get();
-        let over = |list: bool| {
-            cx.listener(move |ws, hovered: &bool, _, cx| {
-                if let Some(tab) = ws.docs.iter().find(|d| d.entity.entity_id() == id) {
-                    if list {
-                        tab.sections.over_list.set(*hovered);
-                    } else {
-                        tab.sections.over_rail.set(*hovered);
-                    }
-                    cx.notify();
-                }
-            })
-        };
+        // The marks say little on their own. Under a pointer that stays they
+        // open the headings they stand for, as a list beside the rail.
+        let listed = sections.pointing.shows();
         let jump = |line: usize| {
             cx.listener(move |ws, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
@@ -576,11 +616,17 @@ impl Workspace {
                 .border_color(theme.border)
                 .rounded(theme.radius_lg)
                 .shadow_md()
-                .on_hover(over(true))
+                .on_hover(cx.listener(move |ws, over: &bool, _, cx| {
+                    if let Some(at) = pointing(ws, id) {
+                        at.list.set(*over);
+                        cx.notify();
+                    }
+                }))
+                // A press on a mark is outside the list too, and keeps it:
+                // the pointer is still on the rail.
                 .on_mouse_down_out(cx.listener(move |ws, _, _, cx| {
-                    if let Some(tab) = ws.docs.iter().find(|d| d.entity.entity_id() == id) {
-                        tab.sections.over_rail.set(false);
-                        tab.sections.over_list.set(false);
+                    if let Some(at) = pointing(ws, id).filter(|at| !at.rail.get()) {
+                        at.clear();
                         cx.notify();
                     }
                 }))
@@ -620,7 +666,32 @@ impl Workspace {
             .flex_shrink_0()
             .overflow_y_scroll()
             .track_scroll(&sections.rail)
-            .on_hover(over(false))
+            .on_mouse_move(cx.listener(move |ws, event: &MouseMoveEvent, _, cx| {
+                // A selection dragged this far does not ask for the list.
+                if event.pressed_button.is_some() {
+                    return;
+                }
+                let Some(at) = pointing(ws, id) else { return };
+                if at.rail.replace(true) {
+                    return;
+                }
+                let arrival = at.arrive();
+                cx.spawn(async move |view: WeakEntity<Self>, cx| {
+                    smol::Timer::after(LIST_DELAY).await;
+                    let _ = view.update(&mut *cx, |ws, cx| {
+                        if pointing(ws, id).is_some_and(|at| at.open(arrival)) {
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }))
+            .on_hover(cx.listener(move |ws, over: &bool, _, cx| {
+                if let Some(at) = pointing(ws, id).filter(|_| !*over) {
+                    at.rail.set(false);
+                    cx.notify();
+                }
+            }))
             // Mouse focus would insert the keyboard caption between mouse
             // down and up, moving the target out from under the pointer.
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -777,7 +848,7 @@ pub(super) fn heading_name(language: Language, heading: &Heading, active: bool) 
 
 #[cfg(test)]
 mod tests {
-    use super::{current, heading_name, rail_step, Language};
+    use super::{current, heading_name, rail_step, Language, Pointing};
     use crate::preview::headings;
     use crate::settings::Settings;
 
@@ -785,6 +856,44 @@ mod tests {
         (0..48)
             .map(|i| format!("{} Same\n\nBody {i}\n\n", "#".repeat(i % 6 + 1)))
             .collect()
+    }
+
+    #[test]
+    fn the_heading_list_opens_for_a_pointer_that_stays_and_closes_behind_it() {
+        let at = Pointing::default();
+        // It crosses the rail and is gone before the wait ends.
+        at.rail.set(true);
+        let crossed = at.arrive();
+        at.rail.set(false);
+        assert!(!at.open(crossed));
+        // It comes back: the first wait is void, the second opens the list.
+        at.rail.set(true);
+        let stayed = at.arrive();
+        assert!(!at.open(crossed));
+        assert!(!at.shows());
+        assert!(at.open(stayed));
+        assert!(at.shows());
+        // From the rail onto the list, and off it.
+        at.rail.set(false);
+        at.list.set(true);
+        assert!(at.shows());
+        at.list.set(false);
+        assert!(!at.shows());
+        // Back on the rail it waits again.
+        at.rail.set(true);
+        assert!(!at.shows());
+    }
+
+    #[test]
+    fn typing_closes_the_heading_list_and_voids_a_wait() {
+        let at = Pointing::default();
+        at.rail.set(true);
+        let first = at.arrive();
+        assert!(at.open(first));
+        at.clear();
+        assert!(!at.shows());
+        at.rail.set(true);
+        assert!(!at.open(first));
     }
 
     #[test]

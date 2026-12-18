@@ -399,6 +399,8 @@ pub struct Workspace {
     cal_month: (i32, u32),
     /// Shared by tree rows, wikilinks, footnotes and base rows.
     peek: Option<(PeekKind, gpui::Point<gpui::Pixels>)>,
+    /// The pane whose document tools the pointer is over.
+    tools_under_pointer: Option<GroupId>,
     file_menu: Option<(Entity<PopupMenu>, gpui::Point<gpui::Pixels>)>,
     file_menu_sub: Option<Subscription>,
     /// Vault link graph — open as a full editor-area view (⌘G).
@@ -2191,6 +2193,7 @@ impl Workspace {
                 )
             },
             peek: None,
+            tools_under_pointer: None,
             file_menu: None,
             file_menu_sub: None,
             graph: None,

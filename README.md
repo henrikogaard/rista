@@ -129,8 +129,8 @@ into a test vault. Open the folder to see two pinned notes. Open
 - Hover a link to read how the note begins. Press **⌘F** to find and replace
   from the note's header.
 - A [heading rail and outline](docs/ARCHITECTURE.md#section-navigation)
-  that follow your place in a note. Point at the marks to read the headings
-  by name. Press **⌘K** and choose **Focus heading rail** to browse by
+  that follow your place in a note. Rest the pointer on the marks to read
+  the headings by name. Press **⌘K** and choose **Focus heading rail** to browse by
   keyboard or **Toggle heading rail** to hide or show it.
 - Link and image completion with `[[` and `![[`, and gentle warnings for
   links that point nowhere.

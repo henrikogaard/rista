@@ -1016,9 +1016,7 @@ fn menus(language: settings::Language, developer_tools: bool) -> Vec<Menu> {
             },
             MenuItem::separator(),
             MenuItem::Action {
-                name: language
-                    .text("Toggle Sidebar", "Vis/skjul sidepanel")
-                    .into(),
+                name: language.text("Toggle Sidebar", "Veksle sidepanel").into(),
                 action: Box::new(ToggleSidebar),
                 os_action: None,
                 checked: false,

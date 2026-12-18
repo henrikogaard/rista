@@ -22,8 +22,8 @@
 - Suggestions after `/` and `[[` describe each row in words, show a note's folder and colour only the letters you typed. Hover a link to see the note's name, folder and first lines.
 - Live dims links to notes that do not exist, colours footnotes the note defines and typesets a formula written on one line. Code blocks are coloured for Bash, CSS, HTML, JavaScript, Python, Rust, TOML, TypeScript and YAML.
 - Vault search shows its options and order. Graph dots grow with a note's links, and an image card on a canvas shows the whole picture.
-- Point at the heading marks at a note's edge to see the headings by name, and click one to go there. With notes side by side, the tools of the pane you are not in step back.
-- The macOS menus follow the app's language. The titles File, Edit, View and Window stay English, because macOS finds them by name to add its own items.
+- Rest the pointer on the heading marks at a note's edge to see the headings by name, and click one to go there. With notes side by side, the tool icons of the pane you are not in step back.
+- Rísta's items in the macOS menus follow the app's language. The titles File, Edit, View and Window stay English, because macOS finds them by name to add its own items.
 - Fix a crash on right-click in Source, **Bold** changing properties, and a sidebar search button that sat outside the sidebar.
 
 ## v0.5.0 — 2026-12-15

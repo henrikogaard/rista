@@ -182,6 +182,15 @@ impl Workspace {
                 label,
             )
             .text_color(cx.theme().muted_foreground)
+            .when(
+                pane.is_some_and(|(group, _)| self.tools_rest(group)),
+                |more| {
+                    more.icon(resting_icon(
+                        assets::IconName::Ellipsis,
+                        cx.theme().muted_foreground,
+                    ))
+                },
+            )
             .dropdown_menu_with_anchor(
                 if bar == Bar::Status {
                     gpui_kit::Anchor::BottomRight
@@ -405,13 +414,19 @@ impl Workspace {
         }
     }
 
+    /// With notes side by side, every pane has the same tools. Those of
+    /// the pane in use lead, and the others wait for the pointer.
+    fn tools_rest(&self, group: GroupId) -> bool {
+        group != self.layout.focused() && self.tools_under_pointer != Some(group)
+    }
+
     pub(super) fn document_tools(
         &self,
         group: GroupId,
         mode: ViewMode,
         mentions: usize,
         cx: &Context<Self>,
-    ) -> Option<Div> {
+    ) -> Option<Stateful<Div>> {
         let ui = Metrics::get(cx);
         let mut tools = self
             .settings
@@ -434,7 +449,17 @@ impl Workspace {
             })
             .unwrap_or_default();
         overflow.extend(unpinned);
+        let resting = self.tools_rest(group);
         let mut row = h_flex()
+            .id(("document-tools", group.value()))
+            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                if *over {
+                    this.tools_under_pointer = Some(group);
+                } else if this.tools_under_pointer == Some(group) {
+                    this.tools_under_pointer = None;
+                }
+                cx.notify();
+            }))
             .flex_shrink_0()
             .max_w_full()
             .gap_x(px(2.))
@@ -459,6 +484,14 @@ impl Workspace {
                 ui.tool((id, group.value()), icon, label)
                     .text_color(cx.theme().muted_foreground)
                     .when_some(active, |button, on| ui.choice(button, on, cx))
+                    .when(resting, |button| {
+                        let ink = if active == Some(true) {
+                            cx.theme().foreground
+                        } else {
+                            cx.theme().muted_foreground
+                        };
+                        button.icon(resting_icon(icon, ink))
+                    })
                     .when(new_group, |button| button.ml(ui.gap - px(2.)))
                     .when(tool == Tool::Backlinks && mentions > 0, |button| {
                         button.label(mentions.to_string())
@@ -470,11 +503,6 @@ impl Workspace {
         }
         if note || history || !overflow.is_empty() {
             row = row.child(self.more_tools(Bar::Document, overflow, Some((group, mode)), cx));
-        }
-        // With notes side by side, every pane has the same tools. Those of
-        // the pane in use lead, and the others wait under the pointer.
-        if group != self.layout.focused() {
-            row = row.opacity(RESTING_TOOLS).hover(|row| row.opacity(1.));
         }
         Some(row)
     }
@@ -713,9 +741,15 @@ fn workspace_tool_count(width: Pixels, pinned: usize) -> usize {
     }
 }
 
-/// How far the tools of a pane that is not in use step back. An icon keeps
-/// three to one against the surface in the light and dark palettes.
-const RESTING_TOOLS: f32 = 0.7;
+/// How far the icons of a pane that is not in use step back. Only the icon
+/// does: a count beside it and the focus ring keep their full strength. The
+/// built-in palettes all keep an icon at three to one or better against the
+/// pane, and the chosen view's against its fill.
+const RESTING_TOOLS: f32 = 0.8;
+
+fn resting_icon(icon: assets::IconName, ink: Hsla) -> Icon {
+    Icon::new(icon).text_color(ink.opacity(RESTING_TOOLS))
+}
 
 /// Reserve one full hit target for overflow. Keep the user's pin order
 /// even when the visible actions include several separated mode groups.

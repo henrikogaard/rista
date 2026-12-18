@@ -112,7 +112,7 @@ impl Tool {
             Appearance => language.text("Toggle appearance", "Bytt utseende"),
             Live => language.text("Live preview", "Direkteforhåndsvisning"),
             Source => language.text("Source mode", "Kildemodus"),
-            Split => language.text("Split mode", "Delt modus"),
+            Split => language.text("Split mode", "Delt visning"),
             Preview => language.text("Preview mode", "Forhåndsvisning"),
             Backlinks => language.text("Backlinks", "Tilbakelenker"),
             Width => language.text("Readable width", "Lesebredde"),
