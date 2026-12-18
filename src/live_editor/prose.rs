@@ -9,6 +9,10 @@ use markdown::mdast::Node;
 use std::{ops::Range, rc::Rc};
 use unicode_segmentation::UnicodeSegmentation;
 
+/// How far a link to a note that does not exist yet steps back. The
+/// preview draws the same link at 45 % strength.
+const MISSING_FADE: f32 = 0.55;
+
 /// Underline links faintly. The colour already tells them from the prose.
 fn link_underline(color: Hsla) -> UnderlineStyle {
     UnderlineStyle {
@@ -25,7 +29,18 @@ struct Prose {
     runs: Vec<(Range<usize>, usize)>,
     highlights: Vec<(Range<usize>, HighlightStyle)>,
     links: Vec<(Range<usize>, SharedString)>,
+    /// Where `[^label]` sits in the text. Whether it is a footnote depends
+    /// on the rest of the note.
+    footnotes: Vec<Range<usize>>,
     mark: Option<(usize, Hsla)>,
+}
+
+/// What a block's prose is made from: its editable text, the same text
+/// prepared for rendering, and the footnotes the note defines.
+pub(super) struct Source<'a> {
+    pub body: &'a str,
+    pub prepared: &'a str,
+    pub footnotes: &'a [String],
 }
 
 impl Prose {
@@ -86,6 +101,11 @@ impl Prose {
                 body.get(offset..*cursor)?;
                 self.text.push_str(literal);
                 self.runs.push((start..self.text.len(), offset));
+                if matches!(node, Node::Text(_)) {
+                    for mark in footnote_marks(literal) {
+                        self.footnotes.push(start + mark.start..start + mark.end);
+                    }
+                }
             }
             Node::Html(tag) if tag.value == "</mark>" => {
                 let (from, color) = self.mark.take()?;
@@ -209,6 +229,31 @@ impl Prose {
     }
 }
 
+/// Where `[^label]` footnote references sit in a run of text.
+fn footnote_marks(text: &str) -> Vec<Range<usize>> {
+    let mut marks = Vec::new();
+    let mut from = 0;
+    while let Some(open) = text[from..].find("[^").map(|ix| from + ix) {
+        let label = &text[open + 2..];
+        let end = label.find(|c: char| c == ']' || c == '[' || c.is_whitespace());
+        match end {
+            Some(end) if end > 0 && label[end..].starts_with(']') => {
+                from = open + 2 + end + 1;
+                marks.push(open..from);
+            }
+            _ => from = open + 2,
+        }
+    }
+    marks
+}
+
+/// A paragraph that is one formula: `$$ … $$` on a single line. The rich
+/// renderer typesets it; as editable prose it would stay LaTeX source.
+fn display_math(body: &str) -> bool {
+    let body = body.trim();
+    body.len() > 4 && !body.contains('\n') && body.starts_with("$$") && body.ends_with("$$")
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Drag {
     pub anchor: usize,
@@ -240,33 +285,54 @@ impl LiveView {
     pub(super) fn prose(
         &self,
         block: &LiveBlock,
-        body: &str,
-        prepared: &str,
+        source: Source<'_>,
         context: &preview::PreviewCtx,
         size: f32,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let Source {
+            body,
+            prepared,
+            footnotes,
+        } = source;
         if !matches!(block.kind, BlockKind::Paragraph | BlockKind::Heading(_))
             && !block.kind.is_list_item()
         {
             return None;
         }
+        if matches!(block.kind, BlockKind::Paragraph) && display_math(body) {
+            return None;
+        }
         let style = preview::text_style(context, cx);
         let mut prose = Prose::parse(body, prepared, &style)?;
+        // A fragment is parsed without the note's footnotes, so a reference
+        // stays text. Colour the ones the note defines as the links they are.
+        for mark in std::mem::take(&mut prose.footnotes) {
+            let label = prose.text[mark.start + 2..mark.end - 1].to_lowercase();
+            if footnotes.contains(&label) {
+                let colour = HighlightStyle {
+                    color: Some(style.link()),
+                    ..Default::default()
+                };
+                prose.highlights.push((mark, colour));
+            }
+        }
         let origin = selection::body_start(block, body);
         let mut wiki = Vec::new();
         for (span, url) in &prose.links {
-            let color = if let Some(target) = url.strip_prefix("wiki:") {
+            // A highlight colour is blended over the text colour, so a
+            // translucent one comes out pale, not dim. Fade the run instead.
+            let (color, fade) = if let Some(target) = url.strip_prefix("wiki:") {
                 let color = preview::semantic_color("info.background", Some(context), cx);
                 if let Some(path) = context.wiki_path(target, cx) {
                     wiki.push((span.clone(), path));
-                    color
+                    (color, None)
                 } else {
-                    color.opacity(0.45)
+                    (color, Some(MISSING_FADE))
                 }
             } else if url.starts_with("tag:") {
                 let role = context.style.tag_token.as_deref().unwrap_or("link");
-                preview::semantic_color(role, Some(context), cx)
+                (preview::semantic_color(role, Some(context), cx), None)
             } else {
                 continue;
             };
@@ -276,7 +342,10 @@ impl LiveView {
                 .find(|(r, h)| r == span && h.underline.is_some())
             {
                 style.color = Some(color);
-                style.underline = Some(link_underline(color));
+                style.fade_out = fade;
+                style.underline = Some(link_underline(
+                    color.opacity(fade.map_or(1., |fade| 1. - fade)),
+                ));
             }
         }
         let done = matches!(block.kind, BlockKind::TaskItem { checked: true, .. });
@@ -430,7 +499,30 @@ impl LiveView {
 
 #[cfg(test)]
 mod tests {
-    use super::{Prose, TextViewStyle};
+    use super::{display_math, footnote_marks, Prose, TextViewStyle};
+
+    #[test]
+    fn footnote_references_are_found_in_plain_text() {
+        let text = "a footnote[^1] and [^long-name], not [^ ] or [^] or [^open";
+        let marks: Vec<&str> = footnote_marks(text)
+            .into_iter()
+            .map(|mark| &text[mark])
+            .collect();
+        assert_eq!(marks, ["[^1]", "[^long-name]"]);
+        assert!(footnote_marks("Øre [^é] done")
+            .iter()
+            .all(|mark| "Øre [^é] done".is_char_boundary(mark.start)));
+    }
+
+    #[test]
+    fn one_line_formulas_go_to_the_rich_renderer() {
+        assert!(display_math("$$ h(t) = A \\cos(\\omega t) $$"));
+        assert!(display_math("  $$x$$  "));
+        assert!(!display_math("$$$$"));
+        assert!(!display_math("costs $$ and more"));
+        assert!(!display_math("$x$"));
+        assert!(!display_math("$$\nx\n$$"));
+    }
 
     #[test]
     fn rewritten_links_skip_hidden_destinations_and_reference_labels() {

@@ -6,16 +6,17 @@ use crate::dialogs::{DialogExt, DialogSize};
 use crate::search_query::{Query, Term};
 use crate::search_service::{ReplacePlan, SearchOptions, SearchResult, SearchService, SearchSort};
 use crate::vault::VaultEvent;
-use crate::workspace_design::TypeScale as _;
+use crate::workspace_design::{Metrics, TypeScale as _};
 use crate::{
     actions::{SearchNextResult, SearchPreviousResult},
     app::Workspace,
 };
-use gpui_kit::base::Selectable;
+use gpui_kit::assets;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::list::ListItem;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Disableable, Sizable, WindowExt};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Disableable, Icon, Sizable, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::ops::Range;
@@ -556,6 +557,11 @@ impl Render for ProjectSearch {
                     } else {
                         "Search vault contents"
                     })
+                    .prefix(
+                        Icon::new(assets::IconName::Search)
+                            .size_4()
+                            .text_color(cx.theme().muted_foreground),
+                    )
                     .appearance(true),
             )
             .children(self.filters_open.then(|| {
@@ -640,132 +646,146 @@ impl Render for ProjectSearch {
                         }),
                     )
             }))
-            .child(
+            .child({
+                let ui = Metrics::get(cx);
+                let text = move |english: &'static str, norsk: &'static str| {
+                    if norwegian {
+                        norsk
+                    } else {
+                        english
+                    }
+                };
+                // One shape for every option: a mark and a name. Those that
+                // are on carry the flat fill of a chosen control.
+                let option = |id: &'static str, icon: assets::IconName, label: &'static str| {
+                    Button::new(id)
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(icon).size_3p5())
+                        .label(label)
+                };
+                let order = move |sort: SearchSort| match sort {
+                    SearchSort::Relevance => text("Relevance", "Relevans"),
+                    SearchSort::Filename => text("File name", "Filnavn"),
+                    SearchSort::Modified => text("Last changed", "Sist endret"),
+                    SearchSort::Created => text("Created", "Opprettet"),
+                };
                 h_flex()
+                    .w_full()
                     .gap_1()
                     .flex_wrap()
+                    .items_center()
                     .child(
-                        Button::new("search-filters")
-                            .ghost()
-                            .small()
-                            .selected(self.filters_open)
-                            .label(if norwegian { "Filtre" } else { "Filters" })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.filters_open = !this.filters_open;
-                                cx.notify();
-                            })),
+                        ui.choice(
+                            option(
+                                "search-filters",
+                                assets::IconName::Funnel,
+                                text("Filters", "Filtre"),
+                            ),
+                            self.filters_open,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.filters_open = !this.filters_open;
+                            cx.notify();
+                        })),
                     )
                     .child(
-                        Button::new("bookmark-search")
-                            .ghost()
-                            .small()
-                            .label(if norwegian {
-                                "Bokmerk søket"
-                            } else {
-                                "Bookmark search"
-                            })
-                            .disabled(query.is_empty() || bookmark_root.is_none())
-                            .on_click({
-                                let workspace = self.workspace.clone();
-                                let query = query.clone();
-                                move |_, _, cx| {
-                                    if let Some(workspace) = workspace.upgrade() {
-                                        workspace.update(cx, |workspace, cx| {
-                                            workspace.bookmark_search(
-                                                query.clone(),
-                                                match_case,
-                                                sort,
-                                                cx,
-                                            );
-                                        });
-                                    }
+                        ui.choice(
+                            option(
+                                "search-match-case",
+                                assets::IconName::CaseSensitive,
+                                text("Match case", "Skill store og små"),
+                            ),
+                            match_case,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.match_case = !this.match_case;
+                            this.schedule_search(cx);
+                        })),
+                    )
+                    .child(
+                        ui.choice(
+                            option(
+                                "search-replace-toggle",
+                                assets::IconName::Replace,
+                                text("Replace", "Erstatt"),
+                            ),
+                            replace_open,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.replace_open = !this.replace_open;
+                            this.pending_replace = None;
+                            this.replace_message = None;
+                            cx.notify();
+                        })),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        option("search-sort", assets::IconName::ArrowDownUp, order(sort))
+                            .min_h(ui.target)
+                            .tooltip(text("Order of the results", "Rekkefølgen på treffene"))
+                            .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, {
+                                let view = this.clone();
+                                move |menu, _, _| {
+                                    [
+                                        SearchSort::Relevance,
+                                        SearchSort::Filename,
+                                        SearchSort::Modified,
+                                        SearchSort::Created,
+                                    ]
+                                    .into_iter()
+                                    .fold(
+                                        menu,
+                                        |menu, choice| {
+                                            let view = view.clone();
+                                            menu.item(
+                                                PopupMenuItem::new(order(choice))
+                                                    .checked(choice == sort)
+                                                    .on_click(move |_, _, cx| {
+                                                        view.update(cx, |this, cx| {
+                                                            this.sort = choice;
+                                                            this.schedule_search(cx);
+                                                        });
+                                                    }),
+                                            )
+                                        },
+                                    )
                                 }
                             }),
                     )
                     .child(
-                        Button::new("search-match-case")
-                            .ghost()
-                            .small()
-                            .label(if norwegian {
-                                "Skil store/små"
-                            } else {
-                                "Match case"
-                            })
-                            .selected(match_case)
-                            .toggled(match_case)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.match_case = !this.match_case;
-                                this.schedule_search(cx);
-                            })),
+                        option(
+                            "bookmark-search",
+                            assets::IconName::Bookmark,
+                            text("Bookmark", "Bokmerk"),
+                        )
+                        .min_h(ui.target)
+                        .tooltip(text(
+                            "Keep this search among the bookmarks",
+                            "Ta vare på søket blant bokmerkene",
+                        ))
+                        .disabled(query.is_empty() || bookmark_root.is_none())
+                        .on_click({
+                            let workspace = self.workspace.clone();
+                            let query = query.clone();
+                            move |_, _, cx| {
+                                if let Some(workspace) = workspace.upgrade() {
+                                    workspace.update(cx, |workspace, cx| {
+                                        workspace.bookmark_search(
+                                            query.clone(),
+                                            match_case,
+                                            sort,
+                                            cx,
+                                        );
+                                    });
+                                }
+                            }
+                        }),
                     )
-                    .child(
-                        Button::new("search-sort")
-                            .ghost()
-                            .small()
-                            .label(match sort {
-                                SearchSort::Relevance => {
-                                    if norwegian {
-                                        "Relevans"
-                                    } else {
-                                        "Relevance"
-                                    }
-                                }
-                                SearchSort::Filename => {
-                                    if norwegian {
-                                        "Filnavn"
-                                    } else {
-                                        "Filename"
-                                    }
-                                }
-                                SearchSort::Modified => {
-                                    if norwegian {
-                                        "Endret"
-                                    } else {
-                                        "Modified"
-                                    }
-                                }
-                                SearchSort::Created => {
-                                    if norwegian {
-                                        "Opprettet"
-                                    } else {
-                                        "Created"
-                                    }
-                                }
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.sort = match this.sort {
-                                    SearchSort::Relevance => SearchSort::Filename,
-                                    SearchSort::Filename => SearchSort::Modified,
-                                    SearchSort::Modified => SearchSort::Created,
-                                    SearchSort::Created => SearchSort::Relevance,
-                                };
-                                this.schedule_search(cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("search-replace-toggle")
-                            .toggled(replace_open)
-                            .ghost()
-                            .small()
-                            .label(if replace_open {
-                                if norwegian {
-                                    "Skjul erstatning"
-                                } else {
-                                    "Hide replace"
-                                }
-                            } else if norwegian {
-                                "Erstatt"
-                            } else {
-                                "Replace"
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.replace_open = !this.replace_open;
-                                this.pending_replace = None;
-                                this.replace_message = None;
-                                cx.notify();
-                            })),
-                    ),
-            )
+            })
             .when(replace_open, |this| {
                 this.child(match pending_replace.as_ref() {
                     Some(plan) => {
@@ -1021,7 +1041,8 @@ impl Render for ProjectSearch {
                                         .min_w_0()
                                         .child(
                                             div()
-                                                .text_label()
+                                                .text_size(px(13.))
+                                                .font_weight(FontWeight::MEDIUM)
                                                 .truncate()
                                                 .text_color(theme.foreground)
                                                 .child(note_title),
@@ -1101,7 +1122,7 @@ impl Render for ProjectSearch {
                                             div()
                                                 .flex_1()
                                                 .min_w_0()
-                                                .text_caption()
+                                                .text_label()
                                                 .when(!is_match, |row| row.truncate())
                                                 .text_color(if is_match {
                                                     theme.foreground
@@ -1177,7 +1198,7 @@ impl Render for ProjectSearch {
                                                         div()
                                                             .flex_1()
                                                             .min_w_0()
-                                                            .text_label()
+                                                            .text_size(px(13.))
                                                             .truncate()
                                                             .text_color(theme.foreground)
                                                             .when(selected, |title| {
@@ -1208,7 +1229,7 @@ impl Render for ProjectSearch {
                                             )
                                             .child(
                                                 div()
-                                                    .text_caption()
+                                                    .text_label()
                                                     .text_color(theme.muted_foreground)
                                                     .truncate()
                                                     .child(emphasize(

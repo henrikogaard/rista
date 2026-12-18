@@ -106,12 +106,27 @@ pub(super) fn prioritize(available: &[PaletteCmd], vault: bool, note: bool) -> V
     commands
 }
 
+/// The mark for a file by its kind, the same one the file tree shows.
+pub(crate) fn file_icon(path: &Path) -> assets::IconName {
+    let ext = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_ascii_lowercase);
+    match ext.as_deref() {
+        Some("md" | "markdown") => assets::IconName::FileText,
+        Some("base") => assets::IconName::Database,
+        Some("canvas") => assets::IconName::LayoutDashboard,
+        Some(ext) if IMAGE_EXTS.contains(&ext) => assets::IconName::FileImage,
+        _ => assets::IconName::File,
+    }
+}
+
 pub(super) fn path_item(path: &Path, root: Option<&Path>) -> CommandItem {
     let is_dir = path.is_dir();
     let icon = if is_dir {
         assets::IconName::Folder
     } else {
-        assets::IconName::File
+        file_icon(path)
     };
     let relative_path = root
         .and_then(|root| path.strip_prefix(root).ok())

@@ -10582,6 +10582,37 @@ impl Workspace {
             );
             return;
         }
+        // Live and Preview show the properties in the note itself, where each
+        // row edits in place: open that strip. Source shows the YAML, and a
+        // hidden strip has no rows to open, so those keep the list.
+        if self.settings.view_mode != ViewMode::Source
+            && self.settings.properties_visibility != crate::settings::PropertiesVisibility::Hidden
+        {
+            let text = doc.read(cx).editor.read(cx).value().to_string();
+            let listed = !properties::properties(&text).is_empty();
+            if !listed && properties::frontmatter_span(&text).is_none() {
+                self.show_add_property_dialog(window, cx);
+                return;
+            }
+            // A block that is there but lists nothing, such as YAML that
+            // does not parse, has no rows to open: that keeps the list too.
+            if listed {
+                doc.update(cx, |doc, cx| {
+                    doc.callout_folds.open_properties();
+                    doc.reveal_preview_line(0, cx);
+                    cx.notify();
+                });
+                if self.settings.view_mode == ViewMode::Live {
+                    if let Some(live) = self.active.and_then(|ix| self.docs[ix].live.clone()) {
+                        live.read(cx)
+                            .scroll_handle()
+                            .set_offset(point(px(0.), px(0.)));
+                    }
+                }
+                window.refresh();
+                return;
+            }
+        }
         let schema = self.vault.read(cx).property_schema.clone();
         properties::open_properties(doc, schema, self.settings.language, window, cx);
     }
@@ -14629,15 +14660,14 @@ impl Workspace {
                 )
                 .into_any_element(),
         };
-        let content = match self.render_note_find(doc, cx) {
-            Some(bar) => v_flex()
-                .size_full()
-                .child(bar)
-                .child(div().flex_1().min_h_0().child(content))
-                .into_any_element(),
-            None => content,
+        // Find takes over the header while it is open, so the note stays put.
+        let header = match self.render_note_find(group, doc, cx) {
+            Some(find) => Some(find),
+            None => self
+                .render_document_header(Some((group, mode)), doc, cx)
+                .map(IntoElement::into_any_element),
         };
-        let content = match self.render_document_header(Some((group, mode)), doc, cx) {
+        let content = match header {
             Some(header) => v_flex()
                 .size_full()
                 .child(header)
@@ -14801,12 +14831,19 @@ impl Workspace {
         if self.zen {
             return None;
         }
+        let mentions_count = doc.read(cx).linked_mentions.len();
+        let crumbs = self.document_crumbs(doc, cx);
+        let tools = pane
+            .and_then(|(group, mode)| self.document_tools(group, mode, mentions_count, cx))
+            .map(IntoElement::into_any_element);
+        Some(self.document_header_row(pane.map(|(group, _)| group), crumbs, tools, cx))
+    }
+
+    /// The path of a note as links: its folders, then its own name.
+    fn document_crumbs(&self, doc: &Entity<Document>, cx: &mut Context<Self>) -> Stateful<Div> {
         let ui = Metrics::get(cx);
         let theme = cx.theme().colors;
-        let (path, mentions_count) = {
-            let doc = doc.read(cx);
-            (doc.path.clone(), doc.linked_mentions.len())
-        };
+        let path = doc.read(cx).path.clone();
         let view = cx.entity();
 
         let mut crumbs = h_flex()
@@ -14878,33 +14915,40 @@ impl Workspace {
                 .unwrap_or_default();
             crumbs = crumbs.child(div().truncate().text_color(theme.foreground).child(name));
         }
+        crumbs
+    }
 
-        let document_tools =
-            pane.and_then(|(group, mode)| self.document_tools(group, mode, mentions_count, cx));
-
-        Some(
-            ui.page_header()
-                .when_some(pane, |header, (group, _)| {
-                    let current = self.document_headers.get(&group).copied();
-                    let ws = cx.weak_entity();
-                    header.on_prepaint(move |bounds, window, _| {
-                        if bounds.size.width > px(0.) && current != Some(bounds) {
-                            let ws = ws.clone();
-                            window.on_next_frame(move |_, cx| {
-                                let _ = ws.update(cx, |ws, cx| {
-                                    if ws.document_headers.insert(group, bounds) != Some(bounds) {
-                                        ws.document_headers
-                                            .retain(|g, _| ws.layout.selected(*g).is_some());
-                                        cx.notify();
-                                    }
-                                });
+    /// One header row: the path, then whatever belongs to the right of it.
+    /// The row reports its bounds, which the tools use to decide what fits.
+    fn document_header_row(
+        &self,
+        group: Option<GroupId>,
+        crumbs: Stateful<Div>,
+        trailing: Option<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        Metrics::get(cx)
+            .page_header()
+            .when_some(group, |header, group| {
+                let current = self.document_headers.get(&group).copied();
+                let ws = cx.weak_entity();
+                header.on_prepaint(move |bounds, window, _| {
+                    if bounds.size.width > px(0.) && current != Some(bounds) {
+                        let ws = ws.clone();
+                        window.on_next_frame(move |_, cx| {
+                            let _ = ws.update(cx, |ws, cx| {
+                                if ws.document_headers.insert(group, bounds) != Some(bounds) {
+                                    ws.document_headers
+                                        .retain(|g, _| ws.layout.selected(*g).is_some());
+                                    cx.notify();
+                                }
                             });
-                        }
-                    })
+                        });
+                    }
                 })
-                .child(crumbs)
-                .when_some(document_tools, |row, tools| row.child(tools)),
-        )
+            })
+            .child(crumbs)
+            .children(trailing)
     }
 
     /// The editor plus the paste/drop handlers that turn images into
@@ -16195,9 +16239,9 @@ impl Render for Workspace {
 }
 
 impl Workspace {
-    /// The floating hover-preview card: note title + the first few
-    /// non-empty body lines, anchored next to the cursor and clamped
-    /// inside the window.
+    /// The card a link shows on hover: the note's name, the folder it is in
+    /// and how it begins. It opens below the pointer, or above it near the
+    /// foot of the window, and never under the pointer itself.
     fn render_peek_card(
         &self,
         kind: &PeekKind,
@@ -16206,8 +16250,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
-        let (title, excerpt): (String, Vec<String>) = match kind {
-            PeekKind::Footnote(label, body) => (format!("[{label}]"), preview_lines(body, None, 4)),
+        let (icon, title, place, excerpt) = match kind {
+            PeekKind::Footnote(label, body) => (
+                assets::IconName::Superscript,
+                format!("{} {label}", self.tr("Footnote", "Fotnote")),
+                None,
+                preview_lines(body, None, 3),
+            ),
             PeekKind::Note(path) | PeekKind::Wikilink(path) => {
                 let title = path
                     .file_stem()
@@ -16215,53 +16264,103 @@ impl Workspace {
                     .unwrap_or_default();
                 let excerpt: Vec<String> = std::fs::read_to_string(path)
                     .ok()
-                    .map(|text| preview_lines(&text, Some(&title), 4))
+                    .map(|text| preview_lines(&text, Some(&title), 3))
                     .unwrap_or_default();
-                (title, excerpt)
+                let root = self.vault.read(cx).root.clone();
+                let place = root
+                    .and_then(|root| path.parent()?.strip_prefix(root).ok().map(Path::to_owned))
+                    .map(|folder| folder.to_string_lossy().replace('\\', "/"))
+                    .filter(|folder| !folder.is_empty());
+                (assets::IconName::FileText, title, place, excerpt)
             }
         };
         let viewport = window.bounds().size;
-        let w = px(340.);
+        let w = px(PEEK_WIDTH).min(viewport.width - px(16.));
         let left = (pos.x + px(12.))
-            .min(viewport.width - w - px(12.))
-            .max(px(4.));
-        // Below the cursor normally, above it near the window's foot.
-        let top = if pos.y > viewport.height - px(240.) {
-            pos.y - px(180.)
-        } else {
-            pos.y + px(18.)
-        };
+            .min(viewport.width - w - px(8.))
+            .max(px(8.));
+        // Below the pointer when there is room, else on the side with more.
+        let under = viewport.height - pos.y - px(26.);
+        let over = pos.y - px(20.);
+        let below = under >= px(PEEK_ROOM - 24.) || under >= over;
+        let room = if below { under } else { over };
+        let empty = excerpt.is_empty();
         v_flex()
             .id("peek-card")
             .absolute()
             .left(left)
-            .top(top)
+            // Growing away from the pointer keeps the link under it in view.
+            .when(below, |card| card.top(pos.y + px(18.)))
+            .when(!below, |card| {
+                card.bottom(viewport.height - pos.y + px(12.))
+            })
             .w(w)
-            .gap_1()
+            .max_h(px(PEEK_ROOM - 24.).min(room).max(px(0.)))
+            .overflow_hidden()
+            .gap(px(6.))
             .p_3()
             .bg(theme.popover)
             .border_1()
             .border_color(theme.border)
-            .rounded(theme.radius)
+            .rounded(theme.radius_lg)
             .shadow_md()
             .child(
-                div()
-                    .text_label()
-                    .font_semibold()
-                    .text_color(theme.foreground)
-                    .truncate()
-                    .child(title),
+                h_flex()
+                    .w_full()
+                    .gap(px(6.))
+                    .items_center()
+                    .child(
+                        Icon::new(icon)
+                            .size_3p5()
+                            .flex_none()
+                            .text_color(theme.muted_foreground),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .font_semibold()
+                            .text_color(theme.popover_foreground)
+                            .truncate()
+                            .child(title),
+                    )
+                    .when_some(place, |row, place| {
+                        row.child(
+                            div()
+                                .flex_none()
+                                .max_w(relative(0.45))
+                                .text_caption()
+                                .text_color(theme.muted_foreground)
+                                .truncate()
+                                .child(place),
+                        )
+                    }),
             )
             .children(excerpt.into_iter().map(|line| {
                 div()
                     .w_full()
-                    .text_caption()
-                    .text_color(theme.muted_foreground)
-                    .truncate()
+                    .text_size(px(13.))
+                    .line_height(relative(1.45))
+                    .text_color(theme.popover_foreground.opacity(0.86))
+                    .line_clamp(3)
                     .child(line)
             }))
+            .when(empty, |card| {
+                card.child(
+                    div()
+                        .text_label()
+                        .text_color(theme.muted_foreground)
+                        .child(self.tr("Nothing written yet", "Ingenting skrevet ennå")),
+                )
+            })
     }
 }
+
+/// Width of the card a link shows on hover, and the room it may need below
+/// the pointer before it opens above instead.
+const PEEK_WIDTH: f32 = 360.;
+const PEEK_ROOM: f32 = 260.;
 
 /// Leave room for actual text in short panes. The crop follows the rendered
 /// height, including when a split or the Find bar reduces the available space.
