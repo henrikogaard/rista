@@ -313,7 +313,7 @@ impl Workspace {
                             this.vault.update(cx, |vault, cx| vault.refresh_after_move(&changed, cx));
                             this.note_status(format!("{} · {}", lang.text("Files updated", "Filer oppdatert"), changed.len()), cx);
                         }
-                        Err(crate::note_composer::ComposeError::ExternalChange) => this.note_status(
+                        Err(crate::note_composer::ComposeError::ExternalChange) => this.note_problem(
                             lang.text("Check the move and save or resolve affected edits first.", "Kontroller flyttingen og lagre eller løs berørte endringer først."), cx),
                         Err(err) => this.note_problem(err.message(lang == Language::Norwegian), cx),
                     }

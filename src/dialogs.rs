@@ -626,13 +626,20 @@ pub(crate) fn home_path(path: &std::path::Path) -> String {
 /// A path to read, not to type: from the vault's own folder when it is
 /// inside the vault, else with `~`. A long one keeps both ends, because the
 /// start says which disk or account and the end says which file.
+///
+/// Not for a place where someone agrees to a path: use [`whole_path`] there.
 pub(crate) fn shown_path(path: &std::path::Path, vault: Option<&std::path::Path>) -> String {
+    shortened(&whole_path(path, vault))
+}
+
+/// As [`shown_path`], with every folder kept.
+pub(crate) fn whole_path(path: &std::path::Path, vault: Option<&std::path::Path>) -> String {
     let inside = vault
         .and_then(|root| path.strip_prefix(root).ok())
         .filter(|rest| !rest.as_os_str().is_empty());
     match inside {
-        Some(rest) => shortened(&rest.display().to_string()),
-        None => shortened(&home_path(path)),
+        Some(rest) => rest.display().to_string(),
+        None => home_path(path),
     }
 }
 
@@ -687,7 +694,7 @@ fn tilde(path: &std::path::Path, home: Option<&std::path::Path>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{command_line, shortened, shown_path, tilde, DialogSize};
+    use super::{command_line, shortened, shown_path, tilde, whole_path, DialogSize};
     use std::path::Path;
 
     #[test]
@@ -724,6 +731,16 @@ mod tests {
             "/Volumes/Data/Coast Journal"
         );
         assert_eq!(shown_path(Path::new("/tmp/a.md"), Some(vault)), "/tmp/a.md");
+        // Where a path is agreed to, no folder is left out.
+        let deep = vault.join("Archive/2024/Field recordings/Outer islands/Herføl.md");
+        assert_eq!(
+            whole_path(&deep, Some(vault)),
+            "Archive/2024/Field recordings/Outer islands/Herføl.md"
+        );
+        assert_ne!(
+            shown_path(&deep, Some(vault)),
+            whole_path(&deep, Some(vault))
+        );
     }
 
     #[test]

@@ -466,13 +466,26 @@ impl Workspace {
                 }) {
                     self.close_tab_now(ix, window, cx);
                 }
-                self.inbox_undo.push(InboxUndo::Trashed { trashed });
+                self.inbox_undo.push(InboxUndo::Trashed {
+                    trashed: trashed.clone(),
+                });
                 self.vault.update(cx, |vault, cx| vault.refresh(cx));
                 self.reload_inbox_page(cx);
                 self.note_action(
                     self.tr("Moved to trash", "Flyttet til papirkurven"),
                     self.tr("Undo", "Angre"),
-                    |this, window, cx| this.undo_inbox(window, cx),
+                    move |this, window, cx| {
+                        // Another step may have been taken since. Bring this
+                        // one to the top, so Undo restores the note it names.
+                        let mine = this.inbox_undo.iter().rposition(|step| {
+                            matches!(step, InboxUndo::Trashed { trashed: name } if *name == trashed)
+                        });
+                        if let Some(ix) = mine {
+                            let step = this.inbox_undo.remove(ix);
+                            this.inbox_undo.push(step);
+                            this.undo_inbox(window, cx);
+                        }
+                    },
                     cx,
                 );
             }

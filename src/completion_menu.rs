@@ -6,7 +6,9 @@
 //! hands its rows to this menu and answers the editor with nothing. The editor
 //! still decides when a completion starts; Rísta decides how it looks.
 
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt;
@@ -121,6 +123,30 @@ impl RowMeta {
     }
 }
 
+/// How much of a note is read to show how it begins. The arrow keys can
+/// cross many rows in a moment, and a note can be large.
+const HEAD: u64 = 4096;
+
+/// The start of the file at `path`, ending at a whole line when cut short.
+fn head(path: &Path) -> Option<String> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(HEAD)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    Some(whole_lines(&bytes, bytes.len() as u64 == HEAD))
+}
+
+/// `bytes` as text. A cut may have split the last line, or a letter in it.
+fn whole_lines(bytes: &[u8], cut: bool) -> String {
+    let end = match bytes.iter().rposition(|byte| *byte == b'\n') {
+        Some(newline) if cut => newline,
+        _ => bytes.len(),
+    };
+    String::from_utf8_lossy(&bytes[..end]).into_owned()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Key {
     Up,
@@ -137,24 +163,21 @@ struct Row {
     shortcut: Option<SharedString>,
 }
 
-/// The one menu that is open, if any. The workspace asks it first when a key
-/// arrives, before lists continue, blocks split or the caret moves.
+/// The menu that is open in each window, if any. The workspace asks it first
+/// when a key arrives, before lists continue, blocks split or the caret moves.
 #[derive(Default)]
-struct OpenMenu(Option<WeakEntity<CompletionMenu>>);
+struct OpenMenus(HashMap<WindowId, WeakEntity<CompletionMenu>>);
 
-impl Global for OpenMenu {}
+impl Global for OpenMenus {}
 
 /// Give `key` to the open menu of this window. False when none took it.
 pub(crate) fn key(key: Key, window: &mut Window, cx: &mut App) -> bool {
     let Some(menu) = cx
-        .try_global::<OpenMenu>()
-        .and_then(|open| open.0.as_ref()?.upgrade())
+        .try_global::<OpenMenus>()
+        .and_then(|open| open.0.get(&window.window_handle().window_id())?.upgrade())
     else {
         return false;
     };
-    if menu.read(cx).window != window.window_handle() {
-        return false;
-    }
     menu.update(cx, |menu, cx| menu.key(key, window, cx))
 }
 
@@ -241,13 +264,19 @@ impl CompletionMenu {
         self.scroll = ScrollHandle::new();
         self.refresh_preview();
         if self.open {
-            cx.set_global(OpenMenu(Some(cx.weak_entity())));
+            let menu = cx.weak_entity();
+            cx.default_global::<OpenMenus>()
+                .0
+                .insert(self.window.window_id(), menu);
         }
         cx.notify();
     }
 
-    pub(crate) fn dismiss(&mut self, cx: &mut Context<Self>) {
+    /// Put the menu away. False when it was not open.
+    pub(crate) fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
+        let open = self.open;
         self.close(cx);
+        open
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
@@ -261,6 +290,12 @@ impl CompletionMenu {
 
     fn key(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.open || self.rows.is_empty() {
+            return false;
+        }
+        // The keys are for the editor the rows belong to. Anywhere else the
+        // menu has outlived its moment.
+        if !self.editor.read(cx).focus_handle(cx).is_focused(window) {
+            self.close(cx);
             return false;
         }
         match key {
@@ -305,7 +340,7 @@ impl CompletionMenu {
             let stem = path
                 .file_stem()
                 .map(|stem| stem.to_string_lossy().to_string());
-            let lines = std::fs::read_to_string(&path)
+            let lines = head(&path)
                 .map(|text| crate::app::preview_lines(&text, stem.as_deref(), 2))
                 .unwrap_or_default();
             (path, lines)
@@ -355,6 +390,10 @@ impl CompletionMenu {
             .detail
             .clone()
             .filter(|detail| !detail.trim().is_empty() && detail != "\u{a0}");
+        let spoken = match &detail {
+            Some(detail) => format!("{}, {detail}", row.item.label),
+            None => row.item.label.clone(),
+        };
         let quiet = if selected {
             accent_foreground.opacity(0.72)
         } else {
@@ -377,6 +416,9 @@ impl CompletionMenu {
             .child(
                 h_flex()
                     .id(("completion-row", ix))
+                    .role(Role::ListBoxOption)
+                    .aria_label(spoken)
+                    .aria_selected(selected)
                     .w_full()
                     .h(ui.row)
                     .px(px(8.))
@@ -551,8 +593,20 @@ impl Render for CompletionMenu {
 
 #[cfg(test)]
 mod tests {
-    use super::{RowIcon, RowMeta};
+    use super::{whole_lines, RowIcon, RowMeta};
     use lsp_types::CompletionItem;
+
+    #[test]
+    fn a_cut_note_ends_at_a_whole_line() {
+        assert_eq!(whole_lines(b"One\nTwo", false), "One\nTwo");
+        // The cut fell inside "Tw" and inside the two bytes of "ø".
+        assert_eq!(whole_lines(b"One\nTw", true), "One");
+        assert_eq!(
+            whole_lines("Herf\u{f8}l\n\u{f8}".as_bytes(), true),
+            "Herføl"
+        );
+        assert_eq!(whole_lines(&"Herføl".as_bytes()[..5], true), "Herf\u{fffd}");
+    }
 
     #[test]
     fn row_meta_survives_the_trip_through_a_completion_item() {

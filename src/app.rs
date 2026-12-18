@@ -354,6 +354,8 @@ pub struct Workspace {
     /// while it is open.
     date_sub: Option<Subscription>,
     status_note: Option<toast::Toast>,
+    /// A problem that a later note covers. It returns when the note leaves.
+    status_held: Option<toast::Toast>,
     /// Bumped on every status update so an old expiry timer can't
     /// clear a newer note.
     status_epoch: u64,
@@ -2161,6 +2163,7 @@ impl Workspace {
             prop_name_input,
             date_sub: None,
             status_note: None,
+            status_held: None,
             status_epoch: 0,
             recent: Vec::new(),
             closed_tabs: Vec::new(),
@@ -2470,7 +2473,7 @@ impl Workspace {
             }
         };
         if self.save_all(cx).is_err() {
-            self.note_status(
+            self.note_problem(
                 self.tr(
                     "Save your changes before switching vaults.",
                     "Lagre endringene før du bytter hvelv.",
@@ -2546,7 +2549,7 @@ impl Workspace {
         self.settings.last_vault = Some(root.clone());
         self.remember_vault(&root);
         self.persist_settings(cx);
-        self.status_note = None;
+        self.clear_notes();
         self.open_folder_page(root, window, cx);
         if !self.restoring_session {
             self.queue_vault_settings_offer(window, cx);
@@ -3662,10 +3665,7 @@ impl Workspace {
                             tab.preview = false;
                         }
                     }
-                    // Writing on puts a note away. A problem waits to be read.
-                    if this.status_note.as_ref().is_some_and(|toast| !toast.stays()) {
-                        this.status_note = None;
-                    }
+                    this.settle_note();
                     cx.notify();
                 }
                 DocumentEvent::Selection => this.source_position(changed_doc, false, cx),
@@ -15490,7 +15490,7 @@ impl Workspace {
             .filter_map(|src| copy_into(&dir, src))
             .collect();
         if copied.is_empty() {
-            self.note_status(
+            self.note_problem(
                 if paths.iter().any(|p| p.is_dir()) {
                     self.tr(
                         "Folders can't be dropped in yet. Drop the files inside instead.",

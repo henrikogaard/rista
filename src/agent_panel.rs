@@ -2445,8 +2445,9 @@ impl Render for AgentPanel {
                                             div()
                                                 .text_caption()
                                                 .text_color(theme.muted_foreground)
-                                                .truncate()
-                                                .child(crate::dialogs::shown_path(
+                                                // The file an approval writes to: every
+                                                // folder shows, on as many lines as it takes.
+                                                .child(crate::dialogs::whole_path(
                                                     &path,
                                                     self.conversation_root
                                                         .as_deref()

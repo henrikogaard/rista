@@ -67,6 +67,15 @@ impl Toast {
     }
 }
 
+/// The problem to bring back when the new card leaves. A note that covers an
+/// open problem keeps it. A new problem takes the place of an older one.
+fn held(before: Option<Toast>, held: Option<Toast>, new_stays: bool) -> Option<Toast> {
+    if new_stays {
+        return None;
+    }
+    before.filter(Toast::stays).or(held)
+}
+
 impl Workspace {
     /// Say what just happened. Long messages stay longer.
     pub(crate) fn note_status(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -100,13 +109,14 @@ impl Workspace {
         self.status_epoch += 1;
         let epoch = self.status_epoch;
         let shown = toast.shown_for();
-        self.status_note = Some(toast);
+        let before = self.status_note.replace(toast);
+        self.status_held = held(before, self.status_held.take(), shown.is_none());
         if let Some(shown) = shown {
             cx.spawn(async move |this: WeakEntity<Self>, cx| {
                 smol::Timer::after(shown).await;
                 let _ = this.update(&mut *cx, |this, cx| {
                     if this.status_epoch == epoch {
-                        this.status_note = None;
+                        this.put_note_away();
                         cx.notify();
                     }
                 });
@@ -114,6 +124,29 @@ impl Workspace {
             .detach();
         }
         cx.notify();
+    }
+
+    /// Take the card down. A problem a note had covered comes back: it was
+    /// never closed.
+    pub(super) fn put_note_away(&mut self) {
+        self.status_note = self.status_held.take();
+    }
+
+    /// Writing on puts a note away. A problem waits to be read.
+    pub(super) fn settle_note(&mut self) {
+        if self
+            .status_note
+            .as_ref()
+            .is_some_and(|toast| !toast.stays())
+        {
+            self.put_note_away();
+        }
+    }
+
+    /// Nothing said so far concerns what is open now.
+    pub(super) fn clear_notes(&mut self) {
+        self.status_note = None;
+        self.status_held = None;
     }
 
     /// The card. It never takes the keyboard; a click puts it away.
@@ -124,7 +157,7 @@ impl Workspace {
         let problem = toast.tone == Tone::Problem;
         let dismiss = || {
             cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.status_note = None;
+                this.put_note_away();
                 cx.notify();
             })
         };
@@ -191,7 +224,7 @@ impl Workspace {
                                 .label(label)
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
-                                    this.status_note = None;
+                                    this.put_note_away();
                                     run(this, window, cx);
                                     cx.notify();
                                 })),
@@ -214,8 +247,29 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Toast, Tone, ACTION_TIME};
+    use super::{held, Toast, Tone, ACTION_TIME};
     use std::rc::Rc;
+
+    #[test]
+    fn a_note_covers_a_problem_without_closing_it() {
+        let problem = || Some(Toast::new("Could not save", Tone::Problem));
+        let note = || Some(Toast::new("Copied", Tone::Note));
+        let text = |toast: Option<Toast>| toast.map(|toast| toast.message.to_string());
+        // A note over an open problem: the problem waits behind it.
+        assert_eq!(
+            text(held(problem(), None, false)).as_deref(),
+            Some("Could not save")
+        );
+        // A second note leaves the same problem waiting.
+        assert_eq!(
+            text(held(note(), problem(), false)).as_deref(),
+            Some("Could not save")
+        );
+        // A note over a note holds nothing, and a new problem replaces the old.
+        assert_eq!(text(held(note(), None, false)), None);
+        assert_eq!(text(held(problem(), None, true)), None);
+        assert_eq!(text(held(note(), problem(), true)), None);
+    }
 
     #[test]
     fn a_problem_stays_and_a_note_leaves() {

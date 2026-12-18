@@ -79,6 +79,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if let Some(plan) = self.commit_move(&source, &destination, None, window, cx) {
+            let moved = plan.clone();
             self.move_undo.push(plan);
             let message = if source.file_name() == destination.file_name() {
                 self.tr("Moved", "Flyttet")
@@ -88,7 +89,7 @@ impl Workspace {
             self.note_action(
                 message,
                 self.tr("Undo", "Angre"),
-                |this, window, cx| this.undo_file_move(window, cx),
+                move |this, window, cx| this.undo_this_move(&moved, window, cx),
                 cx,
             );
         }
@@ -414,7 +415,24 @@ impl Workspace {
         self.persist_tabs(cx);
     }
 
-    pub(super) fn undo_file_move(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Undo `moved` if it is still the last move. A later move may have
+    /// touched the same files, so an older one is left to the explorer.
+    pub(super) fn undo_this_move(
+        &mut self,
+        moved: &Rc<crate::vault_move::MovePlan>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .move_undo
+            .last()
+            .is_some_and(|last| Rc::ptr_eq(last, moved))
+        {
+            self.undo_file_move(window, cx);
+        }
+    }
+
+    fn undo_file_move(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(plan) = self.move_undo.last().cloned() else {
             return;
         };

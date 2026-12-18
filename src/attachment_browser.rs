@@ -292,11 +292,12 @@ impl Browser {
                         if let Some(undo) =
                             ws.commit_checked_move(source, &dest, None, Some(plan), window, cx)
                         {
+                            let moved = undo.clone();
                             ws.move_undo.push(undo);
                             ws.note_action(
                                 ws.tr("Moved", "Flyttet"),
                                 ws.tr("Undo", "Angre"),
-                                |this, window, cx| this.undo_file_move(window, cx),
+                                move |this, window, cx| this.undo_this_move(&moved, window, cx),
                                 cx,
                             );
                         }

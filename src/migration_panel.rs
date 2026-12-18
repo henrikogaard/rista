@@ -479,12 +479,20 @@ impl Render for Migration {
                 v_flex()
                     .gap_1()
                     .child(div().font_semibold().child(name.into_owned()))
-                    .child(
+                    .child({
+                        let whole = self.plan.root.display().to_string();
                         div()
+                            .id("import-root")
+                            .role(Role::Label)
+                            .aria_label(whole.clone())
                             .text_caption()
                             .text_color(theme.muted_foreground)
-                            .child(crate::dialogs::shown_path(&self.plan.root, None)),
-                    )
+                            .child(crate::dialogs::shown_path(&self.plan.root, None))
+                            .tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(whole.clone())
+                                    .build(window, cx)
+                            })
+                    })
                     .child(scope),
             )
             .child(

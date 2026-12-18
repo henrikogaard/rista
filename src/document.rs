@@ -602,12 +602,21 @@ impl Document {
                 .then(|| cx.read_from_clipboard())
                 .flatten()
                 .and_then(|item| item.text());
+            // The first Escape puts an open menu away and stays in Insert.
+            if matches!(key, VimKey::Escape)
+                && weak_document
+                    .update(cx, |document, cx| {
+                        document
+                            .completion_menu
+                            .update(cx, |menu, cx| menu.dismiss(cx))
+                    })
+                    .unwrap_or(false)
+            {
+                window.prevent_default();
+                cx.stop_propagation();
+                return;
+            }
             let Ok(outcome) = weak_document.update(cx, |document, cx| {
-                if matches!(key, VimKey::Escape) {
-                    document
-                        .completion_menu
-                        .update(cx, |menu, cx| menu.dismiss(cx));
-                }
                 document.handle_vim_key(key, clipboard.as_deref(), window, cx)
             }) else {
                 return;
