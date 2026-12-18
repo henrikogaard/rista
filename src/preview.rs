@@ -565,6 +565,24 @@ mod navigation_tests {
     };
 
     #[test]
+    fn a_callout_and_the_properties_never_share_a_fold() {
+        let folds = super::CalloutFolds::default();
+        // Live renders each block on its own, so each callout starts at 0.
+        let (first, second) = (folds.for_quote(0), folds.for_quote(1));
+        first.toggle(0, false);
+        assert!(first.is_folded(0, false));
+        assert!(!second.is_folded(0, false));
+        // Preview keys a callout by its offset in the note.
+        assert!(!folds.is_folded(0, false));
+
+        folds.open_properties();
+        assert!(first.is_folded(0, false));
+        assert!(!first.is_folded(super::PROPERTIES_FOLD, true));
+        first.toggle(super::PROPERTIES_FOLD, true);
+        assert!(folds.is_folded(super::PROPERTIES_FOLD, true));
+    }
+
+    #[test]
     fn folded_properties_show_values_and_skip_the_ones_seen_elsewhere() {
         let yaml = "title: The last ferry\ncover: coast.svg\nstatus: draft\ntags: [fieldwork, '#islands']\nrelated: ['[[Places/Herføl]]']\npinned: true\ndone: false\nrating: 4\nempty: ''\n";
         let map: serde_yaml::Mapping = serde_yaml::from_str(yaml).unwrap();
@@ -1674,24 +1692,69 @@ fn resolve_banner_value(
 /// survives preview re-syncs. Shared between the document, the plugin
 /// instance and the rendered chevron's click handler.
 #[derive(Clone, Default)]
-pub struct CalloutFolds(std::sync::Arc<std::sync::Mutex<std::collections::HashMap<usize, bool>>>);
+pub struct CalloutFolds {
+    state: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<usize, bool>>>,
+    /// Added to every key. Live renders one block at a time, and each block
+    /// counts its offsets from zero.
+    base: usize,
+}
+
+/// The fold key of a note's own properties. A note has one such block, and
+/// no callout can start at this offset.
+const PROPERTIES_FOLD: usize = usize::MAX;
+
+/// Where the keys of Live's quotes begin, clear of the offsets Preview uses,
+/// and the room each quote has for the callouts nested in it.
+const LIVE_FOLDS: usize = usize::MAX / 2;
+const LIVE_QUOTE: usize = 1 << 20;
 
 impl CalloutFolds {
+    /// The same folds for the quote that is number `ordinal` among a note's
+    /// quotes. Each gets keys of its own, and typing elsewhere in the note
+    /// does not move them the way an offset would.
+    pub(crate) fn for_quote(&self, ordinal: usize) -> Self {
+        Self {
+            state: self.state.clone(),
+            base: LIVE_FOLDS.saturating_add(ordinal.saturating_mul(LIVE_QUOTE)),
+        }
+    }
+
+    fn key(&self, key: usize) -> usize {
+        if key == PROPERTIES_FOLD {
+            key
+        } else {
+            self.base.saturating_add(key).min(PROPERTIES_FOLD - 1)
+        }
+    }
+
     fn is_folded(&self, key: usize, default: bool) -> bool {
-        self.0
+        self.state
             .lock()
             .ok()
-            .and_then(|m| m.get(&key).copied())
+            .and_then(|m| m.get(&self.key(key)).copied())
             .unwrap_or(default)
     }
 
     fn toggle(&self, key: usize, default: bool) {
-        if let Ok(mut map) = self.0.lock() {
+        let key = self.key(key);
+        if let Ok(mut map) = self.state.lock() {
             let current = map.get(&key).copied().unwrap_or(default);
             map.insert(key, !current);
         }
     }
+
+    /// Open the note's own properties, whatever the default is.
+    pub(crate) fn open_properties(&self) {
+        if let Ok(mut map) = self.state.lock() {
+            map.insert(PROPERTIES_FOLD, false);
+        }
+    }
 }
+
+/// Width of the name column in the open properties, and the size of the
+/// values beside it.
+const PROPERTY_KEY: f32 = 132.;
+const PROPERTY_TEXT: f32 = 13.;
 
 /// Key, editable text, display text, link targets and type glyph.
 type PropEntry = (
@@ -1742,9 +1805,8 @@ impl MarkdownPlugin for PropertiesPlugin {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        let key = node.position().map(|p| p.start.offset).unwrap_or_default();
         Some(
-            MarkdownNode::new("properties", (entries, key))
+            MarkdownNode::new("properties", (entries, PROPERTIES_FOLD))
                 .text("properties")
                 .markdown(yaml.value.clone()),
         )
@@ -1803,18 +1865,20 @@ impl MarkdownPlugin for PropertiesPlugin {
             for (ix, (k, edit, v, links, kind)) in entries.iter().enumerate() {
                 let mut key_cell = h_flex()
                     .id(("property-key", ix))
-                    .w(px(96.))
+                    .w(px(PROPERTY_KEY))
                     .flex_none()
                     .gap_1()
                     .items_center()
                     .text_size(ui.label)
                     .text_color(theme.muted_foreground)
                     .truncate()
-                    .child({
+                    // A mark centred on the line sits above the lower-case
+                    // letters beside it. Two pixels of lead bring it level.
+                    .child(div().flex_none().pt(px(2.)).child({
                         // The type mark opens the types beside it. Its click
                         // stays there, so the row keeps its own.
                         let mark = Icon::new(*kind)
-                            .size(px(11.))
+                            .size(px(13.))
                             .text_color(theme.muted_foreground);
                         match edit_ctx.clone() {
                             Some(workspace) => {
@@ -1836,9 +1900,9 @@ impl MarkdownPlugin for PropertiesPlugin {
                             }
                             None => div().child(mark).into_any_element(),
                         }
-                    })
+                    }))
                     .child(k.clone());
-                let mut value_cell = div().flex_1().text_size(ui.label).truncate();
+                let mut value_cell = div().flex_1().text_size(px(PROPERTY_TEXT)).truncate();
                 match links {
                     // All-link values render as accent chips that open
                     // the note — the key cell keeps the edit click.
@@ -1928,7 +1992,7 @@ impl MarkdownPlugin for PropertiesPlugin {
                                     .child(div().text_color(theme.muted_foreground).child(","));
                             }
                         }
-                        value_cell = div().flex_1().text_size(ui.label).child(chips);
+                        value_cell = div().flex_1().text_size(px(PROPERTY_TEXT)).child(chips);
                         if let Some(workspace) = edit_ctx.clone() {
                             let k = k.clone();
                             let edit = edit.clone();
@@ -1998,7 +2062,7 @@ impl MarkdownPlugin for PropertiesPlugin {
                                 }
                                 chips = chips.child(chip);
                             }
-                            value_cell = div().flex_1().text_size(ui.label).child(chips);
+                            value_cell = div().flex_1().text_size(px(PROPERTY_TEXT)).child(chips);
                         } else if *kind == assets::IconName::SquareCheck {
                             // Bool props get the ☐/☑ glyph .base cells use —
                             // the row's toggle-on-click stays the same.
@@ -2070,10 +2134,20 @@ impl MarkdownPlugin for PropertiesPlugin {
                         .cursor_pointer()
                         .hover(|row| row.bg(theme.accent.opacity(0.4)))
                         .child(
-                            div()
+                            h_flex()
+                                .gap_1()
+                                .items_center()
                                 .text_size(ui.label)
                                 .text_color(theme.muted_foreground)
-                                .child(language.text("+ Add property", "+ Legg til egenskap")),
+                                // As wide as a type mark, so the words line
+                                // up with the names above.
+                                .child(
+                                    h_flex()
+                                        .w(ui.target)
+                                        .justify_center()
+                                        .child(Icon::new(assets::IconName::Plus).size(px(13.))),
+                                )
+                                .child(language.text("Add property", "Legg til egenskap")),
                         )
                         .on_click(move |_, window, cx| {
                             let Some(workspace) = workspace.upgrade() else {

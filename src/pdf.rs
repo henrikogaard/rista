@@ -1,12 +1,13 @@
-use crate::workspace_design::TypeScale as _;
+use crate::workspace_design::{find_count, Metrics, TypeScale as _};
 use crate::{pdf_backend as backend, settings::Language};
 use gpui_kit::{
+    assets,
     base::ElementExt,
     component::{
         button::{Button, ButtonVariants},
         h_flex,
         input::{self, Input, InputEvent, InputState},
-        v_flex, ActiveTheme, Disableable, Sizable,
+        v_flex, ActiveTheme, Disableable, Icon, Sizable,
     },
     prelude::FluentBuilder,
     *,
@@ -21,6 +22,14 @@ use std::{
 use unicode_normalization::UnicodeNormalization;
 
 type RasterKey = (usize, u32);
+
+/// Space on each side of a page, and the widest a page gets at 100 %. A
+/// page as wide as a large window is harder to read than one with margins.
+const PAGE_MARGIN: f32 = 24.;
+const PAGE_WIDTH: f32 = 880.;
+
+/// How long typing rests before the search runs.
+const SEARCH_DELAY: std::time::Duration = std::time::Duration::from_millis(250);
 
 fn visible_page_index(scroll: &UniformListScrollHandle, count: usize) -> usize {
     if count == 0 {
@@ -153,6 +162,9 @@ pub struct PdfView {
     raster_tasks: HashMap<RasterKey, Task<()>>,
     load_task: Option<Task<()>>,
     search_task: Option<Task<()>>,
+    search_delay: Option<Task<()>>,
+    /// A query was typed and its search has not started yet.
+    search_waiting: bool,
     selection_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -179,16 +191,28 @@ impl PdfView {
                     }
                 }
             }),
-            cx.subscribe_in(&search_input, window, |this, _, event, _, cx| match event {
-                InputEvent::PressEnter { .. } => this.search(cx),
-                InputEvent::Change => {
+            // Search while typing, once the typing rests. Return and the
+            // arrows then step through what was found.
+            cx.subscribe_in(&search_input, window, |this, _, event, _, cx| {
+                if matches!(event, InputEvent::Change) {
                     this.search_epoch = this.search_epoch.wrapping_add(1);
+                    let epoch = this.search_epoch;
                     this.search_task = None;
                     this.search_results = backend::SearchResults::default();
                     this.search_busy = false;
+                    this.search_waiting = !this.search_input.read(cx).value().trim().is_empty();
+                    this.search_delay = Some(cx.spawn(async move |this: WeakEntity<Self>, cx| {
+                        smol::Timer::after(SEARCH_DELAY).await;
+                        let _ = this.update(&mut *cx, |this, cx| {
+                            if this.search_epoch == epoch {
+                                this.search_waiting = false;
+                                this.search(cx);
+                                cx.notify();
+                            }
+                        });
+                    }));
                     cx.notify();
                 }
-                _ => {}
             }),
         ];
         let mut view = Self {
@@ -218,6 +242,8 @@ impl PdfView {
             raster_tasks: HashMap::new(),
             load_task: None,
             search_task: None,
+            search_delay: None,
+            search_waiting: false,
             selection_task: None,
             _subscriptions: subscriptions,
         };
@@ -326,6 +352,7 @@ impl PdfView {
         }
         self.search_epoch = self.search_epoch.wrapping_add(1);
         let epoch = self.search_epoch;
+        self.search_waiting = false;
         self.search_busy = true;
         self.selected = None;
         let response = backend::search(self.path.clone(), query);
@@ -351,6 +378,37 @@ impl PdfView {
             });
         }));
         cx.notify();
+    }
+
+    /// Return in the field: the next match, or the search itself when the
+    /// typing has not rested long enough for it to have run.
+    fn step_search(&mut self, previous: bool, cx: &mut Context<Self>) {
+        let count = self.search_results.matches.len();
+        if count == 0 {
+            if !self.search_busy {
+                self.search_waiting = false;
+                self.search(cx);
+            }
+            return;
+        }
+        self.search_index = if previous {
+            (self.search_index + count - 1) % count
+        } else {
+            (self.search_index + 1) % count
+        };
+        self.go_to_match(cx);
+        cx.notify();
+    }
+
+    fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_open = false;
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Width of a page on screen at the current zoom.
+    fn page_width(&self) -> f32 {
+        (self.width - PAGE_MARGIN * 2.).clamp(80., PAGE_WIDTH) * self.zoom
     }
 
     fn go_to_match(&mut self, cx: &mut Context<Self>) {
@@ -441,7 +499,7 @@ impl PdfView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let dimensions = self.info.as_ref().unwrap().pages[page];
-        let width = (self.width - 24.).max(80.) * self.zoom;
+        let width = self.page_width();
         let height = width * (dimensions.height / dimensions.width) as f32;
         let raster_width = (width * window.scale_factor()).round().clamp(64., 2048.) as u32;
         self.request_page(page, raster_width, cx);
@@ -541,7 +599,14 @@ impl PdfView {
             .h(px(row_height))
             .items_center()
             .pt_2()
-            .child(content)
+            .gap(px(4.))
+            // The edge keeps white paper apart from a light theme around it.
+            .child(
+                div()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .child(content),
+            )
             .child(
                 div()
                     .text_caption()
@@ -569,86 +634,186 @@ impl Render for PdfView {
                 input.set_placeholder((current + 1).to_string(), window, cx)
             });
         }
-        let result_count = self.search_results.matches.len();
-        let toolbar = h_flex()
-            .flex_wrap()
-            .items_center()
-            .gap_1()
-            .p_1()
+        let ui = Metrics::get(cx);
+        let muted = cx.theme().muted_foreground;
+        let group = || h_flex().flex_none().items_center().gap(px(4.));
+        let pages = group()
             .child(
-                Button::new("pdf-prev")
-                    .ghost()
-                    .small()
-                    .label("‹")
-                    .tooltip(language.text("Previous page", "Forrige side"))
-                    .disabled(current == 0)
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.jump(current.saturating_sub(1), cx)),
-                    ),
-            )
-            .child(Input::new(&self.page_input).w(px(48.)))
-            .child(div().text_caption().child(format!(
-                "{} / {count}",
-                if count == 0 { 0 } else { current + 1 }
-            )))
-            .child(
-                Button::new("pdf-next")
-                    .ghost()
-                    .small()
-                    .label("›")
-                    .tooltip(language.text("Next page", "Neste side"))
-                    .disabled(current + 1 >= count)
-                    .on_click(cx.listener(move |this, _, _, cx| this.jump(current + 1, cx))),
+                ui.tool(
+                    "pdf-prev",
+                    assets::IconName::ChevronLeft,
+                    language.text("Previous page", "Forrige side"),
+                )
+                .disabled(current == 0)
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.jump(current.saturating_sub(1), cx)),
+                ),
             )
             .child(
-                Button::new("pdf-zoom-out")
-                    .ghost()
-                    .small()
-                    .label("−")
-                    .tooltip(language.text("Zoom out", "Zoom ut"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.set_zoom(this.zoom / 1.25, cx);
-                    })),
+                div().w(px(44.)).child(
+                    Input::new(&self.page_input)
+                        .small()
+                        .aria_label(language.text("Go to page", "Gå til side")),
+                ),
+            )
+            .child(
+                div()
+                    .text_label()
+                    .text_color(muted)
+                    .child(language.pick(format!("of {count}"), format!("av {count}"))),
+            )
+            .child(
+                ui.tool(
+                    "pdf-next",
+                    assets::IconName::ChevronRight,
+                    language.text("Next page", "Neste side"),
+                )
+                .disabled(current + 1 >= count)
+                .on_click(cx.listener(move |this, _, _, cx| this.jump(current + 1, cx))),
+            );
+        let zoom = group()
+            .child(
+                ui.tool(
+                    "pdf-zoom-out",
+                    assets::IconName::ZoomOut,
+                    language.text("Zoom out", "Zoom ut"),
+                )
+                .disabled(self.zoom <= 0.5)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.set_zoom(this.zoom / 1.25, cx);
+                })),
             )
             .child(
                 Button::new("pdf-fit")
                     .ghost()
                     .small()
+                    .min_h(ui.target)
+                    .min_w(px(48.))
                     .label(format!("{}%", (self.zoom * 100.).round() as u32))
-                    .tooltip(language.text("Fit width", "Tilpass bredde"))
+                    .tooltip(language.text("Back to 100 %", "Tilbake til 100 %"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.set_zoom(1., cx);
                     })),
             )
             .child(
-                Button::new("pdf-zoom-in")
-                    .ghost()
-                    .small()
-                    .label("+")
-                    .tooltip(language.text("Zoom in", "Zoom inn"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.set_zoom(this.zoom * 1.25, cx);
-                    })),
-            )
-            .child(
-                Button::new("pdf-find")
-                    .ghost()
-                    .small()
-                    .label(language.text("Find", "Finn"))
+                ui.tool(
+                    "pdf-zoom-in",
+                    assets::IconName::ZoomIn,
+                    language.text("Zoom in", "Zoom inn"),
+                )
+                .disabled(self.zoom >= 3.)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.set_zoom(this.zoom * 1.25, cx);
+                })),
+            );
+        let result_count = self.search_results.matches.len();
+        let found = if self.search_busy || self.search_waiting {
+            language.text("Searching…", "Søker…").to_owned()
+        } else {
+            let mut found = find_count(
+                (result_count > 0).then_some(self.search_index),
+                result_count,
+                self.search_input.read(cx).value().trim().is_empty(),
+                language,
+            );
+            if self.search_results.truncated {
+                found.push('+');
+            }
+            found
+        };
+        // Find takes the place of the two tools it would sit beside, in the
+        // same row, so opening it moves nothing.
+        let tools = if self.search_open {
+            group()
+                .id("pdf-find-field")
+                .capture_action::<input::Escape>(cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.close_search(window, cx);
+                }))
+                .capture_action::<input::Enter>(cx.listener(
+                    |this, action: &input::Enter, _, cx| {
+                        cx.stop_propagation();
+                        this.step_search(action.shift, cx);
+                    },
+                ))
+                .child(
+                    div().w(px(220.)).max_w_full().child(
+                        Input::new(&self.search_input)
+                            .small()
+                            .prefix(
+                                Icon::new(assets::IconName::Search)
+                                    .size_3p5()
+                                    .text_color(muted),
+                            )
+                            .suffix(
+                                div()
+                                    .flex_none()
+                                    .text_caption()
+                                    .text_color(muted)
+                                    .child(found.clone()),
+                            )
+                            .aria_label(format!(
+                                "{} · {found}",
+                                language.text("Find in PDF", "Finn i PDF")
+                            )),
+                    ),
+                )
+                .child(
+                    ui.tool(
+                        "pdf-search-prev",
+                        assets::IconName::ChevronUp,
+                        language.text("Previous match (⇧↩)", "Forrige treff (⇧↩)"),
+                    )
+                    .disabled(result_count == 0)
+                    .on_click(cx.listener(|this, _, _, cx| this.step_search(true, cx))),
+                )
+                .child(
+                    ui.tool(
+                        "pdf-search-next",
+                        assets::IconName::ChevronDown,
+                        language.text("Next match (↩)", "Neste treff (↩)"),
+                    )
+                    .disabled(result_count == 0)
+                    .on_click(cx.listener(|this, _, _, cx| this.step_search(false, cx))),
+                )
+                .child(
+                    ui.tool(
+                        "pdf-search-close",
+                        assets::IconName::Close,
+                        language.text("Close Find (Esc)", "Lukk søk (Esc)"),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.close_search(window, cx))),
+                )
+                .into_any_element()
+        } else {
+            group()
+                .child(
+                    ui.tool(
+                        "pdf-find",
+                        assets::IconName::Search,
+                        language.text("Find in PDF", "Finn i PDF"),
+                    )
                     .on_click(cx.listener(|this, _, window, cx| this.focus_search(window, cx))),
-            )
-            .child(
-                Button::new("pdf-copy")
-                    .ghost()
-                    .small()
-                    .label(language.text("Copy", "Kopier"))
+                )
+                .child(
+                    ui.tool(
+                        "pdf-copy",
+                        assets::IconName::Copy,
+                        language.text("Copy the selected text", "Kopier den merkede teksten"),
+                    )
                     .disabled(
                         self.selected
                             .as_ref()
                             .is_none_or(|(_, s)| s.text.is_empty()),
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.copy(cx))),
-            );
+                )
+                .into_any_element()
+        };
+        let toolbar = ui
+            .page_header()
+            .child(pages)
+            .child(group().gap(ui.gap).child(zoom).child(tools));
         let view = cx.entity();
         let max_ratio = self
             .info
@@ -660,7 +825,7 @@ impl Render for PdfView {
                     .fold(1.0, f64::max)
             })
             .unwrap_or(1.);
-        let row_height = ((self.width - 24.).max(80.) * self.zoom * max_ratio as f32) + 32.;
+        let row_height = self.page_width() * max_ratio as f32 + 36.;
         v_flex()
             .size_full()
             .min_w_0()
@@ -673,68 +838,6 @@ impl Render for PdfView {
             )
             .on_action(cx.listener(|this, _: &input::Copy, _, cx| this.copy(cx)))
             .child(toolbar)
-            .when(self.search_open, |column| {
-                column.child(
-                    h_flex()
-                        .flex_wrap()
-                        .gap_1()
-                        .p_1()
-                        .child(Input::new(&self.search_input).w(px(160.)))
-                        .child(
-                            Button::new("pdf-search-submit")
-                                .ghost()
-                                .small()
-                                .label(language.text("Find", "Finn"))
-                                .disabled(self.search_busy)
-                                .on_click(cx.listener(|this, _, _, cx| this.search(cx))),
-                        )
-                        .child(div().text_caption().child(if self.search_busy {
-                            language.text("Searching…", "Søker…").to_string()
-                        } else {
-                            format!(
-                                "{}/{}{}",
-                                if result_count == 0 {
-                                    0
-                                } else {
-                                    self.search_index + 1
-                                },
-                                result_count,
-                                if self.search_results.truncated {
-                                    "+"
-                                } else {
-                                    ""
-                                }
-                            )
-                        }))
-                        .child(
-                            Button::new("pdf-search-next")
-                                .ghost()
-                                .small()
-                                .label("›")
-                                .tooltip(language.text("Next match", "Neste treff"))
-                                .disabled(result_count == 0)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if !this.search_results.matches.is_empty() {
-                                        this.search_index = (this.search_index + 1)
-                                            % this.search_results.matches.len();
-                                        this.go_to_match(cx);
-                                    }
-                                })),
-                        )
-                        .child(
-                            Button::new("pdf-search-close")
-                                .ghost()
-                                .small()
-                                .label("×")
-                                .tooltip(language.text("Close search", "Lukk søk"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.search_open = false;
-                                    this.focus.focus(window, cx);
-                                    cx.notify();
-                                })),
-                        ),
-                )
-            })
             .when_some(self.error, |column, error| {
                 column.child(
                     v_flex()
@@ -798,9 +901,7 @@ impl Render for PdfView {
                             })
                         })
                         .h_full()
-                        .w(px(self
-                            .width
-                            .max((self.width - 24.).max(80.) * self.zoom + 24.)))
+                        .w(px(self.width.max(self.page_width() + PAGE_MARGIN * 2.)))
                         .track_scroll(&self.scroll),
                     ),
             )

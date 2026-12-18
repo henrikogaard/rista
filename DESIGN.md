@@ -154,8 +154,34 @@ fallback such as Menlo.
   set of gaps between blocks, so switching modes keeps the text in place.
   Suppress the extra title when the first heading repeats it. Keep the
   selection toolbar beside the selected text, below it when a heading comes
-  before the block, and the heading rail at the outer edge.
+  before the block, and the heading rail at the outer edge. The toolbar's
+  buttons are ordinary tools with icons, never letters.
   Test with a narrow column, large type and a long title.
+- **Properties** — open, they are rows of a type mark, the name in the muted
+  colour and the value at 13px. A row edits in place and the mark opens the
+  types. **Edit properties** opens this strip; a window lists the properties
+  only where the note shows none, in Source or when they are hidden.
+- **Find** — Find takes the place of the tools in the header it belongs to:
+  the note's header or the PDF toolbar. Opening it moves nothing. The field
+  carries a search mark and, inside its right edge, where the search stands
+  (**3 of 12**, **No results**). Two arrows step between matches. Replace
+  adds one row below with the same field width. Never give Find a strip of
+  its own across the pane.
+- **Link card** — hovering a link shows the note's name, its folder and how
+  it begins, at 13px and wrapped to three lines a paragraph. The card opens
+  below the pointer, or above it near the foot of the window, and never
+  under the pointer.
+- **Suggestions** — the menus after `/` and `[[` are drawn by the editor
+  component at one text size: a name and a muted description. Say what a
+  block is in words, never with its Markdown. Give a note's folder, not its
+  whole path. Colour only the letters the query matched, and list names that
+  start with the query first.
+- **Graph** — a note's dot grows with its links, so the notes a vault turns
+  on stand out. Zooming scales dots only part of the way, so a map fitted to
+  a small panel keeps dots that can be seen and hit.
+- **PDF** — a page has margins and is at most 880px wide at 100 %. The
+  toolbar holds the page, the zoom and two tools with icons, **Find** and
+  **Copy**.
 - **File tree** — `TreeItem` folders before files, depth ≤ 12, dotfiles and
   `.git/node_modules/target/dist` hidden.
 - **Tabs** — use a medium-weight title on a quiet fill for the current tab.
@@ -238,7 +264,14 @@ header image. `[[links]]` become navigable note links. `![[note]]` transcludes
 note content, while `![[image]]` renders an inline image. Callouts become
 titled, collapsible boxes. `^block-id` markers are hidden from prose.
 Database embeds reuse native `.base` views. RaTeX renders supported math
-expressions offline with bundled fonts. See [the preview pipeline](src/preview.rs)
+expressions offline with bundled fonts. Code blocks take the palette's
+syntax colours for Bash, CSS, HTML, JavaScript, JSON, Python, Rust, TOML,
+TypeScript and YAML; the grammars are the `tree-sitter-*` features of
+`gpui-kit` in `Cargo.toml`. Other languages stay plain. Graphite and Mono
+are grey palettes: their code differs in tone, and only keywords take the
+accent. Live dims a link to a note that does not exist yet, colours a
+footnote reference and typesets a formula written on one line as
+`$$ … $$`. See [the preview pipeline](src/preview.rs)
 and [math renderer](src/math.rs) for the supported syntax and fallback paths.
 
 Properties can default to expanded, collapsed, or hidden in Settings. This is

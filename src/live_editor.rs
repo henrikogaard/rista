@@ -6,7 +6,7 @@
 //! raw Markdown boxes or `# ` / `- [ ] ` prefix clutter, syncing continuously
 //! back to the canonical [`Document`] buffer.
 
-use crate::accessibility::{ActionExt, IconButtonExt};
+use crate::accessibility::ActionExt;
 use crate::app::Workspace;
 use crate::document::Document;
 use crate::preview;
@@ -133,6 +133,9 @@ pub struct LiveDocument {
     /// Link/image reference definitions (`[id]: url`) collected across the note so
     /// individually rendered block fragments resolve reference links and images.
     pub reference_definitions: String,
+    /// The footnotes the note defines, by lower-case label. A block rendered
+    /// on its own cannot tell a reference from text in square brackets.
+    pub footnotes: Vec<String>,
 }
 
 /// A visible block index plus how many subsequent blocks are folded beneath it.
@@ -296,6 +299,7 @@ pub fn parse_live_document(raw: &str) -> LiveDocument {
 
     let mut blocks = Vec::new();
     let mut reference_defs: Vec<&str> = Vec::new();
+    let mut footnotes = Vec::new();
     // Blocks and list items arrive in source order. Count each newline once,
     // including frontmatter, instead of scanning every preceding byte per block.
     let mut newlines = raw.match_indices('\n').peekable();
@@ -323,6 +327,9 @@ pub fn parse_live_document(raw: &str) -> LiveDocument {
             if matches!(&child, mdast::Node::Definition(_)) {
                 reference_defs.push(&raw[start..end]);
             }
+            if let mdast::Node::FootnoteDefinition(note) = &child {
+                footnotes.push(note.identifier.to_lowercase());
+            }
             let source = raw[start..end].to_string();
             let kind = match &child {
                 mdast::Node::Heading(h) => BlockKind::Heading(h.depth),
@@ -349,7 +356,14 @@ pub fn parse_live_document(raw: &str) -> LiveDocument {
         body_start,
         blocks,
         reference_definitions: reference_defs.join("\n"),
+        footnotes,
     }
+}
+
+/// How far the selection toolbar sits from the text it acts on: its own
+/// height, which follows the size of a tool, and a small gap.
+fn toolbar_lift(cx: &App) -> Pixels {
+    crate::workspace_design::Metrics::get(cx).target + px(16.)
 }
 
 /// Append document-level reference definitions (`[id]: url`) to a standalone block
@@ -1979,7 +1993,7 @@ impl LiveView {
         let y = if below {
             end.bottom() - first.top() + px(6.)
         } else {
-            start.top() - first.top() - px(36.)
+            start.top() - first.top() - toolbar_lift(cx)
         };
         Some((x, y))
     }
@@ -2000,6 +2014,7 @@ impl LiveView {
             .upgrade()
             .is_some_and(|ws| ws.read(cx).settings().toolbar_layout.show_developer_tools);
         let theme = cx.theme().colors;
+        let ui = crate::workspace_design::Metrics::get(cx);
         let place = self.toolbar_place(place_below, cx);
         Some(
             h_flex()
@@ -2008,14 +2023,13 @@ impl LiveView {
                 .when(place.is_none(), |el| {
                     let el = el.left_0();
                     if place_below {
-                        el.bottom(px(-36.))
+                        el.bottom(-toolbar_lift(cx))
                     } else {
-                        el.top(px(-36.))
+                        el.top(-toolbar_lift(cx))
                     }
                 })
-                .px_1p5()
-                .py_0p5()
-                .gap_0p5()
+                .p(px(4.))
+                .gap(px(2.))
                 .items_center()
                 .rounded(cx.theme().radius_lg)
                 .bg(theme.popover)
@@ -2024,98 +2038,94 @@ impl LiveView {
                 .shadow_md()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
-                    Button::new("live-fmt-bold")
-                        .ghost()
-                        .small()
-                        .label("B")
-                        .named_icon(crate::hotkeys::hint(
-                            cx,
-                            "toggle_bold",
-                            language.text("Bold", "Fet"),
-                        ))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.apply_inline_wrap("**", window, cx);
-                        })),
+                    ui.tool(
+                        "live-fmt-bold",
+                        assets::IconName::Bold,
+                        crate::hotkeys::hint(cx, "toggle_bold", language.text("Bold", "Fet")),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.apply_inline_wrap("**", window, cx);
+                    })),
                 )
                 .child(
-                    Button::new("live-fmt-italic")
-                        .ghost()
-                        .small()
-                        .label("I")
-                        .named_icon(crate::hotkeys::hint(
+                    ui.tool(
+                        "live-fmt-italic",
+                        assets::IconName::Italic,
+                        crate::hotkeys::hint(
                             cx,
                             "toggle_italic",
                             language.text("Italic", "Kursiv"),
-                        ))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.apply_inline_wrap("*", window, cx);
-                        })),
+                        ),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.apply_inline_wrap("*", window, cx);
+                    })),
                 )
                 .child(
-                    Button::new("live-fmt-strike")
-                        .ghost()
-                        .small()
-                        .label("S")
-                        .named_icon(crate::hotkeys::hint(
+                    ui.tool(
+                        "live-fmt-strike",
+                        assets::IconName::Strikethrough,
+                        crate::hotkeys::hint(
                             cx,
                             "toggle_strikethrough",
                             language.text("Strikethrough", "Gjennomstreking"),
-                        ))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.apply_inline_wrap("~~", window, cx);
-                        })),
+                        ),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.apply_inline_wrap("~~", window, cx);
+                    })),
                 )
                 .child(
-                    Button::new("live-fmt-code")
-                        .ghost()
-                        .small()
-                        .icon(assets::IconName::Code)
-                        .named_icon(crate::hotkeys::hint(
+                    ui.tool(
+                        "live-fmt-code",
+                        assets::IconName::Code,
+                        crate::hotkeys::hint(
                             cx,
                             "toggle_code",
                             language.text("Inline code", "Kode"),
-                        ))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.apply_inline_wrap("`", window, cx);
-                        })),
+                        ),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.apply_inline_wrap("`", window, cx);
+                    })),
                 )
                 .child(
-                    Button::new("live-fmt-highlight")
-                        .ghost()
-                        .small()
-                        .icon(assets::IconName::Highlighter)
-                        .named_icon(crate::hotkeys::hint(
+                    ui.tool(
+                        "live-fmt-highlight",
+                        assets::IconName::Highlighter,
+                        crate::hotkeys::hint(
                             cx,
                             "toggle_highlight",
                             language.text("Highlight", "Utheving"),
-                        ))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.apply_inline_wrap("==", window, cx);
-                        })),
+                        ),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.apply_inline_wrap("==", window, cx);
+                    })),
                 )
                 .child(
-                    Button::new("live-fmt-link")
-                        .ghost()
-                        .small()
-                        .icon(assets::IconName::Link2)
-                        .named_icon(language.text("Wikilink", "Wikilenke"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.apply_link_wrap(window, cx);
-                        })),
+                    ui.tool(
+                        "live-fmt-link",
+                        assets::IconName::Link2,
+                        language.text("Wikilink", "Wikilenke"),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.apply_link_wrap(window, cx);
+                    })),
                 )
                 .child(
-                    Button::new("live-fmt-h2")
-                        .ghost()
-                        .small()
-                        .icon(assets::IconName::Heading2)
-                        .named_icon(crate::hotkeys::hint(
+                    ui.tool(
+                        "live-fmt-h2",
+                        assets::IconName::Heading2,
+                        crate::hotkeys::hint(
                             cx,
                             "heading_2",
                             language.text("Heading 2", "Overskrift 2"),
-                        ))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.toggle_heading_block(2, window, cx);
-                        })),
+                        ),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_heading_block(2, window, cx);
+                    })),
                 )
                 .when(developer_tools, |bar| {
                     bar.child(
@@ -2844,8 +2854,29 @@ impl Render for LiveView {
             };
             let body = block_editable_body(&block.kind, &block.source);
             let prepared = prepare(&body);
+            // Each quote keeps the folds of its own callouts.
+            let block_folds = if matches!(block.kind, BlockKind::Blockquote { .. }) {
+                folds.for_quote(
+                    parsed.blocks[..block_ix]
+                        .iter()
+                        .filter(|earlier| matches!(earlier.kind, BlockKind::Blockquote { .. }))
+                        .count(),
+                )
+            } else {
+                folds.clone()
+            };
             let text_el = self
-                .prose(block, &body, &prepared, &block_ctx, body_font_size, cx)
+                .prose(
+                    block,
+                    prose::Source {
+                        body: &body,
+                        prepared: &prepared,
+                        footnotes: &parsed.footnotes,
+                    },
+                    &block_ctx,
+                    body_font_size,
+                    cx,
+                )
                 .unwrap_or_else(|| {
                     let source = match block.kind {
                         BlockKind::Code | BlockKind::ThematicBreak => preview::preprocess(
@@ -2876,7 +2907,11 @@ impl Render for LiveView {
                     .when_some(style.typography.line_height, |el, lh| {
                         el.line_height(relative(lh))
                     })
-                    .markdown_extensions(preview::extensions(&folds, Some(&block_ctx), !is_item))
+                    .markdown_extensions(preview::extensions(
+                        &block_folds,
+                        Some(&block_ctx),
+                        !is_item,
+                    ))
                     .selectable(false)
                     .on_link_click(move |link, _ev, window, cx| {
                         Self::handle_link_click(ws_for_links.clone(), link.clone(), window, cx);
@@ -3125,8 +3160,9 @@ impl Render for LiveView {
                     view.child(
                         div()
                             .w_full()
-                            .px_2()
+                            .px(crate::workspace_design::Metrics::get(cx).inset)
                             .text_label()
+                            .text_color(cx.theme().muted_foreground)
                             .truncate()
                             .child(hint.clone()),
                     )
@@ -3553,6 +3589,17 @@ mod tests {
             block_editable_body(&doc.blocks[2].kind, &doc.blocks[2].source),
             "ATX Closed"
         );
+    }
+
+    #[test]
+    fn only_defined_footnotes_are_known_to_the_blocks() {
+        let doc = parse_live_document(
+            "A claim[^Tide] and a class [^a-z].\n\n[^tide]: Measured at the pier.\n",
+        );
+        assert_eq!(doc.footnotes, ["tide"]);
+        assert!(parse_live_document("Plain [^a-z] text.")
+            .footnotes
+            .is_empty());
     }
 
     #[test]

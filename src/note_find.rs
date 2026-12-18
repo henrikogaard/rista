@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::live_editor::LiveView;
+use crate::workspace_design::find_count;
 use gpui_kit::base::{input::SearchMatcher, text::RangeHighlight};
 use gpui_kit::component::input::{InputEvent, RopeExt};
 
@@ -63,7 +64,8 @@ impl Document {
             .rev()
             .nth(16)
             .map_or(0, |(i, _)| i);
-        format!("{} · {}", point.row + 1, &line[start..])
+        let lead = if start > 0 { "…" } else { "" };
+        format!("{} · {lead}{}", point.row + 1, &line[start..])
     }
 }
 
@@ -370,87 +372,83 @@ impl Workspace {
         }
     }
 
+    /// The note's header while Find is open: the path stays on the left and
+    /// the search takes the place of the note tools, so nothing moves the
+    /// note. Replace adds one row below it.
     pub(super) fn render_note_find(
         &self,
+        group: GroupId,
         doc: &Entity<Document>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let find = self.note_find.as_ref().filter(|find| &find.doc == doc)?;
+        let ui = Metrics::get(cx);
         let document = doc.read(cx);
         let session = document.editor.read(cx).search_session();
         let empty = session.matcher.is_empty();
-        let count = session.matcher.label();
+        let count = find_count(
+            session.matcher.current(),
+            session.matcher.matched_ranges().len(),
+            find.query.read(cx).value().is_empty(),
+            self.settings.language,
+        );
         let match_case = !session.case_insensitive;
         let editable = can_replace(find.mode, document.is_read_only());
         let expanded = find.show_replace;
-        let field = |state: &Entity<InputState>, label: String| {
-            div()
-                .flex_1()
-                .min_w(px(124.))
+        let muted = cx.theme().muted_foreground;
+        // Both rows share one field width and one column of controls, so the
+        // two fields line up. A narrow pane wraps the controls under the field.
+        let field = |input: Input| div().w(px(FIELD)).max_w_full().flex_shrink_1().child(input);
+        let controls = || {
+            h_flex()
+                .w(ui.target * 5. + px(16.))
+                .flex_none()
+                .gap(px(4.))
+                .justify_end()
+        };
+        let row = || {
+            h_flex()
                 .max_w_full()
-                .child(Input::new(state).small().aria_label(label).w_full())
+                .gap(ui.gap)
+                .flex_wrap()
+                .justify_end()
+                .items_center()
         };
-        let control = |id: &'static str, label: &'static str| {
-            Button::new(id)
-                .ghost()
-                .small()
-                .tooltip(label)
-                .accessibility_label(label)
-        };
-        let row = || h_flex().w_full().gap_1().flex_wrap().items_center();
         let query = field(
-            &find.query,
-            format!("{} · {count}", self.tr("Find in note", "Finn i notat")),
+            Input::new(&find.query)
+                .small()
+                .prefix(
+                    Icon::new(assets::IconName::Search)
+                        .size_3p5()
+                        .text_color(muted),
+                )
+                .suffix(
+                    div()
+                        .id("note-find-count")
+                        .role(Role::Status)
+                        .aria_label(count.clone())
+                        .flex_none()
+                        .text_caption()
+                        .text_color(muted)
+                        .child(count.clone()),
+                )
+                .aria_label(format!(
+                    "{} · {count}",
+                    self.tr("Find in note", "Finn i notat")
+                ))
+                .w_full(),
         );
-        // Reserve one shared column for both rows. Keep a complete group
-        // together when a narrow pane wraps it below the input.
-        let width = px(if editable { 192. } else { 285. })
-            .max(cx.theme().font_size * if editable { 13. } else { 20. })
-            + cx.theme().font_size * (count.len().saturating_sub(5) as f32 * 0.65);
-        let controls = || row().w(width).max_w_full().flex_none().justify_end();
         let actions = controls()
-            .when(editable, |row| {
-                let label = if expanded {
-                    self.tr("Hide Replace", "Skjul erstatt")
-                } else {
-                    self.tr("Show Replace (Tab)", "Vis erstatt (Tab)")
-                };
-                row.child(
-                    control("note-find-expand", label)
-                        .icon(if expanded {
-                            assets::IconName::ChevronDown
-                        } else {
-                            assets::IconName::ChevronRight
-                        })
-                        .toggled(expanded)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.show_replacement(!expanded, window, cx)
-                        })),
-                )
-            })
             .child(
-                div()
-                    .id("note-find-count")
-                    .role(Role::Status)
-                    .aria_label(count.clone())
-                    .text_label()
-                    .text_color(if empty {
-                        cx.theme().muted_foreground
-                    } else {
-                        cx.theme().foreground
-                    })
-                    .font_medium()
-                    .px_1()
-                    .child(count),
-            )
-            .child(
-                control(
-                    "note-find-case",
-                    self.tr("Match case", "Skill mellom små og store bokstaver"),
+                ui.choice(
+                    ui.tool(
+                        "note-find-case",
+                        assets::IconName::CaseSensitive,
+                        self.tr("Match case", "Skill mellom små og store bokstaver"),
+                    ),
+                    match_case,
+                    cx,
                 )
-                .label("Aa")
-                .selected(match_case)
-                .toggled(match_case)
                 .on_click(cx.listener(|this, _, _, cx| {
                     if let Some(find) = &mut this.note_find {
                         find.update_query(true, cx);
@@ -458,57 +456,77 @@ impl Workspace {
                 })),
             )
             .child(
-                control(
+                ui.tool(
                     "note-find-prev",
+                    assets::IconName::ChevronUp,
                     self.tr("Previous match (⇧↩)", "Forrige treff (⇧↩)"),
                 )
-                .icon(assets::IconName::ArrowUp)
                 .disabled(empty)
                 .on_click(cx.listener(|this, _, _, cx| this.step_note_find(true, cx))),
             )
             .child(
-                control(
+                ui.tool(
                     "note-find-next",
+                    assets::IconName::ChevronDown,
                     self.tr("Next match (↩)", "Neste treff (↩)"),
                 )
-                .icon(assets::IconName::ArrowDown)
                 .disabled(empty)
                 .on_click(cx.listener(|this, _, _, cx| this.step_note_find(false, cx))),
             )
-            .when(!editable, |row| {
-                row.child(
-                    Button::new("note-find-edit")
-                        .ghost()
-                        .small()
-                        .label(self.tr("Edit in Source", "Rediger i kilde"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.set_view_mode(ViewMode::Source, window, cx);
-                            this.pending_editor_focus = None;
-                            this.show_replacement(true, window, cx);
-                        })),
+            .child(if editable {
+                ui.choice(
+                    ui.tool(
+                        "note-find-expand",
+                        assets::IconName::Replace,
+                        if expanded {
+                            self.tr("Hide Replace", "Skjul erstatt")
+                        } else {
+                            self.tr("Show Replace (Tab)", "Vis erstatt (Tab)")
+                        },
+                    ),
+                    expanded,
+                    cx,
                 )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.show_replacement(!expanded, window, cx)
+                }))
+            } else {
+                // Preview only reads. Replacing happens in Source.
+                ui.tool(
+                    "note-find-edit",
+                    assets::IconName::Replace,
+                    self.tr("Replace in Source", "Erstatt i kilde"),
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.set_view_mode(ViewMode::Source, window, cx);
+                    this.pending_editor_focus = None;
+                    this.show_replacement(true, window, cx);
+                }))
             })
             .child(
-                control(
+                ui.tool(
                     "note-find-close",
+                    assets::IconName::Close,
                     self.tr("Close Find (Esc)", "Lukk søk (Esc)"),
                 )
-                .icon(assets::IconName::Close)
                 .on_click(
                     cx.listener(|this, _, window, cx| this.close_note_find(true, window, cx)),
                 ),
             );
 
+        let search = row().child(query).child(actions).into_any_element();
+        let header = if self.zen {
+            // Zen has no header. Find gets a row of its own, to the right.
+            ui.page_header().justify_end().child(search)
+        } else {
+            let crumbs = self.document_crumbs(doc, cx);
+            self.document_header_row(Some(group), crumbs, Some(search), cx)
+        };
+        let below = || h_flex().w_full().justify_end().px(ui.inset).pb(px(6.));
         let bar = v_flex()
             .id("note-find")
             .w_full()
             .flex_none()
-            .gap_1()
-            .px_2()
-            .py_1()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().background)
             .track_focus(&find.focus)
             .capture_action::<input::Escape>(cx.listener(|this, _, window, cx| {
                 cx.stop_propagation();
@@ -540,45 +558,70 @@ impl Workspace {
                 }
             }))
             .capture_action::<input::Undo>(cx.listener(Self::undo_note_replacement))
-            .child(row().child(query).child(actions))
+            .child(header)
             .when(editable && expanded, |bar| {
                 bar.child(
-                    row()
-                        .child(field(
-                            &find.replacement,
-                            self.tr("Replace with", "Erstatt med").to_owned(),
-                        ))
-                        .child(
-                            controls()
-                                .child(
-                                    Button::new("note-replace")
-                                        .small()
-                                        .ghost()
-                                        .disabled(empty)
-                                        .label(self.tr("Replace", "Erstatt"))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.replace_note_match(false, window, cx)
-                                        })),
-                                )
-                                .child(
-                                    Button::new("note-replace-all")
-                                        .small()
-                                        .ghost()
-                                        .disabled(empty)
-                                        .label(self.tr("Replace all", "Erstatt alle"))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.replace_note_match(true, window, cx)
-                                        })),
-                                ),
-                        ),
+                    below().child(
+                        row()
+                            .child(field(
+                                Input::new(&find.replacement)
+                                    .small()
+                                    .prefix(
+                                        Icon::new(assets::IconName::Replace)
+                                            .size_3p5()
+                                            .text_color(muted),
+                                    )
+                                    .aria_label(self.tr("Replace with", "Erstatt med"))
+                                    .w_full(),
+                            ))
+                            .child(
+                                controls()
+                                    .child(
+                                        Button::new("note-replace")
+                                            .small()
+                                            .ghost()
+                                            .disabled(empty)
+                                            .label(self.tr("Replace", "Erstatt"))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.replace_note_match(false, window, cx)
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("note-replace-all")
+                                            .small()
+                                            .ghost()
+                                            .disabled(empty)
+                                            .label(self.tr("All", "Alle"))
+                                            .tooltip(self.tr("Replace all", "Erstatt alle"))
+                                            .accessibility_label(
+                                                self.tr("Replace all", "Erstatt alle"),
+                                            )
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.replace_note_match(true, window, cx)
+                                            })),
+                                    ),
+                            ),
+                    ),
                 )
             })
             .when_some(find.source_hint.clone(), |bar, hint| {
-                bar.child(div().w_full().truncate().text_label().child(hint))
+                bar.child(
+                    below().child(
+                        div()
+                            .max_w_full()
+                            .truncate()
+                            .text_label()
+                            .text_color(muted)
+                            .child(hint),
+                    ),
+                )
             });
         Some(bar.into_any_element())
     }
 }
+
+/// Width of the Find and Replace fields.
+const FIELD: f32 = 240.;
 
 #[cfg(test)]
 mod tests {

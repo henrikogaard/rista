@@ -7,9 +7,19 @@ license = "MIT"
 publish = false
 
 [dependencies]
+# The grammars colour code blocks in notes. JSON comes with the kit.
 gpui-kit = { version = "0.7.1", features = [
+    "tree-sitter-bash",
+    "tree-sitter-css",
+    "tree-sitter-html",
+    "tree-sitter-javascript",
     "tree-sitter-markdown",
     "tree-sitter-markdown-inline",
+    "tree-sitter-python",
+    "tree-sitter-rust",
+    "tree-sitter-toml",
+    "tree-sitter-typescript",
+    "tree-sitter-yaml",
 ] }
 markdown = { version = "1.0.0", features = ["serde"] }
 notify = "7"

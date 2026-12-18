@@ -110,6 +110,12 @@ impl Sections {
             }
         }
     }
+
+    /// The list reports only the scrolling a person does. A command that
+    /// sends Preview to the top says so here, and the rail follows.
+    pub(super) fn preview_at_top(&mut self) {
+        self.preview_line = 1;
+    }
 }
 
 impl OpenDoc {

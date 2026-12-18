@@ -371,10 +371,43 @@ impl Metrics {
     }
 }
 
+/// Where the search stands, in words: nothing before a query, then
+/// "No results" or "3 of 12".
+pub fn find_count(
+    current: Option<usize>,
+    total: usize,
+    blank: bool,
+    language: crate::settings::Language,
+) -> String {
+    match (blank, current) {
+        (true, _) => String::new(),
+        (false, Some(ix)) if total > 0 => language.pick(
+            format!("{} of {total}", ix + 1),
+            format!("{} av {total}", ix + 1),
+        ),
+        _ => language.text("No results", "Ingen treff").to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::Density;
+    use super::{find_count, Density};
+    use crate::settings::Language;
     use gpui_kit::px;
+
+    #[test]
+    fn find_says_where_it_stands_in_words() {
+        let en = Language::English;
+        assert_eq!(find_count(None, 0, true, en), "");
+        assert_eq!(find_count(Some(0), 3, true, en), "");
+        assert_eq!(find_count(None, 0, false, en), "No results");
+        assert_eq!(find_count(Some(2), 12, false, en), "3 of 12");
+        assert_eq!(find_count(Some(0), 1, false, Language::Norwegian), "1 av 1");
+        assert_eq!(
+            find_count(None, 0, false, Language::Norwegian),
+            "Ingen treff"
+        );
+    }
 
     #[test]
     fn workspace_density_increases_space_without_resizing_type() {

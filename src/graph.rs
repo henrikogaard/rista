@@ -148,6 +148,20 @@ const GROUP_COLORS: usize = 6;
 /// stall the UI thread on every save.
 const WARM_PAIRS: usize = 5_400_000;
 
+/// Radius of a dot on screen. A note grows with its links, so the ones the
+/// vault turns on stand out. Zooming scales the dots only part of the way:
+/// a map fitted to a small pane keeps dots that can be seen and hit.
+fn dot_radius(degree: usize, ghost: bool, attachment: bool, scale: f32) -> f32 {
+    let kind = if ghost {
+        0.7
+    } else if attachment {
+        0.8
+    } else {
+        1.
+    };
+    ((4.5 + (degree as f32).sqrt() * 2.4) * kind * scale.clamp(0.6, 2.)).max(3.)
+}
+
 fn warmup_steps(nodes: usize) -> u32 {
     let pairs = (nodes * nodes.saturating_sub(1) / 2).max(1);
     STEPS_INIT.min((WARM_PAIRS / pairs) as u32).max(1)
@@ -1030,9 +1044,10 @@ impl GraphView {
         )
     }
 
+    /// Radius of a note's dot on screen.
     fn node_radius(&self, ix: usize) -> f32 {
         let node = &self.nodes[ix];
-        (4. + (node.degree as f32).sqrt() * 1.6) * if node.ghost { 0.7 } else { 1. }
+        dot_radius(node.degree, node.ghost, node.attachment, self.scale)
     }
 
     /// Nearest node within its radius (+ slack) of a screen point.
@@ -1044,7 +1059,7 @@ impl GraphView {
             let dx = f32::from(at.x) - f32::from(c.x);
             let dy = f32::from(at.y) - f32::from(c.y);
             let d = (dx * dx + dy * dy).sqrt();
-            let r = self.node_radius(ix) * self.scale + 8.;
+            let r = self.node_radius(ix) + 8.;
             if d < r && best.map(|(_, bd)| d < bd).unwrap_or(true) {
                 best = Some((ix, d));
             }
@@ -1235,16 +1250,8 @@ impl Render for GraphView {
                         cxp + px(pos.x * scale + offset.x),
                         cyp + px(pos.y * scale + offset.y),
                     );
-                    let r = (4. + (degrees[ix] as f32).sqrt() * 1.6)
-                        * if ghosts[ix] {
-                            0.7
-                        } else if attachments[ix] {
-                            0.8
-                        } else {
-                            1.
-                        }
-                        * scale;
-                    nodes_px.push((c, px(r.max(2.5))));
+                    let r = dot_radius(degrees[ix], ghosts[ix], attachments[ix], scale);
+                    nodes_px.push((c, px(r)));
                 }
                 Painted {
                     nodes: nodes_px,
@@ -1405,16 +1412,12 @@ impl Render for GraphView {
         // Reserve the dots before placing inspector labels. Even
         // nodes without a visible title can sit under the active name.
         let label_radius = |ix: usize| {
-            let r = self.node_radius(ix) * scale;
-            if !self.docked {
-                return r;
-            }
-            let r = if self.nodes[ix].attachment {
-                r * 0.8
+            let r = self.node_radius(ix);
+            if self.docked && focus == Some(ix) {
+                r + 3.
             } else {
                 r
-            };
-            r.max(2.5) + if focus == Some(ix) { 3. } else { 0. }
+            }
         };
         if self.docked {
             for (ix, n) in self.nodes.iter().enumerate().filter(|(i, _)| shown[*i]) {

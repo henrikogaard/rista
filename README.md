@@ -124,6 +124,10 @@ into a test vault. Open the folder to see two pinned notes. Open
   edit a link.
 - Cover images, image embeds, callouts, tables, task lists, and note icons such
   as `:LiInbox:` — all from standard Markdown.
+- Code blocks in colour for Bash, CSS, HTML, JavaScript, JSON, Python, Rust,
+  TOML, TypeScript and YAML, and formulas typeset offline.
+- Hover a link to read how the note begins. Press **⌘F** to find and replace
+  from the note's header.
 - A [heading rail and outline](docs/ARCHITECTURE.md#section-navigation)
   that follow your place in a note. Press **⌘K** and choose **Focus heading
   rail** to browse by keyboard or **Toggle heading rail** to hide or show it.
@@ -202,7 +206,8 @@ into a test vault. Open the folder to see two pinned notes. Open
   Apple Notes. Preview local Markdown files, attachments and conflicts before importing.
 - Wikilinks, aliases, note embeds, backlinks, outgoing links, and tags.
 - A local graph docked beside your note that follows you from page to page,
-  plus a full vault graph (`⌘G`) with search, zoom, and drag.
+  plus a full vault graph (`⌘G`) with search, zoom, and drag. A note's dot
+  grows with the number of links it has.
 - A [customizable sidebar and inspector](docs/workspace-design.md#arrange-panels) with tabs and stacked panels.
 
 ### Databases from your own files

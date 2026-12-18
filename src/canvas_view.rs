@@ -2656,7 +2656,30 @@ impl CanvasView {
                     ),
                 );
             }
-            if let Some(state) = self.file_views.get(id) {
+            // A picture fills its card whole. As an embed in the excerpt it
+            // kept its own size, and the card showed one corner of it.
+            let picture = self.file_paths.get(id).filter(|path| {
+                matches!(
+                    crate::file_preview::extension(path).as_str(),
+                    "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg"
+                )
+            });
+            if let Some(path) = picture {
+                card = card.child(
+                    div()
+                        .absolute()
+                        .left(px(8.))
+                        .right(px(8.))
+                        // Below the caption with the file's path.
+                        .top(px(8.) + ui.caption + px(8.))
+                        .bottom(px(8.))
+                        .child(
+                            img(ImageSource::from(path.clone()))
+                                .size_full()
+                                .object_fit(ObjectFit::Contain),
+                        ),
+                );
+            } else if let Some(state) = self.file_views.get(id) {
                 let mut preview_context = self.preview_context.clone();
                 preview_context.doc_path = self.file_paths.get(id).cloned();
                 card = card.child(

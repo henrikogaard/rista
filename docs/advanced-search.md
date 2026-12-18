@@ -4,9 +4,21 @@ Choose **Search vault contents** from the sidebar, the Edit menu or either
 picker to search across notes. Use **Find in note** for the active document
 and **Quick switcher** to open a file or folder by name.
 
-In a note, ⌘F opens just the query row. Use Return and Shift-Return to
-move between matches. In an editable mode, press Tab in the query or use
-the chevron to show **Replace**. Escape returns to the note.
+In a note, ⌘F puts Find in the note's header, where the note tools were,
+so the text stays where it is. The field shows where you are, such as
+**3 of 12** or **No results**. Use Return and Shift-Return, or the two
+arrows, to move between matches. In an editable mode, press Tab in the
+field or choose the **Replace** button to add a row for the new text, with
+**Replace** and **All**. In Preview the same button switches to Source
+first. Escape returns to the note. A narrow pane wraps Find under the path.
+
+A PDF has the same Find in its toolbar. It searches as you type, and
+Return, Shift-Return and the arrows move between the matches.
+
+Under the field of **Search vault contents** are its options: **Filters**,
+**Match case** and **Replace** on the left, each filled while it is on, and
+the order of the results and **Bookmark** on the right. The order is a
+menu: Relevance, File name, Last changed or Created.
 
 Use **Filters** to insert a search operator. Click a result once to preview
 the matching passage. Long excerpts start near the match. Table rows show
@@ -40,7 +52,7 @@ content, task, and tag searches read supported Markdown and `.base` files.
 `line:`, `block:`, `section:`, and `task:` groups require all terms to match
 within one corresponding region.
 
-Choose **Bookmark search** to save the query, case setting and sort order
+Choose **Bookmark** to save the query, case setting and sort order
 for the current vault.
 
 In a note, use a `query` fence for a read-only preview of the first six
