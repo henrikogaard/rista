@@ -15,16 +15,18 @@
 //! - `banner:`/`cover:`/`banner_y`/`banner_icon` frontmatter → [`BannerSpec`],
 //!   rendered by the workspace above the preview.
 
-use crate::accessibility::ActionExt;
+use crate::accessibility::{ActionExt, IconButtonExt as _};
 use crate::settings::{NoteMetrics, DEFAULT_LINE_HEIGHT};
 use crate::style_snippets::Typography;
 use crate::workspace_design::TypeScale as _;
 use gpui_kit::base::StyledExt;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::text::{
     InlineElement, InlineRenderContext, MarkdownExtensions, MarkdownNode, MarkdownParseContext,
     MarkdownPlugin,
 };
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use markdown::mdast;
@@ -1809,42 +1811,31 @@ impl MarkdownPlugin for PropertiesPlugin {
                     .text_color(theme.muted_foreground)
                     .truncate()
                     .child({
-                        // Click the type glyph → type picker;
-                        // stop_propagation keeps the row's edit click.
-                        let mut icon_cell = div().id(("property-type", ix)).child(
-                            Icon::new(*kind)
-                                .size(px(11.))
-                                .text_color(theme.muted_foreground),
-                        );
-                        if let Some(workspace) = edit_ctx.clone() {
-                            let k = k.clone();
-                            let edit = edit.clone();
-                            icon_cell = icon_cell
-                                .named_action(
-                                    format!(
+                        // The type mark opens the types beside it. Its click
+                        // stays there, so the row keeps its own.
+                        let mark = Icon::new(*kind)
+                            .size(px(11.))
+                            .text_color(theme.muted_foreground);
+                        match edit_ctx.clone() {
+                            Some(workspace) => {
+                                let (k, edit, kind) = (k.clone(), edit.clone(), *kind);
+                                Button::new(("property-type", ix))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(mark)
+                                    .named_icon(format!(
                                         "{} {k}",
                                         language.text("Change type for", "Endre type for")
-                                    ),
-                                    theme.ring,
-                                )
-                                .min_w(px(24.))
-                                .cursor_pointer()
-                                .on_click(move |_, window, cx| {
-                                    cx.stop_propagation();
-                                    let Some(ws) = workspace.upgrade() else {
-                                        return;
-                                    };
-                                    ws.update(cx, |ws, cx| {
-                                        ws.show_property_type_picker(
-                                            k.clone(),
-                                            edit.clone(),
-                                            window,
-                                            cx,
-                                        );
-                                    });
-                                });
+                                    ))
+                                    .dropdown_menu(move |menu, _, _| {
+                                        crate::app::Workspace::property_type_menu(
+                                            menu, &workspace, &k, &edit, kind, language,
+                                        )
+                                    })
+                                    .into_any_element()
+                            }
+                            None => div().child(mark).into_any_element(),
                         }
-                        icon_cell
                     })
                     .child(k.clone());
                 let mut value_cell = div().flex_1().text_size(ui.label).truncate();

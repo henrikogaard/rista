@@ -23,6 +23,7 @@
 
 mod compatibility;
 mod dataview;
+mod menus;
 mod report_view;
 pub use compatibility::base_diagnostics;
 use compatibility::Filter;
@@ -41,7 +42,7 @@ use gpui_kit::assets;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -55,13 +56,18 @@ use std::path::{Path, PathBuf};
 
 /// Right-click menu on any row/card — the base row menu:
 /// open, open in a new tab, reveal in the tree, copy a wikilink.
-fn row_context_menu(menu: PopupMenu, path: PathBuf, workspace: WeakEntity<Workspace>) -> PopupMenu {
+fn row_context_menu(
+    menu: PopupMenu,
+    path: PathBuf,
+    workspace: WeakEntity<Workspace>,
+    lang: Language,
+) -> PopupMenu {
     let stem = path
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_default();
     menu.item(
-        PopupMenuItem::new("Open")
+        PopupMenuItem::new(lang.text("Open", "Åpne"))
             .icon(assets::IconName::File)
             .on_click({
                 let ws = workspace.clone();
@@ -72,7 +78,7 @@ fn row_context_menu(menu: PopupMenu, path: PathBuf, workspace: WeakEntity<Worksp
             }),
     )
     .item(
-        PopupMenuItem::new("Open in new tab")
+        PopupMenuItem::new(lang.text("Open in new tab", "Åpne i ny fane"))
             .icon(assets::IconName::Plus)
             .on_click({
                 let ws = workspace.clone();
@@ -85,7 +91,7 @@ fn row_context_menu(menu: PopupMenu, path: PathBuf, workspace: WeakEntity<Worksp
             }),
     )
     .item(
-        PopupMenuItem::new("Reveal in tree")
+        PopupMenuItem::new(lang.text("Reveal in tree", "Vis i filtreet"))
             .icon(assets::IconName::FolderOpen)
             .on_click({
                 let ws = workspace.clone();
@@ -95,7 +101,7 @@ fn row_context_menu(menu: PopupMenu, path: PathBuf, workspace: WeakEntity<Worksp
             }),
     )
     .item(
-        PopupMenuItem::new("Copy wikilink")
+        PopupMenuItem::new(lang.text("Copy wikilink", "Kopier wikilenke"))
             .icon(assets::IconName::Link)
             .on_click(move |_, _window, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(format!("[[{stem}]]")));
@@ -2061,54 +2067,123 @@ struct Row {
     cover: Option<String>,
 }
 
-/// ☐/☑ glyph for boolean cells — the reference editor renders booleans as
-/// checkboxes rather than "true"/"false" text.
-fn bool_icon(checked: bool, muted: Hsla, accent: Hsla) -> AnyElement {
+type Palette = gpui_kit::component::theme::ThemeColor;
+
+/// The least room a table gives its first column, which otherwise takes
+/// what the other columns leave.
+const NAME_WIDTH: f32 = 200.;
+/// The room a table gives a column the file does not size.
+const COLUMN_WIDTH: f32 = 140.;
+
+/// A tick box for a yes-or-no value, as the reference editor shows it.
+fn bool_icon(checked: bool, theme: &Palette) -> AnyElement {
     Icon::new(if checked {
         assets::IconName::SquareCheck
     } else {
         assets::IconName::Square
     })
     .size(px(13.))
-    .text_color(if checked { accent } else { muted })
+    .text_color(if checked {
+        theme.primary
+    } else {
+        theme.muted_foreground
+    })
     .into_any_element()
 }
 
-/// A muted dash makes unset properties easy to spot without putting
-/// placeholder text into the editor, filter or sort key.
-fn table_value(cell: &Cell, muted: Hsla, accent: Hsla) -> AnyElement {
+/// A cell's value: a tick box, a quiet label per value of a list, or text.
+/// A dash marks an unset property without putting placeholder text into
+/// the editor, filter or sort key.
+fn table_value(cell: &Cell, theme: &Palette) -> AnyElement {
     match &cell.lit {
-        Lit::Bool(b) => bool_icon(*b, muted, accent),
-        _ if cell.text.is_empty() => div().text_color(muted).child("—").into_any_element(),
+        Lit::Bool(b) => bool_icon(*b, theme),
+        _ if cell.text.is_empty() => div()
+            .text_color(theme.muted_foreground.opacity(0.5))
+            .child("—")
+            .into_any_element(),
+        Lit::List(items) => {
+            // A list of links shows names, so its text is not the values'.
+            let values: Vec<String> = if cell.text == cell.lit.display() {
+                items.iter().map(Lit::display).collect()
+            } else {
+                items
+                    .iter()
+                    .map(|item| link_name(&item.display()))
+                    .collect()
+            };
+            h_flex()
+                .gap_1()
+                .overflow_hidden()
+                .children(values.into_iter().map(|value| {
+                    div()
+                        .flex_none()
+                        .px_1p5()
+                        .rounded(px(3.))
+                        .bg(theme.muted)
+                        .text_caption()
+                        .text_color(theme.foreground)
+                        .child(value)
+                }))
+                .into_any_element()
+        }
         _ => cell.text.clone().into_any_element(),
     }
 }
 
-/// Table column width — `columnSize: {prop: px}` pins a
-/// column; otherwise the first column flexes and the rest hold 140px.
-/// `sizes` is `col_size` overlaid with any in-progress drag-resize.
+/// Table column width. `columnSize: {prop: px}` pins a column; otherwise the
+/// first column takes the room that is left and the rest hold a fixed width.
+/// `sizes` is `col_size` overlaid with any in-progress drag-resize. The gap
+/// on the right keeps a right-aligned number off the next column.
 fn sized_cell<T: gpui::Styled>(d: T, sizes: &[Option<f32>], cix: usize) -> T {
     match sizes.get(cix).copied().flatten() {
         Some(w) => d.w(px(w)).flex_none(),
-        None if cix == 0 => d.flex_1(),
-        None => d.w(px(140.)).flex_none(),
+        None if cix == 0 => d.flex_1().min_w(px(NAME_WIDTH)),
+        None => d.w(px(COLUMN_WIDTH)).flex_none(),
     }
+    .pr_3()
 }
 
-/// "name: value" property cell for cards/list views — bools render
-/// `name: ☐` with the checkbox glyph.
-fn prop_cell(header: &str, cell: &Cell, muted: Hsla, accent: Hsla) -> Div {
-    h_flex()
-        .gap_1()
-        .items_center()
-        .text_caption()
-        .text_color(muted)
-        .truncate()
-        .child(format!("{header}:"))
-        .child(match &cell.lit {
-            Lit::Bool(b) => bool_icon(*b, muted, accent),
-            _ => cell.text.clone().into_any_element(),
+/// The width a table needs before it scrolls sideways.
+fn table_width(sizes: &[Option<f32>]) -> f32 {
+    sizes
+        .iter()
+        .enumerate()
+        .map(|(cix, size)| match size {
+            Some(width) => *width,
+            None if cix == 0 => NAME_WIDTH,
+            None => COLUMN_WIDTH,
         })
+        .sum()
+}
+
+/// A property on a card: its name, quiet, then its value.
+fn prop_cell(header: &str, cell: &Cell, theme: &Palette) -> Div {
+    h_flex()
+        .gap_1p5()
+        .min_w_0()
+        .text_caption()
+        .child(
+            div()
+                .flex_none()
+                .text_color(theme.muted_foreground)
+                .child(header.to_string()),
+        )
+        .child(match &cell.lit {
+            Lit::Bool(b) => bool_icon(*b, theme),
+            _ => div()
+                .truncate()
+                .text_color(theme.foreground)
+                .child(cell.text.clone())
+                .into_any_element(),
+        })
+}
+
+/// What a group of rows with no value is called: `No status`.
+fn no_value(header: &str, lang: Language) -> String {
+    match lang {
+        Language::English => format!("No {header}"),
+        Language::Norwegian => format!("Uten {header}"),
+    }
 }
 
 /// Date cell text → day for the calendar grid. ISO `YYYY-MM-DD` (with
@@ -2154,6 +2229,31 @@ fn human_size(bytes: f64) -> String {
 }
 
 /// Stem of a resolved path, or the string itself when it isn't one.
+/// What one link in a list is called: the note it found, or the name it
+/// was written with.
+fn link_name(value: &str) -> String {
+    unresolved_link_name(value).unwrap_or_else(|| stem_of(value))
+}
+
+/// What a `[[target|alias]]` that found no note is called: its alias, or
+/// the last part of its target, such as `coast.svg`.
+fn unresolved_link_name(s: &str) -> Option<String> {
+    let s = s.trim();
+    let inner = s
+        .strip_prefix("![[")
+        .or_else(|| s.strip_prefix("[["))?
+        .strip_suffix("]]")?;
+    let name = match inner.split_once('|') {
+        Some((_, alias)) => alias,
+        None => {
+            let target = inner.split('#').next().unwrap_or(inner);
+            target.rsplit('/').next().unwrap_or(target)
+        }
+    }
+    .trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
 fn stem_of(s: &str) -> String {
     let p = Path::new(s);
     match (p.file_stem(), p.extension()) {
@@ -2228,7 +2328,8 @@ fn search_term_match(row: &Row, computed: &Computed, term: &str, lang: Language)
 #[derive(Default)]
 struct Computed {
     headers: Vec<String>,
-    custom_name: bool,
+    /// Whether the file names each column itself under `properties:`.
+    named: Vec<bool>,
     /// Column expressions (`note.status`, `formula.x`, `file.name`) —
     /// `headers` indexes into this; frontmatter columns are editable.
     columns: Vec<String>,
@@ -2376,175 +2477,6 @@ fn cover_of(
         .then(|| format!("file://{}", candidate.display()))
 }
 
-/// The "Filter by…" dialog chain — property picker → operator picker →
-/// value input (skipped for `is [not] empty`, which writes immediately).
-/// Shared by the view-tab menu and the Filter button.
-fn filter_pick_prop(
-    this: Entity<BaseView>,
-    view_ix: usize,
-    candidates: Vec<String>,
-    lang: Language,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    window.open_dialog(cx, move |dialog, _window, _cx| {
-        let theme = _cx.theme();
-        let mut list = v_flex().w_full().py_1();
-        for (nix, prop) in candidates.iter().enumerate() {
-            let prop = prop.clone();
-            let this = this.clone();
-            list = list.child(
-                div()
-                    .id(("filter-pick", nix))
-                    .w_full()
-                    .px_3()
-                    .py_1p5()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme.muted))
-                    .child(
-                        div()
-                            .text_label()
-                            .text_color(theme.foreground)
-                            .child(prop.clone()),
-                    )
-                    .on_click(move |_, window, cx| {
-                        window.close_dialog(cx);
-                        let this = this.clone();
-                        let prop = prop.clone();
-                        window.defer(cx, move |window, cx| {
-                            filter_pick_op(this, view_ix, prop, lang, window, cx);
-                        });
-                    }),
-            );
-        }
-        dialog
-            .title(lang.text("Filter by property", "Filtrer etter egenskap"))
-            .w(px(320.))
-            .overlay_closable(true)
-            .child(
-                gpui_kit::component::scroll::ScrollableElement::overflow_y_scrollbar(
-                    list.max_h(px(320.)),
-                ),
-            )
-    });
-}
-
-fn filter_pick_op(
-    this: Entity<BaseView>,
-    view_ix: usize,
-    prop: String,
-    lang: Language,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    window.open_dialog(cx, move |dialog, _window, _cx| {
-        let theme = _cx.theme();
-        let mut ops = v_flex().w_full().py_1();
-        for (oix, (op, label)) in [
-            ("is", "er"),
-            ("is not", "er ikke"),
-            ("contains", "inneholder"),
-            ("does not contain", "inneholder ikke"),
-            (">", ">"),
-            ("<", "<"),
-            (">=", ">="),
-            ("<=", "<="),
-            ("is empty", "er tom"),
-            ("is not empty", "er ikke tom"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            // Persist the operator the query parser knows, regardless of the UI language.
-            let label = lang.text(op, label);
-            let this = this.clone();
-            let prop = prop.clone();
-            ops = ops.child(
-                div()
-                    .id(("filter-op", oix))
-                    .w_full()
-                    .px_3()
-                    .py_1p5()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme.muted))
-                    .child(div().text_label().text_color(theme.foreground).child(label))
-                    .on_click(move |_, window, cx| {
-                        window.close_dialog(cx);
-                        // Empty-cell operators need no value — write now.
-                        if op.starts_with("is ") && op.ends_with("empty") {
-                            this.update(cx, |view, cx| {
-                                if let SpecSrc::Doc(doc) = &view.spec_src {
-                                    doc.update(cx, |doc, cx| {
-                                        doc.add_base_view_filter(
-                                            view_ix, &prop, op, "", window, cx,
-                                        );
-                                    });
-                                }
-                                view.doc_epoch += 1;
-                                cx.notify();
-                            });
-                            return;
-                        }
-                        let this = this.clone();
-                        let prop = prop.clone();
-                        window.defer(cx, move |window, cx| {
-                            filter_ask_value(this, view_ix, prop, op, label, window, cx);
-                        });
-                    }),
-            );
-        }
-        dialog
-            .title(format!("{prop} — filter"))
-            .w(px(320.))
-            .overlay_closable(true)
-            .child(ops)
-    });
-}
-
-fn filter_ask_value(
-    this: Entity<BaseView>,
-    view_ix: usize,
-    prop: String,
-    op: &'static str,
-    label: &'static str,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let input = this.read(cx).rename_input.clone();
-    input.update(cx, |input, cx| {
-        input.set_value("", window, cx);
-    });
-    let title = format!("{prop} {label}");
-    let input2 = input.clone();
-    window.open_dialog(cx, move |dialog, _window, _cx| {
-        let input = input.clone();
-        dialog
-            .title(title.clone())
-            .w(px(320.))
-            .child(div().w_full().child(Input::new(&input).appearance(true)))
-            .on_ok({
-                let this = this.clone();
-                let prop = prop.clone();
-                move |_, window, cx| {
-                    this.update(cx, |view, cx| {
-                        let value = view.rename_input.read(cx).value().trim().to_string();
-                        if let SpecSrc::Doc(doc) = &view.spec_src {
-                            doc.update(cx, |doc, cx| {
-                                doc.add_base_view_filter(view_ix, &prop, op, &value, window, cx);
-                            });
-                        }
-                        view.doc_epoch += 1;
-                        cx.notify();
-                    });
-                    true
-                }
-            })
-    });
-    window.defer(cx, move |window, cx| {
-        input2.update(cx, |input, cx| input.focus(window, cx));
-    });
-}
-
 /// Flatten a view's `filters:` Value into expression strings in file
 /// order — indexes align with `splice_view_filter_remove`'s items:
 /// `and:`/`or:`/`not:` unwrap to their sequence, sequences recurse,
@@ -2575,12 +2507,18 @@ fn filter_terms(node: &Value) -> Vec<String> {
 }
 
 impl Computed {
-    // Keep persisted sort keys and explicit display names independent of the UI language.
+    /// The heading people read. A name the file gives stays as it is, and a
+    /// file field gets a word in the app's language. Saved sorts and search
+    /// keep to `headers`, which does not change with the language.
     fn header(&self, ix: usize, lang: Language) -> &str {
-        if !self.custom_name && self.columns[ix] == "file.name" {
-            lang.text("Name", "Navn")
-        } else {
-            &self.headers[ix]
+        let field = self
+            .columns
+            .get(ix)
+            .filter(|_| !self.named.get(ix).copied().unwrap_or(true))
+            .and_then(|column| menus::file_field(column));
+        match field {
+            Some((en, nb)) => lang.text(en, nb),
+            None => &self.headers[ix],
         }
     }
 
@@ -2969,15 +2907,23 @@ fn compute(
                             )
                     };
                     match (cell, link_col) {
-                        (Lit::Str(s), true) => Cell {
-                            text: stem_of(s),
-                            link: Some(PathBuf::from(s)),
-                            lit: cell.clone(),
+                        // A link that found no note has no file to open.
+                        (Lit::Str(s), true) => match unresolved_link_name(s) {
+                            Some(text) => Cell {
+                                text,
+                                link: None,
+                                lit: cell.clone(),
+                            },
+                            None => Cell {
+                                text: stem_of(s),
+                                link: Some(PathBuf::from(s)),
+                                lit: cell.clone(),
+                            },
                         },
                         (Lit::List(items), true) => Cell {
                             text: items
                                 .iter()
-                                .map(|i| stem_of(&i.display()))
+                                .map(|i| link_name(&i.display()))
                                 .collect::<Vec<_>>()
                                 .join(", "),
                             link: None,
@@ -3075,9 +3021,16 @@ fn compute(
                 .map(|w| *w as f32)
         })
         .collect();
+    let named = columns
+        .iter()
+        .map(|c| {
+            spec.properties.contains_key(c)
+                || spec.properties.contains_key(c.trim_start_matches("note."))
+        })
+        .collect();
     Computed {
         headers,
-        custom_name: spec.properties.contains_key("file.name"),
+        named,
         columns,
         rows,
         view_names: spec.views.iter().map(|v| v.name.clone()).collect(),
@@ -4452,8 +4405,12 @@ pub struct BaseView {
     /// Per-view search box — the base search; filters rows live
     /// on note name + every displayed cell.
     search: Entity<InputState>,
-    /// View-tab "Rename view…" dialog input.
+    /// The field of a prompt that asks for one value, such as a view's name.
     rename_input: Entity<InputState>,
+    /// The expression of a new formula, asked for beside its name.
+    formula_input: Entity<InputState>,
+    /// How far a table wider than its pane is scrolled sideways.
+    table_scroll: ScrollHandle,
     /// In-progress column drag-resize: (column ix, grab x, start
     /// width, live width). Written to `columnSize:` on release.
     col_resize: Option<(usize, f32, f32, f32)>,
@@ -4631,6 +4588,8 @@ impl BaseView {
             sort: None,
             search,
             rename_input: cx.new(|cx| InputState::new(window, cx)),
+            formula_input: cx.new(|cx| InputState::new(window, cx)),
+            table_scroll: ScrollHandle::new(),
             col_resize: None,
             notes_epoch: 0,
             doc_epoch: 0,
@@ -4957,16 +4916,10 @@ impl BaseView {
             let Some(day) = row.cells.get(gix).and_then(|c| parse_date(&c.text)) else {
                 continue;
             };
-            let title = row
-                .cells
-                .first()
-                .map(|c| c.text.clone())
-                .filter(|t| !t.trim().is_empty())
-                .unwrap_or_else(|| stem_of(&row.path.to_string_lossy()));
             by_day
                 .entry(day)
                 .or_default()
-                .push((title, row.path.clone()));
+                .push((row_title(computed, row), row.path.clone()));
         }
 
         // Month navigation.
@@ -5042,7 +4995,7 @@ impl BaseView {
                     .aria_label(format!("{} {day}", lang.text("Daily note", "Dagsnotat")))
                     .flex_1()
                     .min_w_0()
-                    .min_h(px(84.))
+                    .min_h(px(96.))
                     .p_1()
                     .v_flex()
                     .gap_0p5();
@@ -5056,18 +5009,18 @@ impl BaseView {
                     .px_1()
                     .text_caption()
                     .text_color(if is_today {
-                        theme.accent_foreground
+                        theme.primary_foreground
                     } else if in_month {
                         theme.foreground
                     } else {
                         theme.muted_foreground
                     })
                     .when(is_today, |d| {
-                        d.font_semibold().rounded_sm().bg(theme.accent)
+                        d.font_semibold().rounded_sm().bg(theme.primary)
                     })
                     .child(format!("{}", day.day()));
                 cell = cell.child(h_flex().w_full().justify_end().child(num));
-                for (k, (title, path)) in items.drain(..items.len().min(2)).enumerate() {
+                for (k, (title, path)) in items.drain(..items.len().min(3)).enumerate() {
                     let workspace = self.workspace.clone();
                     cell = cell.child(
                         div()
@@ -5078,12 +5031,12 @@ impl BaseView {
                             .w_full()
                             .px_1()
                             .rounded(px(3.))
-                            .bg(theme.accent)
+                            .bg(theme.primary.opacity(0.18))
                             .text_caption()
                             .truncate()
-                            .text_color(theme.accent_foreground)
+                            .text_color(theme.foreground)
                             .cursor_pointer()
-                            .hover(|s| s.bg(theme.muted.opacity(0.5)))
+                            .hover(|s| s.bg(theme.primary.opacity(0.3)))
                             .child(title)
                             .on_click(move |ev, window, cx| {
                                 cx.stop_propagation();
@@ -5143,141 +5096,219 @@ impl BaseView {
             .child(div().w_full().px_3().pb_2().child(grid))
     }
 
-    /// Horizontal timeline: one dated item per row, positioned by its date
-    /// along a month-labelled axis. Undated rows are counted, not placed.
+    /// A timeline: one dated note per line, placed by its date under an axis
+    /// of months and weeks. Notes without a date are counted in the footer.
     fn render_timeline(
         &self,
-        _this: &Entity<Self>,
         computed: &Computed,
         rows: &[&Row],
+        lang: Language,
         cx: &App,
     ) -> impl IntoElement {
         let theme = cx.theme();
         let di = computed.group_ix.unwrap_or(usize::MAX);
-        let mut dated: Vec<(chrono::NaiveDate, String, PathBuf)> = Vec::new();
-        let mut undated = 0usize;
-        for row in rows {
-            let title = row
-                .cells
-                .first()
-                .map(|c| c.text.clone())
-                .filter(|t| !t.trim().is_empty())
-                .unwrap_or_else(|| stem_of(&row.path.to_string_lossy()));
-            match row.cells.get(di).and_then(|cell| parse_date(&cell.text)) {
-                Some(date) => dated.push((date, title, row.path.clone())),
-                None => undated += 1,
-            }
-        }
+        let mut dated: Vec<(chrono::NaiveDate, String, PathBuf)> = rows
+            .iter()
+            .filter_map(|row| {
+                let date = row.cells.get(di).and_then(|cell| parse_date(&cell.text))?;
+                Some((date, row_title(computed, row), row.path.clone()))
+            })
+            .collect();
         if dated.is_empty() {
-            return v_flex().w_full().py_6().items_center().child(
-                div()
-                    .text_label()
-                    .text_color(theme.muted_foreground)
-                    .child("No dated rows to place on a timeline."),
+            return crate::dialogs::empty_state(
+                assets::IconName::ChartGantt,
+                lang.text("Nothing has a date yet", "Ingenting har dato ennå"),
+                // Only a database file has a tab menu to pick the property in.
+                if matches!(self.spec_src, SpecSrc::Doc(_)) {
+                    lang.text(
+                        "Give a note a date, or right-click the view's tab and choose another property under Date from.",
+                        "Gi et notat en dato, eller høyreklikk på visningens fane og velg en annen egenskap under Dato fra.",
+                    )
+                } else {
+                    lang.text(
+                        "Give a note a date, or name another date property in the source.",
+                        "Gi et notat en dato, eller oppgi en annen datoegenskap i kilden.",
+                    )
+                },
+                cx,
             );
         }
-        dated.sort_by_key(|(date, _, _)| *date);
-        let first = dated[0].0;
-        let last = dated[dated.len() - 1].0;
-        // Pad to whole months so consecutive month labels never collide when
-        // the first or last row sits near a month boundary.
-        let (start, end) = timeline_bounds(first, last);
+        dated.sort_by_key(|(date, ..)| *date);
+        let (start, end) = timeline_bounds(dated[0].0, dated[dated.len() - 1].0);
         const DAY_W: f32 = 26.;
-        const ROW_H: f32 = 30.;
-        let days = (end - start).num_days().max(1) + 1;
-        let width = days as f32 * DAY_W;
+        const ROW_H: f32 = 28.;
+        let x_of = |date: chrono::NaiveDate| (date - start).num_days() as f32 * DAY_W;
+        let width = ((end - start).num_days() + 1) as f32 * DAY_W;
+        let height = dated.len() as f32 * ROW_H;
+        let line = |x: f32, color: Hsla| {
+            div()
+                .absolute()
+                .left(px(x))
+                .top_0()
+                .w(px(1.))
+                .h_full()
+                .bg(color)
+        };
 
-        let mut header = div().relative().w(px(width)).h(px(22.));
-        let mut cursor = start.with_day(1).unwrap_or(start);
-        while cursor <= end {
-            let x = (cursor - start).num_days().max(0) as f32 * DAY_W;
-            header = header.child(
-                div()
-                    .absolute()
-                    .left(px(x))
-                    .top_0()
-                    .text_caption()
-                    .text_color(theme.muted_foreground)
-                    .child(cursor.format("%b %Y").to_string()),
-            );
-            let next = cursor + chrono::Months::new(1);
-            cursor = next.with_day(1).unwrap_or(next);
-        }
-
-        let mut body = div()
+        // The axis names each month and numbers the day each week starts on.
+        // The lines under it follow the same weeks and months.
+        let mut axis = div()
             .relative()
             .w(px(width))
-            .h(px(dated.len() as f32 * ROW_H));
+            .h(px(40.))
+            .border_b_1()
+            .border_color(theme.border);
+        let mut grid = div().absolute().top_0().left_0().w(px(width)).h_full();
+        let mut week = start;
+        while week <= end {
+            axis = axis.child(
+                div()
+                    .absolute()
+                    .left(px(x_of(week) + 4.))
+                    .top(px(21.))
+                    .text_caption()
+                    .text_color(theme.muted_foreground)
+                    .child(week.day().to_string()),
+            );
+            grid = grid.child(line(x_of(week), theme.border.opacity(0.45)));
+            week += chrono::Duration::days(7);
+        }
+        let mut month = start;
+        loop {
+            let next = month
+                .with_day(1)
+                .and_then(|first| first.checked_add_months(chrono::Months::new(1)));
+            // A month with only a few days on show has no room for its name.
+            let cramped = month == start
+                && next.is_some_and(|next| next <= end && (next - start).num_days() < 5);
+            if !cramped {
+                axis = axis.child(
+                    div()
+                        .absolute()
+                        .left(px(x_of(month) + 4.))
+                        .top(px(3.))
+                        .text_caption()
+                        .font_medium()
+                        .text_color(theme.foreground)
+                        .child(crate::date_phrase::calendar_month(month, lang)),
+                );
+            }
+            if month != start {
+                grid = grid.child(line(x_of(month), theme.border));
+            }
+            match next {
+                Some(next) if next <= end => month = next,
+                _ => break,
+            }
+        }
+        let today = chrono::Local::now().date_naive();
+        if (start..=end).contains(&today) {
+            grid = grid.child(line(x_of(today), theme.primary));
+        }
+
+        let mut body = div().relative().w(px(width)).h(px(height)).child(grid);
         for (index, (date, title, path)) in dated.iter().enumerate() {
-            let x = (*date - start).num_days().max(0) as f32 * DAY_W;
             let workspace = self.workspace.clone();
             let path = path.clone();
             body = body.child(
-                div()
+                h_flex()
                     .id(("timeline-item", index))
+                    .role(Role::Button)
+                    .aria_label(format!("{} {title}", lang.text("Open", "Åpne")))
                     .absolute()
-                    .left(px(x))
-                    .top(px(index as f32 * ROW_H))
-                    .h(px(ROW_H - 4.))
+                    .left(px(x_of(*date)))
+                    .top(px(index as f32 * ROW_H + 3.))
+                    .h(px(ROW_H - 6.))
+                    .max_w(px(300.))
+                    .px_2()
+                    .gap_2()
+                    .items_center()
+                    .rounded(px(4.))
+                    .bg(theme.primary.opacity(0.18))
+                    .text_caption()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.primary.opacity(0.3)))
                     .child(
-                        h_flex()
-                            .items_center()
-                            .gap_1()
-                            .child(div().size_2().rounded_full().bg(theme.accent))
-                            .child(
-                                div()
-                                    .id(("timeline-label", index))
-                                    .px_2()
-                                    .rounded(px(3.))
-                                    .bg(theme.secondary)
-                                    .text_caption()
-                                    .text_color(theme.foreground)
-                                    .cursor_pointer()
-                                    .hover(|style| style.bg(theme.muted))
-                                    .child(title.clone())
-                                    .on_click(move |ev, window, cx| {
-                                        open_path_click(&workspace, path.clone(), ev, window, cx)
-                                    }),
-                            ),
-                    ),
+                        div()
+                            .truncate()
+                            .text_color(theme.foreground)
+                            .child(title.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(theme.muted_foreground)
+                            .child(short_day(*date, lang)),
+                    )
+                    .on_click(move |ev, window, cx| {
+                        open_path_click(&workspace, path.clone(), ev, window, cx)
+                    }),
             );
         }
 
-        v_flex()
-            .w_full()
-            .child(
-                div()
-                    .id("base-timeline")
-                    .w_full()
-                    .overflow_x_scroll()
-                    .child(v_flex().w(px(width)).px_3().child(header).child(body)),
-            )
-            .when(undated > 0, |this| {
-                this.child(
-                    div()
+        v_flex().w_full().child(
+            div()
+                .id("base-timeline")
+                .w_full()
+                .overflow_x_scroll()
+                // A wheel turned up or down moves the page, not the axis.
+                .restrict_scroll_to_axis()
+                .child(
+                    v_flex()
+                        .w(px(width + 24.))
                         .px_3()
-                        .py_1()
-                        .text_caption()
-                        .text_color(theme.muted_foreground)
-                        .child(format!("{undated} undated row(s) hidden")),
-                )
-            })
+                        .pb_2()
+                        .child(axis)
+                        .child(body),
+                ),
+        )
     }
 }
 
-/// The padded axis bounds for a timeline: the first day of the earliest month
-/// through the last day of the latest month.
+/// The days a timeline shows: from the Monday of the first note's week to a
+/// Sunday at least two weeks after the last note, so its name has room.
 fn timeline_bounds(
     first: chrono::NaiveDate,
     last: chrono::NaiveDate,
 ) -> (chrono::NaiveDate, chrono::NaiveDate) {
-    let start = first.with_day(1).unwrap_or(first);
-    let end = last
-        .with_day(1)
-        .and_then(|month| month.checked_add_months(chrono::Months::new(1)))
-        .map(|next| next - chrono::Duration::days(1))
-        .unwrap_or(last);
-    (start, end)
+    let monday = |date: chrono::NaiveDate| {
+        date - chrono::Duration::days(date.weekday().num_days_from_monday() as i64)
+    };
+    (monday(first), monday(last) + chrono::Duration::days(20))
+}
+
+/// `3 Dec` / `3. des`: a day short enough to sit beside a name.
+fn short_day(date: chrono::NaiveDate, lang: Language) -> String {
+    let month: String = crate::date_phrase::calendar_month(date, lang)
+        .chars()
+        .take(3)
+        .collect();
+    match lang {
+        Language::English => format!("{} {month}", date.day()),
+        Language::Norwegian => format!("{}. {month}", date.day()),
+    }
+}
+
+/// What a row is called on screen. A note's name loses its `.md`: the file
+/// keeps it, and so do sorting and filters.
+fn row_title(computed: &Computed, row: &Row) -> String {
+    let name = row
+        .cells
+        .first()
+        .map(|cell| cell.text.trim())
+        .filter(|text| !text.is_empty());
+    match name {
+        Some(name) if computed.columns.first().is_some_and(|c| c == "file.name") => {
+            note_name(name).to_string()
+        }
+        Some(name) => name.to_string(),
+        None => stem_of(&row.path.to_string_lossy()),
+    }
+}
+
+/// A file name as people read it: a note without its `.md`.
+fn note_name(name: &str) -> &str {
+    name.strip_suffix(".md").unwrap_or(name)
 }
 
 impl Render for BaseView {
@@ -5329,18 +5360,10 @@ impl Render for BaseView {
         // Toolbar row: view switcher on the left, "new note" on the
         // right. Views only appear when the spec declares >1.
         let mut tabs = h_flex().gap_1();
-        let view_icon = |kind: Option<&str>| match kind {
-            Some("cards") | Some("gallery") => assets::IconName::GalleryVerticalEnd,
-            Some("kanban") | Some("board") => assets::IconName::SquareKanban,
-            Some("calendar") => assets::IconName::Calendar,
-            Some("timeline") => assets::IconName::Calendar,
-            Some("list") => assets::IconName::List,
-            _ => assets::IconName::Table,
-        };
         if computed.view_names.len() > 1 || matches!(self.spec_src, SpecSrc::Doc(_)) {
             for (ix, name) in computed.view_names.iter().enumerate() {
                 let selected = ix == self.view_ix;
-                let icon = view_icon(computed.view_kinds.get(ix).map(String::as_str));
+                let icon = menus::view_icon(computed.view_kinds.get(ix).map(String::as_str));
                 tabs = tabs.child(
                     div()
                         .id(("base-view", ix))
@@ -5363,19 +5386,7 @@ impl Render for BaseView {
                         .on_click({
                             let this = this.clone();
                             move |_, _window, cx| {
-                                this.update(cx, |view, cx| {
-                                    view.view_ix = ix;
-                                    view.sort = None;
-                                    if let SpecSrc::Doc(doc) = &view.spec_src {
-                                        let key = doc.read(cx).path.to_string_lossy().to_string();
-                                        if let Some(ws) = view.workspace.upgrade() {
-                                            ws.update(cx, |ws, cx| {
-                                                ws.remember_base_view(key, ix, cx);
-                                            });
-                                        }
-                                    }
-                                    cx.notify();
-                                });
+                                this.update(cx, |view, cx| view.select_view(ix, cx));
                             }
                         })
                         // Drag a tab onto another → the view takes that
@@ -5392,1173 +5403,98 @@ impl Render for BaseView {
                                 }
                             })
                             .drag_over::<ViewDrag>(|style, _, _, cx| {
-                                style.border_color(cx.theme().accent)
+                                style.border_color(cx.theme().primary)
                             })
-                            .on_drop::<ViewDrag>(move |src: &ViewDrag, window, cx| {
-                                this.update(cx, |view, cx| {
-                                    let SpecSrc::Doc(doc) = &view.spec_src else {
-                                        return;
-                                    };
-                                    let doc = doc.clone();
-                                    let (from, to) = (src.0, ix);
-                                    if from == to {
-                                        return;
-                                    }
-                                    // Remap the selection across the move.
-                                    let sel = view.view_ix;
-                                    let new_sel = if sel == from {
-                                        to
-                                    } else if from < sel && sel <= to {
-                                        sel - 1
-                                    } else if to <= sel && sel < from {
-                                        sel + 1
-                                    } else {
-                                        sel
-                                    };
-                                    let key =
-                                        doc.read(cx).path.to_string_lossy().to_string();
-                                    if doc.update(cx, |doc, cx| {
-                                        doc.reorder_base_views(from, to, window, cx)
-                                    }) {
-                                        view.view_ix = new_sel;
-                                        if let Some(ws) = view.workspace.upgrade() {
-                                            ws.update(cx, |ws, cx| {
-                                                ws.remember_base_view(key, new_sel, cx);
-                                            });
+                            .on_drop::<ViewDrag>(
+                                move |src: &ViewDrag, window, cx| {
+                                    this.update(cx, |view, cx| {
+                                        let SpecSrc::Doc(doc) = &view.spec_src else {
+                                            return;
+                                        };
+                                        let doc = doc.clone();
+                                        let (from, to) = (src.0, ix);
+                                        if from == to {
+                                            return;
                                         }
-                                        view.doc_epoch += 1;
-                                    }
-                                });
-                            })
+                                        // Remap the selection across the move.
+                                        let sel = view.view_ix;
+                                        let new_sel = if sel == from {
+                                            to
+                                        } else if from < sel && sel <= to {
+                                            sel - 1
+                                        } else if to <= sel && sel < from {
+                                            sel + 1
+                                        } else {
+                                            sel
+                                        };
+                                        let key = doc.read(cx).path.to_string_lossy().to_string();
+                                        if doc.update(cx, |doc, cx| {
+                                            doc.reorder_base_views(from, to, window, cx)
+                                        }) {
+                                            view.view_ix = new_sel;
+                                            if let Some(ws) = view.workspace.upgrade() {
+                                                ws.update(cx, |ws, cx| {
+                                                    ws.remember_base_view(key, new_sel, cx);
+                                                });
+                                            }
+                                            view.doc_epoch += 1;
+                                        }
+                                    });
+                                },
+                            )
                         })
-                        // Right-click a tab → rename/delete the view it
-                        // names (the view menu). Inline ```base
-                        // embeds are read-only and get an empty menu.
+                        // Right-click a tab for what its view can do. An
+                        // embedded view is read-only and gets an empty menu.
                         .context_menu({
                             let this = this.clone();
-                            let name = name.clone();
-                            let names = computed.view_names.clone();
-                            let multi = computed.view_names.len() > 1;
-                            let groupable = computed.groupable.clone();
-                            let sort_spec = computed.sort_spec.clone();
-                            let is_cal = computed.view_kinds.get(ix).map(String::as_str)
-                                == Some("calendar");
-                            let filtered = computed
-                                .filters_by_view
-                                .get(ix)
-                                .copied()
-                                .unwrap_or(false);
-                            let filter_terms = computed
-                                .view_filters
-                                .get(ix)
-                                .cloned()
-                                .unwrap_or_default();
-                            let view_cols = computed
-                                .view_columns
-                                .get(ix)
-                                .cloned()
-                                .unwrap_or_default();
-                            let has_art = matches!(
-                                computed.view_kinds.get(ix).map(String::as_str),
-                                Some("cards") | Some("kanban")
-                            );
-                            move |menu, _window, cx| {
+                            let view_menu = menus::ViewMenu {
+                                ix,
+                                names: computed.view_names.clone(),
+                                kind: computed.view_kinds.get(ix).cloned().unwrap_or_default(),
+                                columns: computed.groupable.clone(),
+                                // What the file lists. A view on show
+                                // that lists nothing ticks what it shows.
+                                shown: match computed.view_columns.get(ix) {
+                                    Some(listed) if !listed.is_empty() => listed.clone(),
+                                    _ if selected => computed.columns.clone(),
+                                    _ => Vec::new(),
+                                },
+                                current: selected,
+                                group: computed
+                                    .group_ix
+                                    .filter(|_| selected && computed.grouped)
+                                    .and_then(|gix| computed.columns.get(gix).cloned()),
+                                sort: computed.sort_spec.clone().filter(|_| selected),
+                                filters: computed.view_filters.get(ix).cloned().unwrap_or_default(),
+                                filtered: computed
+                                    .filters_by_view
+                                    .get(ix)
+                                    .copied()
+                                    .unwrap_or(false),
+                            };
+                            move |menu, window, cx| {
                                 if !matches!(this.read(cx).spec_src, SpecSrc::Doc(_)) {
                                     return menu;
                                 }
-                                let menu = menu.item(
-                                    PopupMenuItem::new(lang.text("Rename view…", "Gi visningen nytt navn…"))
-                                        .icon(assets::IconName::SquarePen)
-                                        .on_click({
-                                            let this = this.clone();
-                                            let name = name.clone();
-                                            move |_, window, cx| {
-                                                let input =
-                                                    this.read(cx).rename_input.clone();
-                                                input.update(cx, |input, cx| {
-                                                    input.set_value(&name, window, cx);
-                                                });
-                                                let this = this.clone();
-                                                let input2 = input.clone();
-                                                window.open_dialog(
-                                                    cx,
-                                                    move |dialog, _window, _cx| {
-                                                        let input = input.clone();
-                                                        dialog
-                                                            .title(lang.text("Rename view", "Gi visningen nytt navn"))
-                                                            .w(px(320.))
-                                                            .child(
-                                                                div().w_full().child(
-                                                                    Input::new(&input)
-                                                                        .appearance(true),
-                                                                ),
-                                                            )
-                                                            .on_ok({
-                                                                let this = this.clone();
-                                                                move |_, window, cx| {
-                                                                    this.update(
-                                                                        cx,
-                                                                        |view, cx| {
-                                                                            let text = view
-                                                                                .rename_input
-                                                                                .read(cx)
-                                                                                .value()
-                                                                                .trim()
-                                                                                .to_string();
-                                                                            if text.is_empty() {
-                                                                                return;
-                                                                            }
-                                                                            if let SpecSrc::Doc(
-                                                                                doc,
-                                                                            ) = &view.spec_src
-                                                                            {
-                                                                                doc.update(
-                                                                                    cx,
-                                                                                    |doc, cx| {
-                                                                                        doc.rename_base_view(
-                                                                                            ix,
-                                                                                            &text,
-                                                                                            window,
-                                                                                            cx,
-                                                                                        );
-                                                                                    },
-                                                                                );
-                                                                            }
-                                                                            view.doc_epoch += 1;
-                                                                            cx.notify();
-                                                                        },
-                                                                    );
-                                                                    true
-                                                                }
-                                                            })
-                                                    },
-                                                );
-                                                window.defer(cx, move |window, cx| {
-                                                    input2.update(cx, |input, cx| {
-                                                        input.focus(window, cx);
-                                                    });
-                                                });
-                                            }
-                                        }),
-                                );
-                                let menu = menu.item(
-                                    PopupMenuItem::new(lang.text("Duplicate view", "Dupliser visning"))
-                                        .icon(assets::IconName::Copy)
-                                        .on_click({
-                                            let this = this.clone();
-                                            let names = names.clone();
-                                            move |_, window, cx| {
-                                                this.update(cx, |view, cx| {
-                                                    let mut name =
-                                                        format!("{} copy", names[ix]);
-                                                    let mut n = 2;
-                                                    while names.iter().any(|t| t == &name) {
-                                                        name = format!("{} copy {n}", names[ix]);
-                                                        n += 1;
-                                                    }
-                                                    if let SpecSrc::Doc(doc) = &view.spec_src {
-                                                        let key = doc
-                                                            .read(cx)
-                                                            .path
-                                                            .to_string_lossy()
-                                                            .to_string();
-                                                        if doc.update(cx, |doc, cx| {
-                                                            doc.duplicate_base_view(
-                                                                ix, &name, window, cx,
-                                                            )
-                                                        }) {
-                                                            // The copy lands right
-                                                            // after its source —
-                                                            // select it.
-                                                            view.view_ix = ix + 1;
-                                                            if let Some(ws) =
-                                                                view.workspace.upgrade()
-                                                            {
-                                                                ws.update(cx, |ws, cx| {
-                                                                    ws.remember_base_view(
-                                                                        key,
-                                                                        ix + 1,
-                                                                        cx,
-                                                                    );
-                                                                });
-                                                            }
-                                                            view.doc_epoch += 1;
-                                                        }
-                                                    }
-                                                    cx.notify();
-                                                });
-                                            }
-                                        }),
-                                );
-                                let menu = menu.item(
-                                    PopupMenuItem::new(lang.text("Group by…", "Grupper etter…"))
-                                        .icon(assets::IconName::Group)
-                                        .on_click({
-                                            let this = this.clone();
-                                            let candidates = groupable.clone();
-                                            move |_, window, cx| {
-                                                let candidates = candidates.clone();
-                                                let this = this.clone();
-                                                window.open_dialog(
-                                                    cx,
-                                                    move |dialog, _window, _cx| {
-                                                        let theme = _cx.theme();
-                                                        let mut list =
-                                                            v_flex().w_full().py_1();
-                                                        let this2 = this.clone();
-                                                        let row = |label: String,
-                                                                   row_ix: usize,
-                                                                   value: Option<String>,
-                                                                   theme: &gpui_kit::component::theme::Theme| {
-                                                            let this = this2.clone();
-                                                            div()
-                                                                .id(("group-pick", row_ix))
-                                                                .w_full()
-                                                                .px_3()
-                                                                .py_1p5()
-                                                                .cursor_pointer()
-                                                                .hover(|s| s.bg(theme.muted))
-                                                                .child(
-                                                                    div()
-                                                                        .text_label()
-                                                                        .text_color(theme.foreground)
-                                                                        .child(label),
-                                                                )
-                                                                .on_click(move |_, window, cx| {
-                                                                    this.update(cx, |view, cx| {
-                                                                        if let SpecSrc::Doc(doc) =
-                                                                            &view.spec_src
-                                                                        {
-                                                                            doc.update(cx, |doc, cx| {
-                                                                                doc.set_base_view_key(
-                                                                                    ix,
-                                                                                    "group_by",
-                                                                                    value.as_deref(),
-                                                                                    window,
-                                                                                    cx,
-                                                                                );
-                                                                            });
-                                                                        }
-                                                                        view.doc_epoch += 1;
-                                                                        cx.notify();
-                                                                    });
-                                                                    window.close_dialog(cx);
-                                                                })
-                                                        };
-                                                        list = list.child(row(
-                                                            lang.text("No grouping", "Ingen gruppering").to_string(),
-                                                            0,
-                                                            None,
-                                                            theme,
-                                                        ));
-                                                        for (nix, prop) in
-                                                            candidates.iter().enumerate()
-                                                        {
-                                                            list = list.child(row(
-                                                                prop.clone(),
-                                                                nix + 1,
-                                                                Some(prop.clone()),
-                                                                theme,
-                                                            ));
-                                                        }
-                                                        dialog
-                                                            .title(lang.text("Group by", "Grupper etter"))
-                                                            .w(px(320.))
-                                                            .overlay_closable(true)
-                                                            .child(
-                                                                gpui_kit::component::scroll::ScrollableElement::overflow_y_scrollbar(
-                                                                    list.max_h(px(320.)),
-                                                                ),
-                                                            )
-                                                    },
-                                                );
-                                            }
-                                        }),
-                                );
-                                let menu = menu.item(
-                                    PopupMenuItem::new(lang.text("Sort by…", "Sorter etter…"))
-                                        .icon(assets::IconName::ArrowDownAZ)
-                                        .on_click({
-                                            let this = this.clone();
-                                            let candidates = groupable.clone();
-                                            let sort_spec = sort_spec.clone();
-                                            move |_, window, cx| {
-                                                let candidates = candidates.clone();
-                                                let sort_spec = sort_spec.clone();
-                                                let this = this.clone();
-                                                window.open_dialog(
-                                                    cx,
-                                                    move |dialog, _window, _cx| {
-                                                        let theme = _cx.theme();
-                                                        let mut list =
-                                                            v_flex().w_full().py_1();
-                                                        let this2 = this.clone();
-                                                        let row = |label: String,
-                                                                   row_ix: usize,
-                                                                   value: Option<String>,
-                                                                   theme: &gpui_kit::component::theme::Theme| {
-                                                            let this = this2.clone();
-                                                            div()
-                                                                .id(("sort-pick", row_ix))
-                                                                .w_full()
-                                                                .px_3()
-                                                                .py_1p5()
-                                                                .cursor_pointer()
-                                                                .hover(|s| s.bg(theme.muted))
-                                                                .child(
-                                                                    div()
-                                                                        .text_label()
-                                                                        .text_color(theme.foreground)
-                                                                        .child(label),
-                                                                )
-                                                                .on_click(move |_, window, cx| {
-                                                                    this.update(cx, |view, cx| {
-                                                                        if let SpecSrc::Doc(doc) =
-                                                                            &view.spec_src
-                                                                        {
-                                                                            doc.update(cx, |doc, cx| {
-                                                                                doc.set_base_view_key(
-                                                                                    ix,
-                                                                                    "sort",
-                                                                                    value.as_deref(),
-                                                                                    window,
-                                                                                    cx,
-                                                                                );
-                                                                            });
-                                                                        }
-                                                                        view.doc_epoch += 1;
-                                                                        cx.notify();
-                                                                    });
-                                                                    window.close_dialog(cx);
-                                                                })
-                                                        };
-                                                        list = list.child(row(
-                                                            lang.text("No sorting", "Ingen sortering").to_string(),
-                                                            0,
-                                                            None,
-                                                            theme,
-                                                        ));
-                                                        for (nix, prop) in
-                                                            candidates.iter().enumerate()
-                                                        {
-                                                            // Clicking the prop the
-                                                            // view already sorts on
-                                                            // flips its direction.
-                                                            let desc = sort_spec
-                                                                .as_ref()
-                                                                .map(|(p, d)| {
-                                                                    p == prop && !*d
-                                                                })
-                                                                .unwrap_or(false);
-                                                            let val = if desc {
-                                                                format!("-{prop}")
-                                                            } else {
-                                                                prop.clone()
-                                                            };
-                                                            list = list.child(row(
-                                                                prop.clone(),
-                                                                nix + 1,
-                                                                Some(val),
-                                                                theme,
-                                                            ));
-                                                        }
-                                                        dialog
-                                                            .title(lang.text("Sort by", "Sorter etter"))
-                                                            .w(px(320.))
-                                                            .overlay_closable(true)
-                                                            .child(
-                                                                gpui_kit::component::scroll::ScrollableElement::overflow_y_scrollbar(
-                                                                    list.max_h(px(320.)),
-                                                                ),
-                                                            )
-                                                    },
-                                                );
-                                            }
-                                        }),
-                                );
-                                let menu = menu.item(
-                                    PopupMenuItem::new(lang.text("Columns…", "Kolonner…"))
-                                        .icon(assets::IconName::Table2)
-                                        .on_click({
-                                            let this = this.clone();
-                                            let candidates = groupable.clone();
-                                            let view_cols = view_cols.clone();
-                                            move |_, window, cx| {
-                                                let candidates = candidates.clone();
-                                                let view_cols = view_cols.clone();
-                                                let this = this.clone();
-                                                window.open_dialog(
-                                                    cx,
-                                                    move |dialog, _window, _cx| {
-                                                        let theme = _cx.theme();
-                                                        let mut list =
-                                                            v_flex().w_full().py_1();
-                                                        for (nix, prop) in
-                                                            candidates.iter().enumerate()
-                                                        {
-                                                            if prop == "file.name" {
-                                                                continue;
-                                                            }
-                                                            let checked =
-                                                                view_cols.contains(prop);
-                                                            let prop = prop.clone();
-                                                            let this = this.clone();
-                                                            let cols = view_cols.clone();
-                                                            list = list.child(
-                                                                div()
-                                                                    .id(("col-pick", nix))
-                                                                    .w_full()
-                                                                    .px_3()
-                                                                    .py_1p5()
-                                                                    .cursor_pointer()
-                                                                    .hover(|s| {
-                                                                        s.bg(theme.muted)
-                                                                    })
-                                                                    .child(
-                                                                        div()
-                                                                            .text_label()
-                                                                            .text_color(theme.foreground)
-                                                                            .child(if checked {
-                                                                                format!("✓ {prop}")
-                                                                            } else {
-                                                                                format!("  {prop}")
-                                                                            }),
-                                                                    )
-                                                                    .on_click(
-                                                                        move |_, window, cx| {
-                                                                            this.update(
-                                                                                cx,
-                                                                                |view, cx| {
-                                                                                    if let SpecSrc::Doc(doc) =
-                                                                                        &view.spec_src
-                                                                                    {
-                                                                                        doc.update(
-                                                                                            cx,
-                                                                                            |doc, cx| {
-                                                                                                if checked {
-                                                                                                    doc.remove_base_column(
-                                                                                                        ix, &prop,
-                                                                                                        &cols, window,
-                                                                                                        cx,
-                                                                                                    );
-                                                                                                } else {
-                                                                                                    doc.add_base_column(
-                                                                                                        ix, &prop,
-                                                                                                        window, cx,
-                                                                                                    );
-                                                                                                }
-                                                                                            },
-                                                                                        );
-                                                                                    }
-                                                                                    view.doc_epoch += 1;
-                                                                                    cx.notify();
-                                                                                },
-                                                                            );
-                                                                            window.close_dialog(cx);
-                                                                        },
-                                                                    ),
-                                                            );
-                                                        }
-                                                        dialog
-                                                            .title(lang.text("Columns", "Kolonner"))
-                                                            .w(px(320.))
-                                                            .overlay_closable(true)
-                                                            .child(
-                                                                gpui_kit::component::scroll::ScrollableElement::overflow_y_scrollbar(
-                                                                    list.max_h(px(320.)),
-                                                                ),
-                                                            )
-                                                    },
-                                                );
-                                            }
-                                        }),
-                                );
-                                let menu = menu.item(
-                                    PopupMenuItem::new(lang.text("Filter by…", "Filtrer etter…"))
-                                        .icon(assets::IconName::Funnel)
-                                        .on_click({
-                                            let this = this.clone();
-                                            let candidates = groupable.clone();
-                                            move |_, window, cx| {
-                                                filter_pick_prop(
-                                                    this.clone(),
-                                                    ix,
-                                                    candidates.clone(),
-                                                    lang,
-                                                    window,
-                                                    cx,
-                                                );
-                                            }
-                                        }),
-                                );
-                                let menu = if filtered {
-                                    let menu = menu.item(
-                                        PopupMenuItem::new(lang.text("Remove filter…", "Fjern filter…"))
-                                            .icon(assets::IconName::FunnelX)
-                                            .on_click({
-                                                let this = this.clone();
-                                                // Expression texts in
-                                                // file order — matches
-                                                // the splice's index.
-                                                let terms = filter_terms.clone();
-                                                move |_, window, cx| {
-                                                    let terms = terms.clone();
-                                                    let this = this.clone();
-                                                    window.open_dialog(
-                                                        cx,
-                                                        move |dialog, _window, _cx| {
-                                                            let theme = _cx.theme();
-                                                            let mut list =
-                                                                v_flex().w_full().py_1();
-                                                            for (tix, term) in
-                                                                terms.iter().enumerate()
-                                                            {
-                                                                let term = term.clone();
-                                                                let this = this.clone();
-                                                                list = list.child(
-                                                                    div()
-                                                                        .id(("filter-rm", tix))
-                                                                        .w_full()
-                                                                        .px_3()
-                                                                        .py_1p5()
-                                                                        .cursor_pointer()
-                                                                        .hover(|s| {
-                                                                            s.bg(theme.muted)
-                                                                        })
-                                                                        .child(
-                                                                            div()
-                                                                                .text_label()
-                                                                                .text_color(
-                                                                                    theme.foreground,
-                                                                                )
-                                                                                .child(
-                                                                                    term.clone(),
-                                                                                ),
-                                                                        )
-                                                                        .on_click(
-                                                                            move |_, window, cx| {
-                                                                                window.close_dialog(cx);
-                                                                                this.update(cx, |view, cx| {
-                                                                                    if let SpecSrc::Doc(doc) = &view.spec_src {
-                                                                                        doc.update(cx, |doc, cx| {
-                                                                                            doc.remove_base_view_filter(
-                                                                                                ix, tix, window, cx,
-                                                                                            );
-                                                                                        });
-                                                                                    }
-                                                                                    view.doc_epoch += 1;
-                                                                                    cx.notify();
-                                                                                });
-                                                                            },
-                                                                        ),
-                                                                );
-                                                            }
-                                                            dialog
-                                                                .title(lang.text("Remove filter", "Fjern filter"))
-                                                                .w(px(320.))
-                                                                .overlay_closable(true)
-                                                                .child(
-                                                                    gpui_kit::component::scroll::ScrollableElement::overflow_y_scrollbar(
-                                                                        list.max_h(px(320.)),
-                                                                    ),
-                                                                )
-                                                        },
-                                                    );
-                                                }
-                                            }),
-                                    );
-                                    menu.item(
-                                        PopupMenuItem::new(lang.text("Clear filters", "Fjern alle filtre"))
-                                            .icon(assets::IconName::FunnelX)
-                                            .on_click({
-                                                let this = this.clone();
-                                                move |_, window, cx| {
-                                                    this.update(cx, |view, cx| {
-                                                        if let SpecSrc::Doc(doc) = &view.spec_src {
-                                                            doc.update(cx, |doc, cx| {
-                                                                doc.set_base_view_key(
-                                                                    ix,
-                                                                    "filters",
-                                                                    None,
-                                                                    window,
-                                                                    cx,
-                                                                );
-                                                            });
-                                                        }
-                                                        view.doc_epoch += 1;
-                                                        cx.notify();
-                                                    });
-                                                }
-                                            }),
-                                    )
-                                } else {
-                                    menu
-                                };
-                                let menu = menu.item(
-                                    PopupMenuItem::new(lang.text("Row limit…", "Radgrense…"))
-                                        .icon(assets::IconName::ArrowDownWideNarrow)
-                                        .on_click({
-                                            let this = this.clone();
-                                            move |_, window, cx| {
-                                                let input =
-                                                    this.read(cx).rename_input.clone();
-                                                input.update(cx, |input, cx| {
-                                                    input.set_value("", window, cx);
-                                                });
-                                                let this = this.clone();
-                                                let input2 = input.clone();
-                                                window.open_dialog(
-                                                    cx,
-                                                    move |dialog, _window, _cx| {
-                                                        let input = input.clone();
-                                                        dialog
-                                                            .title(lang.text("Row limit — blank clears", "Radgrense – la feltet stå tomt for å fjerne grensen"))
-                                                            .w(px(320.))
-                                                            .child(
-                                                                div().w_full().child(
-                                                                    Input::new(&input)
-                                                                        .appearance(true),
-                                                                ),
-                                                            )
-                                                            .on_ok({
-                                                                let this = this.clone();
-                                                                move |_, window, cx| {
-                                                                    this.update(
-                                                                        cx,
-                                                                        |view, cx| {
-                                                                            let text = view
-                                                                                .rename_input
-                                                                                .read(cx)
-                                                                                .value()
-                                                                                .trim()
-                                                                                .to_string();
-                                                                            // NaN input: keep the
-                                                                            // spec untouched.
-                                                                            let val = if text
-                                                                                .is_empty()
-                                                                            {
-                                                                                None
-                                                                            } else if text
-                                                                                .parse::<usize>()
-                                                                                .is_ok()
-                                                                            {
-                                                                                Some(text)
-                                                                            } else {
-                                                                                return;
-                                                                            };
-                                                                            if let SpecSrc::Doc(
-                                                                                doc,
-                                                                            ) = &view.spec_src
-                                                                            {
-                                                                                doc.update(
-                                                                                    cx,
-                                                                                    |doc, cx| {
-                                                                                        doc.set_base_view_key(
-                                                                                            ix,
-                                                                                            "limit",
-                                                                                            val.as_deref(),
-                                                                                            window,
-                                                                                            cx,
-                                                                                        );
-                                                                                    },
-                                                                                );
-                                                                            }
-                                                                            view.doc_epoch += 1;
-                                                                            cx.notify();
-                                                                        },
-                                                                    );
-                                                                    true
-                                                                }
-                                                            })
-                                                    },
-                                                );
-                                                window.defer(cx, move |window, cx| {
-                                                    input2.update(cx, |input, cx| {
-                                                        input.focus(window, cx);
-                                                    });
-                                                });
-                                            }
-                                        }),
-                                );
-                                let menu = if is_cal {
-                                    menu.item(
-                                        PopupMenuItem::new(lang.text("Date property…", "Datoegenskap…"))
-                                            .icon(assets::IconName::Calendar)
-                                            .on_click({
-                                                let this = this.clone();
-                                                let candidates = groupable.clone();
-                                                move |_, window, cx| {
-                                                    let candidates = candidates.clone();
-                                                    let this = this.clone();
-                                                    window.open_dialog(
-                                                        cx,
-                                                        move |dialog, _window, _cx| {
-                                                            let theme = _cx.theme();
-                                                            let mut list =
-                                                                v_flex().w_full().py_1();
-                                                            for (nix, prop) in
-                                                                candidates.iter().enumerate()
-                                                            {
-                                                                let prop = prop.clone();
-                                                                let this = this.clone();
-                                                                list = list.child(
-                                                                    div()
-                                                                        .id(("date-pick", nix))
-                                                                        .w_full()
-                                                                        .px_3()
-                                                                        .py_1p5()
-                                                                        .cursor_pointer()
-                                                                        .hover(|s| {
-                                                                            s.bg(theme.muted)
-                                                                        })
-                                                                        .child(
-                                                                            div()
-                                                                                .text_label()
-                                                                                .text_color(theme.foreground)
-                                                                                .child(prop.clone()),
-                                                                        )
-                                                                        .on_click(move |_, window, cx| {
-                                                                            this.update(cx, |view, cx| {
-                                                                                if let SpecSrc::Doc(doc) =
-                                                                                    &view.spec_src
-                                                                                {
-                                                                                    doc.update(cx, |doc, cx| {
-                                                                                        doc.set_base_view_key(
-                                                                                            ix,
-                                                                                            "date",
-                                                                                            Some(&prop),
-                                                                                            window,
-                                                                                            cx,
-                                                                                        );
-                                                                                    });
-                                                                                }
-                                                                                view.doc_epoch += 1;
-                                                                                cx.notify();
-                                                                            });
-                                                                            window.close_dialog(cx);
-                                                                        }),
-                                                                );
-                                                            }
-                                                            dialog
-                                                                .title(lang.text("Date property", "Datoegenskap"))
-                                                                .w(px(320.))
-                                                                .overlay_closable(true)
-                                                                .child(
-                                                                    gpui_kit::component::scroll::ScrollableElement::overflow_y_scrollbar(
-                                                                        list.max_h(px(320.)),
-                                                                    ),
-                                                                )
-                                                        },
-                                                    );
-                                                }
-                                            }),
-                                    )
-                                } else {
-                                    menu
-                                };
-                                let menu = if has_art {
-                                    menu.item(
-                                        PopupMenuItem::new("Card image…")
-                                            .icon(assets::IconName::Image)
-                                            .on_click({
-                                                let this = this.clone();
-                                                let candidates = groupable.clone();
-                                                move |_, window, cx| {
-                                                    let candidates = candidates.clone();
-                                                    let this = this.clone();
-                                                    window.open_dialog(
-                                                        cx,
-                                                        move |dialog, _window, _cx| {
-                                                            let theme = _cx.theme();
-                                                            let mut list =
-                                                                v_flex().w_full().py_1();
-                                                            // "Default" clears image: so the
-                                                            // cover/banner/image fallback list
-                                                            // applies again.
-                                                            for (nix, (label, prop)) in
-                                                                [("Default", None)]
-                                                                    .into_iter()
-                                                                    .chain(candidates.iter().map(
-                                                                        |p| {
-                                                                            (
-                                                                                p.as_str(),
-                                                                                Some(p.clone()),
-                                                                            )
-                                                                        },
-                                                                    ))
-                                                                    .enumerate()
-                                                            {
-                                                                let prop = prop.clone();
-                                                                let label = label.to_string();
-                                                                let this = this.clone();
-                                                                list = list.child(
-                                                                    div()
-                                                                        .id(("img-pick", nix))
-                                                                        .w_full()
-                                                                        .px_3()
-                                                                        .py_1p5()
-                                                                        .cursor_pointer()
-                                                                        .hover(|s| {
-                                                                            s.bg(theme.muted)
-                                                                        })
-                                                                        .child(
-                                                                            div()
-                                                                                .text_label()
-                                                                                .text_color(theme.foreground)
-                                                                                .child(label),
-                                                                        )
-                                                                        .on_click(move |_, window, cx| {
-                                                                            this.update(cx, |view, cx| {
-                                                                                if let SpecSrc::Doc(doc) =
-                                                                                    &view.spec_src
-                                                                                {
-                                                                                    doc.update(cx, |doc, cx| {
-                                                                                        doc.set_base_view_key(
-                                                                                            ix,
-                                                                                            "image",
-                                                                                            prop.as_deref(),
-                                                                                            window,
-                                                                                            cx,
-                                                                                        );
-                                                                                    });
-                                                                                }
-                                                                                view.doc_epoch += 1;
-                                                                                cx.notify();
-                                                                            });
-                                                                            window.close_dialog(cx);
-                                                                        }),
-                                                                );
-                                                            }
-                                                            dialog
-                                                                .title("Card image property")
-                                                                .w(px(320.))
-                                                                .overlay_closable(true)
-                                                                .child(
-                                                                    gpui_kit::component::scroll::ScrollableElement::overflow_y_scrollbar(
-                                                                        list.max_h(px(320.)),
-                                                                    ),
-                                                                )
-                                                        },
-                                                    );
-                                                }
-                                            }),
-                                    )
-                                    // the card-art knobs —
-                                    // `imageFit:` cover/contain and a
-                                    // numeric `imageAspectRatio:`.
-                                    .item(
-                                        PopupMenuItem::new("Image fit…")
-                                            .icon(assets::IconName::Images)
-                                            .on_click({
-                                                let this = this.clone();
-                                                move |_, window, cx| {
-                                                    let this = this.clone();
-                                                    window.open_dialog(
-                                                        cx,
-                                                        move |dialog, _window, _cx| {
-                                                            let theme = _cx.theme();
-                                                            let mut list =
-                                                                v_flex().w_full().py_1();
-                                                            for (nix, (label, val)) in [
-                                                                ("Cover", Some("cover")),
-                                                                ("Contain", Some("contain")),
-                                                                ("Default", None),
-                                                            ]
-                                                            .into_iter()
-                                                            .enumerate()
-                                                            {
-                                                                let this = this.clone();
-                                                                list = list.child(
-                                                                    div()
-                                                                        .id(("fit-pick", nix))
-                                                                        .w_full()
-                                                                        .px_3()
-                                                                        .py_1p5()
-                                                                        .cursor_pointer()
-                                                                        .hover(|s| {
-                                                                            s.bg(theme.muted)
-                                                                        })
-                                                                        .child(
-                                                                            div()
-                                                                                .text_label()
-                                                                                .text_color(theme.foreground)
-                                                                                .child(label),
-                                                                        )
-                                                                        .on_click(move |_, window, cx| {
-                                                                            this.update(cx, |view, cx| {
-                                                                                if let SpecSrc::Doc(doc) =
-                                                                                    &view.spec_src
-                                                                                {
-                                                                                    doc.update(cx, |doc, cx| {
-                                                                                        doc.set_base_view_key(
-                                                                                            ix,
-                                                                                            "imageFit",
-                                                                                            val,
-                                                                                            window,
-                                                                                            cx,
-                                                                                        );
-                                                                                    });
-                                                                                }
-                                                                                view.doc_epoch += 1;
-                                                                                cx.notify();
-                                                                            });
-                                                                            window.close_dialog(cx);
-                                                                        }),
-                                                                );
-                                                            }
-                                                            dialog
-                                                                .title("Image fit")
-                                                                .w(px(240.))
-                                                                .overlay_closable(true)
-                                                                .child(list)
-                                                        },
-                                                    );
-                                                }
-                                            }),
-                                    )
-                                    .item(
-                                        PopupMenuItem::new("Image aspect ratio…")
-                                            .icon(assets::IconName::Image)
-                                            .on_click({
-                                                let this = this.clone();
-                                                move |_, window, cx| {
-                                                    let input =
-                                                        this.read(cx).rename_input.clone();
-                                                    input.update(cx, |input, cx| {
-                                                        input.set_value("", window, cx);
-                                                    });
-                                                    let this = this.clone();
-                                                    let input2 = input.clone();
-                                                    window.open_dialog(
-                                                        cx,
-                                                        move |dialog, _window, _cx| {
-                                                            let input = input.clone();
-                                                            dialog
-                                                                .title(
-                                                                    "Aspect ratio (w/h) — blank clears",
-                                                                )
-                                                                .w(px(320.))
-                                                                .child(
-                                                                    div().w_full().child(
-                                                                        Input::new(&input)
-                                                                            .appearance(true),
-                                                                    ),
-                                                                )
-                                                                .on_ok({
-                                                                    let this = this.clone();
-                                                                    move |_, window, cx| {
-                                                                        this.update(
-                                                                            cx,
-                                                                            |view, cx| {
-                                                                                let text = view
-                                                                                    .rename_input
-                                                                                    .read(cx)
-                                                                                    .value()
-                                                                                    .trim()
-                                                                                    .to_string();
-                                                                                let val = if text
-                                                                                    .is_empty()
-                                                                                {
-                                                                                    None
-                                                                                } else {
-                                                                                    // "16:9" or a plain
-                                                                                    // decimal both work.
-                                                                                    let r = text
-                                                                                        .split(':')
-                                                                                        .filter_map(|p| {
-                                                                                            p.trim()
-                                                                                                .parse::<f32>()
-                                                                                                .ok()
-                                                                                        })
-                                                                                        .reduce(|w, h| {
-                                                                                            w / h
-                                                                                        });
-                                                                                    match r {
-                                                                                        Some(r)
-                                                                                            if r
-                                                                                                .is_finite()
-                                                                                                && r > 0.0 =>
-                                                                                        {
-                                                                                            Some(format!(
-                                                                                                "{r:.2}"
-                                                                                            ))
-                                                                                        }
-                                                                                        _ => return,
-                                                                                    }
-                                                                                };
-                                                                                if let SpecSrc::Doc(
-                                                                                    doc,
-                                                                                ) = &view.spec_src
-                                                                                {
-                                                                                    doc.update(
-                                                                                        cx,
-                                                                                        |doc, cx| {
-                                                                                            doc.set_base_view_key(
-                                                                                                ix,
-                                                                                                "imageAspectRatio",
-                                                                                                val.as_deref(),
-                                                                                                window,
-                                                                                                cx,
-                                                                                            );
-                                                                                        },
-                                                                                    );
-                                                                                }
-                                                                                view.doc_epoch += 1;
-                                                                                cx.notify();
-                                                                            },
-                                                                        );
-                                                                        true
-                                                                    }
-                                                                })
-                                                        },
-                                                    );
-                                                    window.defer(cx, move |window, cx| {
-                                                        input2.update(cx, |input, cx| {
-                                                            input.focus(window, cx);
-                                                        });
-                                                    });
-                                                }
-                                            }),
-                                    )
-                                } else {
-                                    menu
-                                };
-                                if !multi {
-                                    return menu;
-                                }
-                                menu.item(
-                                    PopupMenuItem::new(lang.text("Delete view", "Slett visning"))
-                                        .icon(assets::IconName::Delete)
-                                        .on_click({
-                                            let this = this.clone();
-                                            move |_, window, cx| {
-                                                this.update(cx, |view, cx| {
-                                                    if let SpecSrc::Doc(doc) = &view.spec_src {
-                                                        doc.update(cx, |doc, cx| {
-                                                            doc.remove_base_view(
-                                                                ix, window, cx,
-                                                            );
-                                                        });
-                                                    }
-                                                    // Keep the selection on a
-                                                    // surviving view.
-                                                    if ix < view.view_ix {
-                                                        view.view_ix -= 1;
-                                                    } else if ix == view.view_ix {
-                                                        view.view_ix = ix.saturating_sub(1);
-                                                    }
-                                                    view.doc_epoch += 1;
-                                                    cx.notify();
-                                                });
-                                            }
-                                        }),
-                                )
+                                view_menu.build(menu, &this, lang, window, cx)
                             }
                         }),
                 );
             }
-            // Embedded views have no writable spec.
-            if matches!(self.spec_src, SpecSrc::Doc(_)) {
-                let this = this.clone();
-                let names = computed.view_names.clone();
-                tabs = tabs.child(
-                    Button::new("base-add-view")
-                        .ghost()
-                        .small()
-                        .icon(assets::IconName::Plus)
-                        .label(lang.text("View", "Visning"))
-                        .tooltip(lang.text("Add view", "Legg til visning"))
-                        .on_click(move |_, window, cx| {
-                            let this = this.clone();
-                            let taken = names.clone();
-                            window.open_dialog(cx, move |dialog, _window, _cx| {
-                                let theme = _cx.theme();
-                                let mut list = v_flex().w_full().py_1();
-                                for (ix, (label, nb, kind)) in [
-                                    ("Table", "Tabell", "table"),
-                                    ("Cards", "Kort", "cards"),
-                                    ("Board", "Tavle", "board"),
-                                    ("List", "Liste", "list"),
-                                    ("Calendar", "Kalender", "calendar"),
-                                    ("Timeline", "Tidslinje", "timeline"),
-                                ]
-                                .into_iter()
-                                .enumerate()
-                                {
-                                    let this = this.clone();
-                                    let taken = taken.clone();
-                                    list = list.child(
-                                        div()
-                                            .id(("view-pick", ix))
-                                            .named_action(lang.text(label, nb), theme.ring)
-                                            .w_full()
-                                            .px_3()
-                                            .py_1p5()
-                                            .cursor_pointer()
-                                            .hover(|s| s.bg(theme.muted))
-                                            .child(
-                                                h_flex()
-                                                    .gap_2()
-                                                    .items_center()
-                                                    .child(
-                                                        Icon::new(view_icon(Some(kind)))
-                                                            .size_3p5()
-                                                            .text_color(theme.muted_foreground),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_label()
-                                                            .text_color(theme.foreground)
-                                                            .child(lang.text(label, nb)),
-                                                    ),
-                                            )
-                                            .on_click(move |_, window, cx| {
-                                                this.update(cx, |view, cx| {
-                                                    let mut name = label.to_string();
-                                                    let mut n = 2;
-                                                    while taken.iter().any(|t| t == &name) {
-                                                        name = format!("{label} {n}");
-                                                        n += 1;
-                                                    }
-                                                    let new_ix = taken.len();
-                                                    if let SpecSrc::Doc(doc) = &view.spec_src {
-                                                        let key = doc
-                                                            .read(cx)
-                                                            .path
-                                                            .to_string_lossy()
-                                                            .to_string();
-                                                        doc.update(cx, |doc, cx| {
-                                                            doc.add_base_view(
-                                                                &name, kind, window, cx,
-                                                            );
-                                                        });
-                                                        view.view_ix = new_ix;
-                                                        view.sort = None;
-                                                        if let Some(ws) = view.workspace.upgrade() {
-                                                            ws.update(cx, |ws, cx| {
-                                                                ws.remember_base_view(
-                                                                    key, new_ix, cx,
-                                                                );
-                                                            });
-                                                        }
-                                                    }
-                                                    view.doc_epoch += 1;
-                                                    cx.notify();
-                                                });
-                                                window.close_dialog(cx);
-                                            }),
-                                    );
-                                }
-                                dialog
-                                    .title(lang.text("New view", "Ny visning"))
-                                    .w(px(240.))
-                                    .overlay_closable(true)
-                                    .child(list)
-                            });
-                        }),
-                );
-            }
         }
+        // Embedded views have no writable spec. The button stays beside
+        // the strip, so it is still there when the tabs scroll.
+        let add_view = matches!(self.spec_src, SpecSrc::Doc(_)).then(|| {
+            let this = this.clone();
+            let names = computed.view_names.clone();
+            Button::new("base-add-view")
+                .ghost()
+                .small()
+                .icon(assets::IconName::Plus)
+                .label(lang.text("View", "Visning"))
+                .tooltip(lang.text("Add view", "Legg til visning"))
+                .dropdown_menu(move |menu, _, _| menus::add_view_menu(menu, &this, &names, lang))
+        });
 
         let vault_root = self.vault.read(cx).root.clone();
         let writable = matches!(self.spec_src, SpecSrc::Doc(_));
@@ -6573,9 +5509,16 @@ impl Render for BaseView {
             // More views than width? The strip scrolls sideways
             // instead of clipping tabs under the search box.
             .child(
-                gpui_kit::component::scroll::ScrollableElement::overflow_x_scrollbar(
-                    tabs.flex_1().min_w(px(100.)),
-                ),
+                h_flex()
+                    .flex_1()
+                    .min_w(px(100.))
+                    .gap_1()
+                    .child(
+                        gpui_kit::component::scroll::ScrollableElement::overflow_x_scrollbar(
+                            tabs.w_auto().flex_shrink_1().min_w(px(40.)),
+                        ),
+                    )
+                    .children(add_view),
             )
             .child(
                 h_flex()
@@ -6600,16 +5543,14 @@ impl Render for BaseView {
                                 .small()
                                 .icon(assets::IconName::Funnel)
                                 .label(lang.text("Filter", "Filtrer"))
-                                .on_click(move |_, window, cx| {
-                                    filter_pick_prop(
-                                        this.clone(),
-                                        view_ix,
-                                        groupable.clone(),
-                                        lang,
-                                        window,
-                                        cx,
-                                    )
-                                }),
+                                .dropdown_menu_with_anchor(
+                                    gpui_kit::Anchor::TopRight,
+                                    move |menu, window, cx| {
+                                        menus::filter_menu(
+                                            menu, &this, view_ix, &groupable, lang, window, cx,
+                                        )
+                                    },
+                                ),
                         )
                     })
                     .child(
@@ -6658,12 +5599,23 @@ impl Render for BaseView {
         let calendar = computed.kind == "calendar";
         let timeline = computed.kind == "timeline";
         let list = computed.kind == "list";
+        // A column of numbers is set to the right, and so is its heading.
+        let numeric: Vec<bool> = (0..computed.columns.len())
+            .map(|cix| {
+                let mut cells = visible
+                    .iter()
+                    .filter_map(|row| row.cells.get(cix))
+                    .filter(|cell| !cell.text.is_empty())
+                    .peekable();
+                cells.peek().is_some() && cells.all(|cell| matches!(cell.lit, Lit::Num(_)))
+            })
+            .collect();
+        let name_column = computed.columns.first().is_some_and(|c| c == "file.name");
         let header = h_flex()
             .w_full()
             .px_3()
             .py_1()
-            .min_h(px(32.))
-            .bg(theme.muted.opacity(0.45))
+            .min_h(px(30.))
             .border_b_1()
             .border_color(theme.border)
             .children(computed.headers.iter().enumerate().map(|(ix, h)| {
@@ -6676,10 +5628,11 @@ impl Render for BaseView {
                 sized_cell(div().id(("base-h", ix)), &eff_sizes, ix)
                     .relative()
                     .text_caption()
-                    .font_semibold()
+                    .font_medium()
                     .text_color(theme.muted_foreground)
                     .truncate()
                     .cursor_pointer()
+                    .when(numeric[ix], |d| d.text_right())
                     .child(match sorted {
                         Some((_, true)) => format!("{label} ▼"),
                         Some(_) => format!("{label} ▲"),
@@ -6689,34 +5642,31 @@ impl Render for BaseView {
                     // live width overlays `eff_sizes` while dragging,
                     // `columnSize:` writes on release. Column 0 flexes,
                     // so only sized columns offer it.
-                    .when(
-                        writable && (ix != 0 || eff_sizes[ix].is_some()),
-                        |d| {
-                            let this = this.clone();
-                            let start_w = eff_sizes.get(ix).copied().flatten().unwrap_or(140.);
-                            d.child(
-                                div()
-                                    .id(("base-rs", ix))
-                                    .absolute()
-                                    .occlude()
-                                    .right_0()
-                                    .top_0()
-                                    .w(px(6.))
-                                    .h_full()
-                                    .cursor_col_resize()
-                                    .on_mouse_down(
-                                        gpui::MouseButton::Left,
-                                        move |ev: &gpui::MouseDownEvent, _window, cx| {
-                                            let x = f32::from(ev.position.x);
-                                            this.update(cx, |view, _cx| {
-                                                view.col_resize = Some((ix, x, start_w, start_w));
-                                            });
-                                            cx.stop_propagation();
-                                        },
-                                    ),
-                            )
-                        },
-                    )
+                    .when(writable && (ix != 0 || eff_sizes[ix].is_some()), |d| {
+                        let this = this.clone();
+                        let start_w = eff_sizes.get(ix).copied().flatten().unwrap_or(COLUMN_WIDTH);
+                        d.child(
+                            div()
+                                .id(("base-rs", ix))
+                                .absolute()
+                                .occlude()
+                                .right_0()
+                                .top_0()
+                                .w(px(6.))
+                                .h_full()
+                                .cursor_col_resize()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    move |ev: &gpui::MouseDownEvent, _window, cx| {
+                                        let x = f32::from(ev.position.x);
+                                        this.update(cx, |view, _cx| {
+                                            view.col_resize = Some((ix, x, start_w, start_w));
+                                        });
+                                        cx.stop_propagation();
+                                    },
+                                ),
+                        )
+                    })
                     .on_click({
                         let h_name = h.clone();
                         move |_, _window, cx| {
@@ -6747,802 +5697,75 @@ impl Render for BaseView {
                             }
                         })
                         .drag_over::<ColDrag>(|style, _, _, cx| {
-                            style.border_color(cx.theme().accent)
+                            style.border_color(cx.theme().primary)
                         })
-                        .on_drop::<ColDrag>(move |src: &ColDrag, window, cx| {
-                            this.update(cx, |view, cx| {
-                                let SpecSrc::Doc(doc) = &view.spec_src else {
-                                    return;
-                                };
-                                let doc = doc.clone();
-                                let mut cols = view.computed(cx).columns.clone();
-                                let (from, to) = (src.0, ix);
-                                if from >= cols.len() || from == to {
-                                    return;
-                                }
-                                let col = cols.remove(from);
-                                cols.insert(to, col);
-                                if doc.update(cx, |doc, cx| {
-                                    doc.reorder_base_columns(view.view_ix, &cols, window, cx)
-                                }) {
-                                    view.doc_epoch += 1;
-                                }
-                            });
-                        })
+                        .on_drop::<ColDrag>(
+                            move |src: &ColDrag, window, cx| {
+                                this.update(cx, |view, cx| {
+                                    let SpecSrc::Doc(doc) = &view.spec_src else {
+                                        return;
+                                    };
+                                    let doc = doc.clone();
+                                    let mut cols = view.computed(cx).columns.clone();
+                                    let (from, to) = (src.0, ix);
+                                    if from >= cols.len() || from == to {
+                                        return;
+                                    }
+                                    let col = cols.remove(from);
+                                    cols.insert(to, col);
+                                    if doc.update(cx, |doc, cx| {
+                                        doc.reorder_base_columns(view.view_ix, &cols, window, cx)
+                                    }) {
+                                        view.doc_epoch += 1;
+                                    }
+                                });
+                            },
+                        )
                     })
-                    // Right-click a header → hide that column (splices it
-                    // out of `order:`). `file.name` is the row key and
-                    // stays, and inline fences have no writable spec — an
-                    // empty menu never renders, so the trigger is a no-op.
+                    // Right-click a heading for what its column can do. An
+                    // embedded view can only sort: it has no source to change.
                     .context_menu({
+                        let column = computed.columns.get(ix).cloned().unwrap_or_default();
+                        let column_menu = menus::ColumnMenu {
+                            ix,
+                            header: h.clone(),
+                            heading: computed.header(ix, lang).to_string(),
+                            writable,
+                            available: computed.available.clone(),
+                            formula: column
+                                .strip_prefix("formula.")
+                                .and_then(|name| computed.formula_srcs.get(name))
+                                .cloned(),
+                            summary: computed
+                                .summaries
+                                .iter()
+                                .find(|(cix, ..)| *cix == ix)
+                                .map(|(_, name, _)| name.clone()),
+                            column,
+                        };
                         let this = this_menu.clone();
-                        let writable = matches!(self.spec_src, SpecSrc::Doc(_));
-                        let col = computed.columns.get(ix).cloned().unwrap_or_default();
-                        let h_name = h.clone();
-                        let available = computed.available.clone();
-                        let formula_srcs = computed.formula_srcs.clone();
-                        move |menu, _window, _cx| {
-                            let menu = menu
-                                .item(
-                                    PopupMenuItem::new("Sort ascending")
-                                        .icon(assets::IconName::ArrowDownAZ)
-                                        .on_click({
-                                            let this = this.clone();
-                                            let h_name = h_name.clone();
-                                            move |_, _window, cx| {
-                                                this.update(cx, |view, cx| {
-                                                    view.apply_header_sort(
-                                                        ix,
-                                                        Some(false),
-                                                        h_name.clone(),
-                                                        cx,
-                                                    );
-                                                });
-                                            }
-                                        }),
-                                )
-                                .item(
-                                    PopupMenuItem::new("Sort descending")
-                                        .icon(assets::IconName::ArrowDownWideNarrow)
-                                        .on_click({
-                                            let this = this.clone();
-                                            let h_name = h_name.clone();
-                                            move |_, _window, cx| {
-                                                this.update(cx, |view, cx| {
-                                                    view.apply_header_sort(
-                                                        ix,
-                                                        Some(true),
-                                                        h_name.clone(),
-                                                        cx,
-                                                    );
-                                                });
-                                            }
-                                        }),
-                                );
-                            // Rename {col}… — `properties: {col:
-                            // {displayName:}}` at spec root; blank
-                            // clears it back to the prop name. Applies
-                            // to file.name too, so it sits above the
-                            // file.name early return.
-                            let menu = if writable {
-                                let this = this.clone();
-                                let col = col.clone();
-                                let h_name = h_name.clone();
-                                menu.item(
-                                    PopupMenuItem::new(format!("Rename {col}…"))
-                                        .icon(assets::IconName::SquarePen)
-                                        .on_click(move |_, window, cx| {
-                                            let input =
-                                                this.read(cx).rename_input.clone();
-                                            input.update(cx, |input, cx| {
-                                                input.set_value(&h_name, window, cx);
-                                            });
-                                            let this = this.clone();
-                                            let col = col.clone();
-                                            let input2 = input.clone();
-                                            window.open_dialog(
-                                                cx,
-                                                move |dialog, _window, _cx| {
-                                                    let input = input.clone();
-                                                    dialog
-                                                        .title(format!("Rename {col}"))
-                                                        .w(px(320.))
-                                                        .child(
-                                                            div().w_full().child(
-                                                                Input::new(&input)
-                                                                    .appearance(true),
-                                                            ),
-                                                        )
-                                                        .on_ok({
-                                                            let this = this.clone();
-                                                            let col = col.clone();
-                                                            move |_, window, cx| {
-                                                                this.update(
-                                                                    cx,
-                                                                    |view, cx| {
-                                                                        let text = view
-                                                                            .rename_input
-                                                                            .read(cx)
-                                                                            .value()
-                                                                            .trim()
-                                                                            .to_string();
-                                                                        let val =
-                                                                            (!text.is_empty())
-                                                                                .then_some(
-                                                                                    text.as_str(),
-                                                                                );
-                                                                        if let SpecSrc::Doc(
-                                                                            doc,
-                                                                        ) = &view.spec_src
-                                                                        {
-                                                                            doc.update(
-                                                                                cx,
-                                                                                |doc, cx| {
-                                                                                    doc.set_base_display_name(
-                                                                                        &col,
-                                                                                        val,
-                                                                                        window,
-                                                                                        cx,
-                                                                                    );
-                                                                                },
-                                                                            );
-                                                                        }
-                                                                        view.doc_epoch += 1;
-                                                                        cx.notify();
-                                                                    },
-                                                                );
-                                                                true
-                                                            }
-                                                        })
-                                                },
-                                            );
-                                            window.defer(cx, move |window, cx| {
-                                                input2.update(cx, |input, cx| {
-                                                    input.focus(window, cx);
-                                                });
-                                            });
-                                        }),
-                                )
-                            } else {
-                                menu
-                            };
-                            if !writable || col == "file.name" {
-                                return menu;
-                            }
-                            // Insert left/right opens the same property
-                            // chooser as "+", then splices the pick into
-                            // `order:` next to this column.
-                            let insert_item = |label: &'static str, after: bool| {
-                                let this = this.clone();
-                                let col = col.clone();
-                                let candidates = available.clone();
-                                PopupMenuItem::new(label)
-                                    .icon(assets::IconName::Plus)
-                                    .on_click(move |_, window, cx| {
-                                        let this2 = this.clone();
-                                        let col = col.clone();
-                                        let candidates = candidates.clone();
-                                        window.open_dialog(cx, move |dialog, _window, _cx| {
-                                            let theme = _cx.theme();
-                                            let mut list = v_flex().w_full().py_1();
-                                            for (nix, prop) in candidates.iter().enumerate() {
-                                                let prop = prop.clone();
-                                                let this = this2.clone();
-                                                let col = col.clone();
-                                                list = list.child(
-                                                    div()
-                                                        .id(("ins-col", nix))
-                                                        .w_full()
-                                                        .px_3()
-                                                        .py_1p5()
-                                                        .cursor_pointer()
-                                                        .hover(|s| s.bg(theme.muted))
-                                                        .child(
-                                                            div()
-                                                                .text_label()
-                                                                .text_color(theme.foreground)
-                                                                .child(prop.clone()),
-                                                        )
-                                                        .on_click(move |_, window, cx| {
-                                                            this.update(cx, |view, cx| {
-                                                                let SpecSrc::Doc(doc) =
-                                                                    &view.spec_src
-                                                                else {
-                                                                    return;
-                                                                };
-                                                                let doc = doc.clone();
-                                                                if doc.update(cx, |doc, cx| {
-                                                                    doc.insert_base_column(
-                                                                        view.view_ix,
-                                                                        &prop,
-                                                                        &col,
-                                                                        after,
-                                                                        window,
-                                                                        cx,
-                                                                    )
-                                                                }) {
-                                                                    view.doc_epoch += 1;
-                                                                }
-                                                            });
-                                                            window.close_dialog(cx);
-                                                        }),
-                                                );
-                                            }
-                                            dialog
-                                                .title(label)
-                                                .w(px(320.))
-                                                .overlay_closable(true)
-                                                .child(
-                                                    gpui_kit::component::scroll::ScrollableElement::overflow_y_scrollbar(
-                                                        list.max_h(px(320.)),
-                                                    ),
-                                                )
-                                        });
-                                    })
-                            };
-                            let menu = menu
-                                .item(insert_item("Insert column left", false))
-                                .item(insert_item("Insert column right", true));
-                            // Summarize… — `summaries: {col: fn}` under
-                            // the view, picked from the built-in
-                            // set; None deletes the entry.
-                            let menu = menu.item({
-                                let this = this.clone();
-                                let col = col.clone();
-                                PopupMenuItem::new(format!("Summarize {col}…"))
-                                    .icon(assets::IconName::Sigma)
-                                    .on_click(move |_, window, cx| {
-                                        let this2 = this.clone();
-                                        let col = col.clone();
-                                        window.open_dialog(cx, move |dialog, _window, _cx| {
-                                            let theme = _cx.theme();
-                                            let mut list = v_flex().w_full().py_1();
-                                            for (nix, (label, val)) in [
-                                                ("None", None),
-                                                ("Sum", Some("sum")),
-                                                ("Average", Some("average")),
-                                                ("Median", Some("median")),
-                                                ("Min", Some("min")),
-                                                ("Max", Some("max")),
-                                                ("Range", Some("range")),
-                                                ("Count", Some("count")),
-                                                ("Unique", Some("unique")),
-                                                ("Filled", Some("filled")),
-                                                ("Empty", Some("empty")),
-                                                ("Checked", Some("checked")),
-                                                ("Unchecked", Some("unchecked")),
-                                                ("Earliest", Some("earliest")),
-                                                ("Latest", Some("latest")),
-                                            ]
-                                            .into_iter()
-                                            .enumerate()
-                                            {
-                                                let this = this2.clone();
-                                                let col = col.clone();
-                                                list = list.child(
-                                                    div()
-                                                        .id(("sum-pick", nix))
-                                                        .w_full()
-                                                        .px_3()
-                                                        .py_1p5()
-                                                        .cursor_pointer()
-                                                        .hover(|s| s.bg(theme.muted))
-                                                        .child(
-                                                            div()
-                                                                .text_label()
-                                                                .text_color(theme.foreground)
-                                                                .child(label),
-                                                        )
-                                                        .on_click(move |_, window, cx| {
-                                                            this.update(cx, |view, cx| {
-                                                                let SpecSrc::Doc(doc) =
-                                                                    &view.spec_src
-                                                                else {
-                                                                    return;
-                                                                };
-                                                                let doc = doc.clone();
-                                                                if doc.update(cx, |doc, cx| {
-                                                                    doc.set_base_view_map_entry(
-                                                                        view.view_ix,
-                                                                        "summaries",
-                                                                        &col,
-                                                                        val,
-                                                                        window,
-                                                                        cx,
-                                                                    )
-                                                                }) {
-                                                                    view.doc_epoch += 1;
-                                                                }
-                                                            });
-                                                            window.close_dialog(cx);
-                                                        }),
-                                                );
-                                            }
-                                            dialog
-                                                .title(format!("Summarize {col}"))
-                                                .w(px(240.))
-                                                .overlay_closable(true)
-                                                .child(
-                                                    gpui_kit::component::scroll::ScrollableElement::overflow_y_scrollbar(
-                                                        list.max_h(px(320.)),
-                                                    ),
-                                                )
-                                        });
-                                    })
-                            });
-                            // Edit formula… — only on `formula.*`
-                            // columns; rewrites `formulas: {name:
-                            // 'expr'}`, blank deletes the formula.
-                            let menu = if let Some(fname) =
-                                col.strip_prefix("formula.")
-                            {
-                                let fname = fname.to_string();
-                                menu.item({
-                                    let this = this.clone();
-                                    let formula_srcs = formula_srcs.clone();
-                                    PopupMenuItem::new(format!("Edit formula.{fname}…"))
-                                        .icon(assets::IconName::SquareFunction)
-                                        .on_click(move |_, window, cx| {
-                                            let input =
-                                                this.read(cx).rename_input.clone();
-                                            let src = formula_srcs
-                                                .get(&fname)
-                                                .cloned()
-                                                .unwrap_or_default();
-                                            input.update(cx, |input, cx| {
-                                                input.set_value(&src, window, cx);
-                                            });
-                                            let this = this.clone();
-                                            let fname = fname.clone();
-                                            let input2 = input.clone();
-                                            window.open_dialog(
-                                                cx,
-                                                move |dialog, _window, _cx| {
-                                                    let input = input.clone();
-                                                    dialog
-                                                        .title(format!(
-                                                            "formula.{fname}"
-                                                        ))
-                                                        .w(px(360.))
-                                                        .child(
-                                                            div().w_full().child(
-                                                                Input::new(&input)
-                                                                    .appearance(true),
-                                                            ),
-                                                        )
-                                                        .on_ok({
-                                                            let this = this.clone();
-                                                            let fname = fname.clone();
-                                                            move |_, window, cx| {
-                                                                this.update(
-                                                                    cx,
-                                                                    |view, cx| {
-                                                                        let text = view
-                                                                            .rename_input
-                                                                            .read(cx)
-                                                                            .value()
-                                                                            .trim()
-                                                                            .to_string();
-                                                                        let val =
-                                                                            (!text.is_empty())
-                                                                                .then_some(
-                                                                                    text.as_str(),
-                                                                                );
-                                                                        if let SpecSrc::Doc(
-                                                                            doc,
-                                                                        ) = &view.spec_src
-                                                                        {
-                                                                            doc.update(
-                                                                                cx,
-                                                                                |doc, cx| {
-                                                                                    doc.set_base_formula(
-                                                                                        &fname,
-                                                                                        val,
-                                                                                        window,
-                                                                                        cx,
-                                                                                    );
-                                                                                },
-                                                                            );
-                                                                        }
-                                                                        view.doc_epoch += 1;
-                                                                        cx.notify();
-                                                                    },
-                                                                );
-                                                                true
-                                                            }
-                                                        })
-                                                },
-                                            );
-                                            window.defer(cx, move |window, cx| {
-                                                input2.update(cx, |input, cx| {
-                                                    input.focus(window, cx);
-                                                });
-                                            });
-                                        })
-                                })
-                            } else {
-                                menu
-                            };
-                            // Column width… — `columnSize: {col: px}`,
-                            // blank resets to the auto width.
-                            let menu = menu.item({
-                                let this = this.clone();
-                                let col = col.clone();
-                                PopupMenuItem::new(format!("{col} width…"))
-                                    .icon(assets::IconName::MoveHorizontal)
-                                    .on_click(move |_, window, cx| {
-                                        let input =
-                                            this.read(cx).rename_input.clone();
-                                        input.update(cx, |input, cx| {
-                                            input.set_value("", window, cx);
-                                        });
-                                        let this = this.clone();
-                                        let col = col.clone();
-                                        let input2 = input.clone();
-                                        window.open_dialog(
-                                            cx,
-                                            move |dialog, _window, _cx| {
-                                                let input = input.clone();
-                                                dialog
-                                                    .title(format!(
-                                                        "{col} width (px) — blank resets"
-                                                    ))
-                                                    .w(px(320.))
-                                                    .child(
-                                                        div().w_full().child(
-                                                            Input::new(&input)
-                                                                .appearance(true),
-                                                        ),
-                                                    )
-                                                    .on_ok({
-                                                        let this = this.clone();
-                                                        let col = col.clone();
-                                                        move |_, window, cx| {
-                                                            this.update(
-                                                                cx,
-                                                                |view, cx| {
-                                                                    let text = view
-                                                                        .rename_input
-                                                                        .read(cx)
-                                                                        .value()
-                                                                        .trim()
-                                                                        .to_string();
-                                                                    let val = if text
-                                                                        .is_empty()
-                                                                    {
-                                                                        None
-                                                                    } else if text
-                                                                        .parse::<f64>()
-                                                                        .is_ok()
-                                                                    {
-                                                                        Some(text)
-                                                                    } else {
-                                                                        return;
-                                                                    };
-                                                                    if let SpecSrc::Doc(
-                                                                        doc,
-                                                                    ) = &view.spec_src
-                                                                    {
-                                                                        doc.update(
-                                                                            cx,
-                                                                            |doc, cx| {
-                                                                                doc.set_base_view_map_entry(
-                                                                                    view.view_ix,
-                                                                                    "columnSize",
-                                                                                    &col,
-                                                                                    val.as_deref(),
-                                                                                    window,
-                                                                                    cx,
-                                                                                );
-                                                                            },
-                                                                        );
-                                                                    }
-                                                                    view.doc_epoch += 1;
-                                                                    cx.notify();
-                                                                },
-                                                            );
-                                                            true
-                                                        }
-                                                    })
-                                            },
-                                        );
-                                        window.defer(cx, move |window, cx| {
-                                            input2.update(cx, |input, cx| {
-                                                input.focus(window, cx);
-                                            });
-                                        });
-                                    })
-                            });
-                            let this = this.clone();
-                            let col = col.clone();
-                            menu.item(
-                                PopupMenuItem::new(format!("Hide {col}"))
-                                    .icon(assets::IconName::EyeOff)
-                                    .on_click(move |_, window, cx| {
-                                        this.update(cx, |view, cx| {
-                                            let SpecSrc::Doc(doc) = &view.spec_src else {
-                                                return;
-                                            };
-                                            let doc = doc.clone();
-                                            let cols = view.computed(cx).columns.clone();
-                                            if doc.update(cx, |doc, cx| {
-                                                doc.remove_base_column(
-                                                    view.view_ix,
-                                                    &col,
-                                                    &cols,
-                                                    window,
-                                                    cx,
-                                                )
-                                            }) {
-                                                view.doc_epoch += 1;
-                                            }
-                                        });
-                                    }),
-                            )
-                        }
+                        move |menu, window, cx| column_menu.build(menu, &this, lang, window, cx)
                     })
             }))
-            // Column chooser — lists vault properties not on
-            // show; picking one splices it into the view's `order:` in
-            // source. `.base` files only — inline fences have no writable
-            // spec of their own.
-            .when(
-                matches!(self.spec_src, SpecSrc::Doc(_)),
-                |header| {
-                    let this = this.clone();
-                    let available = computed.available.clone();
-                    header.child(
-                        Button::new("base-add-col")
-                            .ghost()
-                            .xsmall()
-                            .icon(assets::IconName::TableProperties)
-                            .named_icon(lang.text("Add column", "Legg til kolonne"))
-                            .w(px(28.))
-                            .flex_none()
-                            .on_click(move |_, window, cx| {
-                                let view_ix = this.read(cx).view_ix;
-                                let candidates = available.clone();
-                                let this = this.clone();
-                                window.open_dialog(cx, move |dialog, _window, _cx| {
-                                    let theme = _cx.theme();
-                                    let mut list = v_flex().w_full().py_1();
-                                    // "New formula…" — define a formula
-                                    // (name → expr dialogs), then add
-                                    // `formula.{name}` to the view.
-                                    let this_f = this.clone();
-                                    list = list.child(
-                                        div()
-                                            .id("new-formula")
-                                            .w_full()
-                                            .px_3()
-                                            .py_1p5()
-                                            .cursor_pointer()
-                                            .hover(|s| s.bg(theme.muted))
-                                            .child(
-                                                div()
-                                                    .text_label()
-                                                    .text_color(theme.foreground)
-                                                    .child("New formula…"),
-                                            )
-                                            .on_click(move |_, window, cx| {
-                                                window.close_dialog(cx);
-                                                let this = this_f.clone();
-                                                window.defer(cx, move |window, cx| {
-                                                let input =
-                                                    this.read(cx).rename_input.clone();
-                                                input.update(cx, |input, cx| {
-                                                    input.set_value("", window, cx);
-                                                });
-                                                let input2 = input.clone();
-                                                let input_focus = input.clone();
-                                                window.open_dialog(
-                                                    cx,
-                                                    move |dialog, _window, _cx| {
-                                                        let input = input.clone();
-                                                        dialog
-                                                            .title("New formula — name")
-                                                            .w(px(320.))
-                                                            .child(
-                                                                div().w_full().child(
-                                                                    Input::new(&input)
-                                                                        .appearance(true),
-                                                                ),
-                                                            )
-                                                            .on_ok({
-                                                                let this = this.clone();
-                                                                let input2 = input2.clone();
-                                                                move |_, window, cx| {
-                                                                    let name = input2
-                                                                        .read(cx)
-                                                                        .value()
-                                                                        .trim()
-                                                                        .to_string();
-                                                                    let valid = !name
-                                                                        .is_empty()
-                                                                        && name.chars().all(
-                                                                            |c| c
-                                                                                .is_alphanumeric()
-                                                                                || c == '_'
-                                                                                || c == '-',
-                                                                        );
-                                                                    if !valid {
-                                                                        return true;
-                                                                    }
-                                                                    // Second dialog: the
-                                                                    // expression itself.
-                                                                    let this = this.clone();
-                                                                    let input3 =
-                                                                        input2.clone();
-                                                                    let name2 = name.clone();
-                                                                    window.defer(
-                                                                        cx,
-                                                                        move |window, cx| {
-                                                                            input3.update(
-                                                                                cx,
-                                                                                |input, cx| {
-                                                                                    input.set_value(
-                                                                                        "",
-                                                                                        window,
-                                                                                        cx,
-                                                                                    );
-                                                                                },
-                                                                            );
-                                                                            let this =
-                                                                                this.clone();
-                                                                            let input4 =
-                                                                                input3.clone();
-                                                                            let input5 =
-                                                                                input3.clone();
-                                                                            let name3 =
-                                                                                name2.clone();
-                                                                            window.open_dialog(
-                                                                                cx,
-                                                                                move |dialog, _window, _cx| {
-                                                                                    let input = input4.clone();
-                                                                                    dialog
-                                                                                        .title(
-                                                                                            format!(
-                                                                                                "formula.{name3} — expression"
-                                                                                            ),
-                                                                                        )
-                                                                                        .w(px(360.))
-                                                                                        .child(
-                                                                                            div().w_full()
-                                                                                                .child(
-                                                                                                    Input::new(
-                                                                                                        &input,
-                                                                                                    )
-                                                                                                    .appearance(
-                                                                                                        true,
-                                                                                                    ),
-                                                                                                ),
-                                                                                        )
-                                                                                        .on_ok(
-                                                                                            {
-                                                                                                let this = this
-                                                                                                    .clone();
-                                                                                                let input5 = input5.clone();
-                                                                                                let name2 = name2.clone();
-                                                                                                move |_, window, cx| {
-                                                                                                    let expr = input5
-                                                                                                        .read(cx)
-                                                                                                        .value()
-                                                                                                        .trim()
-                                                                                                        .to_string();
-                                                                                                    this.update(
-                                                                                                        cx,
-                                                                                                        |view, cx| {
-                                                                                                            if let SpecSrc::Doc(
-                                                                                                                doc,
-                                                                                                            ) = &view
-                                                                                                                .spec_src
-                                                                                                            {
-                                                                                                                doc.update(
-                                                                                                                    cx,
-                                                                                                                    |doc, cx| {
-                                                                                                                        if !expr
-                                                                                                                            .is_empty()
-                                                                                                                        {
-                                                                                                                            doc.set_base_formula(
-                                                                                                                                &name2,
-                                                                                                                                Some(
-                                                                                                                                    &expr,
-                                                                                                                                ),
-                                                                                                                                window,
-                                                                                                                                cx,
-                                                                                                                            );
-                                                                                                                        }
-                                                                                                                        doc.add_base_column(
-                                                                                                                            view_ix,
-                                                                                                                            &format!(
-                                                                                                                                "formula.{name2}"
-                                                                                                                            ),
-                                                                                                                            window,
-                                                                                                                            cx,
-                                                                                                                        );
-                                                                                                                    },
-                                                                                                                );
-                                                                                                            }
-                                                                                                            view.doc_epoch += 1;
-                                                                                                            cx.notify();
-                                                                                                        },
-                                                                                                    );
-                                                                                                    true
-                                                                                                }
-                                                                                            },
-                                                                                        )
-                                                                                },
-                                                                            );
-                                                                            input3.update(
-                                                                                cx,
-                                                                                |input, cx| {
-                                                                                    input.focus(
-                                                                                        window, cx,
-                                                                                    );
-                                                                                },
-                                                                            );
-                                                                        },
-                                                                    );
-                                                                    true
-                                                                }
-                                                            })
-                                                    },
-                                                );
-                                                window.defer(cx, move |window, cx| {
-                                                    input_focus.update(cx, |input, cx| {
-                                                        input.focus(window, cx);
-                                                    });
-                                                });
-                                                });
-                                            }),
-                                    );
-                                    for (ix, prop) in candidates.iter().enumerate() {
-                                        let prop = prop.clone();
-                                        let this = this.clone();
-                                        list = list.child(
-                                            div()
-                                                .id(("col-pick", ix))
-                                                .w_full()
-                                                .px_3()
-                                                .py_1p5()
-                                                .cursor_pointer()
-                                                .hover(|s| s.bg(theme.muted))
-                                                .child(
-                                                    div()
-                                                        .text_label()
-                                                        .text_color(theme.foreground)
-                                                        .child(prop.clone()),
-                                                )
-                                                .on_click(move |_, window, cx| {
-                                                    this.update(cx, |view, cx| {
-                                                        if let SpecSrc::Doc(doc) = &view.spec_src {
-                                                            doc.update(cx, |doc, cx| {
-                                                                doc.add_base_column(
-                                                                    view_ix, &prop, window, cx,
-                                                                );
-                                                            });
-                                                        }
-                                                        view.doc_epoch += 1;
-                                                        cx.notify();
-                                                    });
-                                                    window.close_dialog(cx);
-                                                }),
-                                        );
-                                    }
-                                    dialog
-                                        .title(lang.text("Add column", "Legg til kolonne"))
-                                        .w(px(320.))
-                                        .overlay_closable(true)
-                                        .child(
-                                            gpui_kit::component::scroll::ScrollableElement::overflow_y_scrollbar(
-                                                list.max_h(px(320.)),
-                                            ),
-                                        )
-                                });
-                            }),
-                    )
-                },
-            );
+            // The columns that are not on show, and a formula to write.
+            // `.base` files only: an embedded view has no source to change.
+            .when(matches!(self.spec_src, SpecSrc::Doc(_)), |header| {
+                let this = this.clone();
+                let available = computed.available.clone();
+                header.child(
+                    Button::new("base-add-col")
+                        .ghost()
+                        .xsmall()
+                        .icon(assets::IconName::Plus)
+                        .named_icon(lang.text("Add column", "Legg til kolonne"))
+                        .w(px(28.))
+                        .flex_none()
+                        .dropdown_menu_with_anchor(
+                            gpui_kit::Anchor::TopRight,
+                            move |menu, _, _| menus::add_column_menu(menu, &this, &available, lang),
+                        ),
+                )
+            });
 
         // A column is editable when it reads one frontmatter property —
         // `status` / `note.status`, not `file.*`/`formula.*`/expressions.
@@ -7559,7 +5782,7 @@ impl Render for BaseView {
         };
         let mut rows = v_flex().w_full();
         if timeline {
-            rows = rows.child(self.render_timeline(&this, &computed, &visible, cx));
+            rows = rows.child(self.render_timeline(&computed, &visible, lang, cx));
         } else if calendar {
             rows = rows.child(self.render_calendar(&this, &computed, &visible, lang, cx));
         } else if kanban {
@@ -7584,7 +5807,7 @@ impl Render for BaseView {
                     .get(gix)
                     .map(|v| v.text.trim().to_string())
                     .filter(|v| !v.is_empty())
-                    .unwrap_or_else(|| "No value".into());
+                    .unwrap_or_else(|| lang.text("No value", "Ingen verdi").into());
                 match groups.iter_mut().find(|(name, _)| *name == value) {
                     Some((_, items)) => items.push(row),
                     None => groups.push((value, vec![row])),
@@ -7609,7 +5832,7 @@ impl Render for BaseView {
                     .p_2()
                     .border_1()
                     .border_color(theme.border.opacity(0.0))
-                    .bg(theme.secondary)
+                    .bg(theme.muted.opacity(0.35))
                     .rounded(theme.radius);
                 // Drag a card onto a column → set the grouped property on
                 // the note's frontmatter. "No value" clears it (Null).
@@ -7618,7 +5841,7 @@ impl Render for BaseView {
                     let value = lit_to_value(&group_lit);
                     col = col
                         .drag_over::<PathBuf>(|style, _, _, cx| {
-                            style.border_color(cx.theme().accent)
+                            style.border_color(cx.theme().primary)
                         })
                         .on_drop::<PathBuf>(move |path: &PathBuf, window, cx| {
                             let _ = workspace.update(cx, |workspace, cx| {
@@ -7635,10 +5858,13 @@ impl Render for BaseView {
                 col = col.child(
                     h_flex()
                         .justify_between()
+                        .px_1()
+                        .pb_1()
                         .child(
                             div()
-                                .text_caption()
-                                .font_semibold()
+                                .text_label()
+                                .font_medium()
+                                .truncate()
                                 .text_color(theme.foreground)
                                 .child(name),
                         )
@@ -7662,11 +5888,7 @@ impl Render for BaseView {
                         .rounded(theme.radius)
                         .cursor_pointer()
                         .on_drag(path.clone(), {
-                            let label: SharedString = row
-                                .cells
-                                .first()
-                                .map(|cell| cell.text.clone().into())
-                                .unwrap_or_default();
+                            let label: SharedString = row_title(&computed, row).into();
                             move |_, _, _, cx| {
                                 cx.new(|_| KanbanDrag {
                                     label: label.clone(),
@@ -7700,7 +5922,7 @@ impl Render for BaseView {
                             let ws = self.workspace.clone();
                             let path = row.path.clone();
                             move |menu, _window, _cx| {
-                                row_context_menu(menu, path.clone(), ws.clone())
+                                row_context_menu(menu, path.clone(), ws.clone(), lang)
                             }
                         });
                     if let Some(cover) = &row.cover {
@@ -7726,15 +5948,22 @@ impl Render for BaseView {
                     card = card.child(
                         div()
                             .text_label()
+                            .font_medium()
                             .text_color(theme.foreground)
                             .truncate()
-                            .child(
-                                row.cells
-                                    .first()
-                                    .map(|c| c.text.clone())
-                                    .unwrap_or_default(),
-                            ),
+                            .child(row_title(&computed, row)),
                     );
+                    // The column already says what the card is grouped by.
+                    let details = row
+                        .cells
+                        .iter()
+                        .enumerate()
+                        .skip(1)
+                        .filter(|(cix, cell)| *cix != gix && !cell.text.trim().is_empty())
+                        .take(3);
+                    for (cix, cell) in details {
+                        card = card.child(prop_cell(computed.header(cix, lang), cell, theme));
+                    }
                     col = col.child(card);
                 }
                 // "+ New" at the column foot — creates a note holding
@@ -7752,7 +5981,7 @@ impl Render for BaseView {
                             .small()
                             .w_full()
                             .icon(assets::IconName::Plus)
-                            .label("New")
+                            .label(lang.text("New", "Ny"))
                             .on_click(move |_, window, cx| {
                                 let Some(root) = vault_root.clone() else {
                                     return;
@@ -7803,10 +6032,7 @@ impl Render for BaseView {
                     if last_group != Some(key) {
                         last_group = Some(key);
                         let label = if key.is_empty() {
-                            format!(
-                                "No {}",
-                                computed.headers.get(gix).cloned().unwrap_or_default()
-                            )
+                            no_value(computed.header(gix, lang), lang)
                         } else {
                             key.to_string()
                         };
@@ -7838,7 +6064,7 @@ impl Render for BaseView {
                     .rounded(theme.radius)
                     .overflow_hidden()
                     .cursor_pointer()
-                    .hover(|s| s.border_color(theme.accent))
+                    .hover(|s| s.border_color(theme.primary))
                     .on_click(move |ev, window, cx| {
                         open_path_click(&workspace, path.clone(), ev, window, cx)
                     })
@@ -7865,7 +6091,9 @@ impl Render for BaseView {
                     .context_menu({
                         let ws = self.workspace.clone();
                         let path = row.path.clone();
-                        move |menu, _window, _cx| row_context_menu(menu, path.clone(), ws.clone())
+                        move |menu, _window, _cx| {
+                            row_context_menu(menu, path.clone(), ws.clone(), lang)
+                        }
                     });
                 if let Some(cover) = &row.cover {
                     let source: gpui_kit::ImageSource = cover
@@ -7886,34 +6114,27 @@ impl Render for BaseView {
                     };
                     card = card.child(art.object_fit(fit));
                 }
-                let mut body = v_flex().p_2().gap_0p5();
-                for (cix, cell) in row.cells.iter().enumerate() {
-                    if cix == 0 {
-                        body = body.child(
-                            div()
-                                .text_label()
-                                .font_semibold()
-                                .text_color(theme.foreground)
-                                .truncate()
-                                .child(cell.text.clone()),
-                        );
-                    } else if cix <= 3 && !cell.text.trim().is_empty() {
-                        body = body.child(prop_cell(
-                            &computed.headers[cix],
-                            cell,
-                            theme.muted_foreground,
-                            theme.accent,
-                        ));
+                let mut body = v_flex().p_2().gap_0p5().child(
+                    div()
+                        .pb_0p5()
+                        .text_label()
+                        .font_medium()
+                        .text_color(theme.foreground)
+                        .truncate()
+                        .child(row_title(&computed, row)),
+                );
+                for (cix, cell) in row.cells.iter().enumerate().skip(1).take(3) {
+                    if !cell.text.trim().is_empty() {
+                        body = body.child(prop_cell(computed.header(cix, lang), cell, theme));
                     }
                 }
                 grid = grid.child(card.child(body));
             }
             rows = rows.child(grid);
         } else if list {
-            // the list view: one compact row per note — cover
-            // thumb, name, then the first few non-empty properties
-            // inline. No column header; sort comes from the spec.
-            // `group_by` bands the rows like the table view does.
+            // The list view: one compact line per note with its picture,
+            // its name and the first three properties, each under a quiet
+            // heading. `group_by` bands the lines like the table view does.
             let gix = computed.group_ix.unwrap_or(usize::MAX);
             let mut order: Vec<usize> = (0..visible.len()).collect();
             let mut group_counts: std::collections::HashMap<&str, usize> = Default::default();
@@ -7936,7 +6157,41 @@ impl Render for BaseView {
                 }
             }
             let mut last_group: Option<&str> = None;
+            // Every line keeps the same columns, so values line up.
+            let has_art = visible.iter().any(|row| row.cover.is_some());
+            let detail_columns = 1..computed.columns.len().min(4);
+            let art_gap = || div().w(px(22.)).flex_none();
             let mut items = v_flex().w_full().p_2().gap_0p5();
+            if !visible.is_empty() {
+                let mut headings = h_flex()
+                    .w_full()
+                    .gap_2()
+                    .px_2()
+                    .pb_1()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .text_caption()
+                    .font_medium()
+                    .text_color(theme.muted_foreground)
+                    .when(has_art, |line| line.child(art_gap()))
+                    .child(
+                        div()
+                            .w(px(NAME_WIDTH))
+                            .flex_none()
+                            .truncate()
+                            .child(computed.header(0, lang).to_string()),
+                    );
+                for cix in detail_columns.clone() {
+                    headings = headings.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(computed.header(cix, lang).to_string()),
+                    );
+                }
+                items = items.child(headings);
+            }
             for ix in order {
                 let row = visible[ix];
                 if computed.grouped {
@@ -7948,10 +6203,7 @@ impl Render for BaseView {
                     if last_group != Some(key) {
                         last_group = Some(key);
                         let label = if key.is_empty() {
-                            format!(
-                                "No {}",
-                                computed.headers.get(gix).cloned().unwrap_or_default()
-                            )
+                            no_value(computed.header(gix, lang), lang)
                         } else {
                             key.to_string()
                         };
@@ -8012,7 +6264,9 @@ impl Render for BaseView {
                     .context_menu({
                         let ws = self.workspace.clone();
                         let path = row.path.clone();
-                        move |menu, _window, _cx| row_context_menu(menu, path.clone(), ws.clone())
+                        move |menu, _window, _cx| {
+                            row_context_menu(menu, path.clone(), ws.clone(), lang)
+                        }
                     });
                 if let Some(cover) = &row.cover {
                     let source: gpui_kit::ImageSource = cover
@@ -8027,29 +6281,29 @@ impl Render for BaseView {
                             .rounded(theme.radius)
                             .object_fit(ObjectFit::Cover),
                     );
+                } else if has_art {
+                    line = line.child(art_gap());
                 }
                 line = line.child(
-                    div().w(px(160.)).flex_none().text_label().truncate().child(
-                        row.cells
-                            .first()
-                            .map(|c| c.text.clone())
-                            .unwrap_or_default(),
-                    ),
+                    div()
+                        .w(px(NAME_WIDTH))
+                        .flex_none()
+                        .text_label()
+                        .truncate()
+                        .child(row_title(&computed, row)),
                 );
-                let mut shown = 0;
-                for (cix, cell) in row.cells.iter().enumerate().skip(1) {
-                    if shown >= 3 || cell.text.trim().is_empty() {
+                for cix in detail_columns.clone() {
+                    let Some(cell) = row.cells.get(cix) else {
                         continue;
-                    }
-                    shown += 1;
+                    };
                     line = line.child(
-                        prop_cell(
-                            &computed.headers[cix],
-                            cell,
-                            theme.muted_foreground,
-                            theme.accent,
-                        )
-                        .flex_1(),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_caption()
+                            .truncate()
+                            .text_color(theme.muted_foreground)
+                            .child(table_value(cell, theme)),
                     );
                 }
                 items = items.child(line);
@@ -8118,14 +6372,7 @@ impl Render for BaseView {
                     let gkey = (self.view_ix, row.cells[gix].text.clone());
                     group_collapsed = self.collapsed_groups.contains(&gkey);
                     let label = if row.cells[gix].text.trim().is_empty() {
-                        format!(
-                            "No {}",
-                            computed
-                                .headers
-                                .get(gix)
-                                .cloned()
-                                .unwrap_or_else(|| "value".into())
-                        )
+                        no_value(computed.header(gix, lang), lang)
                     } else {
                         row.cells[gix].text.clone()
                     };
@@ -8204,6 +6451,9 @@ impl Render for BaseView {
                             h_flex()
                                 .w_full()
                                 .children(row.cells.iter().enumerate().map(|(cix, cell)| {
+                                    // A note is named without its `.md`.
+                                    let name = (cix == 0 && name_column && !cell.text.is_empty())
+                                        .then(|| note_name(&cell.text).to_string());
                                     if let Some(target) = &cell.link {
                                         let target = target.clone();
                                         let workspace = self.workspace.clone();
@@ -8227,7 +6477,7 @@ impl Render for BaseView {
                                                 cx,
                                             )
                                         })
-                                        .child(cell.text.clone())
+                                        .child(name.unwrap_or_else(|| cell.text.clone()))
                                         .into_any_element()
                                     } else if let Some(prop) = editable_prop(cix) {
                                         let path = row.path.clone();
@@ -8255,11 +6505,7 @@ impl Render for BaseView {
                                             });
                                         })
                                         .when(matches!(cell.lit, Lit::Num(_)), |d| d.text_right())
-                                        .child(table_value(
-                                            cell,
-                                            theme.muted_foreground,
-                                            theme.accent,
-                                        ))
+                                        .child(table_value(cell, theme))
                                         .into_any_element()
                                     } else {
                                         sized_cell(div(), &eff_sizes, cix)
@@ -8269,11 +6515,11 @@ impl Render for BaseView {
                                             .when(matches!(cell.lit, Lit::Num(_)), |d| {
                                                 d.text_right()
                                             })
-                                            .child(table_value(
-                                                cell,
-                                                theme.muted_foreground,
-                                                theme.accent,
-                                            ))
+                                            .when(name.is_some(), |d| d.font_medium())
+                                            .child(match name {
+                                                Some(name) => name.into_any_element(),
+                                                None => table_value(cell, theme),
+                                            })
                                             .into_any_element()
                                     }
                                 }))
@@ -8309,7 +6555,7 @@ impl Render for BaseView {
                             let ws = self.workspace.clone();
                             let path = row.path.clone();
                             move |menu, _window, _cx| {
-                                row_context_menu(menu, path.clone(), ws.clone())
+                                row_context_menu(menu, path.clone(), ws.clone(), lang)
                             }
                         }),
                 );
@@ -8335,8 +6581,10 @@ impl Render for BaseView {
                             .text_right()
                             .text_color(theme.muted_foreground)
                             .child(
-                                cell.map(|(_, name, val)| format!("{name}: {val}"))
-                                    .unwrap_or_default(),
+                                cell.map(|(_, name, val)| {
+                                    format!("{} {val}", menus::summary_label(name, lang))
+                                })
+                                .unwrap_or_default(),
                             )
                     }))
                     .when(matches!(self.spec_src, SpecSrc::Doc(_)), |row| {
@@ -8346,15 +6594,44 @@ impl Render for BaseView {
             );
         }
 
-        if visible.is_empty() {
-            rows = rows.child(
-                div()
-                    .px_3()
-                    .py_6()
-                    .text_label()
-                    .text_color(theme.muted_foreground)
-                    .child("No notes match."),
-            );
+        // The calendar still offers its days, and the timeline says so itself.
+        if visible.is_empty() && !calendar && !timeline {
+            let filtered = computed
+                .filters_by_view
+                .get(self.view_ix)
+                .copied()
+                .unwrap_or(false);
+            let (title, hint) = if computed.rows.is_empty() && filtered {
+                (
+                    lang.text("No notes match", "Ingen notater samsvarer"),
+                    lang.text(
+                        "Remove a filter from this view to see more notes.",
+                        "Fjern et filter fra visningen for å se flere notater.",
+                    ),
+                )
+            } else if computed.rows.is_empty() {
+                (
+                    lang.text("No notes here yet", "Ingen notater her ennå"),
+                    lang.text(
+                        "Notes that pass this database's filters show up here.",
+                        "Notater som passer filtrene i denne databasen, vises her.",
+                    ),
+                )
+            } else {
+                (
+                    lang.text("No notes match", "Ingen notater samsvarer"),
+                    lang.text(
+                        "Try other words, or clear the search.",
+                        "Prøv andre ord, eller tøm søket.",
+                    ),
+                )
+            };
+            rows = rows.child(crate::dialogs::empty_state(
+                assets::IconName::Search,
+                title,
+                hint,
+                cx,
+            ));
         }
 
         v_flex()
@@ -8430,6 +6707,7 @@ impl Render for BaseView {
                         .items_center();
                     for (tix, term) in terms.iter().enumerate() {
                         let this = this.clone();
+                        let phrase = menus::filter_phrase(term, lang);
                         bar = bar.child(
                             h_flex()
                                 .items_center()
@@ -8442,12 +6720,17 @@ impl Render for BaseView {
                                     div()
                                         .text_caption()
                                         .text_color(theme.foreground)
-                                        .child(term.clone()),
+                                        .child(phrase.clone()),
                                 )
                                 .when(writable, |chip| {
                                     chip.child(
                                         div()
                                             .id(("filter-chip", tix))
+                                            .role(Role::Button)
+                                            .aria_label(format!(
+                                                "{} {phrase}",
+                                                lang.text("Remove filter", "Fjern filter")
+                                            ))
                                             .flex()
                                             .cursor_pointer()
                                             .text_color(theme.muted_foreground)
@@ -8455,18 +6738,12 @@ impl Render for BaseView {
                                             .child(Icon::new(assets::IconName::X).size(px(10.)))
                                             .on_click(move |_, window, cx| {
                                                 this.update(cx, |view, cx| {
-                                                    if let SpecSrc::Doc(doc) = &view.spec_src {
-                                                        doc.update(cx, |doc, cx| {
-                                                            doc.remove_base_view_filter(
-                                                                view.view_ix,
-                                                                tix,
-                                                                window,
-                                                                cx,
-                                                            );
-                                                        });
-                                                    }
-                                                    view.doc_epoch += 1;
-                                                    cx.notify();
+                                                    let view_ix = view.view_ix;
+                                                    view.edit_spec(cx, |doc, cx| {
+                                                        doc.remove_base_view_filter(
+                                                            view_ix, tix, window, cx,
+                                                        )
+                                                    });
                                                 });
                                             }),
                                     )
@@ -8476,9 +6753,6 @@ impl Render for BaseView {
                     Some(bar)
                 }
             })
-            .when(!cards && !kanban && !calendar && !list && !timeline, |v| {
-                v.child(header)
-            })
             // Kanban columns run past the pane's width — the board
             // scrolls horizontally (and vertically) rather than
             // clipping the rightmost column.
@@ -8486,10 +6760,47 @@ impl Render for BaseView {
                 gpui_kit::component::scroll::ScrollableElement::overflow_scrollbar(
                     rows.flex_1().min_h_0(),
                 )
-            } else {
+                .into_any_element()
+            } else if cards || calendar || list || timeline {
                 gpui_kit::component::scroll::ScrollableElement::overflow_y_scrollbar(
                     rows.flex_1().min_h_0(),
                 )
+                .into_any_element()
+            } else {
+                // A table with more columns than the pane has room for
+                // scrolls sideways, and its headings go with it. A wheel
+                // turned up or down still moves the rows.
+                let chooser = if writable { 28. } else { 0. };
+                let width = table_width(&eff_sizes) + chooser + 24.;
+                let rows = gpui_kit::component::scroll::ScrollableElement::overflow_y_scrollbar(
+                    rows.flex_1().min_h_0(),
+                );
+                let table = div()
+                    .id("base-table")
+                    .size_full()
+                    .flex()
+                    .track_scroll(&self.table_scroll)
+                    .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
+                    .child(
+                        v_flex()
+                            .flex_grow_1()
+                            .flex_shrink_0()
+                            .min_w(px(width))
+                            .child(header)
+                            .child(rows),
+                    );
+                gpui_kit::component::scroll::ScrollableElement::scrollbar(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .child(table),
+                    &self.table_scroll,
+                    gpui_kit::component::scroll::ScrollbarAxis::Horizontal,
+                )
+                .into_any_element()
             })
             .child(
                 div()
@@ -8498,9 +6809,9 @@ impl Render for BaseView {
                     .py_1()
                     .text_caption()
                     .text_color(theme.muted_foreground)
-                    .child(if calendar {
-                        let undated = computed
-                            .rows
+                    .child(if calendar || timeline {
+                        // A note without a date has no place on the grid.
+                        let undated = visible
                             .iter()
                             .filter(|r| {
                                 r.cells
@@ -8509,13 +6820,15 @@ impl Render for BaseView {
                                     .is_none()
                             })
                             .count();
-                        format!(
-                            "{} {} · {} {}",
-                            visible.len(),
-                            noun(visible.len()),
-                            undated,
-                            lang.text("undated", "uten dato")
-                        )
+                        let count = format!("{} {}", visible.len(), noun(visible.len()));
+                        if undated == 0 {
+                            count
+                        } else {
+                            format!(
+                                "{count} · {undated} {}",
+                                lang.text("without a date", "uten dato")
+                            )
+                        }
                     } else {
                         // Show the pre-filter total when the search box
                         // is hiding rows — "8 of 10 notes".
@@ -8726,14 +7039,75 @@ mod tests {
     }
 
     #[test]
-    fn timeline_bounds_pad_to_whole_months() {
-        let first = chrono::NaiveDate::from_ymd_opt(2026, 1, 31).unwrap();
-        let last = chrono::NaiveDate::from_ymd_opt(2026, 2, 1).unwrap();
-        let (start, end) = timeline_bounds(first, last);
-        assert_eq!(start, chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap());
-        assert_eq!(end, chrono::NaiveDate::from_ymd_opt(2026, 2, 28).unwrap());
-        // Two months of padding give the labels room instead of two days.
-        assert_eq!((end - start).num_days(), 58);
+    fn headings_name_file_fields_in_the_language_unless_the_file_names_them() {
+        use crate::settings::Language;
+        let computed = super::Computed {
+            headers: vec!["Modified".into(), "Changed".into(), "status".into()],
+            named: vec![false, true, false],
+            columns: vec!["file.mtime".into(), "file.mtime".into(), "status".into()],
+            ..Default::default()
+        };
+        assert_eq!(computed.header(0, Language::Norwegian), "Endret");
+        assert_eq!(computed.header(0, Language::English), "Modified");
+        assert_eq!(computed.header(1, Language::Norwegian), "Changed");
+        assert_eq!(computed.header(2, Language::Norwegian), "status");
+    }
+
+    #[test]
+    fn a_table_is_as_wide_as_its_columns_ask_for() {
+        assert_eq!(
+            super::table_width(&[None, None, Some(90.)]),
+            super::NAME_WIDTH + super::COLUMN_WIDTH + 90.
+        );
+        assert_eq!(super::table_width(&[Some(320.)]), 320.);
+    }
+
+    #[test]
+    fn notes_lose_their_md_and_days_and_empty_groups_are_named_in_both_languages() {
+        use crate::settings::Language;
+        assert_eq!(super::note_name("Bird count.md"), "Bird count");
+        assert_eq!(super::note_name("Index.base"), "Index.base");
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
+        assert_eq!(super::short_day(day, Language::English), "3 Dec");
+        assert_eq!(super::short_day(day, Language::Norwegian), "3. des");
+        assert_eq!(super::no_value("status", Language::English), "No status");
+        assert_eq!(
+            super::no_value("status", Language::Norwegian),
+            "Uten status"
+        );
+    }
+
+    #[test]
+    fn a_link_without_a_note_shows_its_name_not_its_brackets() {
+        let name = super::unresolved_link_name;
+        assert_eq!(name("[[coast.svg]]").as_deref(), Some("coast.svg"));
+        assert_eq!(
+            name("![[attachments/coast.svg]]").as_deref(),
+            Some("coast.svg")
+        );
+        assert_eq!(
+            name("[[Nowhere#Part|Somewhere]]").as_deref(),
+            Some("Somewhere")
+        );
+        assert_eq!(name("[[Nowhere#Part]]").as_deref(), Some("Nowhere"));
+        // A resolved link is a path by now, and plain text is not a link.
+        assert_eq!(name("/vault/Places/Nord.md"), None);
+        assert_eq!(name("[[]]"), None);
+    }
+
+    #[test]
+    fn timeline_bounds_run_from_the_first_week_with_room_for_names() {
+        use chrono::Datelike as _;
+        let day = |y, m, d| chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        // Saturday and Sunday of one week: it starts on that week's Monday.
+        let (start, end) = timeline_bounds(day(2026, 1, 31), day(2026, 2, 1));
+        assert_eq!(start, day(2026, 1, 26));
+        assert_eq!(end, day(2026, 2, 15));
+        // A note on a Monday still has two whole weeks after it.
+        let (start, end) = timeline_bounds(day(2026, 12, 7), day(2026, 12, 21));
+        assert_eq!(start, day(2026, 12, 7));
+        assert_eq!((end - day(2026, 12, 21)).num_days(), 20);
+        assert_eq!(end.weekday(), chrono::Weekday::Sun);
     }
 
     fn env_with(pairs: &[(&str, Lit)]) -> (Vec<RowData>, BTreeMap<String, super::Expr>) {
