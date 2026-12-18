@@ -253,6 +253,18 @@ fallback such as Menlo.
   surface and gutters. The header holds the tabs, the start folder as quiet
   text and icon buttons with tooltips, never a raw key name as a label.
   The resize grip appears only on hover or drag.
+- **Heading rail** — marks at the note's outer edge, shorter for deeper
+  headings and thicker for the current one. Under the pointer the rail opens
+  the headings by name in a popover card beside it, the current one with the
+  muted fill and a heavier label. The card stays while the pointer is over
+  it or the rail.
+- **Side by side** — every pane has its own tools. Those of the pane in use
+  are at full strength, and the others rest at 70 % until the pointer is over
+  them. That keeps an icon at three to one against the surface. Never hide
+  them, so each stays one click away.
+- **Menu bar** — items follow the app's language and use title case in
+  English. The titles File, Edit, View and Window stay English, because
+  macOS finds them by name to add its own items.
 - **Zen mode** — hides workspace controls, the page header, the heading rail
   and backlinks, leaving only the note. Writers can opt into individual
   [writing statistics](docs/writing-goals.md) independently of the status bar.

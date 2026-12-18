@@ -49,6 +49,8 @@ as needed for the affected features.
 
 - [ ] In a note with 48 headings cycling through levels 1–6 and repeated names, scroll, edit an early heading and fold its parent. Check the outline and rail agree. Reach the final duplicate by pointer and by **Focus heading rail** → End → Return, then use Back and Forward. Verify mode, folds, selection and unchanged Markdown after undoing the edit.
 - [ ] Open the same note in two panes, one Live and one Preview. Check independent section indicators at large text sizes in both appearances. Check the focused name, level, source line and current marker with accessibility tools. Toggle the rail off, reopen and focus it again.
+- [ ] Point at the heading marks at the note's right edge. A list of the headings should open beside them, indented by level, with the current one filled. Move onto the list and click a heading: the note goes there. Move away: the list closes. Check it in a narrow pane and in a short window, where the list scrolls.
+- [ ] Put two notes side by side. The tools in the header of the pane you are not in should be dimmer, and return to full strength under the pointer and when you click in that pane. Narrow one pane until the property tags wrap: the button that opens the properties should never sit on a line of its own.
 - [ ] Check headings, local images, cover/banner content, callouts, wiki links, note transclusion, and base embeds in preview.
 - [ ] Move rapidly between file rows and resolved wiki links, including a row and link for the same note. Only the current target should show a card. Move away, press Escape, switch tabs, navigate, or hide the sidebar with ⌘B and confirm the card closes without taking typing focus.
 - [ ] Drag a note across another note into a folder, then use Undo last move. Repeat with a cancelled drag. No hover card should remain over the editor, and hovering a file or wiki link again should still show its preview.
@@ -97,6 +99,7 @@ as needed for the affected features.
 ## Dialogs, menus and messages
 
 - [ ] Rename a note, a database cell and a tag. Check that **Save**, **Rename** or Return commits, that Cancel and Escape change nothing, and that a name with `:` or `..` stays in the field with the reason below it. A name already in use closes the prompt, and a message says why nothing moved.
+- [ ] Open the Rísta, File, Edit and View menus in the macOS menu bar, in English and in Norwegian. Every item should be in the app's language. The four titles stay English, and Edit still ends with **Emoji & Symbols**.
 - [ ] Right-click a file, a tab and a canvas card, and open the **…** menus, in English and Norwegian. Every row should have an icon and the right shortcut. The menu should not cover the button that opened it.
 - [ ] In **Edit task due date…**, **Go to date…** and **Schedule task…**, write a date in words, then click a day in another month. Check that the line under the field names the day you chose.
 - [ ] Trigger a short and a long message. Each should appear above the status bar, stay long enough to read, go away by itself and leave typing focus in the note.

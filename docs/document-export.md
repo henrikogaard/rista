@@ -53,7 +53,7 @@ eller på formatet du søkte etter. Bytt mellom **PDF**, **HTML** og **Word**
 
 Sammendraget teller hver lenke som blir ren tekst, og viser om egenskaper
 eller kommentarer utelates. Åpne **Hva som eksporteres** for å lese om
-filtypen. Trykk **Velg målmappe…** og lagre med et nytt navn og den
+filtypen. Trykk **Velg plassering…** og lagre med et nytt navn og den
 foreslåtte filtypen. **Esc** avbryter. Eksporten bruker teksten da du åpnet
 vinduet, også ulagrede endringer. Notatet og eksisterende filer forblir
 uendret.
