@@ -279,12 +279,6 @@ fn canvas_panels(id: impl Into<ElementId>, axis: Axis) -> ResizablePanelGroup {
     }))
 }
 
-struct SettingsDetail {
-    title: &'static str,
-    panel: AnyView,
-    back: bool,
-}
-
 /// The viewport excludes New note. Reserve the picker only when the titles
 /// would have less than about eight em each beside their close targets.
 fn crowded_tabs(width: Pixels, count: usize, ui: Metrics) -> Option<(Pixels, Pixels)> {
@@ -340,8 +334,8 @@ pub struct Workspace {
     zen: bool,
     palette_state: Entity<CommandState>,
     palette_sections: Vec<Vec<PaletteEntry>>,
+    plugin_listing: Option<plugin_panel::Listing>,
     settings_view: Entity<SettingsView>,
-    settings_detail: Option<SettingsDetail>,
     settings_sheet: Option<(FocusHandle, WeakFocusHandle)>,
     rename_input: Entity<InputState>,
     /// Input backing the base-cell edit dialog.
@@ -2147,9 +2141,9 @@ impl Workspace {
             zen: false,
             palette_state,
             palette_sections: Vec::new(),
+            plugin_listing: None,
             settings_view,
             settings_sheet: None,
-            settings_detail: None,
             rename_input,
             cell_input,
             tag_input,
@@ -2901,6 +2895,9 @@ impl Workspace {
     /// Put keyboard focus back where it belongs after a dialog or sheet
     /// closes: the active editor when a note is open, else the workspace.
     fn refocus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focus_settings(window, cx) {
+            return;
+        }
         if let Some(graph) = &self.graph {
             graph.read(cx).focus_handle(cx).focus(window, cx);
             return;
@@ -2948,6 +2945,14 @@ impl Workspace {
     }
 
     fn focus_active_pane_after_mount(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((focus, _)) = &self.settings_sheet {
+            // A choice made in Settings can remount the pane behind it. The
+            // keyboard stays on that control; a closing prompt hands it back.
+            if !focus.contains_focused(window, cx) {
+                self.focus_settings(window, cx);
+            }
+            return;
+        }
         self.focus_handle.focus(window, cx);
         if let Some(doc) = self.active_doc() {
             if let Some(canvas) = doc.read(cx).canvas_view.clone() {
@@ -7901,9 +7906,7 @@ impl Workspace {
             return false;
         }
         let columns = self.layout.columns();
-        let right = if self.settings_sheet.is_some() {
-            Self::SETTINGS_SHEET_WIDTH
-        } else if dock {
+        let right = if dock {
             self.settings
                 .dock_width
                 .filter(|w| crate::settings::valid_dock_width(*w))
@@ -8671,16 +8674,15 @@ impl Workspace {
             return;
         }
         match cmd {
-            PaletteCmd::WorkspacePresets => self.show_presets(window, cx),
+            PaletteCmd::WorkspacePresets => {
+                self.settings_page(crate::settings_panel::Target::PRESETS, window, cx)
+            }
             PaletteCmd::SaveWorkspace => self.show_workspace_name(None, window, cx),
-            PaletteCmd::LoadWorkspace => {
-                self.show_workspace_picker(PaletteCmd::LoadWorkspace, window, cx)
-            }
-            PaletteCmd::RenameWorkspace => {
-                self.show_workspace_picker(PaletteCmd::RenameWorkspace, window, cx)
-            }
-            PaletteCmd::DeleteWorkspace => {
-                self.show_workspace_picker(PaletteCmd::DeleteWorkspace, window, cx)
+            // Saved layouts are loaded, renamed and deleted in one list.
+            PaletteCmd::LoadWorkspace
+            | PaletteCmd::RenameWorkspace
+            | PaletteCmd::DeleteWorkspace => {
+                self.settings_page(crate::settings_panel::Target::LAYOUTS, window, cx)
             }
             PaletteCmd::NewWindow => window.dispatch_action(NewWindow.boxed_clone(), cx),
             PaletteCmd::OpenInNewWindow => {
@@ -8709,7 +8711,7 @@ impl Workspace {
                 cx,
             ),
             PaletteCmd::TransferPreferences => {
-                self.defer_dialog(Self::transfer_preferences, window, cx)
+                self.settings_page(crate::settings_panel::Target::TRANSFER, window, cx)
             }
             PaletteCmd::RecentVaults => self.defer_dialog(Self::show_recent_vaults, window, cx),
             PaletteCmd::DailyNote => self.on_open_daily(&OpenDailyNote, window, cx),
@@ -9032,11 +9034,9 @@ impl Workspace {
             PaletteCmd::ExportDocx => self.export_note(crate::export::Format::Docx, window, cx),
             PaletteCmd::ExportPdf => self.export_note(crate::export::Format::Pdf, window, cx),
             PaletteCmd::PublishNote => self.publish_note(window, cx),
-            PaletteCmd::WritingTypography => self.defer_dialog(
-                |_, window, cx| crate::typography::open(cx.entity().downgrade(), window, cx),
-                window,
-                cx,
-            ),
+            PaletteCmd::WritingTypography => {
+                self.settings_page(crate::settings_panel::Target::TYPOGRAPHY, window, cx)
+            }
             PaletteCmd::Settings => self.defer_dialog(
                 |ws, window, cx| ws.on_open_settings(&OpenSettings, window, cx),
                 window,
@@ -9070,13 +9070,17 @@ impl Workspace {
         self.open_settings_at(None, window, cx);
     }
 
-    fn open_settings_at(
+    pub(crate) fn open_settings_at(
         &mut self,
         target: Option<crate::settings_panel::Target>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.settings_sheet.is_some() {
+            if let Some(target) = target {
+                self.settings_view
+                    .update(cx, |view, cx| view.go_to(target, window, cx));
+            }
             return;
         }
         let origin = window
@@ -9084,48 +9088,28 @@ impl Workspace {
             .unwrap_or_else(|| self.focus_handle.clone());
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        // Read the plugins again each time the window opens.
+        self.plugin_listing = None;
         self.settings_sheet = Some((focus, origin.downgrade()));
         self.settings_view
             .update(cx, |view, cx| view.open(target, &self.settings, window, cx));
         cx.notify();
     }
 
-    // Detail pages use the same sheet, so the note never changes width on navigation.
-    pub(crate) fn open_settings_detail(
-        &mut self,
-        title: &'static str,
-        panel: AnyView,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let origin = window
-            .focused(cx)
-            .unwrap_or_else(|| self.focus_handle.clone())
-            .downgrade();
-        let back = self.settings_sheet.is_some();
-        let (focus, _) = self
-            .settings_sheet
-            .get_or_insert_with(|| (cx.focus_handle(), origin));
-        focus.focus(window, cx);
-        self.settings_detail = Some(SettingsDetail { title, panel, back });
-        cx.notify();
-    }
-
-    pub(crate) fn settings_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings_detail.take().is_some_and(|page| page.back) {
-            self.settings_view
-                .read(cx)
-                .active_search()
-                .clone()
-                .update(cx, |input, cx| input.focus(window, cx));
-            cx.notify();
-        } else {
-            self.close_settings(window, cx);
+    /// Keep the keyboard in the settings window when something it opened closes.
+    fn focus_settings(&self, window: &mut Window, cx: &mut App) -> bool {
+        if self.settings_sheet.is_none() {
+            return false;
         }
+        self.settings_view
+            .read(cx)
+            .active_search()
+            .clone()
+            .update(cx, |input, cx| input.focus(window, cx));
+        true
     }
 
-    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings_detail = None;
+    pub(crate) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((_, origin)) = self.settings_sheet.take() {
             if let Some(origin) = origin
                 .upgrade()
@@ -9139,90 +9123,55 @@ impl Workspace {
         }
     }
 
-    const SETTINGS_SHEET_WIDTH: f32 = 420.;
+    /// The most room the settings window takes. It shrinks with the window.
+    const SETTINGS_SIZE: (f32, f32) = (940., 660.);
 
-    // The component sheet hardcodes an unnamed close button. Use the same
-    // base sheet and focus trap with a localized header and close action.
+    // One centred window: categories on the left, the chosen page on the
+    // right. The base sheet supplies the focus trap, Escape and the backdrop.
     fn render_settings_sheet(
         &self,
         focus: FocusHandle,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let detail = self.settings_detail.as_ref();
-        let title = detail.map_or(self.tr("Settings", "Innstillinger"), |p| p.title);
-        let surface = v_flex()
+        let title = self.tr("Settings", "Innstillinger");
+        let viewport = window.viewport_size();
+        let top = if self.zen {
+            px(0.)
+        } else {
+            Metrics::get(cx).title_height()
+        };
+        let margin = px(16.);
+        let width = (viewport.width - margin * 2.)
+            .min(px(Self::SETTINGS_SIZE.0))
+            .max(px(320.));
+        let height = (viewport.height - top - margin * 2.)
+            .min(px(Self::SETTINGS_SIZE.1))
+            .max(px(240.));
+        let surface = div()
             .id("settings-dialog")
             .role(Role::Dialog)
             .aria_label(title)
             .absolute()
             .occlude()
-            .top(if self.zen {
-                cx.theme().sheet.margin_top
-            } else {
-                Metrics::get(cx).title_height()
-            })
-            .right_0()
-            .bottom_0()
-            .w(px(Self::SETTINGS_SHEET_WIDTH))
-            .max_w_full()
-            .bg(cx.theme().group_box)
-            .border_l_1()
+            .left(((viewport.width - width) / 2.).max(px(0.)))
+            .top(top + ((viewport.height - top - height) / 2.).max(px(0.)))
+            .w(width)
+            .h(height)
+            .bg(cx.theme().background)
+            .border_1()
             .border_color(cx.theme().border)
-            .shadow_md()
-            .child(
-                h_flex()
-                    .px_4()
-                    .py_2()
-                    .justify_between()
-                    .gap_2()
-                    .when(detail.is_some_and(|page| page.back), |header| {
-                        header.child(
-                            Button::new("back-settings")
-                                .small()
-                                .ghost()
-                                .icon(assets::IconName::ChevronLeft)
-                                .named_icon(
-                                    self.tr("Back to settings", "Tilbake til innstillinger"),
-                                )
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.settings_back(window, cx)
-                                })),
-                        )
-                    })
-                    .child(div().flex_1().font_semibold().child(title))
-                    .child(
-                        Button::new("close-settings")
-                            .ghost()
-                            .small()
-                            .icon(assets::IconName::Close)
-                            .named_icon(self.tr("Close settings", "Lukk innstillinger"))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.close_settings(window, cx)),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .px_3()
-                    .child(if let Some(page) = detail {
-                        v_flex()
-                            .size_full()
-                            .child(page.panel.clone())
-                            .overflow_y_scrollbar()
-                            .into_any_element()
-                    } else {
-                        self.settings_view.clone().into_any_element()
-                    }),
-            );
+            .rounded(cx.theme().radius_lg)
+            .overflow_hidden()
+            .shadow_lg()
+            .child(self.settings_view.clone());
         let handle = cx.entity();
         gpui_kit::base::Sheet::new(cx)
             .focus_handle(focus)
             .request_close(move |window, cx| {
-                handle.update(cx, |this, cx| this.settings_back(window, cx))
+                handle.update(cx, |this, cx| this.close_settings(window, cx))
             })
-            .overlay(div().size_full().occlude())
+            .overlay(div().size_full().occlude().bg(cx.theme().overlay))
             .surface(surface)
     }
 
@@ -9721,12 +9670,7 @@ impl Workspace {
 
     pub(crate) fn editing_app_defaults(&self, cx: &App) -> bool {
         self.vault.read(cx).root.is_none()
-            || (self.settings_sheet.is_some()
-                && self
-                    .settings_detail
-                    .as_ref()
-                    .is_none_or(|detail| detail.back)
-                && self.settings_view.read(cx).app_defaults)
+            || (self.settings_sheet.is_some() && self.settings_view.read(cx).app_defaults)
     }
 
     pub(crate) fn preference_settings<'a>(&'a self, cx: &'a App) -> &'a Settings {
@@ -10540,6 +10484,21 @@ impl Workspace {
         }
         self.move_with_links(src, dest, window, cx);
         cx.notify();
+    }
+
+    /// Open the settings window on a page once the palette has closed.
+    fn settings_page(
+        &mut self,
+        target: crate::settings_panel::Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = cx.entity();
+        window.defer(cx, move |window, cx| {
+            view.update(cx, |this, cx| {
+                this.open_settings_at(Some(target), window, cx)
+            });
+        });
     }
 
     /// Run `f` on the workspace one frame later — used when a palette
@@ -16006,31 +15965,18 @@ impl Render for Workspace {
         }
         let has_workspace = vault_open || !self.docs.is_empty();
         let gutter = Metrics::get(cx).gap / 2.;
-        let previewing = self.settings_sheet.is_some()
-            && self.active_doc().is_some()
-            && window.viewport_size().width >= px(Self::SETTINGS_SHEET_WIDTH + 300.);
-        let sheet_width = px(if previewing {
-            Self::SETTINGS_SHEET_WIDTH
-        } else {
-            0.
-        });
-        let dock_visible = !previewing
-            && !self.zen
+        let dock_visible = !self.zen
             && (self.settings.graph_dock_open
                 || (self.settings.toolbar_layout.show_developer_tools && self.settings.agent_open)
                 || self.settings.inspector_open);
         if !self.should_fold_sidebar(window) {
             self.narrow_sidebar_requested = false;
         }
-        let sidebar_visible = vault_open
-            && !self.sidebar_hidden(window)
-            && !self.zen
-            && (!previewing || window.viewport_size().width > px(1100.));
+        let sidebar_visible = vault_open && !self.sidebar_hidden(window) && !self.zen;
         let background = cx.theme().background;
 
         let root = v_flex()
             .size_full()
-            .pr(sheet_width)
             .relative()
             // Editor history is action-only. Mount its normal handlers for one
             // frame in Preview, without moving focus or showing a source pane.
@@ -16382,10 +16328,7 @@ impl Render for Workspace {
                                 return;
                             }
                             workspace_view.update(cx, |workspace, cx| {
-                                if previewing
-                                    || workspace.layout_epoch != epoch
-                                    || workspace.restoring_session
-                                {
+                                if workspace.layout_epoch != epoch || workspace.restoring_session {
                                     return;
                                 }
                                 let dock_visible = !workspace.zen
@@ -16432,12 +16375,10 @@ impl Render for Workspace {
                 this.child(self.render_external_move(moved, cx))
             })
             .when(!self.zen && has_workspace, |this| {
-                this.child(self.render_status_bar(window.viewport_size().width - sheet_width, cx))
+                this.child(self.render_status_bar(window.viewport_size().width, cx))
             })
             .when(self.zen && has_workspace, |this| {
-                this.children(
-                    self.render_zen_figures(window.viewport_size().width - sheet_width, cx),
-                )
+                this.children(self.render_zen_figures(window.viewport_size().width, cx))
             })
             .when_some(self.peek.as_ref(), |this, (kind, pos)| {
                 this.capture_any_mouse_down(cx.listener(|this, _, _, cx| this.dismiss_peek(cx)))
@@ -16460,7 +16401,7 @@ impl Render for Workspace {
             .size_full()
             .child(workspace)
             .when_some(self.settings_sheet.as_ref(), |root, (focus, _)| {
-                root.child(self.render_settings_sheet(focus.clone(), cx))
+                root.child(self.render_settings_sheet(focus.clone(), window, cx))
             })
             .when_some(self.status_note.clone(), |root, message| {
                 root.child(self.render_message(message, cx))

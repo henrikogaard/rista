@@ -129,7 +129,9 @@ impl Workspace {
                 cx.notify();
             }
             Tool::Palette => self.open_palette(window, cx),
-            Tool::Layouts => self.show_workspace_picker(PaletteCmd::LoadWorkspace, window, cx),
+            Tool::Layouts => {
+                self.open_settings_at(Some(crate::settings_panel::Target::LAYOUTS), window, cx)
+            }
             Tool::Appearance => self.on_toggle_theme(&ToggleTheme, window, cx),
             Tool::Tools => self.on_open_tools(&OpenTools, window, cx),
             Tool::Terminal => self.on_toggle_terminal(&ToggleTerminal, window, cx),

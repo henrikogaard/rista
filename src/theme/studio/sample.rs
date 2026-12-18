@@ -165,6 +165,8 @@ pub fn note(
         ),
         (t("Code", "Kode"), contrast(c("syntax.keyword"), block)),
     ];
+    // The reminder only appears when a pair falls short.
+    let low = metrics.iter().any(|(_, ratio)| *ratio < 4.5);
     v_flex()
         .flex_1()
         .min_w_0()
@@ -175,10 +177,15 @@ pub fn note(
             h_flex()
                 .flex_shrink_0()
                 .w_full()
-                .justify_between()
                 .text_caption()
                 .flex_wrap()
-                .gap_1()
+                .gap_x_3()
+                .gap_y_1()
+                .child(
+                    div()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t("Contrast", "Kontrast")),
+                )
                 .children(metrics.into_iter().map(|(label, ratio)| {
                     div()
                         .when(ratio < 4.5, |v| v.text_color(cx.theme().warning))
@@ -187,16 +194,12 @@ pub fn note(
                             ratio,
                             if ratio < 4.5 { " !" } else { "" }
                         ))
-                })),
-        )
-        .child(
-            div()
-                .flex_shrink_0()
-                .text_caption()
-                .text_color(cx.theme().muted_foreground)
-                .child(t(
-                    "Aim for 4.5∶1 or more for small text.",
-                    "Sikt mot minst 4,5∶1 for liten tekst.",
-                )),
+                }))
+                .when(low, |row| {
+                    row.child(div().text_color(cx.theme().warning).child(t(
+                        "Aim for 4.5∶1 or more for small text.",
+                        "Sikt mot minst 4,5∶1 for liten tekst.",
+                    )))
+                }),
         )
 }

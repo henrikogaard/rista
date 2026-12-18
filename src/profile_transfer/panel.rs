@@ -3,14 +3,14 @@ use super::{
     Bindings, Language, Receipt, Row, Settings, Status, Value,
 };
 use crate::app::Workspace;
-use crate::dialogs::{DialogExt, DialogSize};
 use crate::style_snippets::StyleSnippetCatalog;
 use crate::windows::{self, WindowManager};
 use crate::workspace_design::TypeScale as _;
+use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Disableable, Sizable, WindowExt};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Disableable, Sizable};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::path::{Path, PathBuf};
 
@@ -25,15 +25,12 @@ fn snapshot(root: Option<&Path>, cx: &App) -> Value {
 }
 
 impl Workspace {
-    pub(in crate::app) fn transfer_preferences(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Export and import sit on a page of the settings window.
+    pub(crate) fn transfer_page(&mut self, cx: &mut Context<Self>) -> AnyView {
         let l = self.settings.language;
         let root = self.vault.read(cx).root.clone();
         let owner = cx.weak_entity();
-        let panel = cx.new(|cx| {
+        cx.new(|cx| {
             let local = snapshot(root.as_deref(), cx);
             let rows = review(
                 &local,
@@ -44,7 +41,7 @@ impl Workspace {
                 true,
             );
             Panel {
-                owner: owner.clone(),
+                owner,
                 root,
                 l,
                 local,
@@ -53,25 +50,9 @@ impl Workspace {
                 undo: None,
                 message: None,
                 conflict: None,
-                page: 0,
             }
-        });
-        window.open_dialog(cx, move |dialog, _, cx| {
-            let owner = owner.clone();
-            dialog
-                .named_dialog(
-                    l.text("Transfer preferences", "Overfør innstillinger"),
-                    DialogSize::Medium,
-                    l,
-                    cx,
-                )
-                // The panel is tall, so it starts near the top of a short window.
-                .margin_top(px(20.))
-                .child(panel.clone())
-                .on_close(move |_, window, cx| {
-                    let _ = owner.update(cx, |ws, cx| ws.focus_active_pane_after_mount(window, cx));
-                })
-        });
+        })
+        .into()
     }
 }
 
@@ -85,7 +66,6 @@ struct Panel {
     undo: Option<Receipt>,
     message: Option<String>,
     conflict: Option<String>,
-    page: usize,
 }
 
 impl Panel {
@@ -107,7 +87,6 @@ impl Panel {
             self.l,
             self.export,
         );
-        self.page = 0;
         self.changed(cx);
     }
 
@@ -277,17 +256,23 @@ impl Panel {
         cx.notify();
     }
 
-    fn label(&self, row: &Row) -> String {
+    /// The heading a row sits under.
+    fn group(&self, row: &Row) -> &'static str {
         let l = self.l;
-        let group = match row.group.as_str() {
-            "app" => "App",
-            "vault" => l.text("Vault", "Hvelv"),
-            "themes" => l.text("Palette", "Palett"),
-            "snippets" => l.text("Style snippet", "Stilutdrag"),
-            "shortcuts" => l.text("App shortcut", "Appsnarvei"),
-            "vault_shortcuts" => l.text("Vault shortcut", "Hvelvsnarvei"),
+        match row.group.as_str() {
+            "app" => l.text("App", "App"),
+            "vault" => l.text("This vault", "Dette hvelvet"),
+            "themes" => l.text("Palettes", "Paletter"),
+            "snippets" => l.text("Style snippets", "Stilutdrag"),
+            "shortcuts" => l.text("App shortcuts", "Appsnarveier"),
+            "vault_shortcuts" => l.text("Vault shortcuts", "Hvelvsnarveier"),
             _ => l.text("Other", "Annet"),
-        };
+        }
+    }
+
+    /// A row's name, then what will happen to its value.
+    fn describe(&self, row: &Row) -> (String, String) {
+        let l = self.l;
         let key = &row.name;
         let name = match row.group.as_str() {
             "shortcuts" | "vault_shortcuts" => hotkeys::command(key).map(|c| c.label(l)),
@@ -298,8 +283,11 @@ impl Panel {
                 .map(|&(_, en, no)| l.text(en, no)),
             _ => None,
         }
-        .unwrap_or(key);
-        let mut label = format!("{group} · {}", name.chars().take(128).collect::<String>());
+        .unwrap_or(key)
+        .chars()
+        .take(128)
+        .collect::<String>();
+        let mut detail = Vec::new();
         if row.status != Status::Skip && !matches!(row.group.as_str(), "themes" | "snippets") {
             let default = hotkeys::command(key)
                 .and_then(|c| c.default)
@@ -313,12 +301,14 @@ impl Panel {
                     _ => None,
                 });
             let before = self.undo.as_ref().map(|r| r.before[&row.group].get(key));
-            if matches!(row.status, Status::Conflict | Status::Add) || before.is_some() {
-                label.push_str(&format!(" · {} → ", display(old, l)));
-            } else {
-                label.push_str(" · ");
-            }
-            label.push_str(&display(before.unwrap_or(Some(&row.value)), l));
+            let value = display(before.unwrap_or(Some(&row.value)), l);
+            detail.push(
+                if matches!(row.status, Status::Conflict | Status::Add) || before.is_some() {
+                    format!("{} → {value}", display(old, l))
+                } else {
+                    value
+                },
+            );
         }
         if self.undo.is_none() {
             let status = match row.status {
@@ -329,13 +319,13 @@ impl Panel {
                 Status::Skip => l.text("Skipped", "Hoppes over"),
             };
             if !status.is_empty() {
-                label.push_str(&format!(" · {status}"));
+                detail.push(status.to_owned());
             }
         }
         if !row.note.is_empty() {
-            label.push_str(&format!(" · {}", row.note));
+            detail.push(row.note.clone());
         }
-        label
+        (name, detail.join(" · "))
     }
 }
 
@@ -345,6 +335,7 @@ fn display(value: Option<&Value>, l: Language) -> String {
         Some(Value::Bool(true)) => l.text("On", "På").into(),
         Some(Value::Bool(false)) => l.text("Off", "Av").into(),
         Some(Value::String(name)) => match name.as_str() {
+            "" => l.text("Not set", "Ikke angitt"),
             "dark" => l.text("Dark", "Mørk"),
             "light" => l.text("Light", "Lys"),
             "system" => l.text("System", "System"),
@@ -381,6 +372,13 @@ fn display(value: Option<&Value>, l: Language) -> String {
             }
         }
         Some(Value::Null) => l.text("Unset", "Ikke angitt").into(),
+        // A list reads as its items, never as brackets.
+        Some(Value::Array(items)) if items.is_empty() => l.text("None", "Ingen").into(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| display(Some(item), l))
+            .collect::<Vec<_>>()
+            .join(", "),
         Some(v) => v.to_string(),
     }
     .chars()
@@ -388,45 +386,63 @@ fn display(value: Option<&Value>, l: Language) -> String {
     .collect()
 }
 
-const PAGE: usize = 8;
 impl Render for Panel {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l = self.l;
+        let ui = crate::workspace_design::Metrics::get(cx);
+        let muted = cx.theme().muted_foreground;
         let undo = self.undo.is_some();
         let selected = self.rows.iter().filter(|r| r.selected).count();
         let total = self.rows.len();
+        // What the list shows: this computer's choices, a file, or the last import.
+        let mode = if undo { 2 } else { usize::from(!self.export) };
         let controls = h_flex()
             .flex_wrap()
-            .gap_2()
+            .gap_1()
             .child(
-                Button::new("profile-export")
-                    .small()
-                    .label(l.text("Export choices", "Eksportvalg"))
-                    .on_click(cx.listener(|this, _, _, cx| this.preview(None, None, cx))),
+                ui.choice(
+                    Button::new("profile-export")
+                        .small()
+                        .ghost()
+                        .label(l.text("Export", "Eksporter")),
+                    mode == 0,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.preview(None, None, cx))),
             )
             .child(
-                Button::new("profile-import")
-                    .small()
-                    .label(l.text("Import file…", "Importer fil…"))
-                    .on_click(cx.listener(|this, _, _, cx| this.choose(cx))),
+                ui.choice(
+                    Button::new("profile-import")
+                        .small()
+                        .ghost()
+                        .label(l.text("Import file…", "Importer fil…")),
+                    mode == 1,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.choose(cx))),
             )
             .child(
-                Button::new("profile-undo")
-                    .small()
-                    .label(l.text("Restore last import…", "Gjenopprett siste import…"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        match files::restore(&crate::settings::config_dir()) {
-                            Ok(receipt) => this.preview(None, Some(receipt), cx),
-                            Err(_) => {
-                                this.preview(None, None, cx);
-                                this.message = Some(
-                                    l.text("No import to restore.", "Ingen import å gjenopprette.")
-                                        .into(),
-                                );
-                                cx.notify();
-                            }
+                ui.choice(
+                    Button::new("profile-undo")
+                        .small()
+                        .ghost()
+                        .label(l.text("Restore last import…", "Gjenopprett siste import…")),
+                    mode == 2,
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    match files::restore(&crate::settings::config_dir()) {
+                        Ok(receipt) => this.preview(None, Some(receipt), cx),
+                        Err(_) => {
+                            this.preview(None, None, cx);
+                            this.message = Some(
+                                l.text("No import to restore.", "Ingen import å gjenopprette.")
+                                    .into(),
+                            );
+                            cx.notify();
                         }
-                    })),
+                    }
+                })),
             );
         let hint = if undo {
             l.text(
@@ -439,27 +455,70 @@ impl Render for Panel {
                 "Velg hva du vil ta med. Navn er synlige i JSON-filen.",
             )
         } else {
-            l.text("Preview · Check a conflict to replace the local choice. App choices affect all inheriting vaults.","Forhåndsvisning · Merk en konflikt for å erstatte lokalt valg. Appvalg gjelder alle hvelv som arver dem.")
+            l.text("Check a conflict to replace the local choice. App choices affect all inheriting vaults.","Merk en konflikt for å erstatte lokalt valg. Appvalg gjelder alle hvelv som arver dem.")
         };
-        let mut list = v_flex().gap_2().w_full();
-        let start = self.page * PAGE;
-        for (i, row) in self.rows.iter().enumerate().skip(start).take(PAGE) {
-            let label = self.label(row);
+        let mut list = v_flex().w_full();
+        let mut previous = None;
+        for (i, row) in self.rows.iter().enumerate() {
+            let group = self.group(row);
+            if previous != Some(group) {
+                list = list.child(
+                    ui.section(group, cx)
+                        .id(("profile-group", i))
+                        .role(Role::Heading)
+                        .aria_label(group)
+                        .when(previous.is_some(), |heading| heading.mt_3())
+                        .pb_1()
+                        .font_semibold()
+                        .text_color(cx.theme().foreground),
+                );
+                previous = Some(group);
+            }
+            let (name, detail) = self.describe(row);
+            let label = if detail.is_empty() {
+                format!("{group} · {name}")
+            } else {
+                format!("{group} · {name} · {detail}")
+            };
             list = list.child(
-                div().flex_none().child(
-                    Checkbox::new(("profile-row", i))
-                        .label(label.clone())
-                        .accessibility_label(label)
-                        .checked(row.selected || undo)
-                        .disabled(!row.enabled() || undo)
-                        .on_click(cx.listener(move |this, on: &bool, _, cx| {
-                            this.rows[i].selected = *on;
-                            this.changed(cx);
-                        })),
-                ),
+                h_flex()
+                    .w_full()
+                    .min_h(px(24.))
+                    .gap_3()
+                    .items_center()
+                    .child(
+                        div().flex_none().max_w(px(300.)).child(
+                            Checkbox::new(("profile-row", i))
+                                .label(name)
+                                .accessibility_label(label)
+                                .checked(row.selected || undo)
+                                .disabled(!row.enabled() || undo)
+                                .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                                    this.rows[i].selected = *on;
+                                    this.changed(cx);
+                                })),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_right()
+                            .text_caption()
+                            .text_color(muted)
+                            .child(detail),
+                    ),
             );
         }
-        let mut actions = h_flex().flex_wrap().gap_2();
+        let run = if undo {
+            l.text("Restore", "Gjenopprett")
+        } else if self.export {
+            l.text("Save as…", "Lagre som…")
+        } else {
+            l.text("Apply", "Bruk")
+        };
+        let mut actions = h_flex().w_full().flex_wrap().gap_2().items_center();
         if !undo {
             for (on, title) in [
                 (true, l.text("All", "Alle")),
@@ -475,14 +534,26 @@ impl Render for Panel {
                 ));
             }
         }
-        let run = if undo {
-            l.text("Restore", "Gjenopprett")
-        } else if self.export {
-            l.text("Save as…", "Lagre som…")
-        } else {
-            l.text("Apply", "Bruk")
-        };
-        let mut panel = v_flex().gap_2().text_label().child(controls).child(hint);
+        actions = actions.child(div().flex_1()).child(
+            Button::new("profile-run")
+                .small()
+                .primary()
+                .disabled(self.conflict.is_some() || if undo { total == 0 } else { selected == 0 })
+                .label(format!("{run} ({})", if undo { total } else { selected }))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if this.export {
+                        this.save_as(cx)
+                    } else {
+                        this.apply(cx)
+                    }
+                })),
+        );
+        let mut panel = v_flex()
+            .w_full()
+            .gap_3()
+            .text_label()
+            .child(controls)
+            .child(div().text_color(muted).child(hint));
         if let Some(path) = &self.root {
             panel = panel.child(
                 crate::accessibility::folder_label(l.text("Vault", "Hvelv"), path, false, cx)
@@ -492,38 +563,7 @@ impl Render for Panel {
                     .line_height(rems(1.35)),
             );
         }
-        if total > PAGE {
-            actions = actions
-                .child(
-                    Button::new("profile-prev")
-                        .small()
-                        .label(l.text("Previous", "Forrige"))
-                        .disabled(start == 0)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.page = this.page.saturating_sub(1);
-                            cx.notify();
-                        })),
-                )
-                .child(format!(
-                    "{}–{} / {total}",
-                    start + 1,
-                    (start + PAGE).min(total)
-                ))
-                .child(
-                    Button::new("profile-next")
-                        .small()
-                        .label(l.text("Next", "Neste"))
-                        .disabled(start + PAGE >= total)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.page += 1;
-                            cx.notify();
-                        })),
-                );
-        }
-        panel = panel.child(actions).child(
-            list.max_h((window.viewport_size().height - px(330.)).clamp(px(90.), px(340.)))
-                .overflow_y_scrollbar(),
-        );
+        panel = panel.child(actions);
         if let Some(message) = self.message.as_ref().or(self.conflict.as_ref()) {
             panel = panel.child(
                 div()
@@ -534,34 +574,26 @@ impl Render for Panel {
                     .child(message.clone()),
             );
         }
-        panel.child(
-            h_flex()
-                .gap_2()
-                .justify_end()
-                .child(
-                    Button::new("profile-cancel")
-                        .small()
-                        .ghost()
-                        .label(l.text("Close", "Lukk"))
-                        .on_click(|_, w, cx| w.close_dialog(cx)),
-                )
-                .child(
-                    Button::new("profile-run")
-                        .small()
-                        .primary()
-                        .disabled(
-                            self.conflict.is_some()
-                                || if undo { total == 0 } else { selected == 0 },
-                        )
-                        .label(format!("{run} ({})", if undo { total } else { selected }))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if this.export {
-                                this.save_as(cx)
-                            } else {
-                                this.apply(cx)
-                            }
-                        })),
-                ),
-        )
+        panel.child(list)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{display, Language};
+    use serde_json::json;
+
+    #[test]
+    fn values_read_as_words_never_as_raw_json() {
+        let l = Language::English;
+        assert_eq!(display(Some(&json!([])), l), "None");
+        assert_eq!(display(Some(&json!(["a.css", "b.css"])), l), "a.css, b.css");
+        assert_eq!(display(Some(&json!([true, "dark"])), l), "On, Dark");
+        assert_eq!(display(Some(&json!("")), l), "Not set");
+        assert_eq!(display(Some(&json!(false)), l), "Off");
+        assert_eq!(display(None, l), "Inherit");
+        let nb = Language::Norwegian;
+        assert_eq!(display(Some(&json!([])), nb), "Ingen");
+        assert_eq!(display(Some(&json!("")), nb), "Ikke angitt");
     }
 }

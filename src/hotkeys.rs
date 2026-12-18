@@ -712,6 +712,158 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
     commands
 }
 
+/// How the shortcut list is divided, in the order the groups are shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Group {
+    Files,
+    Dates,
+    Writing,
+    View,
+    Navigation,
+    App,
+}
+
+impl Group {
+    pub(crate) fn label(self, language: Language) -> &'static str {
+        match self {
+            Self::Files => language.text("Files and notes", "Filer og notater"),
+            Self::Dates => language.text("Dates and tasks", "Datoer og oppgaver"),
+            Self::Writing => language.text("Writing", "Skriving"),
+            Self::View => language.text("View", "Visning"),
+            Self::Navigation => language.text("Finding your way", "Finne frem"),
+            Self::App => language.text("Windows and app", "Vinduer og app"),
+        }
+    }
+}
+
+/// Commands listed under a group by name. The rest are sorted by prefix in
+/// `group`, and anything left over is about files.
+const DATES: &[&str] = &[
+    "open_daily_note",
+    "open_weekly_note",
+    "open_monthly_note",
+    "open_quarterly_note",
+    "open_yearly_note",
+    "previous_periodic_note",
+    "next_periodic_note",
+    "append_daily_note",
+    "carry_over_tasks",
+    "schedule_task",
+    "task_agenda",
+    "edit_task_date",
+    "go_to_date",
+    "insert_date",
+    "insert_time",
+];
+const WRITING: &[&str] = &[
+    "toggle_bold",
+    "toggle_italic",
+    "toggle_highlight",
+    "toggle_strikethrough",
+    "toggle_code",
+    "toggle_quote",
+    "toggle_comment",
+    "toggle_checkbox",
+    "toggle_bulleted_list",
+    "toggle_numbered_list",
+    "toggle_task_list",
+    "format_table",
+    "delete_line",
+    "duplicate_block",
+];
+const VIEW: &[&str] = &[
+    "toggle_edit_preview",
+    "toggle_sidebar",
+    "toggle_zen",
+    "toggle_focus_mode",
+    "toggle_typewriter_mode",
+    "toggle_readable_width",
+    "toggle_theme",
+    "toggle_local_graph_panel",
+    "toggle_agent_panel",
+    "toggle_terminal",
+    "toggle_heading_rail",
+    "focus_heading_rail",
+    "writing_focus",
+    "writing_goals",
+    "prose_assistance",
+    "arrange_panels",
+    "edit_properties",
+    "browse_tags",
+    "open_backlinks",
+    "open_outline",
+];
+const NAVIGATION: &[&str] = &[
+    "quick_open",
+    "open_command_palette",
+    "open_project_search",
+    "find_in_note",
+    "search_next_result",
+    "search_previous_result",
+    "navigate_back",
+    "navigate_forward",
+    "follow_link",
+    "next_tab",
+    "previous_tab",
+    "close_tab",
+    "reopen_tab",
+    "close_other_tabs",
+    "close_tabs_right",
+    "close_all_tabs",
+    "toggle_pin",
+    "next_pane",
+    "previous_pane",
+    "open_graph",
+    "open_local_graph",
+    "close_graph",
+    "open_random_note",
+    "open_link_health",
+    "open_inbox",
+];
+const APP: &[&str] = &[
+    "new_window",
+    "open_in_new_window",
+    "move_to_new_window",
+    "open_folder",
+    "close_folder",
+    "open_recent_vault",
+    "open_settings",
+    "theme_gallery",
+    "writing_typography",
+    "workspace_presets",
+    "save_workspace",
+    "load_workspace",
+    "rename_workspace",
+    "delete_workspace",
+    "transfer_preferences",
+    "import_vault_settings",
+    "assess_vault",
+    "open_tools",
+    "check_for_updates",
+    "about",
+    "quit",
+];
+
+/// The group a command is listed under.
+pub(crate) fn group(id: &str) -> Group {
+    let starts = |prefixes: &[&str]| prefixes.iter().any(|prefix| id.starts_with(prefix));
+    if DATES.contains(&id) {
+        Group::Dates
+    } else if WRITING.contains(&id)
+        || starts(&["heading_", "insert_", "move_line_", "copy_", "extract_"])
+    {
+        Group::Writing
+    } else if VIEW.contains(&id) || starts(&["view_", "zoom_", "split_pane_"]) {
+        Group::View
+    } else if NAVIGATION.contains(&id) {
+        Group::Navigation
+    } else if APP.contains(&id) {
+        Group::App
+    } else {
+        Group::Files
+    }
+}
+
 /// The command's action, so a menu row can show the keys bound to it.
 pub(crate) fn action(id: &str) -> Option<Box<dyn Action>> {
     command(id).map(action_for)
@@ -1844,5 +1996,42 @@ mod tests {
             resolve_bindings(&framework, &defaults, &[], &config, &mapper),
             Err(HotkeyNotice::Conflict(..))
         ));
+    }
+
+    #[test]
+    fn shortcut_groups_name_real_commands_and_none_is_empty() {
+        use super::{group, Group, APP, DATES, NAVIGATION, VIEW, WRITING};
+        let ids: Vec<_> = commands().into_iter().map(|spec| spec.id).collect();
+        for (wanted, named) in [
+            (Group::Dates, DATES),
+            (Group::Writing, WRITING),
+            (Group::View, VIEW),
+            (Group::Navigation, NAVIGATION),
+            (Group::App, APP),
+        ] {
+            let unknown: Vec<_> = named.iter().filter(|id| !ids.contains(id)).collect();
+            assert!(unknown.is_empty(), "{wanted:?} names {unknown:?}");
+            assert!(named.iter().all(|id| group(id) == wanted), "{wanted:?}");
+        }
+        for wanted in [
+            Group::Files,
+            Group::Dates,
+            Group::Writing,
+            Group::View,
+            Group::Navigation,
+            Group::App,
+        ] {
+            assert!(ids.iter().any(|id| group(id) == wanted), "{wanted:?}");
+        }
+        for (id, wanted) in [
+            ("new_file", Group::Files),
+            ("view_preview", Group::View),
+            ("split_pane_right", Group::View),
+            ("open_settings", Group::App),
+            ("quick_open", Group::Navigation),
+        ] {
+            assert!(ids.contains(&id), "{id}");
+            assert_eq!(group(id), wanted, "{id}");
+        }
     }
 }

@@ -3,7 +3,7 @@ use super::*;
 use crate::panel_layout::{Group, Row};
 use crate::workspace_design::Density;
 use gpui_kit::base::{resize_handle, HandleEdge};
-use std::cell::Cell;
+use gpui_kit::component::switch::Switch;
 
 // GPUI clamps scroll_to_top_of_item to the end of the content. Only an
 // overflowing stack can leave a partial preceding row above the requested group.
@@ -424,9 +424,9 @@ impl Workspace {
                             assets::IconName::SlidersHorizontal,
                             self.tr("Arrange inspector panels", "Ordne inspektørpaneler"),
                         )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_panel_dialog(true, window, cx)
-                        })),
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.arrange_panels(window, cx)),
+                        ),
                     )
                     .when(self.settings.inspector_open, |row| {
                         row.child(
@@ -465,7 +465,7 @@ impl Workspace {
                                 .small()
                                 .label(self.tr("Show panels…", "Vis paneler…"))
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_panel_dialog(true, window, cx)
+                                    this.arrange_panels(window, cx)
                                 })),
                         )
                     })
@@ -480,217 +480,159 @@ impl Workspace {
 }
 
 impl Workspace {
+    /// Panels are arranged on their own page of the settings window.
     pub(super) fn arrange_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_panel_dialog(false, window, cx);
+        self.open_settings_at(Some(crate::settings_panel::Target::PANELS), window, cx);
     }
 
-    fn open_panel_dialog(&mut self, inspector: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let view = cx.entity();
-        let page = Rc::new(Cell::new(inspector));
-        let lang = self.settings.language;
-        window.open_dialog(cx, move |dialog, window, cx| {
-            let body = view.update(cx, |this, cx| this.panel_controls(page.clone(), window, cx));
-            dialog
-                .named_dialog(
-                    lang.text("Arrange panels", "Ordne paneler"),
-                    DialogSize::Medium,
-                    lang,
-                    cx,
-                )
-                .child(body)
-        });
+    /// Both columns of panels, one after the other, with a way back to the start.
+    pub(crate) fn panels_page(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let ui = Metrics::get(cx);
+        v_flex()
+            .w_full()
+            .gap_3()
+            .text_size(ui.label)
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(self.tr(
+                                "Drag a name or hover over a row to reorder. Tab reaches the arrows.",
+                                "Dra et navn eller pek på en rad for å endre rekkefølgen. Tab går til pilene.",
+                            )),
+                    )
+                    .child(
+                        Button::new("panel-reset")
+                            .ghost()
+                            .small()
+                            .flex_none()
+                            .label(self.tr("Reset layout", "Tilbakestill oppsett"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.settings.sidebar_collapsed = false;
+                                this.narrow_sidebar_requested = true;
+                                this.settings.sidebar_width = None;
+                                this.settings.dock_width = None;
+                                this.settings.dock_heights.clear();
+                                this.settings.panes = Default::default();
+                                this.settings.inspector_open = true;
+                                this.apply_panel_layout(PanelLayout::default(), cx);
+                            })),
+                    ),
+            )
+            .child(self.panel_section(false, window, cx))
+            .child(
+                self.panel_section(true, window, cx)
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .pt_3(),
+            )
     }
 
-    fn panel_controls(&self, page: Rc<Cell<bool>>, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn panel_section(&self, inspector: bool, window: &Window, cx: &mut Context<Self>) -> Div {
         let ui = Metrics::get(cx);
         let layout = &self.settings.panel_layout;
-        let inspector = page.get();
         let mut rows = layout.rows(inspector);
         if !self.settings.toolbar_layout.show_developer_tools {
             rows.retain(|row| *row != Row::Inspector(Panel::Agent));
-        }
-        let tabs = h_flex()
-            .w_full()
-            .gap_2()
-            .items_center()
-            .children(
-                [
-                    self.tr("Sidebar", "Sidepanel"),
-                    self.tr("Inspector", "Inspektør"),
-                ]
-                .into_iter()
-                .enumerate()
-                .map(|(ix, label)| {
-                    let page = page.clone();
-                    ui.choice(
-                        Button::new(("arrange-page", ix))
-                            .ghost()
-                            .small()
-                            .label(label),
-                        inspector == (ix == 1),
-                        cx,
-                    )
-                    .on_click(move |_, window, _| {
-                        page.set(ix == 1);
-                        window.refresh();
-                    })
-                }),
-            )
-            .child(div().flex_1())
-            .child(
-                Button::new("panel-reset")
-                    .ghost()
-                    .small()
-                    .label(self.tr("Reset layout", "Tilbakestill oppsett"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.settings.sidebar_collapsed = false;
-                        this.narrow_sidebar_requested = true;
-                        this.settings.sidebar_width = None;
-                        this.settings.dock_width = None;
-                        this.settings.dock_heights.clear();
-                        this.settings.panes = Default::default();
-                        this.settings.inspector_open = true;
-                        this.apply_panel_layout(PanelLayout::default(), cx);
-                    })),
-            );
-        let mut body = v_flex()
-            .w_full()
-            .gap_2()
-            .text_size(ui.label)
-            .child(tabs)
-            .child(div().text_color(cx.theme().muted_foreground).child(self.tr(
-                "Drag a name or hover over a row to reorder. Tab reaches the arrows.",
-                "Dra et navn eller pek på en rad for å endre rekkefølgen. Tab går til pilene.",
-            )));
-        for (index, &row) in rows.iter().enumerate() {
-            body = body.child(self.panel_row(row, &rows, index, cx));
-        }
-        if !inspector {
-            body = body
-                .child(
-                    h_flex().gap_2().children(
-                        [
-                            (self.tr("Folder icons", "Mappeikoner"), layout.folder_icons),
-                            (
-                                self.tr("Folder colours", "Mappefarger"),
-                                layout.folder_colors,
-                            ),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(ix, (name, enabled))| {
-                            let state = if enabled {
-                                self.tr("On", "På")
-                            } else {
-                                self.tr("Off", "Av")
-                            };
-                            ui.choice(
-                                Button::new(("tree-options", ix))
-                                    .ghost()
-                                    .small()
-                                    .label(format!("{name} · {state}")),
-                                enabled,
-                                cx,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.change_panels(cx, |layout| {
-                                        if ix == 0 {
-                                            layout.folder_icons = !enabled;
-                                        } else {
-                                            layout.folder_colors = !enabled;
-                                        }
-                                    });
-                                },
-                            ))
-                        }),
-                    ),
-                )
-                .child(ui.section(self.tr("File tree density", "Tetthet i filtreet"), cx))
-                .child(
-                    h_flex().gap_1().flex_wrap().children(
-                        [
-                            (self.tr("Follow workspace", "Følg arbeidsområdet"), None),
-                            (self.tr("Compact", "Kompakt"), Some(Density::Compact)),
-                            (
-                                self.tr("Comfortable", "Komfortabel"),
-                                Some(Density::Comfortable),
-                            ),
-                            (self.tr("Spacious", "Romslig"), Some(Density::Spacious)),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(ix, (label, density))| {
-                            ui.choice(
-                                Button::new(("tree-density", ix))
-                                    .ghost()
-                                    .small()
-                                    .label(label),
-                                layout.density == density,
-                                cx,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.change_panels(cx, |layout| layout.density = density);
-                                },
-                            ))
-                        }),
-                    ),
-                );
         }
         let width = if inspector {
             self.settings.dock_width.unwrap_or(320.)
         } else {
             self.effective_sidebar_width()
         };
-        let name = if inspector {
-            self.tr("Inspector width", "Inspektørbredde")
+        let (title, shown, show, width_name) = if inspector {
+            (
+                self.tr("Inspector", "Inspektør"),
+                self.settings.inspector_open,
+                self.tr("Show inspector", "Vis inspektør"),
+                self.tr("Inspector width", "Inspektørbredde"),
+            )
         } else {
-            self.tr("Sidebar width", "Sidepanelbredde")
+            (
+                self.tr("Sidebar", "Sidepanel"),
+                !self.sidebar_hidden(window),
+                self.tr("Show sidebar", "Vis sidepanel"),
+                self.tr("Sidebar width", "Sidepanelbredde"),
+            )
         };
-        body.child(
+        let line = |name: &'static str, control: AnyElement| {
             h_flex()
+                .w_full()
+                .min_h(ui.target)
                 .gap_2()
                 .items_center()
-                .child(
-                    Button::new("arrange-visibility")
-                        .small()
-                        .ghost()
-                        .label(
-                            match (
-                                inspector,
-                                self.settings.inspector_open,
-                                self.sidebar_hidden(window),
-                            ) {
-                                (true, true, _) => self.tr("Hide inspector", "Skjul inspektør"),
-                                (true, false, _) => self.tr("Show inspector", "Vis inspektør"),
-                                (false, _, true) => self.tr("Show sidebar", "Vis sidepanel"),
-                                _ => self.tr("Hide sidebar", "Skjul sidepanel"),
-                            },
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            if inspector {
-                                this.settings.inspector_open = !this.settings.inspector_open;
-                                this.persist_settings(cx);
-                                cx.notify();
-                            } else {
-                                this.on_toggle_sidebar(&ToggleSidebar, window, cx);
-                            }
-                        })),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .text_right()
-                        .child(format!("{name} · {width:.0} px")),
-                )
-                .children([-20., 20.].into_iter().enumerate().map(|(ix, step)| {
-                    let (icon, label) = if ix == 0 {
-                        (assets::IconName::Minus, self.tr("Narrower", "Smalere"))
+                .child(div().flex_1().min_w_0().child(name))
+                .child(control)
+        };
+        let mut body = v_flex()
+            .w_full()
+            .gap_1()
+            .child(
+                ui.section(title, cx)
+                    .id(if inspector {
+                        "arrange-inspector"
                     } else {
-                        (assets::IconName::Plus, self.tr("Wider", "Bredere"))
-                    };
-                    ui.tool(("panel-width", ix), icon, format!("{name} · {label}"))
+                        "arrange-sidebar"
+                    })
+                    .role(Role::Heading)
+                    .aria_label(title)
+                    .font_semibold()
+                    .text_color(cx.theme().foreground),
+            )
+            .child(line(
+                show,
+                Switch::new(if inspector {
+                    "arrange-show-inspector"
+                } else {
+                    "arrange-show-sidebar"
+                })
+                .small()
+                .checked(shown)
+                .accessibility_label(show)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if inspector {
+                        this.settings.inspector_open = !this.settings.inspector_open;
+                        this.persist_settings(cx);
+                        cx.notify();
+                    } else {
+                        this.on_toggle_sidebar(&ToggleSidebar, window, cx);
+                    }
+                }))
+                .into_any_element(),
+            ))
+            .child(line(
+                width_name,
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!("{width:.0} px")),
+                    )
+                    .children([-20., 20.].into_iter().enumerate().map(|(ix, step)| {
+                        let (icon, label) = if ix == 0 {
+                            (assets::IconName::Minus, self.tr("Narrower", "Smalere"))
+                        } else {
+                            (assets::IconName::Plus, self.tr("Wider", "Bredere"))
+                        };
+                        ui.tool(
+                            (
+                                if inspector {
+                                    "inspector-width"
+                                } else {
+                                    "sidebar-width"
+                                },
+                                ix,
+                            ),
+                            icon,
+                            format!("{width_name} · {label}"),
+                        )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if inspector {
                                 this.settings.dock_width = Some((width + step).clamp(220., 520.));
@@ -705,8 +647,76 @@ impl Workspace {
                             this.persist_settings(cx);
                             cx.notify();
                         }))
-                })),
-        )
+                    }))
+                    .into_any_element(),
+            ));
+        for (index, &row) in rows.iter().enumerate() {
+            body = body.child(self.panel_row(row, &rows, index, cx));
+        }
+        if inspector {
+            return body;
+        }
+        for (ix, (name, enabled)) in [
+            (self.tr("Folder icons", "Mappeikoner"), layout.folder_icons),
+            (
+                self.tr("Folder colours", "Mappefarger"),
+                layout.folder_colors,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            body = body.child(line(
+                name,
+                Switch::new(("tree-options", ix))
+                    .small()
+                    .checked(enabled)
+                    .accessibility_label(name)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.change_panels(cx, |layout| {
+                            if ix == 0 {
+                                layout.folder_icons = !enabled;
+                            } else {
+                                layout.folder_colors = !enabled;
+                            }
+                        });
+                    }))
+                    .into_any_element(),
+            ));
+        }
+        body.child(line(
+            self.tr("File tree density", "Tetthet i filtreet"),
+            h_flex()
+                .gap_1()
+                .flex_wrap()
+                .children(
+                    [
+                        (self.tr("Follow workspace", "Følg arbeidsområdet"), None),
+                        (self.tr("Compact", "Kompakt"), Some(Density::Compact)),
+                        (
+                            self.tr("Comfortable", "Komfortabel"),
+                            Some(Density::Comfortable),
+                        ),
+                        (self.tr("Spacious", "Romslig"), Some(Density::Spacious)),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(ix, (label, density))| {
+                        ui.choice(
+                            Button::new(("tree-density", ix))
+                                .ghost()
+                                .small()
+                                .label(label),
+                            layout.density == density,
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.change_panels(cx, |layout| layout.density = density);
+                        }))
+                    }),
+                )
+                .into_any_element(),
+        ))
     }
 
     fn panel_row(
@@ -733,6 +743,7 @@ impl Workspace {
             .id(key("row"))
             .group("panel-item")
             .w_full()
+            .min_h(ui.target)
             .items_center()
             .gap_1()
             .drag_over::<Row>(|style, _, _, cx| style.bg(cx.theme().muted))
@@ -750,27 +761,20 @@ impl Workspace {
                     .on_drag(row, move |_, _, _, cx| {
                         cx.new(|_| TreeDragPreview { label: name.into() })
                     }),
-            )
-            .child(
-                ui.choice(
-                    Button::new(key("visible"))
-                        .ghost()
-                        .small()
-                        .label(state)
-                        .accessibility_label(format!("{name} · {state}")),
-                    visible,
-                    cx,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| match row {
-                    Row::Sidebar(s) => {
-                        this.settings.sidebar_collapsed = false;
-                        this.narrow_sidebar_requested = true;
-                        this.change_panels(cx, |layout| layout.set_visible(s, !visible));
-                    }
-                    Row::Inspector(p) if visible => this.hide_panel(p, cx),
-                    Row::Inspector(p) => this.show_panel(p, cx),
-                })),
             );
+        let visibility = Switch::new(key("visible"))
+            .small()
+            .checked(visible)
+            .accessibility_label(format!("{name} · {state}"))
+            .on_click(cx.listener(move |this, _, _, cx| match row {
+                Row::Sidebar(s) => {
+                    this.settings.sidebar_collapsed = false;
+                    this.narrow_sidebar_requested = true;
+                    this.change_panels(cx, |layout| layout.set_visible(s, !visible));
+                }
+                Row::Inspector(p) if visible => this.hide_panel(p, cx),
+                Row::Inspector(p) => this.show_panel(p, cx),
+            }));
         if let Row::Inspector(panel) = row {
             let peer = layout
                 .groups
@@ -886,7 +890,7 @@ impl Workspace {
                     })),
             );
         }
-        line
+        line.child(visibility)
     }
 }
 

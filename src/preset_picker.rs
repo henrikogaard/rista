@@ -19,6 +19,8 @@ struct Picker {
     managing: bool,
     include_themes: bool,
     review: Option<Review>,
+    /// Says that the last press of Apply took effect.
+    applied: bool,
 }
 
 struct Review {
@@ -48,18 +50,14 @@ fn catalog_for(root: &Path, cx: &App) -> Catalog {
 }
 
 impl Workspace {
-    pub(super) fn show_presets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Presets are chosen on a page of the settings window. `None` without a vault.
+    pub(crate) fn presets_page(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyView> {
         let language = self.settings.language;
-        let Some(root) = self.vault.read(cx).root.clone() else {
-            self.note_status(
-                language.text(
-                    "Open a vault to use workspace presets.",
-                    "Åpne et hvelv for å bruke forhåndsvalg.",
-                ),
-                cx,
-            );
-            return;
-        };
+        let root = self.vault.read(cx).root.clone()?;
         let catalog = catalog_for(&root, cx);
         let selected = Kind::Writer.label(Language::English).to_owned();
         let name = cx.new(|cx| {
@@ -69,7 +67,7 @@ impl Workspace {
         });
         let workspace = cx.weak_entity();
         let picker = cx.new(|_| Picker {
-            workspace: workspace.clone(),
+            workspace,
             root,
             language,
             draft: catalog.get(&selected).unwrap(),
@@ -80,23 +78,9 @@ impl Workspace {
             managing: false,
             include_themes: false,
             review: None,
+            applied: false,
         });
-        window.open_dialog(cx, move |dialog, _, cx| {
-            let workspace = workspace.clone();
-            dialog
-                .named_dialog(
-                    language.text("Workspace presets", "Forhåndsvalg for arbeidsområdet"),
-                    DialogSize::Large,
-                    language,
-                    cx,
-                )
-                .child(picker.clone())
-                .on_close(move |_, window, cx| {
-                    let _ = workspace.update(cx, |this, cx| {
-                        this.focus_active_pane_after_mount(window, cx)
-                    });
-                })
-        });
+        Some(picker.into())
     }
 
     fn project_preset(&mut self, preset: Preset, window: &mut Window, cx: &mut Context<Self>) {
@@ -133,8 +117,8 @@ impl Picker {
     fn commit(&mut self, action: Commit<'_>, window: &mut Window, cx: &mut Context<Self>) {
         let l = self.language;
         let stale = l.text(
-            "This vault changed. Reopen presets to see the latest layout.",
-            "Hvelvet er endret. Åpne forhåndsvalgene på nytt.",
+            "This vault changed. Open Workspace presets again to see the latest layout.",
+            "Hvelvet er endret. Åpne Forhåndsvalg for arbeidsområdet på nytt.",
         );
         let Some(workspace) = self.workspace.upgrade() else {
             return;
@@ -189,7 +173,6 @@ impl Picker {
                 next
             }
         };
-        window.close_dialog(cx);
         workspace.update(cx, |this, cx| {
             // Other windows may have published new entries while this one was idle.
             let all = &cx
@@ -203,6 +186,15 @@ impl Picker {
                 .insert(self.root.clone(), catalog);
             this.project_preset(preset, window, cx);
         });
+        // The page stays open, so follow what was just published.
+        self.catalog = catalog_for(&self.root, cx);
+        if let Some(draft) = self.catalog.get(&self.selected) {
+            self.draft = draft;
+        }
+        self.review = None;
+        self.error = None;
+        self.applied = true;
+        cx.notify();
     }
 
     fn preview(&self, draft: &Preset, width: Pixels, cx: &App) -> AnyElement {
@@ -334,7 +326,7 @@ impl Picker {
             let (icon, label) = match view {
                 Tool::Source => (assets::IconName::Code, l.text("Source", "Kilde")),
                 Tool::Preview => (assets::IconName::Eye, l.text("Preview", "Forhåndsvisning")),
-                _ => (assets::IconName::SquarePen, "Live"),
+                _ => (assets::IconName::SquarePen, l.text("Live", "Direkte")),
             };
             layout = layout.child(
                 v_flex()
@@ -585,11 +577,13 @@ impl Picker {
                 .background_executor()
                 .spawn(async move { setup::write_new(&path, &json) })
                 .await;
-            let _ = window.update(|window, cx| {
+            let _ = window.update(|_, cx| {
                 view.update(cx, |this, cx| {
                     let l = this.language;
                     if result.is_ok() {
-                        window.close_dialog(cx);
+                        this.review = None;
+                        this.error = None;
+                        cx.notify();
                         let _ = this.workspace.update(cx, |workspace, cx| {
                             workspace.note_status(
                                 l.text("Workspace setup exported.", "Oppsettet er eksportert."),
@@ -624,29 +618,18 @@ impl Picker {
                 .font_semibold()
                 .child(format!("{heading} · {}", review.setup.name)),
         );
-        let mut actions = h_flex()
-            .flex_wrap()
-            .justify_end()
-            .gap_2()
-            .child(
-                Button::new("setup-back")
-                    .small()
-                    .ghost()
-                    .label(l.text("Back", "Tilbake"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.review = None;
-                        this.error = None;
-                        this.name.update(cx, |input, cx| input.focus(window, cx));
-                        cx.notify();
-                    })),
-            )
-            .child(
-                Button::new("setup-cancel")
-                    .small()
-                    .ghost()
-                    .label(l.text("Cancel", "Avbryt"))
-                    .on_click(|_, window, cx| window.close_dialog(cx)),
-            );
+        let mut actions = h_flex().flex_wrap().justify_end().gap_2().child(
+            Button::new("setup-back")
+                .small()
+                .ghost()
+                .label(l.text("Back", "Tilbake"))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.review = None;
+                    this.error = None;
+                    this.name.update(cx, |input, cx| input.focus(window, cx));
+                    cx.notify();
+                })),
+        );
         if let Some(input) = &review.copy_name {
             let (mut draft, mut warnings) =
                 review
@@ -761,13 +744,7 @@ impl Picker {
         v_flex()
             .w_full()
             .gap_2()
-            .child(
-                v_flex()
-                    .id("setup-scroll")
-                    .max_h((size.height - px(240.)).max(px(100.)))
-                    .overflow_y_scrollbar()
-                    .child(body),
-            )
+            .child(body)
             .when_some(self.error, |body, error| {
                 body.child(
                     div()
@@ -812,6 +789,7 @@ impl Render for Picker {
                                 this.selected = key.clone();
                                 this.draft = draft;
                                 this.error = None;
+                                this.applied = false;
                                 this.name
                                     .update(cx, |name, cx| name.set_value("", window, cx));
                                 cx.notify();
@@ -824,7 +802,7 @@ impl Render for Picker {
         }
         let mut modes = h_flex().gap_1().flex_wrap();
         for (i, (mode, label)) in [
-            (ViewMode::Live, "Live"),
+            (ViewMode::Live, l.text("Live", "Direkte")),
             (ViewMode::Source, l.text("Source", "Kilde")),
             (ViewMode::Split, l.text("Split", "Delt")),
             (ViewMode::Preview, l.text("Preview", "Forhåndsvisning")),
@@ -896,7 +874,7 @@ impl Render for Picker {
             ))
             .child(self.toggle(
                 "preset-colors",
-                l.text("Folder colors", "Mappefarger"),
+                l.text("Folder colours", "Mappefarger"),
                 panels.layout.folder_colors,
                 |d| d.panels.layout.folder_colors = !d.panels.layout.folder_colors,
                 cx,
@@ -1036,13 +1014,7 @@ impl Render for Picker {
         v_flex()
             .w_full()
             .gap_3()
-            .child(
-                v_flex()
-                    .id("preset-scroll")
-                    .max_h((window.viewport_size().height - px(204.)).max(px(100.)))
-                    .overflow_y_scrollbar()
-                    .child(content),
-            )
+            .child(content)
             .child(
                 h_flex()
                     .pt_2()
@@ -1070,12 +1042,20 @@ impl Render for Picker {
                                 })),
                         )
                     })
-                    .child(
-                        Button::new("preset-cancel")
-                            .small()
-                            .ghost()
-                            .label(l.text("Cancel", "Avbryt"))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    .when(
+                        self.applied && apply_label == l.text("Apply", "Bruk"),
+                        |row| {
+                            row.child(
+                                div()
+                                    .id("preset-applied")
+                                    .role(Role::Status)
+                                    .text_label()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(
+                                        l.text("Applied to this window", "Brukt i dette vinduet"),
+                                    ),
+                            )
+                        },
                     )
                     .child(
                         Button::new("preset-apply")

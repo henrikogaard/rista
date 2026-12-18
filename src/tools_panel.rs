@@ -84,37 +84,11 @@ impl Workspace {
         let view = cx.entity();
         let language = self.settings.language;
         window.open_dialog(cx, move |dialog, _, cx| {
+            let manage = language.text("Manage extensions…", "Administrer utvidelser…");
             let mut content = v_flex().gap_3()
                 .child(div().text_label().text_color(cx.theme().muted_foreground).child(language.text(
-                    "Run installed command-line tools in a native terminal. Nothing runs until you confirm. JSON extensions reload each time this panel opens.",
-                    "Kjør installerte kommandolinjeverktøy i en innebygd terminal. Ingenting kjører før du bekrefter. JSON-utvidelser lastes på nytt når panelet åpnes.")))
-                .child(h_flex().gap_2().flex_wrap()
-                    .child(Button::new("plugins-manage").small()
-                        .label(language.text("Manage plugins…", "Administrer utvidelser…"))
-                        .on_click({ let view = view.clone(); move |_, window, cx| {
-                            window.close_dialog(cx);
-                            view.update(cx, |this, cx| this.open_plugins(window, cx));
-                        }}))
-                    .child(Button::new("plugins-folder").ghost().small().icon(assets::IconName::FolderOpen)
-                        .label(language.text("Open extensions folder", "Åpne utvidelsesmappen"))
-                        .on_click({ let view = view.clone(); move |_, _, cx| {
-                            let dir = extensions::user_dir();
-                            if std::fs::create_dir_all(&dir).is_ok() { cx.reveal_path(&dir); }
-                            else { view.update(cx, |this, cx| this.note_status(this.tr("Could not open extensions folder", "Kunne ikke åpne utvidelsesmappen"), cx)); }
-                        }}))
-                    .child(Button::new("plugins-reload").ghost().small().icon(assets::IconName::RefreshCw)
-                        .label(language.text("Reload", "Last på nytt"))
-                        .on_click({ let view = view.clone(); let context = context.clone(); move |_, window, cx| { window.close_dialog(cx); view.update(cx, |this, cx| this.open_tools_for(context.clone(), window, cx)); }})));
-            let browse = language.text("Plugin directory…", "Utvidelseskatalog…");
-            content = content.child(h_flex().gap_2()
-                .child(Button::new("plugin-directory").small().label(browse).accessibility_label(browse)
-                    .on_click({ let view = view.clone(); move |_, window, cx| {
-                        window.close_dialog(cx);
-                        view.update(cx, |this, cx| this.open_plugin_directory(window, cx));
-                    }}))
-                .child(div().flex_1().min_w_0().text_caption().text_color(cx.theme().muted_foreground)
-                    .child(language.text("Browse a local catalog or restore a previous version.",
-                        "Bla i en lokal katalog eller gjenopprett en tidligere versjon."))));
+                    "Run an installed command-line tool in a terminal inside Rísta. Nothing runs until you confirm.",
+                    "Kjør et installert kommandolinjeverktøy i en terminal i Rísta. Ingenting kjører før du bekrefter.")));
             if let Some(context) = &context {
                 content = content.child(div().text_caption().text_color(cx.theme().muted_foreground).child(context.display().to_string()));
             }
@@ -135,7 +109,18 @@ impl Workspace {
                     content = content.child(div().text_caption().child(error.text(language)));
                 }
             }
-            dialog.named_dialog(language.text("Tools & extensions", "Verktøy og utvidelser"), DialogSize::Medium, language, cx)
+            // Plugins, the catalog and the extensions folder are settings.
+            content = content.child(h_flex().child(Button::new("tools-manage").ghost().small()
+                .icon(assets::IconName::Blocks).label(manage).accessibility_label(manage)
+                .on_click({ let view = view.clone(); move |_, window, cx| {
+                    window.close_dialog(cx);
+                    let view = view.clone();
+                    window.defer(cx, move |window, cx| {
+                        view.update(cx, |this, cx| this.open_settings_at(
+                            Some(crate::settings_panel::Target::EXTENSIONS), window, cx));
+                    });
+                }})));
+            dialog.named_dialog(language.text("Tools", "Verktøy"), DialogSize::Medium, language, cx)
                 .child(div().id("tools-scroll").max_h(px(470.)).overflow_y_scroll().child(content))
         });
     }

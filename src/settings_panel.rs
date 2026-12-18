@@ -1,4 +1,5 @@
-//! Settings sheet — segmented controls and switches, applied live.
+//! The settings window: categories on the left, their options on the right.
+//! Every change applies at once.
 mod catalog;
 mod navigation;
 mod preview;
@@ -6,7 +7,6 @@ mod toolbars;
 
 pub(crate) use catalog::{entries, key_label, Target};
 use catalog::{Category, Scope, Setting};
-pub(crate) use navigation::scope_tabs;
 use navigation::{search_prompt, Navigation};
 use preview::{Preview, Refresh};
 
@@ -59,8 +59,6 @@ pub struct SettingsView {
     font_size_select: Entity<SelectState<SearchableVec<String>>>,
     ui_size_select: Entity<SelectState<SearchableVec<String>>>,
     tab_size_select: Entity<SelectState<SearchableVec<String>>>,
-    dark_theme_select: Entity<SelectState<SearchableVec<String>>>,
-    light_theme_select: Entity<SelectState<SearchableVec<String>>>,
     theme_write_failed: bool,
     snippets_folder_failed: bool,
     folder_failed: Option<Setting>,
@@ -73,6 +71,9 @@ pub struct SettingsView {
     /// Folder and format inputs for the weekly … yearly notes.
     periodic_inputs: Vec<(Period, Entity<InputState>, Entity<InputState>)>,
     settings_cache: Settings,
+    /// Pages with a view of their own, made the first time they are shown.
+    /// `None` while one is being made, `Some(None)` when it has nothing to show.
+    hosted: Vec<(Setting, Option<Option<AnyView>>)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -122,11 +123,6 @@ impl SettingsView {
             input.set_value(settings.terminal_shell.clone(), window, cx);
             input
         });
-
-        let dark_theme_select =
-            Self::theme_select(ThemeMode::Dark, &settings.dark_theme, window, cx);
-        let light_theme_select =
-            Self::theme_select(ThemeMode::Light, &settings.light_theme, window, cx);
 
         let mut families = cx.text_system().all_font_names();
         families.extend(EDITOR_FONTS.iter().map(|name| name.to_string()));
@@ -239,7 +235,7 @@ impl SettingsView {
         let mut subs = Vec::new();
         subs.push(cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
-                this.refresh_results(cx);
+                this.search_changed(cx);
             }
         }));
         subs.push(
@@ -258,7 +254,7 @@ impl SettingsView {
         ));
         // A pair created in another window is available here too, even if
         // this vault keeps its own light and dark selections.
-        subs.push(cx.observe_global_in::<theme::ThemeCatalog>(window, Self::refresh_palettes));
+        subs.push(cx.observe_global::<theme::ThemeCatalog>(|_, cx| cx.notify()));
         for (period, dir_input, format_input) in &periodic_inputs {
             let period = *period;
             subs.push(cx.subscribe_in(
@@ -330,27 +326,6 @@ impl SettingsView {
                         },
                         window,
                     );
-                },
-            ));
-        }
-        for (select, dark) in [(&dark_theme_select, true), (&light_theme_select, false)] {
-            subs.push(cx.subscribe_in(
-                select,
-                window,
-                move |this, _, event: &SelectEvent<SearchableVec<String>>, window, cx| {
-                    if let SelectEvent::Confirm(Some(name)) = event {
-                        this.update_setting(
-                            cx,
-                            |s| {
-                                if dark {
-                                    s.dark_theme = name.clone();
-                                } else {
-                                    s.light_theme = name.clone();
-                                }
-                            },
-                            window,
-                        );
-                    }
                 },
             ));
         }
@@ -501,7 +476,7 @@ impl SettingsView {
         ));
 
         Self {
-            nav: Navigation::new(search),
+            nav: Navigation::new(search, cx.focus_handle()),
             app_defaults: false,
             preview: Preview::default(),
             other_preview: Preview::default(),
@@ -518,8 +493,6 @@ impl SettingsView {
             recording: None,
             expanded_shortcut: None,
             hotkey_notice: None,
-            dark_theme_select,
-            light_theme_select,
             theme_write_failed: false,
             snippets_folder_failed: false,
             folder_failed: None,
@@ -535,6 +508,7 @@ impl SettingsView {
             unique_format_input,
             periodic_inputs,
             settings_cache: settings.clone(),
+            hosted: Vec::new(),
             _subscriptions: subs,
         }
     }
@@ -678,30 +652,18 @@ impl SettingsView {
                 );
             });
         }
-        for (select, old, new) in [
-            (
-                &self.dark_theme_select,
-                &previous.dark_theme,
-                &settings.dark_theme,
-            ),
-            (
-                &self.light_theme_select,
-                &previous.light_theme,
-                &settings.light_theme,
-            ),
-            (
-                &self.font_select,
-                &previous.editor_font_family,
-                &settings.editor_font_family,
-            ),
-        ] {
-            if old != new
-                && select.read(cx).selected_value().map(String::as_str) == Some(old.as_str())
-            {
-                select.update(cx, |select, cx| {
-                    select.set_selected_value(new, window, cx);
-                });
-            }
+        let (old, new) = (&previous.editor_font_family, &settings.editor_font_family);
+        if old != new
+            && self
+                .font_select
+                .read(cx)
+                .selected_value()
+                .map(String::as_str)
+                == Some(old.as_str())
+        {
+            self.font_select.update(cx, |select, cx| {
+                select.set_selected_value(new, window, cx);
+            });
         }
         Self::sync_numeric_select(
             &self.font_size_select,
@@ -762,24 +724,6 @@ impl SettingsView {
         }
     }
 
-    fn theme_select(
-        mode: ThemeMode,
-        name: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Entity<SelectState<SearchableVec<String>>> {
-        let names = theme::theme_names(mode, cx);
-        let index = names.iter().position(|n| n == name).unwrap_or(0);
-        cx.new(|cx| {
-            SelectState::new(
-                SearchableVec::new(names),
-                Some(IndexPath::new(index)),
-                window,
-                cx,
-            )
-        })
-    }
-
     pub(crate) fn studio_settings(&self, cx: &App) -> Option<Settings> {
         let ws = self.workspace.upgrade()?;
         Some(self.control_values(ws.read(cx).settings(), cx))
@@ -815,33 +759,6 @@ impl SettingsView {
     fn reload_themes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         theme::install_themes(cx);
         self.update_setting(cx, |_| {}, window);
-    }
-
-    fn refresh_palettes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ws) = self.workspace.upgrade() else {
-            return;
-        };
-        let settings = self.control_values(ws.read(cx).settings(), cx);
-        for (select, mode, name) in [
-            (
-                &self.dark_theme_select,
-                ThemeMode::Dark,
-                &settings.dark_theme,
-            ),
-            (
-                &self.light_theme_select,
-                ThemeMode::Light,
-                &settings.light_theme,
-            ),
-        ] {
-            let names = theme::theme_names(mode, cx);
-            let index = names.iter().position(|n| n == name).unwrap_or(0);
-            select.update(cx, |select, cx| {
-                select.set_items(SearchableVec::new(names), window, cx);
-                select.set_selected_index(Some(IndexPath::new(index)), window, cx);
-            });
-        }
-        cx.notify();
     }
 
     fn shortcut_root(&self) -> Option<std::path::PathBuf> {
@@ -977,12 +894,32 @@ impl SettingsView {
             Some(Target::Shortcut(spec)) => Some(spec),
             _ => None,
         };
-        let commands = single.map_or_else(|| self.matching_shortcuts(cx), |spec| vec![spec]);
+        let mut commands = single.map_or_else(|| self.matching_shortcuts(cx), |spec| vec![spec]);
+        // Keep the catalog order inside each group.
+        commands.sort_by_key(|spec| hotkeys::group(spec.id));
         let root = self.shortcut_root();
         let has_commands = !commands.is_empty();
         let unbound = language.text("Unbound", "Ikke tilordnet");
-        let mut rows = v_flex().gap_1();
+        let mut rows = v_flex().gap_0p5();
+        let mut previous = None;
         for spec in commands {
+            let group = hotkeys::group(spec.id);
+            if single.is_none() && previous != Some(group) {
+                let heading = group.label(language);
+                rows = rows.child(
+                    crate::workspace_design::Metrics::get(cx)
+                        .section(heading, cx)
+                        .id(("shortcut-group", group as usize))
+                        .role(Role::Heading)
+                        .aria_label(heading)
+                        .when(previous.is_some(), |heading| heading.mt_3())
+                        .px_1()
+                        .pb_1()
+                        .font_semibold()
+                        .text_color(cx.theme().foreground),
+                );
+                previous = Some(group);
+            }
             rows = rows.child(self.hotkey_row(spec, language, unbound, cx));
         }
         if !has_commands {
@@ -1068,7 +1005,7 @@ impl SettingsView {
         h_flex()
             .border_t_1()
             .border_color(cx.theme().border)
-            .pt_2()
+            .py_2()
             .gap_1()
             .child(
                 div()
@@ -1173,7 +1110,17 @@ impl SettingsView {
         let current = hotkeys::shortcut_for(cx, root.as_deref(), spec.id);
         let custom = Self::shortcut_overrides(root.as_deref(), cx)
             .is_some_and(|bindings| bindings.contains_key(spec.id));
-        let current_label = Self::shortcut_label(current.as_deref(), unbound);
+        // A command without keys stays quiet. Its name still says "Unbound".
+        let current_label = if current.is_some() {
+            Self::shortcut_label(current.as_deref(), unbound)
+        } else {
+            h_flex().child(
+                div()
+                    .text_caption()
+                    .text_color(cx.theme().muted_foreground.opacity(0.6))
+                    .child("–"),
+            )
+        };
         use crate::accessibility::ActionExt;
         use gpui_kit::assets::IconName;
         use gpui_kit::component::Icon;
@@ -1510,7 +1457,9 @@ impl SettingsView {
         let selected = &settings.spellcheck_languages;
         let choosing = self.choosing_spell_languages || !selected.is_empty();
         let ring = cx.theme().ring;
-        view = view.child(
+        view = view.child(Self::row(
+            cx,
+            language.text("Languages", "Språk"),
             TabBar::new("spellcheck-languages")
                 .segmented()
                 .selected_index(usize::from(choosing))
@@ -1545,7 +1494,7 @@ impl SettingsView {
                     }
                     cx.notify();
                 })),
-        );
+        ));
         if !choosing {
             return view;
         }
@@ -1654,22 +1603,290 @@ impl SettingsView {
         }
     }
 
-    fn row(cx: &App, label: impl IntoElement, control: impl IntoElement) -> gpui_kit::Div {
+    fn row(_cx: &App, label: impl IntoElement, control: impl IntoElement) -> gpui_kit::Div {
         h_flex()
             .w_full()
+            .min_h(px(28.))
             .flex_wrap()
             .gap_2()
             .items_center()
             .justify_between()
+            .child(div().flex_1().min_w(px(100.)).text_label().child(label))
+            .child(div().flex_none().child(control))
+    }
+
+    /// A row whose name needs a sentence of explanation under it.
+    fn described(
+        cx: &App,
+        label: impl IntoElement,
+        hint: impl IntoElement,
+        control: impl IntoElement,
+    ) -> gpui_kit::Div {
+        h_flex()
+            .w_full()
+            .min_h(px(28.))
+            .gap_4()
+            .items_center()
+            .justify_between()
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(100.))
+                    .gap_0p5()
+                    .child(div().text_label().child(label))
+                    .child(
+                        div()
+                            .text_caption()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(hint),
+                    ),
+            )
+            .child(div().flex_none().child(control))
+    }
+
+    /// A page that is too large to sit among the other rows opens in place.
+    fn page_link(
+        &self,
+        id: Setting,
+        name: &'static str,
+        hint: &'static str,
+        action: &'static str,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Div {
+        Self::described(
+            cx,
+            name,
+            hint,
+            Button::new(("settings-page-link", id as usize))
+                .small()
+                .label(action)
+                .accessibility_label(format!("{action} {name}"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.navigate(Some(Target::Setting(id)), window, cx)
+                })),
+        )
+    }
+
+    /// The view behind a page, made once per visit to that page.
+    /// `None` until it exists, `Some(None)` when the page has nothing to show.
+    fn hosted(
+        &mut self,
+        id: Setting,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Option<AnyView>> {
+        if let Some((_, page)) = self.hosted.iter().find(|(key, _)| *key == id) {
+            return page.clone();
+        }
+        self.hosted.push((id, None));
+        let workspace = self.workspace.clone();
+        let view = cx.weak_entity();
+        // These pages read which scope is selected here, so they are made
+        // after this view has finished its own update.
+        window.defer(cx, move |window, cx| {
+            let page = match id {
+                Setting::WritingTypography => crate::typography::panel(workspace, window, cx),
+                Setting::Vault => Some(crate::scoped_preferences::panel(workspace, cx)),
+                Setting::Transfer => workspace.update(cx, |ws, cx| ws.transfer_page(cx)).ok(),
+                Setting::Presets => workspace
+                    .update(cx, |ws, cx| ws.presets_page(window, cx))
+                    .ok()
+                    .flatten(),
+                Setting::Directory => workspace
+                    .update(cx, |ws, cx| ws.directory_page(window, cx))
+                    .ok()
+                    .flatten(),
+                _ => None,
+            };
+            let _ = view.update(cx, |this, cx| {
+                if let Some(slot) = this.hosted.iter_mut().find(|(key, _)| *key == id) {
+                    slot.1 = Some(page);
+                    cx.notify();
+                }
+            });
+        });
+        None
+    }
+
+    /// One palette per card, drawn in its own colours.
+    fn palettes(
+        &self,
+        dark: bool,
+        current: &str,
+        label: &'static str,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Div {
+        use crate::accessibility::ActionExt;
+        use gpui_kit::component::Icon;
+        let mode = if dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
+        let colors = cx.theme().colors;
+        let radius = cx.theme().radius;
+        let chosen = theme::selected_theme(cx.global::<theme::ThemeCatalog>(), current, mode)
+            .name
+            .clone();
+        let mut grid = h_flex().w_full().flex_wrap().gap_1();
+        for (ix, name) in theme::theme_names(mode, cx).into_iter().enumerate() {
+            let selected = name.as_str() == chosen.as_ref();
+            let Some([page, side, text, accent, quiet]) = theme::swatches(&name, mode, cx) else {
+                continue;
+            };
+            let pick = name.clone();
+            let line = |width: f32, height: f32, color: Hsla| {
+                div().w(px(width)).h(px(height)).rounded_full().bg(color)
+            };
+            grid = grid.child(
+                v_flex()
+                    .id((
+                        if dark {
+                            "dark-palette"
+                        } else {
+                            "light-palette"
+                        },
+                        ix,
+                    ))
+                    .named_action(format!("{label} · {name}"), colors.ring)
+                    .aria_selected(selected)
+                    .cursor_pointer()
+                    .w(px(134.))
+                    .p_1p5()
+                    .gap_1p5()
+                    .rounded(radius)
+                    .when(selected, |card| {
+                        card.bg(colors.muted_foreground.opacity(0.16))
+                    })
+                    .when(!selected, |card| {
+                        card.hover(move |s| s.bg(colors.muted_foreground.opacity(0.08)))
+                    })
+                    .child(
+                        h_flex()
+                            .h(px(48.))
+                            .items_start()
+                            .rounded_sm()
+                            .overflow_hidden()
+                            .border_1()
+                            .border_color(colors.border)
+                            .bg(page)
+                            .child(div().w(px(28.)).h_full().bg(side))
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .p_2()
+                                    .gap_1()
+                                    .child(line(40., 4., text))
+                                    .child(line(72., 3., quiet))
+                                    .child(line(54., 3., quiet))
+                                    .child(line(28., 4., accent)),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_label()
+                                    .when(selected, |name| name.font_semibold())
+                                    .when(!selected, |name| {
+                                        name.text_color(colors.muted_foreground)
+                                    })
+                                    .child(name),
+                            )
+                            .when(selected, |row| {
+                                row.child(Icon::new(gpui_kit::assets::IconName::Check).size_3p5())
+                            }),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let name = pick.clone();
+                        this.update_setting(
+                            cx,
+                            |s| {
+                                if dark {
+                                    s.dark_theme = name;
+                                } else {
+                                    s.light_theme = name;
+                                }
+                            },
+                            window,
+                        );
+                    })),
+            );
+        }
+        v_flex()
+            .gap_1p5()
+            .child(div().text_label().child(label))
+            .child(grid)
+    }
+
+    /// Folder, file name and the next file of one kind of dated note.
+    fn note_row(
+        cx: &App,
+        id: Setting,
+        name: &'static str,
+        folder: (&'static str, &Entity<InputState>),
+        format: (&'static str, &Entity<InputState>),
+    ) -> gpui_kit::Div {
+        let example = filename_example(
+            id,
+            &format.1.read(cx).value(),
+            chrono::Local::now().naive_local(),
+        )
+        .unwrap_or_default();
+        h_flex()
+            .w_full()
+            .gap_2()
+            .items_center()
+            .child(div().w(px(104.)).flex_none().text_label().child(name))
             .child(
                 div()
                     .flex_1()
-                    .min_w(px(100.))
-                    .text_label()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(label),
+                    .min_w(px(90.))
+                    .child(Input::new(folder.1).aria_label(folder.0).w_full()),
             )
-            .child(div().flex_none().child(control))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(90.))
+                    .child(Input::new(format.1).aria_label(format.0).w_full()),
+            )
+            .child(
+                div()
+                    .id(("filename-example", id as usize))
+                    .role(Role::Label)
+                    .aria_label(format!("{} · {example}", format.0))
+                    .w(px(128.))
+                    .flex_none()
+                    .truncate()
+                    .text_caption()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(example),
+            )
+    }
+
+    fn note_columns(language: Language, cx: &App) -> gpui_kit::Div {
+        let heading = |text: &'static str| {
+            crate::workspace_design::Metrics::get(cx)
+                .section(text, cx)
+                .flex_1()
+                .min_w(px(90.))
+        };
+        h_flex()
+            .w_full()
+            .gap_2()
+            .child(div().w(px(104.)).flex_none())
+            .child(heading(language.text("Folder", "Mappe")))
+            .child(heading(language.text("File name", "Filnavn")))
+            .child(
+                heading(language.text("Next file", "Neste fil"))
+                    .flex_none()
+                    .w(px(128.)),
+            )
     }
 }
 
@@ -1723,23 +1940,37 @@ impl SettingsView {
             .overflow_y_scroll()
             .track_scroll(&self.nav.scroll)
             .gap_3()
-            .p_1();
+            .px_5()
+            .py_4();
+        // A category lays its rows out together. A single result stands alone.
+        let whole = matches!(page, Target::Category(_));
+        let vault_open = settings.last_vault.is_some();
         // On pages where every control follows the selector, the selector
         // itself names the scope. Mixed pages also need a boundary at each change.
         let show_headings = page
             .controls(settings)
             .any(|id| id.scope() != Scope::Selected);
         let mut previous_scope = None;
-        for id in page.controls(settings) {
+        for id in page.controls(settings).collect::<Vec<_>>() {
             let label = id.label(language);
             let scope = id.scope();
             let inheritable = editing_vault && scope == Scope::Selected && !id.fields().is_empty();
             let muted = cx.theme().muted_foreground;
-            let control_label = || div().text_label().text_color(muted).child(label);
             let grouped_terminal = matches!(page, Target::Category(Category::Terminal));
             if grouped_terminal && id == Setting::TerminalFont {
-                rows = rows.child(div().text_label().font_semibold().mt_2().child("Terminal"));
+                rows = rows.child(
+                    crate::workspace_design::Metrics::get(cx)
+                        .section("Terminal", cx)
+                        .mt_2()
+                        .font_semibold()
+                        .text_color(cx.theme().foreground),
+                );
             }
+            if whole && id == Setting::DailyFolder {
+                rows = rows.child(Self::note_columns(language, cx).mt_2());
+            }
+            // The row above already holds this field.
+            let mut folded = false;
             let terminal_label = |text: &'static str| {
                 if grouped_terminal {
                     text
@@ -1793,23 +2024,32 @@ impl SettingsView {
                 Setting::Toolbars => self.toolbars(settings, cx),
                 Setting::Density => v_flex().gap_2()
                     .child(self.density_row(settings, cx)),
-                Setting::Dark => v_flex().gap_2()
-                    .child(Self::row(cx, settings.language.text("Dark palette", "Mørk palett"),
-                        Select::new(&self.dark_theme_select).accessibility_label(settings.language.text("Dark palette", "Mørk palett")).w(px(180.)))),
-                Setting::Light => v_flex().gap_2()
-                    .child(Self::row(cx, settings.language.text("Light palette", "Lys palett"),
-                        Select::new(&self.light_theme_select).accessibility_label(settings.language.text("Light palette", "Lys palett")).w(px(180.)))),
-                Setting::Gallery => v_flex().child(
-                    Button::new("settings-theme-gallery").small().label(format!("{label}…"))
+                Setting::Dark => self.palettes(true, &settings.dark_theme, label, cx),
+                Setting::Light => self.palettes(false, &settings.light_theme, label, cx),
+                Setting::Gallery => v_flex().child(Self::described(
+                    cx,
+                    label,
+                    language.text(
+                        "Browse more palettes, try them on this note and install the ones you like.",
+                        "Se flere paletter, prøv dem på dette notatet og installer dem du liker.",
+                    ),
+                    Button::new("settings-theme-gallery").small()
+                        .label(language.text("Browse…", "Bla gjennom…"))
+                        .accessibility_label(format!("{label}…"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             let _ = this.workspace.update(cx, |ws, cx| theme::gallery::open(ws, window, cx));
                         })),
-                ),
+                )),
                 Setting::Themes => v_flex().gap_2()
-                    .child(
+                    .child(Self::described(
+                        cx,
+                        settings.language.text("Your own palette", "Egen palett"),
+                        settings.language.text(
+                            "Edit the colours here, or create a JSON copy, reload themes and choose it above.",
+                            "Rediger fargene her, eller lag en JSON-kopi, last inn temaer på nytt og velg den over.",
+                        ),
                         h_flex()
-                            .flex_wrap()
-                            .gap_2()
+                            .gap_1()
                             .child(theme::studio::entry(cx.weak_entity(), settings.language))
                             .child(
                                 Button::new("create-theme")
@@ -1845,16 +2085,7 @@ impl SettingsView {
                                         this.reload_themes(window, cx)
                                     })),
                             ),
-                    )
-                    .child(
-                        div()
-                            .text_caption()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(settings.language.text(
-                                "For a custom palette, edit the JSON copy, reload themes and choose it in Appearance.",
-                                "Rediger JSON-kopien, last inn temaer på nytt og velg den nye paletten i Utseende.",
-                            )),
-                    )
+                    ))
                     .when(self.theme_write_failed, |view| {
                         view.child(
                             div()
@@ -1886,19 +2117,45 @@ impl SettingsView {
                     ),
                 Setting::Snippets => v_flex().gap_2()
                     .child(
-                        div()
-                            .text_caption()
-                            .font_semibold()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(settings.language.text("STYLE SNIPPETS", "STILUTDRAG")),
-                    )
-                    .child(
                         h_flex()
+                            .w_full()
                             .gap_2()
+                            .items_center()
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_0p5()
+                                    .child(
+                                        crate::workspace_design::Metrics::get(cx)
+                                            .section(label, cx)
+                                            .font_semibold()
+                                            .text_color(cx.theme().foreground),
+                                    )
+                                    .child(div().text_caption().text_color(muted).child(
+                                        settings.language.text(
+                                            "Reusable note styles, kept as JSON files.",
+                                            "Gjenbrukbare notatstiler, lagret som JSON-filer.",
+                                        ),
+                                    )),
+                            )
+                            .child(
+                                Button::new("reload-style-snippets")
+                                    .small()
+                                    .ghost()
+                                    .label(settings.language.text(
+                                        "Reload",
+                                        "Last inn",
+                                    ))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(ws) = this.workspace.upgrade() {
+                                            ws.update(cx, |ws, cx| ws.reload_style_snippets(cx));
+                                        }
+                                    })),
+                            )
                             .child(
                                 Button::new("open-style-snippets")
                                     .small()
-                                    .ghost()
                                     .label(settings.language.text(
                                         "Open folder",
                                         "Åpne mappe",
@@ -1913,20 +2170,6 @@ impl SettingsView {
                                             cx.reveal_path(&directory);
                                         }
                                         cx.notify();
-                                    })),
-                            )
-                            .child(
-                                Button::new("reload-style-snippets")
-                                    .small()
-                                    .ghost()
-                                    .label(settings.language.text(
-                                        "Reload",
-                                        "Last inn",
-                                    ))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if let Some(ws) = this.workspace.upgrade() {
-                                            ws.update(cx, |ws, cx| ws.reload_style_snippets(cx));
-                                        }
                                     })),
                             ),
                     )
@@ -2053,7 +2296,17 @@ impl SettingsView {
                         Select::new(&self.font_select).accessibility_label(source_font).w(px(180.)),
                     )),
                 Setting::WritingTypography => v_flex()
-                    .child(crate::typography::entry(self.workspace.clone(), settings.language)),
+                    .gap_2()
+                    .when(whole, |view| {
+                        view.child(
+                            crate::workspace_design::Metrics::get(cx)
+                                .section(label, cx)
+                                .mt_2()
+                                .font_semibold()
+                                .text_color(cx.theme().foreground),
+                        )
+                    })
+                    .children(self.hosted(id, window, cx).flatten()),
                 Setting::Language => v_flex().gap_2()
                     .child(Self::row(
                         cx,
@@ -2076,8 +2329,95 @@ impl SettingsView {
                                 );
                             })),
                     )),
-                Setting::Vault => v_flex()
-                    .child(crate::scoped_preferences::button(self.workspace.clone(), settings.language, cx)),
+                Setting::Vault if whole => v_flex().child(self.page_link(
+                    id,
+                    if vault_open {
+                        label
+                    } else {
+                        language.text("App defaults and note style", "Standardvalg og notatstil")
+                    },
+                    language.text(
+                        "See every choice at a glance, put one back, and set the style classes of the open note.",
+                        "Se alle valgene samlet, sett ett tilbake, og velg stilklasser for det åpne notatet.",
+                    ),
+                    language.text("Review…", "Se gjennom…"),
+                    cx,
+                )),
+                Setting::Vault => v_flex().children(self.hosted(id, window, cx).flatten()),
+                Setting::Transfer if whole => v_flex().child(self.page_link(
+                    id,
+                    label,
+                    language.text(
+                        "Save your choices to a file, or bring them in from another computer.",
+                        "Lagre valgene dine i en fil, eller hent dem inn fra en annen maskin.",
+                    ),
+                    language.text("Export or import…", "Eksporter eller importer…"),
+                    cx,
+                )),
+                Setting::Transfer => v_flex().children(self.hosted(id, window, cx).flatten()),
+                Setting::Presets if whole => v_flex().child(self.page_link(
+                    id,
+                    label,
+                    language.text(
+                        "Writer, Knowledge, Journal, Projects and Developer set the note view, panels and toolbars together.",
+                        "Skriving, Kunnskap, Dagbok, Prosjekter og Utvikling setter notatvisning, paneler og verktøylinjer samlet.",
+                    ),
+                    language.text("Choose…", "Velg…"),
+                    cx,
+                )),
+                Setting::Presets => {
+                    let page = self.hosted(id, window, cx);
+                    v_flex()
+                        .when(page == Some(None), |view| {
+                            view.child(div().text_label().text_color(muted).child(language.text(
+                                "Open a vault to use workspace presets.",
+                                "Åpne et hvelv for å bruke forhåndsvalg.",
+                            )))
+                        })
+                        .children(page.flatten())
+                }
+                Setting::Layouts => v_flex().children(
+                    self.workspace
+                        .update(cx, |ws, cx| ws.layouts_page(cx))
+                        .ok(),
+                ),
+                Setting::Panels => v_flex().children(
+                    self.workspace
+                        .update(cx, |ws, cx| ws.panels_page(window, cx))
+                        .ok(),
+                ),
+                Setting::PluginAccess => v_flex().children(
+                    self.workspace
+                        .update(cx, |ws, cx| ws.plugins_page(cx))
+                        .ok(),
+                ),
+                Setting::Directory => {
+                    let page = self.hosted(id, window, cx);
+                    v_flex()
+                        .gap_2()
+                        .child(
+                            crate::workspace_design::Metrics::get(cx)
+                                .section(label, cx)
+                                .font_semibold()
+                                .text_color(cx.theme().foreground),
+                        )
+                        .when(page == Some(None), |view| {
+                            view.child(div().text_label().text_color(muted).child(
+                                if crate::extensions::v2::safe_mode() {
+                                    language.text(
+                                        "Safe mode skips all third-party plugins.",
+                                        "Sikker modus hopper over alle tredjepartsutvidelser.",
+                                    )
+                                } else {
+                                    language.text(
+                                        "Open a vault to browse plugins.",
+                                        "Åpne et hvelv for å finne utvidelser.",
+                                    )
+                                },
+                            ))
+                        })
+                        .children(page.flatten())
+                }
                 Setting::NoteSize => v_flex().gap_2()
                     .child(Self::row(
                         cx,
@@ -2091,8 +2431,9 @@ impl SettingsView {
                         Select::new(&self.ui_size_select).accessibility_label(interface_size).w(px(90.)),
                     )),
                 Setting::View => v_flex().gap_1()
-                    .child(control_label())
-                    .child(
+                    .child(Self::row(
+                        cx,
+                        label,
                         TabBar::new("view-mode")
                             .segmented()
                             .selected_index(mode_ix)
@@ -2116,7 +2457,7 @@ impl SettingsView {
                                     window,
                                 );
                             })),
-                    ),
+                    )),
                 Setting::Wrap => v_flex().gap_2()
                     .child(Self::row(
                         cx,
@@ -2140,40 +2481,50 @@ impl SettingsView {
                             })),
                     )),
                 Setting::OtherFiles => v_flex().gap_2()
-                    .child(Self::row(cx, settings.language.text("Show non-Markdown files", "Vis andre filer enn Markdown"),
+                    .child(Self::described(cx, settings.language.text("Show non-Markdown files", "Vis andre filer enn Markdown"),
+                        language.text(
+                            "Images, PDFs and other files appear in the file tree beside your notes.",
+                            "Bilder, PDF-er og andre filer vises i filtreet sammen med notatene.",
+                        ),
                         Switch::new("show-other-files").accessibility_label(settings.language.text("Show non-Markdown files", "Vis andre filer enn Markdown"))
                             .checked(settings.show_other_files)
                             .on_click(cx.listener(|this, checked, window, cx| {
                                 let checked = *checked;
                                 this.update_setting(cx, |s| s.show_other_files = checked, window);
                             })))),
-                Setting::Properties => v_flex().gap_1()
-                    .child(control_label())
-                    .child(
-                        TabBar::new("properties-default").segmented()
-                            .selected_index(match settings.properties_visibility {
-                                PropertiesVisibility::Expanded => 0,
-                                PropertiesVisibility::Collapsed => 1,
-                                PropertiesVisibility::Hidden => 2,
-                            })
-                            .children([
-                                choice(settings.language.text("Expanded", "Utvidet")),
-                                choice(settings.language.text("Collapsed", "Sammenfoldet")),
-                                choice(settings.language.text("Hidden", "Skjult")),
-                            ])
-                            .on_click(cx.listener(|this, &index, window, cx| this.update_setting(cx, |s| {
-                                s.properties_visibility = match index {
-                                    1 => PropertiesVisibility::Collapsed,
-                                    2 => PropertiesVisibility::Hidden,
-                                    _ => PropertiesVisibility::Expanded,
-                                };
-                            }, window))))
-                    .when(settings.last_vault.is_some(), |row| {
-                        row.child(div().text_caption().text_color(muted).child(language.text(
-                            "This layout is saved for the current vault.",
-                            "Oppsettet lagres for dette hvelvet.",
-                        )))
-                    }),
+                Setting::Properties => {
+                    let choices = TabBar::new("properties-default").segmented()
+                        .selected_index(match settings.properties_visibility {
+                            PropertiesVisibility::Expanded => 0,
+                            PropertiesVisibility::Collapsed => 1,
+                            PropertiesVisibility::Hidden => 2,
+                        })
+                        .children([
+                            choice(settings.language.text("Expanded", "Utvidet")),
+                            choice(settings.language.text("Collapsed", "Sammenfoldet")),
+                            choice(settings.language.text("Hidden", "Skjult")),
+                        ])
+                        .on_click(cx.listener(|this, &index, window, cx| this.update_setting(cx, |s| {
+                            s.properties_visibility = match index {
+                                1 => PropertiesVisibility::Collapsed,
+                                2 => PropertiesVisibility::Hidden,
+                                _ => PropertiesVisibility::Expanded,
+                            };
+                        }, window)));
+                    v_flex().gap_1().child(if settings.last_vault.is_some() {
+                        Self::described(
+                            cx,
+                            label,
+                            language.text(
+                                "This layout is saved for the current vault.",
+                                "Oppsettet lagres for dette hvelvet.",
+                            ),
+                            choices,
+                        )
+                    } else {
+                        Self::row(cx, label, choices)
+                    })
+                }
                 Setting::Lines => v_flex().gap_2()
                     .child(Self::row(
                         cx,
@@ -2192,10 +2543,10 @@ impl SettingsView {
                         Select::new(&self.tab_size_select).accessibility_label(settings.language.text("Tab size", "Tabulatorbredde")).w(px(90.)),
                     )),
                 Setting::Extract => v_flex().gap_2()
-                    .child(
-                        v_flex().w_full().gap_1()
-                        .child(control_label())
-                        .child(TabBar::new("extract-behavior")
+                    .child(Self::row(
+                        cx,
+                        label,
+                        TabBar::new("extract-behavior")
                             .segmented()
                             .selected_index(match settings.extract_behavior {
                                 crate::note_composer::ExtractBehavior::Link => 0,
@@ -2268,7 +2619,7 @@ impl SettingsView {
                 .child(Self::row(cx, terminal_label(language.text("Font size", "Skriftstørrelse")), Input::new(&self.terminal_size_input).aria_label(settings.language.text("Font size", "Skriftstørrelse")).w(px(90.)))),
                 Setting::Shell => v_flex().gap_2()
                 .child(Self::row(cx, terminal_label(language.text("Shell", "Kommandotolk")), Input::new(&self.terminal_shell_input).aria_label(settings.language.text("Shell", "Kommandotolk")).w(px(180.))))
-                .child(div().text_caption().text_color(cx.theme().muted_foreground).child(if cfg!(windows) {
+                .child(div().text_label().text_color(cx.theme().muted_foreground).child(if cfg!(windows) {
                     settings.language.text(
                         "Leave the shell blank for Windows PowerShell. Changes apply to new tabs.",
                         "La kommandotolk stå tom for å bruke Windows PowerShell. Endringen gjelder nye faner.")
@@ -2276,19 +2627,49 @@ impl SettingsView {
                     "Use an installed monospace or Nerd Font. Leave shell blank to use $SHELL. Shell changes apply to new tabs; existing zsh/Oh My Zsh configuration is preserved.",
                     "Bruk en installert monospace- eller Nerd Font. La kommandotolk stå tom for å bruke $SHELL. Endringen gjelder nye faner; eksisterende zsh-/Oh My Zsh-oppsett beholdes.") })),
                 Setting::Attachments => v_flex().gap_2()
-                    .child(Self::row(
+                    .child(Self::described(
                         cx,
                         settings.language.text("Attachment folder", "Vedleggsmappe"),
+                        language.text(
+                            "Pasted and dropped files are saved here, inside the vault.",
+                            "Filer du limer eller slipper inn, lagres her i hvelvet.",
+                        ),
                         Input::new(&self.attachments_input).aria_label(settings.language.text("Attachment folder", "Vedleggsmappe")).w(px(180.)),
                     ))
                     .children(folder_error(&self.attachments_input, cx)),
                 Setting::Templates => v_flex().gap_2()
-                    .child(Self::row(
+                    .child(Self::described(
                         cx,
                         settings.language.text("Template folder", "Malmappe"),
+                        language.text(
+                            "Notes in this folder are offered when you insert or start from a template.",
+                            "Notater i denne mappen tilbys når du setter inn eller starter fra en mal.",
+                        ),
                         Input::new(&self.templates_input).aria_label(settings.language.text("Template folder", "Malmappe")).w(px(180.)),
                     ))
                     .children(folder_error(&self.templates_input, cx)),
+                Setting::DailyFolder if whole => v_flex().gap_2()
+                    .child(Self::note_row(
+                        cx,
+                        Setting::DailyFormat,
+                        language.text("Daily", "Dag"),
+                        (language.text("Daily note folder", "Mappe for dagsnotater"), &self.daily_dir_input),
+                        (language.text("Daily note format", "Format for dagsnotater"), &self.daily_format_input),
+                    ))
+                    .children(folder_error(&self.daily_dir_input, cx)),
+                Setting::UniqueFolder if whole => v_flex().gap_2()
+                    .child(Self::note_row(
+                        cx,
+                        Setting::UniqueFormat,
+                        language.text("Unique", "Unik"),
+                        (language.text("Unique note folder", "Mappe for unike notater"), &self.unique_dir_input),
+                        (language.text("Unique note format", "Format for unike notater"), &self.unique_format_input),
+                    ))
+                    .children(folder_error(&self.unique_dir_input, cx)),
+                Setting::DailyFormat | Setting::UniqueFormat if whole => {
+                    folded = true;
+                    v_flex()
+                }
                 Setting::DailyFolder => v_flex().gap_2()
                     .child(Self::row(
                         cx,
@@ -2313,39 +2694,74 @@ impl SettingsView {
                         _ => (3, language.text("Yearly note folder", "Mappe for årsnotater"), language.text("Yearly note format", "Format for årsnotater")),
                     };
                     let (_, dir, format) = &self.periodic_inputs[index];
-                    v_flex().gap_3()
-                        .child(Self::row(cx, folder_label, Input::new(dir).aria_label(folder_label).w(px(180.))))
-                        .children(folder_error(dir, cx))
-                        .child(Self::format_row(cx, id, format_label, format))
+                    if whole {
+                        let name = [
+                            language.text("Weekly", "Uke"),
+                            language.text("Monthly", "Måned"),
+                            language.text("Quarterly", "Kvartal"),
+                            language.text("Yearly", "År"),
+                        ][index];
+                        v_flex().gap_2()
+                            .child(Self::note_row(cx, id, name, (folder_label, dir), (format_label, format)))
+                            .children(folder_error(dir, cx))
+                    } else {
+                        v_flex().gap_3()
+                            .child(Self::row(cx, folder_label, Input::new(dir).aria_label(folder_label).w(px(180.))))
+                            .children(folder_error(dir, cx))
+                            .child(Self::format_row(cx, id, format_label, format))
+                    }
                 }
                 Setting::Hotkeys => v_flex().child(self.hotkeys_section(language, window, cx)),
-                Setting::Agents => v_flex().child(
-                    Button::new("agent-setup").small().label(label)
+                Setting::Agents => v_flex().child(Self::described(
+                    cx,
+                    label,
+                    language.text(
+                        "Choose which agents Rísta can start, and the command each one runs.",
+                        "Velg hvilke agenter Rísta kan starte, og kommandoen hver av dem kjører.",
+                    ),
+                    Button::new("agent-setup").small()
+                        .label(language.text("Set up…", "Sett opp…"))
+                        .accessibility_label(label)
                         .on_click(cx.listener(|this, _, window, cx| {
                             let _ = this.workspace.update(cx, |ws, cx| ws.show_agent_setup(window, cx));
                         })),
-                ),
+                )),
                 Setting::Plugins | Setting::Config => {
                     let plugin = id == Setting::Plugins;
+                    let (name, hint) = if plugin {
+                        (
+                            language.text("Extensions folder", "Utvidelsesmappe"),
+                            language.text(
+                                "JSON tools and agent presets live here. Tools reads the folder each time it opens.",
+                                "JSON-verktøy og agentoppsett ligger her. Verktøy leser mappen hver gang det åpnes.",
+                            ),
+                        )
+                    } else {
+                        (
+                            language.text("Settings folder", "Innstillingsmappe"),
+                            language.text(
+                                "Rísta keeps app preferences in settings.json and custom shortcuts in keymap.json. Quit before editing these files.",
+                                "Rísta lagrer innstillinger i settings.json og egne snarveier i keymap.json. Avslutt før du redigerer filene.",
+                            ),
+                        )
+                    };
                     v_flex().gap_2()
-                        .child(Button::new("settings-folder").small().label(label)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let path = if plugin { crate::extensions::user_dir() } else { crate::settings::config_dir() };
-                                this.folder_failed = std::fs::create_dir_all(&path).err().map(|_| id);
-                                if this.folder_failed.is_none() {
-                                    cx.reveal_path(&path);
-                                }
-                                cx.notify();
-                            })))
+                        .child(Self::described(cx, name, hint,
+                            Button::new(("settings-folder", id as usize)).small()
+                                .label(language.text("Open folder", "Åpne mappe"))
+                                .accessibility_label(label)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let path = if plugin { crate::extensions::user_dir() } else { crate::settings::config_dir() };
+                                    this.folder_failed = std::fs::create_dir_all(&path).err().map(|_| id);
+                                    if this.folder_failed.is_none() {
+                                        cx.reveal_path(&path);
+                                    }
+                                    cx.notify();
+                                }))))
                         .when(self.folder_failed == Some(id), |view| {
                             view.child(div().text_caption().text_color(cx.theme().danger)
                                 .child(language.text("Could not open the folder.", "Kunne ikke åpne mappen.")))
                         })
-                        .child(div().text_caption().text_color(cx.theme().muted_foreground).child(if plugin {
-                            language.text("Tools reloads extensions when opened. Agent presets are available in the Agent panel.", "Verktøy laster inn utvidelser når panelet åpnes. Du finner agentene i agentpanelet.")
-                        } else {
-                            language.text("Rísta keeps app preferences in settings.json and custom shortcuts in keymap.json. Quit before editing these files.", "Rísta lagrer innstillinger i settings.json og egne snarveier i keymap.json. Avslutt før du redigerer filene.")
-                        }))
                 }
             };
             let reset_label = if inheritable {
@@ -2365,6 +2781,17 @@ impl SettingsView {
                     .filter(|_| !id.is_default(settings, &defaults))
                     .map(|value| format!("{} · {value}", language.text("Default", "Standard")))
             };
+            if folded && reset_label.is_none() {
+                continue;
+            }
+            // A folded setting has no row of its own. Name it on this line.
+            let reset_label = reset_label.map(|value| {
+                if folded {
+                    format!("{label} · {value}")
+                } else {
+                    value
+                }
+            });
             let block = control
                 .flex_shrink_0()
                 .when_some(reset_label, |block, value| {
@@ -2393,7 +2820,7 @@ impl SettingsView {
                                     .accessibility_label(format!("{reset} {label}"))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.reset_setting(id, inheritable, window, cx);
-                                        // Reset disappears. Keep Tab and Escape in the sheet.
+                                        // Reset disappears. Keep Tab and Escape in the window.
                                         this.nav
                                             .search
                                             .update(cx, |input, cx| input.focus(window, cx));
@@ -2401,8 +2828,8 @@ impl SettingsView {
                             ),
                     )
                 });
-            if show_headings && previous_scope != Some(scope) {
-                let heading = scope.label(language, editing_vault);
+            let heading = scope.label(language, editing_vault);
+            if show_headings && previous_scope != Some(heading) {
                 rows = rows.child(
                     v_flex()
                         .flex_shrink_0()
@@ -2424,7 +2851,7 @@ impl SettingsView {
             } else {
                 rows = rows.child(block);
             }
-            previous_scope = Some(scope);
+            previous_scope = Some(heading);
         }
         rows
     }

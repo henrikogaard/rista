@@ -518,6 +518,27 @@ pub fn theme_names(mode: ThemeMode, cx: &App) -> Vec<String> {
     names
 }
 
+/// Five colours that sum a palette up: page, sidebar, text, accent and quiet text.
+pub(crate) fn swatches(name: &str, mode: ThemeMode, cx: &App) -> Option<[Hsla; 5]> {
+    let catalog = cx.global::<ThemeCatalog>();
+    let base = catalog.sources.get(if mode == ThemeMode::Dark {
+        NIGHT_THEME_NAME
+    } else {
+        DAY_THEME_NAME
+    })?;
+    let variant = catalog.sources.get(name).unwrap_or(base);
+    Some(
+        [
+            "background",
+            "sidebar.background",
+            "foreground",
+            "primary.background",
+            "muted.foreground",
+        ]
+        .map(|key| studio::pair::color(variant, key, base)),
+    )
+}
+
 pub(crate) fn selected_theme(
     catalog: &ThemeCatalog,
     name: &str,
