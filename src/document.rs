@@ -183,6 +183,8 @@ pub struct Document {
     pub pdf: Option<Entity<crate::pdf::PdfView>>,
     pub(crate) canvas_view: Option<Entity<crate::canvas_view::CanvasView>>,
     pub editor: Entity<EditorState>,
+    /// The suggestions under the caret of `editor`.
+    pub(crate) completion_menu: Entity<crate::completion_menu::CompletionMenu>,
     /// Collapsible-callout fold state, keyed by callout source offset.
     pub callout_folds: preview::CalloutFolds,
     /// ```` ```base ```` embeds in this note's preview — spec-hash → live view.
@@ -409,6 +411,8 @@ impl Document {
         let completions_title = completion_title.clone();
         let completion_path = Rc::new(std::cell::RefCell::new(path.clone()));
         let completions_path = completion_path.clone();
+        let menu_slot = crate::slash::MenuSlot::default();
+        let completions_menu = menu_slot.clone();
         let editor = cx.new(|cx| {
             let mut state = EditorState::new(window, cx)
                 .language(if is_canvas { "json" } else { "markdown" })
@@ -428,11 +432,15 @@ impl Document {
                         completions_vault,
                         completions_title,
                         completions_path,
+                        completions_menu,
                     )));
             }
             state.set_value(content.clone(), window, cx);
             state
         });
+        let completion_menu =
+            crate::completion_menu::CompletionMenu::new(editor.clone(), window, cx);
+        *menu_slot.borrow_mut() = Some(completion_menu.downgrade());
 
         let doc_dir = path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
         let (preview_text, preview_line_offsets, image_spans) = if is_canvas {
@@ -470,6 +478,7 @@ impl Document {
             completion_title,
             completion_path,
             editor,
+            completion_menu,
             callout_folds: preview::CalloutFolds::default(),
             base_embeds: preview::EmbedViews::default(),
             query_embeds: preview::QueryEmbedViews::default(),
@@ -594,6 +603,11 @@ impl Document {
                 .flatten()
                 .and_then(|item| item.text());
             let Ok(outcome) = weak_document.update(cx, |document, cx| {
+                if matches!(key, VimKey::Escape) {
+                    document
+                        .completion_menu
+                        .update(cx, |menu, cx| menu.dismiss(cx));
+                }
                 document.handle_vim_key(key, clipboard.as_deref(), window, cx)
             }) else {
                 return;

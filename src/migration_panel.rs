@@ -483,7 +483,7 @@ impl Render for Migration {
                         div()
                             .text_caption()
                             .text_color(theme.muted_foreground)
-                            .child(self.plan.root.display().to_string()),
+                            .child(crate::dialogs::shown_path(&self.plan.root, None)),
                     )
                     .child(scope),
             )

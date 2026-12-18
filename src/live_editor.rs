@@ -900,6 +900,8 @@ pub struct LiveView {
     workspace: WeakEntity<Workspace>,
     doc: Entity<Document>,
     block_editor: Entity<EditorState>,
+    /// The suggestions under the caret of `block_editor`.
+    completion_menu: Entity<crate::completion_menu::CompletionMenu>,
     block_decorations: Option<TextDecorationCollection>,
     focus_layer: FocusLayer,
     typewriter: Typewriter,
@@ -958,6 +960,8 @@ impl LiveView {
         };
         let completion_title = Rc::new(std::cell::RefCell::new(title.clone()));
         let completion_path = Rc::new(std::cell::RefCell::new(path));
+        let menu_slot = crate::slash::MenuSlot::default();
+        let completions_menu = menu_slot.clone();
 
         // Plain-text EditorState (NO `.language("markdown")` tree-sitter code highlighting)
         // so active blocks look like clean proportional WYSIWYG prose with soft inline decorations.
@@ -973,11 +977,18 @@ impl LiveView {
                     tab_size,
                     hard_tabs: false,
                 });
-            state.lsp_mut().completion_provider = Some(Rc::new(
-                crate::slash::VaultCompletions::new(vault, completion_title, completion_path),
-            ));
+            state.lsp_mut().completion_provider =
+                Some(Rc::new(crate::slash::VaultCompletions::new(
+                    vault,
+                    completion_title,
+                    completion_path,
+                    completions_menu,
+                )));
             state
         });
+        let completion_menu =
+            crate::completion_menu::CompletionMenu::new(block_editor.clone(), window, cx);
+        *menu_slot.borrow_mut() = Some(completion_menu.downgrade());
 
         let title_input = cx.new(|cx| {
             let mut state = InputState::new(window, cx).placeholder("Untitled");
@@ -1061,6 +1072,7 @@ impl LiveView {
             workspace,
             doc,
             block_editor,
+            completion_menu,
             block_decorations: None,
             focus_layer: Default::default(),
             typewriter: Default::default(),
@@ -2772,8 +2784,7 @@ impl Render for LiveView {
                 RenderSlot::Block { index, .. } => layout::flow(&parsed.blocks[*index].kind),
                 RenderSlot::EmptyLine { .. } => Flow::Text,
             };
-            // Below the text, the selection toolbar leaves a title readable.
-            let toolbar_below = !matches!(above, Some(Flow::Item | Flow::Text | Flow::Rule));
+            let toolbar_below = layout::toolbar_below(slot_ix == 0, above);
             let nesting = match slot {
                 RenderSlot::Active { range, .. } => parsed
                     .blocks
@@ -3179,6 +3190,14 @@ impl Render for LiveView {
                 cx.stop_propagation();
             }))
             .when_some(style.colors.get("background").copied(), |el, bg| el.bg(bg))
+            // Out of the flow: the menu anchors itself to the caret.
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .child(self.completion_menu.clone()),
+            )
             .child(
                 div()
                     .relative()

@@ -190,7 +190,7 @@ impl Workspace {
             WorkingDirectory::Folder => folder.clone(),
         };
         let Ok(cwd) = cwd.canonicalize() else {
-            self.note_status(
+            self.note_problem(
                 self.tr(
                     "Working folder is unavailable",
                     "Arbeidsmappen er utilgjengelig",
@@ -200,7 +200,7 @@ impl Workspace {
             return;
         };
         if !cwd.starts_with(&root) {
-            self.note_status(
+            self.note_problem(
                 self.tr(
                     "Working folder must be inside the vault",
                     "Arbeidsmappen må være i hvelvet",
@@ -278,7 +278,7 @@ impl Workspace {
                                 this.zen = false;
                                 cx.notify();
                             },
-                            Err(_) => this.note_status(this.tr("Could not launch tool. Check that it is installed and its executable path is correct.", "Kunne ikke starte verktøyet. Kontroller at det er installert og at programstien er riktig."), cx),
+                            Err(_) => this.note_problem(this.tr("Could not launch tool. Check that it is installed and its executable path is correct.", "Kunne ikke starte verktøyet. Kontroller at det er installert og at programstien er riktig."), cx),
                         }
                     }); false
                 })

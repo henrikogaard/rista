@@ -182,7 +182,7 @@ impl Workspace {
             "Oppgaven er endret i notatet. Prøv igjen.",
         );
         if task.path.canonicalize().as_ref().ok() != Some(&task.path) {
-            self.note_status(stale, cx);
+            self.note_problem(stale, cx);
             return;
         }
         // A change made on the agenda page keeps the reader there. The note
@@ -254,7 +254,7 @@ impl Workspace {
             cx.notify();
         }
         if edited.is_none() {
-            self.note_status(stale, cx);
+            self.note_problem(stale, cx);
         }
     }
 

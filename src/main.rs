@@ -22,6 +22,7 @@ mod cli;
 mod cli_install;
 mod cli_ipc;
 mod collection_import;
+mod completion_menu;
 mod daily_carryover;
 mod date_field;
 mod date_phrase;

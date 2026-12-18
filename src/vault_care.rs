@@ -205,7 +205,7 @@ impl Workspace {
                 cx,
             );
         } else {
-            self.note_status(
+            self.note_problem(
                 self.tr(
                     "Cannot restore. Check the original location and file availability.",
                     "Kan ikke gjenopprette. Kontroller originalplasseringen og tilgangen til filen.",

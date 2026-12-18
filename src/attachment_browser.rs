@@ -293,11 +293,10 @@ impl Browser {
                             ws.commit_checked_move(source, &dest, None, Some(plan), window, cx)
                         {
                             ws.move_undo.push(undo);
-                            ws.note_status(
-                                ws.tr(
-                                    "Moved · Undo available in explorer",
-                                    "Flyttet · Angre er tilgjengelig i filutforskeren",
-                                ),
+                            ws.note_action(
+                                ws.tr("Moved", "Flyttet"),
+                                ws.tr("Undo", "Angre"),
+                                |this, window, cx| this.undo_file_move(window, cx),
                                 cx,
                             );
                         }

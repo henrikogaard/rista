@@ -124,7 +124,7 @@ impl Workspace {
             .map(|a| a.choices(&target.root, &target.item))
             .unwrap_or_default();
         if !target.current(self, cx) || !choices.allows(plugin, command) {
-            self.note_status(
+            self.note_problem(
                 lang.text(
                     "Command unavailable. Reload plugins.",
                     "Kommandoen er utilgjengelig. Last inn utvidelsene på nytt.",

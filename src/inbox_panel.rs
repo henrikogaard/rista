@@ -126,7 +126,7 @@ impl Workspace {
                 true
             }
             Err(error) => {
-                self.note_status(error.message(self.settings.language).to_owned(), cx);
+                self.note_problem(error.message(self.settings.language).to_owned(), cx);
                 false
             }
         }
@@ -453,7 +453,7 @@ impl Workspace {
                         "Ikke flyttet til papirkurven: kunne ikke lagre det åpne notatet",
                     ),
                 };
-                self.note_status(message, cx);
+                self.note_problem(message, cx);
                 return;
             }
         }
@@ -469,9 +469,14 @@ impl Workspace {
                 self.inbox_undo.push(InboxUndo::Trashed { trashed });
                 self.vault.update(cx, |vault, cx| vault.refresh(cx));
                 self.reload_inbox_page(cx);
-                self.note_status(self.tr("Moved to trash", "Flyttet til papirkurven"), cx);
+                self.note_action(
+                    self.tr("Moved to trash", "Flyttet til papirkurven"),
+                    self.tr("Undo", "Angre"),
+                    |this, window, cx| this.undo_inbox(window, cx),
+                    cx,
+                );
             }
-            Err(_) => self.note_status(
+            Err(_) => self.note_problem(
                 self.tr(
                     "Could not move to trash",
                     "Kunne ikke flytte til papirkurven",
@@ -505,7 +510,7 @@ impl Workspace {
             self.reload_inbox_page(cx);
             self.note_status(self.tr("Undone", "Angret"), cx);
         } else {
-            self.note_status(
+            self.note_problem(
                 self.tr(
                     "Cannot undo: a path changed or the original location is occupied.",
                     "Kan ikke angre: en sti er endret eller den opprinnelige plasseringen er opptatt.",

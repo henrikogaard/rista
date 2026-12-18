@@ -635,7 +635,7 @@ impl Workspace {
                 occurrence,
             } => {
                 if !path.is_file() {
-                    self.note_status(
+                    self.note_problem(
                         self.tr("Bookmark target is missing", "Bokmerkemålet mangler"),
                         cx,
                     );
@@ -647,7 +647,7 @@ impl Workspace {
                         return;
                     };
                     if doc.read(cx).path != path {
-                        self.note_status(
+                        self.note_problem(
                             self.tr(
                                 "Bookmark document could not be opened",
                                 "Bokmerkedokumentet kunne ikke åpnes",
@@ -662,7 +662,7 @@ impl Workspace {
                         if let Some((start, _)) = preview::block_lines(&lines, block) {
                             self.navigate_search_result(path, Some(start + 1), window, cx);
                         } else {
-                            self.note_status(
+                            self.note_problem(
                                 self.tr("Block target is missing", "Blokkmålet mangler"),
                                 cx,
                             );
@@ -673,7 +673,7 @@ impl Workspace {
                         {
                             self.navigate_search_result(path, Some(line), window, cx);
                         } else {
-                            self.note_status(
+                            self.note_problem(
                                 self.tr("Heading target is missing", "Overskriftsmålet mangler"),
                                 cx,
                             );
@@ -685,7 +685,7 @@ impl Workspace {
             }
             BookmarkKind::Folder { path, root } => {
                 if !path.is_dir() {
-                    self.note_status(
+                    self.note_problem(
                         self.tr("Folder target is missing", "Mappemålet mangler"),
                         cx,
                     );
@@ -706,21 +706,21 @@ impl Workspace {
                     })
                     .unwrap_or_else(|| path.clone());
                 let Ok(canonical_root) = root.canonicalize() else {
-                    self.note_status(
+                    self.note_problem(
                         self.tr("Folder vault is missing", "Mappens hvelv mangler"),
                         cx,
                     );
                     return;
                 };
                 if !canonical_root.is_dir() {
-                    self.note_status(
+                    self.note_problem(
                         self.tr("Folder vault is missing", "Mappens hvelv mangler"),
                         cx,
                     );
                     return;
                 }
                 if !path_root.starts_with(&canonical_root) {
-                    self.note_status(
+                    self.note_problem(
                         self.tr(
                             "Folder is outside its saved vault",
                             "Mappen er utenfor det lagrede hvelvet",
@@ -741,7 +741,7 @@ impl Workspace {
                 sort,
             } => {
                 if !root.is_dir() {
-                    self.note_status(
+                    self.note_problem(
                         self.tr("Search vault is missing", "Søkehvelvet mangler"),
                         cx,
                     );
@@ -756,11 +756,11 @@ impl Workspace {
             }
             BookmarkKind::Graph { root, center } => {
                 if !root.is_dir() {
-                    self.note_status(self.tr("Graph vault is missing", "Grafhvelvet mangler"), cx);
+                    self.note_problem(self.tr("Graph vault is missing", "Grafhvelvet mangler"), cx);
                     return;
                 }
                 if center.as_ref().is_some_and(|center| !center.is_file()) {
-                    self.note_status(
+                    self.note_problem(
                         self.tr("Graph center is missing", "Grafens midtpunkt mangler"),
                         cx,
                     );
@@ -782,7 +782,7 @@ impl Workspace {
             }
             BookmarkKind::Base { path, view } => {
                 if !path.is_file() {
-                    self.note_status(
+                    self.note_problem(
                         self.tr("Base view target is missing", "Base-visningsmålet mangler"),
                         cx,
                     );
@@ -793,7 +793,7 @@ impl Workspace {
                     return;
                 };
                 if doc.read(cx).path != path {
-                    self.note_status(
+                    self.note_problem(
                         self.tr(
                             "Base view could not be opened",
                             "Base-visningen kunne ikke åpnes",
@@ -807,7 +807,7 @@ impl Workspace {
                     .and_then(|ix| self.docs.get(ix))
                     .and_then(|doc| doc.base.clone());
                 let Some(base) = base else {
-                    self.note_status(
+                    self.note_problem(
                         self.tr(
                             "Base view is unavailable",
                             "Base-visningen er utilgjengelig",
@@ -819,7 +819,7 @@ impl Workspace {
                 if base.read(cx).has_view_named(&view, cx) {
                     base.update(cx, |base, cx| base.select_view_by_name(&view, cx));
                 } else {
-                    self.note_status(
+                    self.note_problem(
                         self.tr("Saved view is missing", "Den lagrede visningen mangler"),
                         cx,
                     );
@@ -1027,7 +1027,7 @@ impl Workspace {
                         "Failed to parse vault bookmarks from {}: {error}",
                         path.display()
                     );
-                    self.note_status(
+                    self.note_problem(
                         self.tr(
                             "The vault bookmark file contains invalid JSON",
                             "Hvelvets bokmerkefil inneholder ugyldig JSON",
@@ -1041,7 +1041,7 @@ impl Workspace {
                     "Failed to read vault bookmarks from {}: {error}",
                     path.display()
                 );
-                self.note_status(
+                self.note_problem(
                     if error.kind() == std::io::ErrorKind::NotFound {
                         self.tr(
                             "No vault bookmark file was found",

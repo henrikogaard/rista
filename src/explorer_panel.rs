@@ -57,7 +57,7 @@ impl Workspace {
                 })
             });
             if !matches!(result, Ok(Ok(()))) {
-                self.note_status(
+                self.note_problem(
                     self.tr(
                         "Could not check another window.",
                         "Kunne ikke kontrollere et annet vindu.",
@@ -81,17 +81,16 @@ impl Workspace {
         if let Some(plan) = self.commit_move(&source, &destination, None, window, cx) {
             self.move_undo.push(plan);
             let message = if source.file_name() == destination.file_name() {
-                self.tr(
-                    "Moved · Undo available in explorer",
-                    "Flyttet · Angre er tilgjengelig i filutforskeren",
-                )
+                self.tr("Moved", "Flyttet")
             } else {
-                self.tr(
-                    "Renamed · Undo available in explorer",
-                    "Navnet er endret · Angre er tilgjengelig i filutforskeren",
-                )
+                self.tr("Renamed", "Navnet er endret")
             };
-            self.note_status(message, cx);
+            self.note_action(
+                message,
+                self.tr("Undo", "Angre"),
+                |this, window, cx| this.undo_file_move(window, cx),
+                cx,
+            );
         }
     }
 
@@ -119,7 +118,7 @@ impl Workspace {
             return None;
         }
         if crate::canvas::rejects_canvas_kind_change(source, destination, source.is_dir()) {
-            self.note_status(
+            self.note_problem(
                 self.tr(
                     "Renaming cannot convert between Canvas and text documents.",
                     "Et nytt filnavn kan ikke konvertere mellom Canvas- og tekstdokumenter.",
@@ -149,7 +148,7 @@ impl Workspace {
                     return None;
                 }
             }
-            self.note_status(
+            self.note_problem(
                 self.tr("Cannot rename this file.", "Kan ikke endre filnavnet."),
                 cx,
             );
@@ -188,7 +187,7 @@ impl Workspace {
                     ),
                     _ => error.message(self.settings.language == Language::Norwegian),
                 };
-                self.note_status(message, cx);
+                self.note_problem(message, cx);
                 return None;
             }
         };
@@ -415,7 +414,7 @@ impl Workspace {
         self.persist_tabs(cx);
     }
 
-    fn undo_file_move(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn undo_file_move(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(plan) = self.move_undo.last().cloned() else {
             return;
         };

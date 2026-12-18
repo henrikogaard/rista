@@ -342,7 +342,7 @@ impl Workspace {
             .get(name)
             .cloned()
         else {
-            self.note_status(
+            self.note_problem(
                 self.tr(
                     "This layout no longer exists.",
                     "Oppsettet finnes ikke lenger.",
@@ -352,7 +352,7 @@ impl Workspace {
             return;
         };
         if self.save_all(cx).is_err() {
-            self.note_status(
+            self.note_problem(
                 self.tr(
                     "Could not save before switching layouts. Your changes are still open.",
                     "Kunne ikke lagre før bytte av oppsett. Endringene dine er fortsatt åpne.",
@@ -404,7 +404,7 @@ impl Workspace {
             if !switched {
                 self.settings = previous;
                 self.restoring_session = false;
-                self.note_status(
+                self.note_problem(
                     self.tr(
                         "Could not load the layout. Current tabs remain open.",
                         "Kunne ikke åpne oppsettet. Gjeldende faner er fortsatt åpne.",

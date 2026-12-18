@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Menus and messages
+
+- Suggestions after `/`, `[[`, `#` and `:` open in one menu at the reading size. Blocks are grouped under **Text**, **Lists**, **Blocks** and **Insert**, each with an icon and the Markdown that makes it, or its shortcut when you have set one. Typing ranks the rows, so `/ta` offers **Table** first.
+- A link suggestion shows the note's folder and, for the selected row, how the note begins. A name no note has yet offers a **New note** row that writes the link.
+- Return and Tab choose the selected suggestion in Live as in Source. Up, Down and Escape belong to the menu while it is open.
+- Messages have an icon. A message about something that failed is marked, and stays until you close it. **Undo** sits on the message after a move, a rename and moving an Inbox note to the trash, **Show** after Save as and Export, and **Open** after saving a web clip.
+- Paths in messages, the recent vaults list, the agent's change review, **Import notes** and preference transfer are told from the vault when they are inside it, and otherwise start with `~` and drop folders from the middle when long.
+- Selecting text in the first block of a note opens the toolbar below the text, clear of the title and the properties.
+
 ## v0.6.0 — 2026-12-18
 
 ### Look and reading

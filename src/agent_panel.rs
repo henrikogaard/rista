@@ -1749,6 +1749,10 @@ impl Workspace {
 
 impl Render for AgentPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let vault_root = self
+            .workspace
+            .upgrade()
+            .and_then(|workspace| workspace.read(cx).vault.read(cx).root.clone());
         let language = self.language(cx);
         // Detection reads manifests and stats files, so it runs when the
         // panel or picker opens, not on every streamed frame.
@@ -2441,16 +2445,13 @@ impl Render for AgentPanel {
                                             div()
                                                 .text_caption()
                                                 .text_color(theme.muted_foreground)
-                                                .child(
-                                                    path.strip_prefix(
-                                                        self.conversation_root
-                                                            .as_deref()
-                                                            .unwrap_or(Path::new("")),
-                                                    )
-                                                    .unwrap_or(&path)
-                                                    .display()
-                                                    .to_string(),
-                                                ),
+                                                .truncate()
+                                                .child(crate::dialogs::shown_path(
+                                                    &path,
+                                                    self.conversation_root
+                                                        .as_deref()
+                                                        .or(vault_root.as_deref()),
+                                                )),
                                         )
                                         .child(
                                             div()

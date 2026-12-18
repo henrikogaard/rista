@@ -146,7 +146,7 @@ impl Workspace {
                         Ok(Ok(Some(root))) => root,
                         Ok(Ok(None)) => return,
                         _ => {
-                            this.note_status(
+                            this.note_problem(
                                 this.tr("Could not choose a folder.", "Kunne ikke velge mappe."),
                                 cx,
                             );
@@ -175,7 +175,7 @@ impl Workspace {
                                 "Kunne ikke opprette hvelvet. Prøv et annet sted.",
                             )
                         };
-                        this.note_status(message, cx);
+                        this.note_problem(message, cx);
                         return;
                     }
                     let start = root.join("Start here.md");
@@ -350,14 +350,17 @@ impl Workspace {
                             .unwrap_or_default()
                             .to_string_lossy()
                             .into_owned();
-                        let location = path.display().to_string();
+                        // The row shows where the vault is at a glance; the
+                        // whole path is one hover away.
+                        let whole = path.display().to_string();
+                        let location = crate::dialogs::shown_path(&path, None);
                         Button::new(("welcome-recent", ix))
                             .ghost()
                             .w_full()
                             .icon(assets::IconName::FolderOpen)
-                            .accessibility_label(format!("{name}, {location}"))
+                            .accessibility_label(format!("{name}, {whole}"))
                             .label(name)
-                            .tooltip(location.clone())
+                            .tooltip(whole)
                             .child(
                                 div()
                                     .flex_1()

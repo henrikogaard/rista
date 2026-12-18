@@ -1,6 +1,8 @@
 //! Editor completion: `/` at the start of a line opens markdown block
 //! templates — rich , plain markdown out. `[[` / `![[` anywhere
 //! completes vault notes (and vault images for embeds).
+//!
+//! This file decides what the rows are. `completion_menu` draws them.
 
 use gpui_kit::component::input::{CompletionProvider, Rope, RopeExt};
 use gpui_kit::{App, Entity, Task, Window};
@@ -9,8 +11,31 @@ use lsp_types::{
     Range, TextEdit,
 };
 
+use crate::completion_menu::{CompletionMenu, RowIcon, RowMeta};
 use crate::settings::Language;
 use crate::vault::Vault;
+
+/// The headings the `/` menu sorts its rows under.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Group {
+    Text,
+    Lists,
+    Blocks,
+    Insert,
+    Templates,
+}
+
+impl Group {
+    fn label(self, language: Language) -> &'static str {
+        match self {
+            Self::Text => language.text("Text", "Tekst"),
+            Self::Lists => language.text("Lists", "Lister"),
+            Self::Blocks => language.text("Blocks", "Blokker"),
+            Self::Insert => language.text("Insert", "Sett inn"),
+            Self::Templates => language.text("Templates", "Maler"),
+        }
+    }
+}
 
 struct SlashItem {
     label: &'static str,
@@ -19,6 +44,10 @@ struct SlashItem {
     about: (&'static str, &'static str),
     keywords: &'static str,
     text: &'static str,
+    group: Group,
+    icon: RowIcon,
+    /// The command that makes the same block, for its shortcut.
+    command: Option<&'static str>,
 }
 
 const ITEMS: &[SlashItem] = &[
@@ -28,6 +57,9 @@ const ITEMS: &[SlashItem] = &[
         about: ("Large section title", "Stor overskrift"),
         keywords: "h1 title",
         text: "# ",
+        group: Group::Text,
+        icon: RowIcon::Heading1,
+        command: Some("heading_1"),
     },
     SlashItem {
         label: "Heading 2",
@@ -35,6 +67,9 @@ const ITEMS: &[SlashItem] = &[
         about: ("Medium section title", "Mellomstor overskrift"),
         keywords: "h2 section",
         text: "## ",
+        group: Group::Text,
+        icon: RowIcon::Heading2,
+        command: Some("heading_2"),
     },
     SlashItem {
         label: "Heading 3",
@@ -42,6 +77,9 @@ const ITEMS: &[SlashItem] = &[
         about: ("Small section title", "Liten overskrift"),
         keywords: "h3 subsection",
         text: "### ",
+        group: Group::Text,
+        icon: RowIcon::Heading3,
+        command: Some("heading_3"),
     },
     SlashItem {
         label: "Bulleted list",
@@ -49,6 +87,9 @@ const ITEMS: &[SlashItem] = &[
         about: ("A simple list", "En enkel liste"),
         keywords: "ul unordered",
         text: "- ",
+        group: Group::Lists,
+        icon: RowIcon::Bullets,
+        command: Some("toggle_bulleted_list"),
     },
     SlashItem {
         label: "Numbered list",
@@ -56,6 +97,9 @@ const ITEMS: &[SlashItem] = &[
         about: ("A list in order", "En liste i rekkefølge"),
         keywords: "ol ordered",
         text: "1. ",
+        group: Group::Lists,
+        icon: RowIcon::Numbers,
+        command: Some("toggle_numbered_list"),
     },
     SlashItem {
         label: "To-do",
@@ -63,6 +107,9 @@ const ITEMS: &[SlashItem] = &[
         about: ("A task with a checkbox", "En oppgave med avkrysning"),
         keywords: "task checkbox check",
         text: "- [ ] ",
+        group: Group::Lists,
+        icon: RowIcon::Task,
+        command: Some("toggle_task_list"),
     },
     SlashItem {
         label: "Quote",
@@ -70,6 +117,9 @@ const ITEMS: &[SlashItem] = &[
         about: ("A quoted passage", "Et sitat"),
         keywords: "blockquote",
         text: "> ",
+        group: Group::Blocks,
+        icon: RowIcon::Quote,
+        command: Some("toggle_quote"),
     },
     SlashItem {
         label: "Callout",
@@ -77,6 +127,9 @@ const ITEMS: &[SlashItem] = &[
         about: ("A highlighted note", "En fremhevet merknad"),
         keywords: "note warning tip",
         text: "> [!note] Title\n> ",
+        group: Group::Blocks,
+        icon: RowIcon::Callout,
+        command: Some("insert_callout"),
     },
     SlashItem {
         label: "Divider",
@@ -84,6 +137,9 @@ const ITEMS: &[SlashItem] = &[
         about: ("A line between sections", "En linje mellom avsnitt"),
         keywords: "hr rule line",
         text: "---\n",
+        group: Group::Blocks,
+        icon: RowIcon::Divider,
+        command: Some("insert_horizontal_rule"),
     },
     SlashItem {
         label: "Code block",
@@ -91,6 +147,9 @@ const ITEMS: &[SlashItem] = &[
         about: ("Code with colours", "Kode med farger"),
         keywords: "fence pre",
         text: "```\n\n```\n",
+        group: Group::Blocks,
+        icon: RowIcon::Code,
+        command: Some("insert_code_block"),
     },
     SlashItem {
         label: "Table",
@@ -98,20 +157,9 @@ const ITEMS: &[SlashItem] = &[
         about: ("Rows and columns", "Rader og kolonner"),
         keywords: "grid columns",
         text: "| Column 1 | Column 2 |\n| --- | --- |\n|  |  |\n",
-    },
-    SlashItem {
-        label: "Image",
-        norwegian: "Bilde",
-        about: ("A picture from the vault", "Et bilde fra hvelvet"),
-        keywords: "picture photo embed",
-        text: "![[]]",
-    },
-    SlashItem {
-        label: "Wiki link",
-        norwegian: "Wikilenke",
-        about: ("A link to another note", "En lenke til et annet notat"),
-        keywords: "link internal",
-        text: "[[]]",
+        group: Group::Blocks,
+        icon: RowIcon::Table,
+        command: Some("insert_table"),
     },
     SlashItem {
         label: "Math block",
@@ -119,6 +167,9 @@ const ITEMS: &[SlashItem] = &[
         about: ("A formula in LaTeX", "En formel i LaTeX"),
         keywords: "latex equation tex",
         text: "$$\n\n$$\n",
+        group: Group::Blocks,
+        icon: RowIcon::Math,
+        command: None,
     },
     SlashItem {
         label: "Base",
@@ -126,6 +177,29 @@ const ITEMS: &[SlashItem] = &[
         about: ("A database view of notes", "En databasevisning av notater"),
         keywords: "database query table cards",
         text: "```base\nfilters:\n  and:\n    - 'file.ext == \"md\"'\nviews:\n  - type: table\n    name: Table\n```\n",
+        group: Group::Blocks,
+        icon: RowIcon::Base,
+        command: None,
+    },
+    SlashItem {
+        label: "Image",
+        norwegian: "Bilde",
+        about: ("A picture from the vault", "Et bilde fra hvelvet"),
+        keywords: "picture photo embed",
+        text: "![[]]",
+        group: Group::Insert,
+        icon: RowIcon::Image,
+        command: Some("insert_image"),
+    },
+    SlashItem {
+        label: "Wiki link",
+        norwegian: "Wikilenke",
+        about: ("A link to another note", "En lenke til et annet notat"),
+        keywords: "link internal",
+        text: "[[]]",
+        group: Group::Insert,
+        icon: RowIcon::Link,
+        command: None,
     },
 ];
 
@@ -137,15 +211,64 @@ pub struct VaultCompletions {
     path: std::rc::Rc<std::cell::RefCell<std::path::PathBuf>>,
     /// The note's title, for `{{title}}` in template items.
     title: std::rc::Rc<std::cell::RefCell<String>>,
+    menu: MenuSlot,
 }
+
+/// Where the editor's menu goes once it exists. The editor needs its provider
+/// before the menu can be made, because the menu watches the editor.
+pub type MenuSlot = std::rc::Rc<std::cell::RefCell<Option<gpui_kit::WeakEntity<CompletionMenu>>>>;
 
 impl VaultCompletions {
     pub fn new(
         vault: Option<Entity<Vault>>,
         title: std::rc::Rc<std::cell::RefCell<String>>,
         path: std::rc::Rc<std::cell::RefCell<std::path::PathBuf>>,
+        menu: MenuSlot,
     ) -> Self {
-        Self { vault, title, path }
+        Self {
+            vault,
+            title,
+            path,
+            menu,
+        }
+    }
+
+    /// The rows for a caret at `offset`, best first. Empty closes the menu.
+    fn rows(&self, text: &Rope, offset: usize, cx: &mut App) -> Vec<CompletionItem> {
+        let language = cx
+            .global::<crate::windows::WindowManager>()
+            .settings
+            .language;
+        let response = wiki_items(text, offset, self.vault.as_ref(), &self.path, language, cx)
+            .or_else(|| tag_items(text, offset, self.vault.as_ref(), language, cx))
+            .or_else(|| highlight_color_items(text, offset))
+            .or_else(|| emoji_items(text, offset))
+            .unwrap_or_else(|| {
+                let templates = || {
+                    let Some(vault) = self.vault.as_ref() else {
+                        return Vec::new();
+                    };
+                    let vault = vault.read(cx);
+                    let Some(root) = vault.root.as_ref() else {
+                        return Vec::new();
+                    };
+                    let title = self.title.borrow();
+                    let now = chrono::Local::now().naive_local();
+                    crate::app::template_files(root, &vault.templates_dir)
+                        .into_iter()
+                        .filter_map(|path| {
+                            let name = path.file_stem()?.to_string_lossy().to_string();
+                            let text = crate::app::template_snippet(root, &path, &title, now)?;
+                            Some((name, text))
+                        })
+                        .collect()
+                };
+                slash_items(text, offset, language, templates)
+            });
+        match response {
+            CompletionResponse::Array(items) => items,
+            CompletionResponse::List(list) => list.items,
+        }
     }
 }
 
@@ -168,44 +291,22 @@ impl CompletionProvider for VaultCompletions {
         _window: &mut Window,
         cx: &mut App,
     ) -> Task<anyhow::Result<CompletionResponse>> {
-        let language = cx
-            .global::<crate::windows::WindowManager>()
-            .settings
-            .language;
-        if let Some(resp) = wiki_items(text, offset, self.vault.as_ref(), &self.path, language, cx)
-        {
-            return Task::ready(Ok(resp));
-        }
-        if let Some(resp) = tag_items(text, offset, self.vault.as_ref(), language, cx) {
-            return Task::ready(Ok(resp));
-        }
-        if let Some(resp) = highlight_color_items(text, offset) {
-            return Task::ready(Ok(resp));
-        }
-        if let Some(resp) = emoji_items(text, offset) {
-            return Task::ready(Ok(resp));
-        }
-        let templates = || {
-            let Some(vault) = self.vault.as_ref() else {
-                return Vec::new();
-            };
-            let vault = vault.read(cx);
-            let Some(root) = vault.root.as_ref() else {
-                return Vec::new();
-            };
-            let title = self.title.borrow();
-            let now = chrono::Local::now().naive_local();
-            crate::app::template_files(root, &vault.templates_dir)
-                .into_iter()
-                .filter_map(|path| {
-                    let name = path.file_stem()?.to_string_lossy().to_string();
-                    let text = crate::app::template_snippet(root, &path, &title, now)?;
-                    Some((name, text))
-                })
-                .collect()
+        let rows = self.rows(text, offset, cx);
+        let menu = self.menu.borrow().as_ref().and_then(|menu| menu.upgrade());
+        let Some(menu) = menu else {
+            // No menu of ours is listening: let the editor show its own.
+            return Task::ready(Ok(CompletionResponse::Array(rows)));
         };
-        Task::ready(Ok(slash_items(text, offset, language, templates)))
+        menu.update(cx, |menu, cx| menu.offer(offset, rows, cx));
+        Task::ready(Ok(CompletionResponse::Array(Vec::new())))
     }
+}
+
+/// The Markdown that makes the same block when typed, where it is short
+/// enough to show beside the row: `#`, `- [ ]`, `>`.
+fn typed(text: &str) -> Option<&str> {
+    let first = text.lines().next()?.trim();
+    (!first.is_empty() && first.chars().count() <= 6).then_some(first)
 }
 
 /// Order the rows and mark what the query matched.
@@ -359,6 +460,7 @@ fn wiki_items(
                         filter_text: Some(matched_prefix(&label, &head_q).to_owned()),
                         label,
                         detail: Some(place("Block", "Blokk")),
+                        data: RowMeta::icon(RowIcon::Block).data(),
                         kind: Some(CompletionItemKind::REFERENCE),
                         sort_text: Some(format!("{:08}", ix)),
                         text_edit: Some(CompletionTextEdit::Edit(TextEdit {
@@ -388,6 +490,7 @@ fn wiki_items(
                                 .text("Gives the block an id", "Gir blokken en ID")
                                 .to_owned(),
                         ),
+                        data: RowMeta::icon(RowIcon::Block).data(),
                         kind: Some(CompletionItemKind::REFERENCE),
                         sort_text: Some(format!("z{:08}", ix)),
                         text_edit: Some(CompletionTextEdit::Edit(TextEdit {
@@ -421,6 +524,7 @@ fn wiki_items(
                     items.push(CompletionItem {
                         label: heading.to_string(),
                         detail: Some(place("Heading", "Overskrift")),
+                        data: RowMeta::icon(RowIcon::Heading).data(),
                         kind: Some(CompletionItemKind::REFERENCE),
                         sort_text: Some(format!("{:08}", ix)),
                         text_edit: Some(CompletionTextEdit::Edit(TextEdit {
@@ -439,7 +543,7 @@ fn wiki_items(
 
     // Name, folder and the text to insert. The folder alone tells two notes
     // with one name apart; the whole path would repeat the name on every row.
-    let mut note_rows: Vec<(String, Option<String>, String)> = Vec::new();
+    let mut note_rows: Vec<(String, Option<String>, String, std::path::PathBuf)> = Vec::new();
     for note in &vault.notes {
         let Some(stem) = note.file_stem().and_then(|s| s.to_str()) else {
             continue;
@@ -454,7 +558,7 @@ fn wiki_items(
             .link_target_for(note, &source_path)
             .unwrap_or(rel.clone());
         let folder = rel.rsplit_once('/').map(|(folder, _)| folder.to_owned());
-        note_rows.push((stem.to_string(), folder, insert));
+        note_rows.push((stem.to_string(), folder, insert, note.clone()));
     }
 
     let mut image_rows: Vec<String> = vault.images.borrow().keys().cloned().collect();
@@ -463,27 +567,29 @@ fn wiki_items(
     let mut items: Vec<CompletionItem> = Vec::new();
     // Names that start with the query come first. Within each, the kind the
     // opener asked for leads: notes after `[[`, images after `![[`.
-    let mut push = |label: String, detail: Option<String>, insert: String, kind, group: u8| {
-        let hay = label.to_lowercase();
-        if !q.is_empty() && !hay.contains(q.as_str()) {
-            return;
-        }
-        items.push(CompletionItem {
-            label,
-            detail,
-            kind: Some(kind),
-            sort_text: Some(if hay.starts_with(q.as_str()) {
-                format!("0{group}{hay}")
-            } else {
-                format!("1{group}{hay}")
-            }),
-            text_edit: Some(CompletionTextEdit::Edit(TextEdit {
-                range,
-                new_text: format!("{insert}]]"),
-            })),
-            ..Default::default()
-        });
-    };
+    let mut push =
+        |label: String, detail: Option<String>, insert: String, kind, group: u8, meta: RowMeta| {
+            let hay = label.to_lowercase();
+            if !q.is_empty() && !hay.contains(q.as_str()) {
+                return;
+            }
+            items.push(CompletionItem {
+                label,
+                detail,
+                data: meta.data(),
+                kind: Some(kind),
+                sort_text: Some(if hay.starts_with(q.as_str()) {
+                    format!("0{group}{hay}")
+                } else {
+                    format!("1{group}{hay}")
+                }),
+                text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                    range,
+                    new_text: format!("{insert}]]"),
+                })),
+                ..Default::default()
+            });
+        };
 
     let image = language.text("Image", "Bilde");
     for name in &image_rows {
@@ -493,18 +599,57 @@ fn wiki_items(
             name.clone(),
             CompletionItemKind::FILE,
             u8::from(!embed),
+            RowMeta::icon(RowIcon::Image),
         );
     }
-    for (label, folder, insert) in &note_rows {
+    for (label, folder, insert, path) in &note_rows {
         push(
             label.clone(),
             folder.clone(),
             insert.clone(),
             CompletionItemKind::REFERENCE,
             u8::from(embed),
+            RowMeta {
+                note: Some(path.clone()),
+                ..RowMeta::icon(RowIcon::Note)
+            },
         );
     }
+    // A name nothing answers to yet: the link is still worth writing, and
+    // following it later makes the note.
+    let existing = note_rows
+        .iter()
+        .map(|(label, ..)| label.as_str())
+        .chain(image_rows.iter().map(String::as_str));
+    if let Some(name) = new_note_name(query, existing).filter(|_| !embed) {
+        items.push(CompletionItem {
+            label: name.to_owned(),
+            detail: Some(language.text("New note", "Nytt notat").to_owned()),
+            data: RowMeta::icon(RowIcon::NewNote).data(),
+            kind: Some(CompletionItemKind::REFERENCE),
+            // After every note and image that matched.
+            sort_text: Some("9".to_owned()),
+            filter_text: Some(String::new()),
+            text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                range,
+                new_text: format!("{name}]]"),
+            })),
+            ..Default::default()
+        });
+    }
     Some(finish(items, &q))
+}
+
+/// The name `query` gives a note that does not exist yet, if it gives one.
+fn new_note_name<'a, 'b>(
+    query: &'a str,
+    mut existing: impl Iterator<Item = &'b str>,
+) -> Option<&'a str> {
+    let name = query.trim();
+    (!name.is_empty()
+        && !name.contains(['|', '^', '#', '[', ']'])
+        && !existing.any(|have| have.eq_ignore_ascii_case(name)))
+    .then_some(name)
 }
 
 /// `#tag` completion from the vault tag index. A `#` only counts as a
@@ -556,6 +701,7 @@ fn tag_items(
                 format!("{count} note{}", if count == 1 { "" } else { "s" }),
                 format!("{count} notat{}", if count == 1 { "" } else { "er" }),
             )),
+            data: RowMeta::icon(RowIcon::Tag).data(),
             kind: Some(CompletionItemKind::KEYWORD),
             sort_text: Some(if tag.to_lowercase().starts_with(q.as_str()) {
                 format!("0{}", tag.to_lowercase())
@@ -702,49 +848,86 @@ fn slash_items(
         end: text.offset_to_position(offset),
     };
 
-    finish(
-        ITEMS
-            .iter()
-            .filter(|item| {
-                q.is_empty()
-                    || item.label.to_lowercase().contains(&q)
-                    || (language == Language::Norwegian
-                        && item.norwegian.to_lowercase().contains(&q))
-                    || item.keywords.contains(q.as_str())
-            })
-            .map(|item| CompletionItem {
-                label: language.text(item.label, item.norwegian).to_owned(),
-                detail: Some(language.text(item.about.0, item.about.1).to_owned()),
-                kind: Some(CompletionItemKind::SNIPPET),
+    // How well a name answers the query: at its start, at the start of one
+    // of its words, somewhere in it. `None` when it does not.
+    let rank = |name: &str| {
+        let name = name.to_lowercase();
+        if name.starts_with(&q) {
+            Some(0u8)
+        } else if name.split_whitespace().any(|word| word.starts_with(&q)) {
+            Some(1)
+        } else if name.contains(&q) {
+            Some(2)
+        } else {
+            None
+        }
+    };
+    let mut rows: Vec<(u8, CompletionItem)> = ITEMS
+        .iter()
+        .filter_map(|item| {
+            let shown = language.text(item.label, item.norwegian);
+            let rank = rank(shown)
+                .or_else(|| rank(item.label).map(|rank| rank.max(1)))
+                .or_else(|| item.keywords.contains(q.as_str()).then_some(3))?;
+            Some((
+                rank,
+                CompletionItem {
+                    label: shown.to_owned(),
+                    detail: Some(language.text(item.about.0, item.about.1).to_owned()),
+                    data: RowMeta {
+                        group: Some(item.group.label(language).to_owned()),
+                        icon: Some(item.icon),
+                        command: item.command.map(str::to_owned),
+                        hint: typed(item.text).map(str::to_owned),
+                        note: None,
+                    }
+                    .data(),
+                    kind: Some(CompletionItemKind::SNIPPET),
+                    text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                        range,
+                        new_text: item.text.to_string(),
+                    })),
+                    ..Default::default()
+                },
+            ))
+        })
+        .collect();
+    rows.extend(templates().into_iter().filter_map(|(name, text)| {
+        let rank = rank(&name).or_else(|| {
+            ("template".contains(q.as_str())
+                || (language == Language::Norwegian && "mal".contains(q.as_str())))
+            .then_some(3)
+        })?;
+        Some((
+            rank,
+            CompletionItem {
+                label: name,
+                detail: Some(language.text("Template", "Mal").to_owned()),
+                data: RowMeta {
+                    group: Some(Group::Templates.label(language).to_owned()),
+                    ..RowMeta::icon(RowIcon::Template)
+                }
+                .data(),
+                kind: Some(CompletionItemKind::FILE),
                 text_edit: Some(CompletionTextEdit::Edit(TextEdit {
                     range,
-                    new_text: item.text.to_string(),
+                    new_text: text,
                 })),
                 ..Default::default()
-            })
-            .chain(
-                templates()
-                    .into_iter()
-                    .filter(|(name, _)| {
-                        q.is_empty()
-                            || name.to_lowercase().contains(&q)
-                            || "template".contains(q.as_str())
-                            || (language == Language::Norwegian && "mal".contains(q.as_str()))
-                    })
-                    .map(|(name, text)| CompletionItem {
-                        label: name,
-                        detail: Some(language.text("Template", "Mal").to_owned()),
-                        kind: Some(CompletionItemKind::FILE),
-                        text_edit: Some(CompletionTextEdit::Edit(TextEdit {
-                            range,
-                            new_text: text,
-                        })),
-                        ..Default::default()
-                    }),
-            )
-            .collect(),
-        &q,
-    )
+            },
+        ))
+    }));
+    if !q.is_empty() {
+        // A typed query wants its best answer on top, whatever group it is
+        // in, so the groups give way to one ranked list.
+        rows.sort_by_key(|(rank, _)| *rank);
+        for (_, item) in &mut rows {
+            let mut meta = RowMeta::of(item);
+            meta.group = None;
+            item.data = meta.data();
+        }
+    }
+    finish(rows.into_iter().map(|(_, item)| item).collect(), &q)
 }
 
 #[cfg(test)]
@@ -809,6 +992,55 @@ mod tests {
         let items = slash("/latex", super::Language::English);
         assert_eq!(items[0].label, "Math block");
         assert_eq!(items[0].filter_text.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn groups_lead_an_open_menu_and_give_way_to_a_query() {
+        use crate::completion_menu::RowMeta;
+        let open = slash("/", super::Language::English);
+        let mut groups: Vec<String> = Vec::new();
+        for item in &open {
+            let group = RowMeta::of(item).group.expect("every block has a group");
+            if groups.last() != Some(&group) {
+                groups.push(group);
+            }
+        }
+        assert_eq!(groups, ["Text", "Lists", "Blocks", "Insert"]);
+
+        // "ta" is in To-do's keywords and at the start of Table's name.
+        let typed = slash("/ta", super::Language::English);
+        assert_eq!(typed[0].label, "Table");
+        assert!(typed.iter().any(|item| item.label == "To-do"));
+        assert!(typed.iter().all(|item| RowMeta::of(item).group.is_none()));
+    }
+
+    #[test]
+    fn rows_say_what_to_type_instead() {
+        use crate::completion_menu::RowMeta;
+        let hint = |label: &str| {
+            slash("/", super::Language::English)
+                .iter()
+                .find(|item| item.label == label)
+                .and_then(|item| RowMeta::of(item).hint)
+        };
+        assert_eq!(hint("Heading 2").as_deref(), Some("##"));
+        assert_eq!(hint("To-do").as_deref(), Some("- [ ]"));
+        assert_eq!(hint("Code block").as_deref(), Some("```"));
+        // A table has no short spelling.
+        assert_eq!(hint("Table"), None);
+    }
+
+    #[test]
+    fn a_name_no_note_has_offers_a_new_note() {
+        use super::new_note_name;
+        let notes = ["Sound map", "Herføl"];
+        assert_eq!(
+            new_note_name(" Tide table ", notes.into_iter()),
+            Some("Tide table")
+        );
+        assert_eq!(new_note_name("sound MAP", notes.into_iter()), None);
+        assert_eq!(new_note_name("", notes.into_iter()), None);
+        assert_eq!(new_note_name("Herføl|the island", notes.into_iter()), None);
     }
 
     #[test]
