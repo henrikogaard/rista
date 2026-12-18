@@ -10599,7 +10599,15 @@ impl Workspace {
             if listed {
                 doc.update(cx, |doc, cx| {
                     doc.callout_folds.open_properties();
-                    doc.reveal_preview_line(0, cx);
+                    // The strip sits above every block a source line can
+                    // reveal, so Preview and Split go to the very top.
+                    doc.preview
+                        .read(cx)
+                        .list_state()
+                        .scroll_to(gpui_kit::ListOffset {
+                            item_ix: 0,
+                            offset_in_item: px(0.),
+                        });
                     cx.notify();
                 });
                 if self.settings.view_mode == ViewMode::Live {
