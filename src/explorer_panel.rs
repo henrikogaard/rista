@@ -479,6 +479,133 @@ impl Workspace {
         });
     }
 
+    /// F2 in the tree: the selected row's name becomes a field.
+    pub(super) fn on_rename_tree_entry(
+        &mut self,
+        _: &RenameTreeEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tree = self.vault.read(cx).tree.read(cx);
+        if let Some(entry) = tree.selected_entry().filter(|entry| !entry.is_disabled()) {
+            let path = PathBuf::from(entry.item().id.as_str());
+            self.begin_tree_rename(path, window, cx);
+        }
+    }
+
+    /// Renames a file or folder in its row of the tree. The dialog is for
+    /// moving; without the tree on show it does both.
+    pub(super) fn begin_tree_rename(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let hidden = self.zen
+            || self.sidebar_hidden(window)
+            || !self.settings.panel_layout.visible(Section::Notes);
+        if hidden {
+            self.show_rename_dialog(path, window, cx);
+            return;
+        }
+        self.peek = None;
+        self.reveal_file(&path, cx);
+        let name = tree_name(&path);
+        self.tree_rename_input.update(cx, |field, cx| {
+            field.set_value(name, window, cx);
+            field.focus(window, cx);
+            // Typing replaces the name, as it does in Finder.
+            field.select_all(window, cx);
+        });
+        self.tree_rename = Some(path);
+        cx.notify();
+    }
+
+    /// Enter or a click elsewhere: the name is kept if it is a new one that
+    /// can be used. `keys` hands the keys back to the tree.
+    pub(super) fn commit_tree_rename(
+        &mut self,
+        keys: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = self.tree_rename.take() else {
+            return;
+        };
+        cx.notify();
+        let typed = self.tree_rename_input.read(cx).value().to_string();
+        if typed.trim() != tree_name(&path) {
+            let moved = if typed.contains(['/', '\\']) {
+                Err(SharedString::from(self.tr(
+                    "A name cannot hold a slash. Use Move… to put it in another folder.",
+                    "Et navn kan ikke inneholde skråstrek. Bruk Flytt… for å legge det i en annen mappe.",
+                )))
+            } else {
+                self.commit_rename(path, &typed, window, cx)
+            };
+            if let Err(problem) = moved {
+                self.note_problem(problem, cx);
+            }
+        }
+        if keys {
+            self.focus_tree(window, cx);
+        }
+    }
+
+    /// Escape: the name stays as it was.
+    pub(super) fn cancel_tree_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tree_rename.take().is_some() {
+            self.focus_tree(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn focus_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tree = self.vault.read(cx).tree.clone();
+        tree.update(cx, |tree, cx| tree.focus(window, cx));
+    }
+
+    /// The field a row shows in place of its name while it is renamed.
+    pub(super) fn tree_rename_field(&self, cx: &Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let ui = Metrics::get(cx);
+        h_flex()
+            .id("tree-rename")
+            .flex_1()
+            .min_w_0()
+            .h(px(22.))
+            .items_center()
+            .rounded(px(4.))
+            .bg(theme.background)
+            .border_1()
+            .border_color(theme.ring)
+            // The tree would open the row on Enter and leave on Escape.
+            .capture_action::<input::Enter>(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.commit_tree_rename(true, window, cx);
+            }))
+            .capture_action::<input::Escape>(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.cancel_tree_rename(window, cx);
+            }))
+            // A click in the field is not a click on the row, and does not
+            // start dragging it.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(
+                Input::new(&self.tree_rename_input)
+                    .aria_label(self.tr("Name", "Navn"))
+                    .xsmall()
+                    .text_size(ui.label)
+                    .appearance(false)
+                    .bordered(false)
+                    .focus_bordered(false)
+                    .flex_1()
+                    .min_w_0(),
+            )
+            .into_any_element()
+    }
+
     pub(super) fn on_open_tree_entry(
         &mut self,
         _: &OpenTreeEntry,
@@ -706,6 +833,17 @@ impl Workspace {
                     })),
             )
     }
+}
+
+/// The name a row of the tree shows and takes: a note without its `.md`.
+fn tree_name(path: &Path) -> String {
+    if is_note(path) {
+        path.file_stem()
+    } else {
+        path.file_name()
+    }
+    .map(|name| name.to_string_lossy().to_string())
+    .unwrap_or_default()
 }
 
 #[cfg(test)]

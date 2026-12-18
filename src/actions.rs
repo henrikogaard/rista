@@ -39,6 +39,7 @@ actions!(
         // Navigation
         FocusFiles,
         OpenTreeEntry,
+        RenameTreeEntry,
         FocusEditor,
         NextTab,
         PrevTab,

@@ -515,7 +515,16 @@ fn file_menu(
         menu_row(
             view,
             IconName::SquarePen,
-            language.text("Rename or move…", "Gi nytt navn eller flytt…"),
+            language.text("Rename", "Gi nytt navn"),
+            move |this, window, cx| this.begin_tree_rename(path.clone(), window, cx),
+        )
+    })
+    .item({
+        let path = path.clone();
+        menu_row(
+            view,
+            IconName::FolderInput,
+            language.text("Move…", "Flytt…"),
             move |this, window, cx| this.show_rename_dialog(path.clone(), window, cx),
         )
     })

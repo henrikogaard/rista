@@ -76,7 +76,10 @@ pub(super) fn prop_label(column: &str, lang: Language) -> String {
 
 /// Columns under three headings: the vault's own properties, then what the
 /// file knows, then formulas.
-fn column_groups(columns: &[String], lang: Language) -> [(&'static str, Vec<&String>); 3] {
+pub(super) fn column_groups(
+    columns: &[String],
+    lang: Language,
+) -> [(&'static str, Vec<&String>); 3] {
     let mut own = Vec::new();
     let mut file = Vec::new();
     let mut formulas = Vec::new();
@@ -187,7 +190,7 @@ const COMPARISONS: [(&str, &str, &str); 6] = [
 
 /// The ways to filter on a property: the word the file's writer knows, then
 /// how the menu says it.
-const FILTER_OPS: [(&str, &str, &str); 10] = [
+pub(super) const FILTER_OPS: [(&str, &str, &str); 10] = [
     ("is", "is", "er"),
     ("is not", "is not", "er ikke"),
     ("contains", "contains", "inneholder"),

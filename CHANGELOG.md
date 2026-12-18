@@ -11,6 +11,14 @@
 - Paths in messages, the recent vaults list, **Import notes** and preference transfer are told from the vault when they are inside it, and otherwise start with `~` and drop folders from the middle when long. The whole path is in the tooltip. The agent's change review names the file from the vault with every folder kept.
 - Selecting text in the first block of a note opens the toolbar below the text, clear of the title and the properties.
 
+### Editing in place
+
+- Databases: click a cell in a table to change it where it stands, with no dialog. A column with a few values offers them under the cell, a list takes one value at a time, a date opens the day picker and a tick box changes with one click. Return writes and moves down, Tab moves to the next cell, Shift with either goes back, and Escape leaves the value as it was. A number stays a number, and an emptied cell removes the property.
+- Tables in a note: click a cell in Live to write in it. Return and Tab move on, Tab in the last cell adds a row, and Escape cancels. A handle at the start of a row and above a column heading, or a right-click, opens a menu to insert, move and delete rows and columns. The table is written back with its columns lined up.
+- Rename a file or folder in the file tree: press F2, or choose **Rename**, and the name becomes a field. **Move…** keeps the window that reviews links before moving to another folder.
+- **Filter** in a database opens one small window with the property, the condition and the value. Return adds the filter.
+- When a database has more views than a narrow window has room for, the rest are under **N more** beside the tabs.
+
 ## v0.6.0 — 2026-12-18
 
 ### Look and reading

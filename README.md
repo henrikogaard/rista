@@ -219,6 +219,8 @@ into a test vault. Open the folder to see two pinned notes. Open
   the notes themselves.
 - Right-click a view's tab or a column heading to group, sort, filter, choose
   columns or summarise. **Filter** and **+ View** sit above the rows.
+- Click a cell to change the value in the note, and click a cell of a table in
+  a note to write in it.
 - `.canvas` boards stay smooth when zoomed out: below 35% zoom, cards draw as
   flat shapes and edges as straight lines.
 

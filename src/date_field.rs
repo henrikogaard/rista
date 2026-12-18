@@ -98,6 +98,11 @@ impl DateField {
         input.update(cx, |input, cx| input.focus(window, cx));
     }
 
+    /// The handle of the field the date is typed in.
+    pub(crate) fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.input.read(cx).focus_handle(cx)
+    }
+
     pub(crate) fn text(&self, cx: &App) -> String {
         self.input.read(cx).value().to_string()
     }

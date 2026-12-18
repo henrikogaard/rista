@@ -72,6 +72,7 @@ mod site;
 mod slash;
 mod spellcheck;
 mod style_snippets;
+mod table_edit;
 mod task_plan;
 mod templater;
 mod terminal;
@@ -588,6 +589,7 @@ pub(crate) fn internal_keymap() -> Vec<KeyBinding> {
     let mut bindings = vec![
         KeyBinding::new("f6", FocusFiles, Some("Rista")),
         KeyBinding::new("enter", OpenTreeEntry, Some("Tree")),
+        KeyBinding::new("f2", RenameTreeEntry, Some("Tree")),
         KeyBinding::new("escape", FocusEditor, Some("Tree")),
         KeyBinding::new(undo_key, input::Undo, Some("RistaPreview")),
         KeyBinding::new(redo_key, input::Redo, Some("RistaPreview")),
