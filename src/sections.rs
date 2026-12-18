@@ -28,8 +28,15 @@ pub(super) struct Sections {
     last_outline: Cell<Option<usize>>,
     focus: FocusHandle,
     keyboard: Option<usize>,
+    /// The pointer is over the rail, or over the list of headings it opens.
+    over_rail: Cell<bool>,
+    over_list: Cell<bool>,
     _subscriptions: [Subscription; 2],
 }
+
+/// Width of the rail's column, and of the list of headings it opens.
+const RAIL_WIDTH: f32 = 36.;
+const LIST_WIDTH: f32 = 240.;
 
 impl Sections {
     pub(super) fn new(
@@ -99,6 +106,8 @@ impl Sections {
             last_outline: Cell::new(None),
             focus,
             keyboard: None,
+            over_rail: Cell::new(false),
+            over_list: Cell::new(false),
             _subscriptions: [on_focus, on_blur],
         }
     }
@@ -470,6 +479,15 @@ impl Workspace {
         }
     }
 
+    /// Typing or changing notes from the keyboard leaves the pointer where
+    /// it was, so no hover event arrives to close the list of headings.
+    pub(super) fn close_heading_lists(&self) {
+        for tab in &self.docs {
+            tab.sections.over_rail.set(false);
+            tab.sections.over_list.set(false);
+        }
+    }
+
     pub(super) fn with_heading_rail(
         &self,
         doc: &Entity<Document>,
@@ -506,6 +524,85 @@ impl Workspace {
         let id = doc.entity_id();
         let theme = cx.theme();
         let language = self.settings.language;
+        // The marks say little on their own. Under the pointer they open the
+        // headings they stand for, as a list beside the rail.
+        let listed = sections.over_rail.get() || sections.over_list.get();
+        let over = |list: bool| {
+            cx.listener(move |ws, hovered: &bool, _, cx| {
+                if let Some(tab) = ws.docs.iter().find(|d| d.entity.entity_id() == id) {
+                    if list {
+                        tab.sections.over_list.set(*hovered);
+                    } else {
+                        tab.sections.over_rail.set(*hovered);
+                    }
+                    cx.notify();
+                }
+            })
+        };
+        let jump = |line: usize| {
+            cx.listener(move |ws, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                let Some(i) = ws.docs.iter().position(|d| d.entity.entity_id() == id) else {
+                    return;
+                };
+                if let Some(group) = ws.layout.group_for(ws.doc_tokens[i]) {
+                    ws.focus_pane(group, cx);
+                    ws.jump_section(line, window, cx);
+                }
+            })
+        };
+        let list = listed.then(|| {
+            v_flex()
+                .id(("heading-list", id.as_non_zero_u64().get()))
+                .absolute()
+                .top(px(8.))
+                // It meets the rail, so the pointer crosses without leaving both.
+                .right(px(RAIL_WIDTH - 2.))
+                .w(px(LIST_WIDTH))
+                .max_w(relative(0.8))
+                .max_h(relative(0.9))
+                .overflow_y_scroll()
+                .occlude()
+                .p(px(4.))
+                .gap(px(1.))
+                .bg(theme.popover)
+                .border_1()
+                .border_color(theme.border)
+                .rounded(theme.radius_lg)
+                .shadow_md()
+                .on_hover(over(true))
+                .on_mouse_down_out(cx.listener(move |ws, _, _, cx| {
+                    if let Some(tab) = ws.docs.iter().find(|d| d.entity.entity_id() == id) {
+                        tab.sections.over_rail.set(false);
+                        tab.sections.over_list.set(false);
+                        cx.notify();
+                    }
+                }))
+                .children(headings.iter().enumerate().map(|(ix, heading)| {
+                    let (line, level, title) = heading;
+                    let active = current == Some(ix);
+                    div()
+                        .id(("heading-list-row", ix))
+                        .w_full()
+                        .flex_none()
+                        .pl(px(8. + 10. * level.saturating_sub(1).min(4) as f32))
+                        .pr(px(8.))
+                        .py(px(4.))
+                        .rounded(theme.radius)
+                        .text_label()
+                        .truncate()
+                        .cursor_pointer()
+                        .text_color(if active {
+                            theme.popover_foreground
+                        } else {
+                            theme.muted_foreground
+                        })
+                        .when(active, |row| row.bg(theme.muted).font_semibold())
+                        .hover(|row| row.bg(theme.muted).text_color(theme.popover_foreground))
+                        .child(title.clone())
+                        .on_click(jump(*line))
+                }))
+        });
         let rail = v_flex()
             .id(("heading-rail", id.as_non_zero_u64().get()))
             .role(Role::ListBox)
@@ -513,10 +610,11 @@ impl Workspace {
             .track_focus(&sections.focus)
             .key_context("HeadingRail")
             .h_full()
-            .w(px(36.))
+            .w(px(RAIL_WIDTH))
             .flex_shrink_0()
             .overflow_y_scroll()
             .track_scroll(&sections.rail)
+            .on_hover(over(false))
             // Mouse focus would insert the keyboard caption between mouse
             // down and up, moving the target out from under the pointer.
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -555,14 +653,13 @@ impl Workspace {
                     .id(("heading-tick", ix))
                     .group("heading-tick")
                     .role(Role::ListBoxOption)
-                    .aria_label(name.clone())
+                    .aria_label(name)
                     .aria_selected(active)
                     .when(focused, |row| {
                         row.aria_active_descendant()
                             .border_2()
                             .border_color(theme.ring)
                     })
-                    .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
                     .w_full()
                     .h(px(26.))
                     .flex_shrink_0()
@@ -597,17 +694,7 @@ impl Workspace {
                                 }))
                             }),
                     )
-                    .on_click(cx.listener(move |ws, _, window, cx| {
-                        cx.stop_propagation();
-                        let Some(i) = ws.docs.iter().position(|d| d.entity.entity_id() == id)
-                        else {
-                            return;
-                        };
-                        if let Some(group) = ws.layout.group_for(ws.doc_tokens[i]) {
-                            ws.focus_pane(group, cx);
-                            ws.jump_section(line, window, cx);
-                        }
-                    }))
+                    .on_click(jump(line))
             }));
         // Allocate a real column. Neither the controls nor the keyboard
         // caption cover the note or share its scrollable region.
@@ -632,6 +719,7 @@ impl Workspace {
                     .w_full()
                     .flex_1()
                     .min_h_0()
+                    .relative()
                     .child(
                         div()
                             .flex_1()
@@ -640,7 +728,8 @@ impl Workspace {
                             .overflow_hidden()
                             .child(content),
                     )
-                    .child(rail),
+                    .child(rail)
+                    .children(list),
             )
             .into_any_element()
     }

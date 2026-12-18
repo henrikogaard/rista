@@ -460,7 +460,7 @@ impl Workspace {
                     language.text("Cancel", "Avbryt"),
                     (
                         "export-choose",
-                        language.text("Choose destination…", "Velg målmappe…"),
+                        language.text("Choose destination…", "Velg plassering…"),
                     ),
                     confirm.clone(),
                 ))

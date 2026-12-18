@@ -4467,11 +4467,10 @@ impl Workspace {
         if save_result.is_err() {
             let target = self.docs[ix].entity.clone();
             let view = cx.entity();
-            let heading = format!(
-                "{} “{}”?",
-                self.tr("Discard unsaved changes to", "Forkast ulagrede endringer i"),
-                title
-            );
+            let heading = match self.settings.language {
+                Language::English => format!("Discard unsaved changes to “{title}”?"),
+                Language::Norwegian => format!("Forkast ulagrede endringer i «{title}»?"),
+            };
             let description = if target.read(cx).is_untitled() {
                 self.tr(
                     "This note has no file yet. Cancel to keep writing or save it.",
@@ -15645,6 +15644,7 @@ impl Render for Workspace {
         // Escape and typing stay with the focused editor.
         if window.last_input_was_keyboard() || cx.has_active_drag() {
             self.peek = None;
+            self.close_heading_lists();
         }
         if self.panel_active(Panel::Graph) && self.graph_dock.is_none() {
             self.ensure_graph_dock(window, cx);

@@ -5,11 +5,11 @@ use crate::extensions::v2::{self, Access, Action, Capability, Choices, Installed
 use gpui_kit::component::checkbox::Checkbox;
 
 pub(super) fn describe_command(command: &v2::Command, lang: Language) -> String {
+    let (open, close) = lang.pick(("“", "”"), ("«", "»"));
+    let quoted = |verb: &str, text: &str| format!("{verb} {open}{text}{close}");
     let description = match &command.action {
-        Action::Insert(text) => {
-            format!("{} “{}”", lang.text("Insert", "Sett inn"), text.text(lang))
-        }
-        Action::Message(text) => format!("{} “{}”", lang.text("Show", "Vis"), text.text(lang)),
+        Action::Insert(text) => quoted(lang.text("Insert", "Sett inn"), text.text(lang)),
+        Action::Message(text) => quoted(lang.text("Show", "Vis"), text.text(lang)),
         Action::Panel(id) => format!("{} {id}", lang.text("Open panel", "Åpne panel")),
     };
     format!("{} · {description}", command.name.text(lang))

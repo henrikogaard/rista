@@ -471,6 +471,11 @@ impl Workspace {
         if note || history || !overflow.is_empty() {
             row = row.child(self.more_tools(Bar::Document, overflow, Some((group, mode)), cx));
         }
+        // With notes side by side, every pane has the same tools. Those of
+        // the pane in use lead, and the others wait under the pointer.
+        if group != self.layout.focused() {
+            row = row.opacity(RESTING_TOOLS).hover(|row| row.opacity(1.));
+        }
         Some(row)
     }
 
@@ -707,6 +712,10 @@ fn workspace_tool_count(width: Pixels, pinned: usize) -> usize {
         pinned
     }
 }
+
+/// How far the tools of a pane that is not in use step back. An icon keeps
+/// three to one against the surface in the light and dark palettes.
+const RESTING_TOOLS: f32 = 0.7;
 
 /// Reserve one full hit target for overflow. Keep the user's pin order
 /// even when the visible actions include several separated mode groups.

@@ -1898,6 +1898,30 @@ mod tests {
     }
 
     #[test]
+    fn menu_items_follow_the_language_and_the_titles_stay_english() {
+        let english = crate::menus(super::Language::English, true);
+        let norwegian = crate::menus(super::Language::Norwegian, true);
+        assert_eq!(english.len(), norwegian.len());
+        for (en, nb) in english.iter().zip(&norwegian) {
+            // macOS finds File, Edit, View and Window by these names.
+            assert_eq!(en.name, nb.name);
+            assert_eq!(en.items.len(), nb.items.len());
+            for (en, nb) in en.items.iter().zip(&nb.items) {
+                match (en, nb) {
+                    (
+                        gpui_kit::MenuItem::Action { name: en, .. },
+                        gpui_kit::MenuItem::Action { name: nb, .. },
+                    ) => assert_ne!(en, nb, "{en} has no Norwegian name"),
+                    (gpui_kit::MenuItem::SystemMenu(en), gpui_kit::MenuItem::SystemMenu(nb)) => {
+                        assert_ne!(en.name, nb.name)
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    #[test]
     fn discovery_conflict_names_both_actions_in_each_language() {
         let config =
             parse_config(r#"{"version":1,"bindings":{"quick_open":"secondary-k"}}"#).unwrap();
