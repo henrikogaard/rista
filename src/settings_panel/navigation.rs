@@ -790,8 +790,16 @@ impl Render for SettingsView {
             // first control. The categories sit between the search and the page.
             let search = self.active_search().focus_handle(cx);
             let pane = self.nav.pane.clone();
+            // The shortcut filter is the first control of its own page, so
+            // the step starts from the filter and lands on the first command.
+            let filter = self.filtering_shortcuts();
             window.on_next_frame(move |window, cx| {
-                if search.is_focused(window) {
+                if !search.is_focused(window) {
+                    return;
+                }
+                if filter {
+                    window.focus_next(cx);
+                } else {
                     enter_page(pane, 3, window, cx);
                 }
             });
