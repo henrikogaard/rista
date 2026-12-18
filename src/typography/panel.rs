@@ -22,6 +22,7 @@ pub(crate) fn panel(
                 session: Session::default(),
                 section: 0,
                 rows: Vec::new(),
+                shown: None,
                 notice: String::new(),
             };
             panel.controls(window, cx);
@@ -67,6 +68,9 @@ struct Panel {
     session: Session,
     section: usize,
     rows: Vec<(&'static str, Vec<Field>)>,
+    /// The choices the selectors were made from. Other controls on the
+    /// same settings page change some of them too.
+    shown: Option<Choices>,
     notice: String,
 }
 
@@ -76,6 +80,7 @@ impl Panel {
             return;
         };
         let s = ws.read(cx).preference_settings(cx).clone();
+        self.shown = Some(Choices::from(&s));
         let t = &s.typography;
         let l = s.language;
         let auto = l.text("Auto", "Auto");
@@ -360,6 +365,8 @@ impl Panel {
             patch(&mut settings);
             let next = Choices::from(&settings);
             if next != before {
+                // The selector that was used already shows the new value.
+                self.shown = Some(next.clone());
                 self.session.record(before, next);
                 ws.apply_preference_settings(settings, window, cx);
             }
@@ -427,6 +434,11 @@ impl Render for Panel {
         let Some(ws) = self.workspace.upgrade() else {
             return div();
         };
+        // A size or a font chosen elsewhere on the page must show here too.
+        let current = Choices::from(ws.read(cx).preference_settings(cx));
+        if self.shown.as_ref() != Some(&current) {
+            self.controls(window, cx);
+        }
         let ws = ws.read(cx);
         let s = ws.preference_settings(cx);
         let l = s.language;

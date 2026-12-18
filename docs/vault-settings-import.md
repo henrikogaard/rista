@@ -6,7 +6,7 @@ On first opening a vault with an `.obsidian` folder, Rísta offers a preview onc
 
 ## Check compatibility
 
-Run **Check vault compatibility** in the command palette. It opens **Compatibility** on the [Maintenance page](folder-pages.md#maintenance), where the result stays beside your notes. The optional check runs in the background against the files on disk. Save pending edits before checking them. **Check again** rereads the notes, and **Import vault settings…** opens the preview.
+Run **Check vault compatibility** in the command palette. It opens **Compatibility** on the [Maintenance page](folder-pages.md#maintenance), where the result stays beside your notes. The optional check runs in the background against the files on disk. Save pending edits before checking them. **Check again** rereads the notes and the list of enabled plugins, and **Import vault settings…** opens the preview.
 
 The preview offers the same check. Choose **Check compatibility** there, return to **Settings** to stop a running check or close the dialog to cancel. Reopen the preview to refresh preferences and enabled plugin IDs.
 
