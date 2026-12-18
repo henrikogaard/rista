@@ -204,6 +204,8 @@ into a test vault. Open the folder to see two pinned notes. Open
   a calendar, or a timeline.
 - Filters, formulas, relations, and rollups — with every value still living in
   the notes themselves.
+- Right-click a view's tab or a column heading to group, sort, filter, choose
+  columns or summarise. **Filter** and **+ View** sit above the rows.
 - `.canvas` boards stay smooth when zoomed out: below 35% zoom, cards draw as
   flat shapes and edges as straight lines.
 
@@ -387,7 +389,8 @@ views:
 ```
 
 Open it from the file tree. Rows come from your notes; properties remain in
-their frontmatter. See [structured reports](docs/structured-reports.md) for
+their frontmatter. To change the view without editing the file, right-click
+its tab or a column heading. See [structured reports](docs/structured-reports.md) for
 the supported Bases and Dataview syntax, examples and limitations.
 
 ### Find and replace in a note

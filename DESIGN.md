@@ -197,6 +197,14 @@ fallback such as Menlo.
   command's shortcut on the right. Open a menu from its button, aligned to
   its edge, so it never covers the button. Put the destructive row last,
   after a separator. Choices that need more input end in **…**.
+- **Databases** — a view's choices are menus beside what they change:
+  right-click a view's tab or a column heading, or use **Filter**, **+ View**
+  and the **+** at the end of the headings. A list of properties opens as a
+  submenu under Properties, File and Formulas. Only a typed value, such as a
+  name, a number or a formula, asks in a prompt. Name a file field in words
+  (Modified, not `file.mtime`) and write a filter as a sentence. Marks that
+  carry meaning (ticks, today, calendar and timeline entries) use the primary
+  colour.
 - **Messages** — a small neutral card above the status bar says what just
   happened. It goes away by itself, sooner for a short message, and a click
   dismisses it. Keep the accent and warning colours out of it.

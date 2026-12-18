@@ -6,6 +6,23 @@ the checkbox. Edit the original definition in Source (⌘2). Reports use
 saved files and refresh when the vault detects edits, moves or new notes.
 Viewing a report leaves Markdown, Base definitions and unknown keys intact.
 
+## Change a view without editing the file
+
+In a `.base` file, right-click a view's tab to rename or duplicate it, group
+or sort its rows, choose its columns, add or remove filters and set a row
+limit. A calendar and a timeline also offer **Date from**, and cards and a
+board **Picture from**, **Picture fit** and **Picture shape…**. Right-click a
+column heading to sort, rename, insert a column beside it, summarise, edit a
+formula, set a width or hide it. **Filter**, **+ View** and the **+** at the
+end of the headings open the same lists. Each choice writes the matching key
+to the file, and Source shows the result. A report inside a note is read-only:
+edit its fence in Source.
+
+A file field is named in words, such as Modified for `file.mtime`, unless the
+file gives it a name under `properties`. A filter the app wrote reads as a
+sentence above the rows, such as "status is Done". Any other filter shows as
+its expression.
+
 ## Compatibility
 
 | Feature | Native `.base` files and `base` fences | `dataview` fences |
