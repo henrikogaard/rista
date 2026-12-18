@@ -122,6 +122,8 @@ mod template_workflows;
 use template_workflows::{Problem as TemplateProblem, Rule as TemplateRule};
 #[path = "tools_panel.rs"]
 mod tools_panel;
+#[path = "vault_care.rs"]
+mod vault_care;
 #[path = "web_clip_panel.rs"]
 mod web_clip_panel;
 #[path = "welcome.rs"]
@@ -416,6 +418,10 @@ pub struct Workspace {
     needs_standalone_fs_check: bool,
     standalone_fs_task: Option<Task<()>>,
     focus_fallback_pending: bool,
+    /// The agenda page, kept so it opens as the reader left it.
+    agenda: Option<Entity<agenda::Agenda>>,
+    /// The Maintenance page, kept for the same reason.
+    care: Option<Entity<vault_care::Care>>,
     pending_editor_focus: Option<(Entity<Document>, Option<usize>)>,
     pending_preview_history: Vec<(Entity<Document>, Box<dyn Action>)>,
     preview_history_scheduled: bool,
@@ -1123,7 +1129,7 @@ impl PaletteCmd {
             ProjectSearch => "Søk i hvelvets innhold",
             Graph => "Åpne graf",
             LocalGraph => "Åpne lokal graf",
-            LinkHealth => "Lenkehelse…",
+            LinkHealth => "Sjekk lenker",
             ToggleLocalGraphPanel => "Vis/skjul lokalt grafpanel",
             ToggleAgentPanel => "Vis/skjul agentpanel",
             MoveLineUp => "Flytt linje opp",
@@ -1159,15 +1165,15 @@ impl PaletteCmd {
             InsertFootnote => "Sett inn fotnote",
             DeleteLine => "Slett linje",
             PageHistory => "Åpne sidehistorikk",
-            RestoreDeleted => "Gjenopprett slettet notat",
-            BrowseAttachments => "Bla gjennom vedlegg…",
-            UnusedAttachments => "Ubrukte vedlegg…",
+            RestoreDeleted => "Gjenopprett slettede filer",
+            BrowseAttachments => "Bla gjennom vedlegg",
+            UnusedAttachments => "Ubrukte vedlegg",
             InsertTemplate => "Sett inn mal",
             DuplicateNote => "Dupliser notat",
             EditProperties => "Rediger egenskaper",
-            BrowseTags => "Bla gjennom emneknagger",
+            BrowseTags => "Vis emneknagger",
             Backlinks => "Vis tilbakelenker",
-            Outline => "Åpne disposisjon",
+            Outline => "Vis disposisjon",
             FocusRail => "Fokuser på overskriftslisten",
             ToggleRail => "Vis eller skjul overskriftslisten",
             WritingFocus => "Skrivefokus…",
@@ -1199,7 +1205,7 @@ impl PaletteCmd {
             ThemeGallery => "Temagalleri…",
             Settings => "Innstillinger",
             WritingTypography => "Skrift og sideoppsett…",
-            AssessVault => "Sjekk hvelvkompatibilitet…",
+            AssessVault => "Sjekk hvelvkompatibilitet",
             ExportSite => "Eksporter statisk nettsted…",
             ImportVaultSettings => "Importer hvelvinnstillinger…",
             CloseFolder => "Lukk mappe",
@@ -1669,17 +1675,17 @@ impl PaletteCmd {
             ),
             RestoreDeleted => (
                 assets::IconName::ArchiveRestore,
-                "Restore deleted files…",
+                "Restore deleted files",
                 &["trash", "recover", "undelete"],
             ),
             BrowseAttachments => (
                 assets::IconName::File,
-                "Browse attachments…",
+                "Browse attachments",
                 &["images", "pdf", "references", "vedlegg", "files"],
             ),
             UnusedAttachments => (
                 assets::IconName::Image,
-                "Unused attachments…",
+                "Unused attachments",
                 &["images", "orphans", "cleanup", "attachments"],
             ),
             InsertTemplate => (
@@ -1699,7 +1705,7 @@ impl PaletteCmd {
             ),
             BrowseTags => (
                 assets::IconName::Tags,
-                "Browse tags…",
+                "Show tags",
                 &["tags", "labels", "topics"],
             ),
             Backlinks => (
@@ -1709,7 +1715,7 @@ impl PaletteCmd {
             ),
             Outline => (
                 assets::IconName::List,
-                "Document outline…",
+                "Show outline",
                 &["outline", "headings", "sections", "toc", "jump"],
             ),
             FocusRail => (
@@ -1922,7 +1928,7 @@ impl PaletteCmd {
             ),
             AssessVault => (
                 assets::IconName::FolderSearch,
-                "Check vault compatibility…",
+                "Check vault compatibility",
                 &[
                     "obsidian",
                     "migration",
@@ -1957,7 +1963,7 @@ impl PaletteCmd {
             ),
             LinkHealth => (
                 assets::IconName::Waypoints,
-                "Link health…",
+                "Check links",
                 &["links", "broken", "orphans", "missing"],
             ),
             ToggleLocalGraphPanel => (
@@ -2196,6 +2202,8 @@ impl Workspace {
             needs_standalone_fs_check: false,
             standalone_fs_task: None,
             focus_fallback_pending: false,
+            agenda: None,
+            care: None,
             pending_editor_focus: None,
             pending_preview_history: Vec::new(),
             preview_history_scheduled: false,
@@ -2496,6 +2504,8 @@ impl Workspace {
         self.move_undo.clear();
         self.external_moves.clear();
         self.inbox_undo.clear();
+        self.agenda = None;
+        self.care = None;
         self.select_preferences(Some(&root), window, cx);
         self.explorer_search
             .update(cx, |input, cx| input.set_value("", window, cx));
@@ -2562,6 +2572,8 @@ impl Workspace {
         self.nav_pos = 0;
         self.nav_suppress = false;
         self.external_moves.clear();
+        self.agenda = None;
+        self.care = None;
         self.vault.update(cx, |vault, cx| vault.close(cx));
         self.terminals.clear();
         self.active_terminal = None;
@@ -2902,8 +2914,12 @@ impl Workspace {
             graph.read(cx).focus_handle(cx).focus(window, cx);
             return;
         }
-        if self.folder.is_some() {
-            self.focus_handle.focus(window, cx);
+        if let Some(page) = &self.folder {
+            match &page.tool {
+                // Tab then goes on inside the tool's page.
+                Some(tool) => tool.focus.focus(window, cx),
+                None => self.focus_handle.focus(window, cx),
+            }
             return;
         }
         if let Some(doc) = self.active_doc() {
@@ -3923,6 +3939,12 @@ impl Workspace {
     }
 
     fn nav_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Tasks and Maintenance are not places in the history. Back leaves
+        // one for where the reader was.
+        if self.tool_page().is_some() && !self.nav_stack.is_empty() {
+            self.visit_history(window, cx);
+            return;
+        }
         if self.nav_pos == 0 {
             return;
         }
@@ -4145,7 +4167,12 @@ impl Workspace {
     pub(crate) fn persist_tabs(&mut self, cx: &mut Context<Self>) {
         self.peek = None;
         self.sync_active_facade();
-        self.settings.active_folder = self.folder.as_ref().map(|p| p.path.clone());
+        // A tool page is not a folder to come back to.
+        self.settings.active_folder = self
+            .folder
+            .as_ref()
+            .filter(|page| page.tool.is_none())
+            .map(|page| page.path.clone());
         self.sync_graph_active(cx);
         for (doc, token) in self.docs.iter().zip(self.doc_tokens.iter().copied()) {
             self.layout
@@ -9237,6 +9264,24 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The compatibility check is a part of the Maintenance page.
+        if scan && !first_offer {
+            self.open_care(Some(vault_care::Part::Compatibility), window, cx);
+            return;
+        }
+        if let Some(plan) = self.vault_import_plan(first_offer, window, cx) {
+            self.show_vault_import_preview(plan, first_offer, scan, window, cx);
+        }
+    }
+
+    /// What this vault's own settings would change here. A vault that
+    /// cannot be read reports why and gives no plan.
+    fn vault_import_plan(
+        &mut self,
+        first_offer: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<crate::vault_settings_import::ImportPlan> {
         let Some(root) = self.vault.read(cx).root.clone() else {
             self.note_status(
                 self.tr(
@@ -9245,7 +9290,7 @@ impl Workspace {
                 ),
                 cx,
             );
-            return;
+            return None;
         };
         let mut plan = match crate::vault_settings_import::plan_import(&root, &self.settings) {
             Ok(plan) => plan,
@@ -9276,15 +9321,15 @@ impl Workspace {
                     window,
                     cx,
                 );
-                return;
+                return None;
             }
         };
         plan.hotkey_baseline =
             crate::hotkeys::imported_bindings_snapshot(cx, &plan.root, &plan.hotkeys);
         if first_offer && !plan.has_sources() && !root.join(".obsidian").is_dir() {
-            return;
+            return None;
         }
-        self.show_vault_import_preview(plan, first_offer, scan, window, cx);
+        Some(plan)
     }
 
     fn import_category_label(
@@ -10514,137 +10559,12 @@ impl Workspace {
             dialog
                 .named_dialog(
                     language.text("Page history", "Sidehistorikk"),
-                    DialogSize::Medium,
+                    DialogSize::Large,
                     language,
                     cx,
                 )
                 .overlay_closable(true)
                 .child(view.clone())
-        });
-    }
-
-    /// Scan the vault for broken links and orphans and present the report.
-    fn show_link_health(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let vault = self.vault.read(cx);
-        let health = vault.link_health();
-        let root = vault.root.clone();
-        let language = self.settings.language;
-        let view = cx.entity();
-        window.open_dialog(cx, move |dialog, _window, cx| {
-            let theme = cx.theme();
-            let row = |id: (&'static str, usize), path: &Path, target: Option<&str>| {
-                let source = root
-                    .as_deref()
-                    .and_then(|root| path.strip_prefix(root).ok())
-                    .unwrap_or(path);
-                let name = path.file_name().unwrap_or_default().to_string_lossy();
-                let folder = source.parent().filter(|dir| !dir.as_os_str().is_empty());
-                let suffix = target
-                    .map(|target| format!(" → {target}"))
-                    .unwrap_or_default();
-                let view = view.clone();
-                let path = path.to_owned();
-                h_flex()
-                    .id(id)
-                    .named_action(format!("{}{suffix}", source.display()), theme.ring)
-                    .w_full()
-                    .px_3()
-                    .py_1p5()
-                    .gap_2()
-                    .rounded(theme.radius)
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme.muted))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_label()
-                            .text_color(theme.foreground)
-                            .truncate()
-                            .child(format!("{name}{suffix}")),
-                    )
-                    .when_some(folder, |row, folder| {
-                        row.child(
-                            div()
-                                .max_w(relative(0.5))
-                                .text_caption()
-                                .text_color(theme.muted_foreground)
-                                .truncate()
-                                .child(folder.display().to_string()),
-                        )
-                    })
-                    .on_click(move |_, window, cx| {
-                        window.close_dialog(cx);
-                        view.update(cx, |this, cx| {
-                            this.open_path(path.clone(), window, cx);
-                        });
-                    })
-            };
-            let mut list = v_flex().w_full().py_1().gap_1();
-            if health.is_empty() {
-                list = list.child(
-                    div()
-                        .px_3()
-                        .py_2()
-                        .text_label()
-                        .text_color(theme.muted_foreground)
-                        .child(language.text(
-                            "No broken links or orphan notes.",
-                            "Ingen ødelagte lenker eller foreldreløse notater.",
-                        )),
-                );
-            }
-            if !health.broken.is_empty() {
-                list = list.child(
-                    div()
-                        .px_3()
-                        .pt_2()
-                        .text_caption()
-                        .text_color(theme.muted_foreground)
-                        .child(format!(
-                            "{} ({})",
-                            language.text("Broken links", "Ødelagte lenker"),
-                            health.broken.len()
-                        )),
-                );
-                for (index, broken) in health.broken.iter().enumerate() {
-                    list = list.child(row(
-                        ("broken-link", index),
-                        &broken.source,
-                        Some(&broken.target),
-                    ));
-                }
-            }
-            if !health.orphans.is_empty() {
-                list = list.child(
-                    div()
-                        .px_3()
-                        .pt_2()
-                        .text_caption()
-                        .text_color(theme.muted_foreground)
-                        .child(format!(
-                            "{} ({})",
-                            language.text("Orphan notes", "Foreldreløse notater"),
-                            health.orphans.len()
-                        )),
-                );
-                for (index, orphan) in health.orphans.iter().enumerate() {
-                    list = list.child(row(("orphan-note", index), orphan, None));
-                }
-            }
-            dialog
-                .named_dialog(
-                    language.text("Link health", "Lenkehelse"),
-                    DialogSize::Medium,
-                    language,
-                    cx,
-                )
-                .overlay_closable(true)
-                .child(
-                    gpui_kit::component::scroll::ScrollableElement::overflow_y_scrollbar(
-                        list.max_h(px(400.)),
-                    ),
-                )
         });
     }
 
@@ -10654,71 +10574,24 @@ impl Workspace {
             self.note_status(self.tr("Open a note first", "Åpne et notat først"), cx);
             return;
         };
+        // A canvas or a database has no properties block to edit.
+        if !crate::folder::home::is_note(&doc.read(cx).path) {
+            self.note_status(
+                self.tr("Only notes have properties", "Bare notater har egenskaper"),
+                cx,
+            );
+            return;
+        }
         let schema = self.vault.read(cx).property_schema.clone();
         properties::open_properties(doc, schema, self.settings.language, window, cx);
     }
 
-    /// List every `#tag` and `tags:` entry in the vault; clicking one
-    /// opens project search scoped to it.
-    fn show_tags(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let tags = self.vault.read(cx).tags.clone();
-        let language = self.settings.language;
-        let workspace = cx.entity();
-        window.open_dialog(cx, move |dialog, _window, cx| {
-            let theme = cx.theme();
-            let mut list = v_flex().w_full();
-            if tags.is_empty() {
-                list = list.child(empty_state(
-                    assets::IconName::Hash,
-                    language.text("No tags yet", "Ingen emneknagger ennå"),
-                    language.text(
-                        "Write #tag in a note, or add tags to its properties.",
-                        "Skriv #emneknagg i et notat, eller legg dem til i egenskapene.",
-                    ),
-                    cx,
-                ));
-            }
-            for (ix, (tag, count)) in tags.iter().enumerate() {
-                let query = format!("#{tag}");
-                let workspace = workspace.clone();
-                list = list.child(
-                    picker_row(("tag-row", ix), None, format!("#{tag}"), None, false, cx)
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_caption()
-                                .text_color(theme.muted_foreground)
-                                .child(count.to_string()),
-                        )
-                        .on_click(move |_, window, cx| {
-                            let workspace = workspace.clone();
-                            let query = query.clone();
-                            window.close_dialog(cx);
-                            window.defer(cx, move |window, cx| {
-                                search::open_project_search_for(
-                                    workspace,
-                                    Some(query.as_str()),
-                                    window,
-                                    cx,
-                                );
-                            });
-                        }),
-                );
-            }
-            dialog
-                .named_dialog(
-                    language.text("Tags", "Emneknagger"),
-                    DialogSize::Small,
-                    language,
-                    cx,
-                )
-                .overlay_closable(true)
-                .child(
-                    gpui_kit::component::scroll::ScrollableElement::overflow_y_scrollbar(
-                        list.max_h(px(360.)),
-                    ),
-                )
-        });
+    /// The vault's tags are a panel in the inspector; a tag there opens
+    /// the search for it.
+    fn show_tags(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.tags_open = true;
+        self.settings.panes.tags = true;
+        self.show_panel(Panel::Tags, cx);
     }
 
     /// Mentions-pane data for the active document, cached per vault
@@ -11207,84 +11080,6 @@ impl Workspace {
 
     /// List vault trash entries; clicking one restores it to its
     /// original path.
-    fn show_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(root) = self.vault.read(cx).root.clone() else {
-            return;
-        };
-        let entries = crate::history::trash_entries(&root);
-        let language = self.settings.language;
-        let view = cx.entity();
-        window.open_dialog(cx, move |dialog, _window, cx| {
-            let mut list = v_flex().w_full().py_1();
-            if entries.is_empty() {
-                list = list.child(
-                    empty_state(
-                        assets::IconName::Trash,
-                        language.text("The trash is empty", "Papirkurven er tom"),
-                        language.text(
-                            "Notes you delete wait here until you restore them.",
-                            "Notater du sletter, ligger her til du henter dem tilbake.",
-                        ),
-                        cx,
-                    ),
-                );
-            }
-            for (ix, entry) in entries.iter().enumerate() {
-                let deleted_at: u64 = entry
-                    .trashed
-                    .split("--")
-                    .next()
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or_default();
-                let root = root.clone();
-                let trashed = entry.trashed.clone();
-                let view = view.clone();
-                list =
-                    list.child(
-                        picker_row(
-                            ("trash-row", ix),
-                            None,
-                            entry.original.clone(),
-                            Some(
-                                format!(
-                                    "{} {}",
-                                    language.text("Deleted", "Slettet"),
-                                    crate::history::format_epoch(deleted_at)
-                                )
-                                .into(),
-                            ),
-                            false,
-                            cx,
-                        )
-                        .aria_label(format!(
-                            "{} {}",
-                            language.text("Restore", "Gjenopprett"),
-                            entry.original
-                        ))
-                            .on_click(move |_, window, cx| {
-                                let restored = crate::history::restore(&root, &trashed);
-                                view.update(cx, |this, cx| {
-                                    if restored.is_err() {
-                                        this.note_status(this.tr("Cannot restore. Check the original location and file availability.", "Kan ikke gjenopprette. Kontroller originalplasseringen og tilgangen til filen."), cx);
-                                    }
-                                    this.vault.update(cx, |vault, cx| vault.refresh(cx));
-                                    this.refocus(window, cx);
-                                });
-                                window.close_dialog(cx);
-                            }),
-                    );
-            }
-            dialog
-                .named_dialog(language.text("Restore deleted files", "Gjenopprett slettede filer"), DialogSize::Small, language, cx)
-                .overlay_closable(true)
-                .child(
-                    gpui_kit::component::scroll::ScrollableElement::overflow_y_scrollbar(
-                        list.max_h(px(360.)),
-                    ),
-                )
-        });
-    }
-
     fn delete_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.vault.read(cx).root.clone() else {
             return;
@@ -11852,7 +11647,9 @@ impl Workspace {
             .unwrap_or_else(|| "Rísta".to_string());
         let collapsed = !sidebar_visible;
         let compact_tabs = width < px(840.) && self.single_editor_group() && self.docs.len() > 2;
-        let can_back = self.nav_pos > 0;
+        // Back also leaves Tasks or Maintenance for the note behind it.
+        let can_back =
+            self.nav_pos > 0 || (self.tool_page().is_some() && !self.nav_stack.is_empty());
         let can_forward = self.nav_pos + 1 < self.nav_stack.len();
         let left_pad = if cfg!(target_os = "macos") {
             if window.is_fullscreen() {
@@ -13246,7 +13043,12 @@ impl Workspace {
             .folder
             .as_ref()
             .zip(vault_root.as_ref())
-            .is_some_and(|(page, root)| &page.path == root);
+            .is_some_and(|(page, root)| page.tool.is_none() && &page.path == root);
+        let inbox_active = self
+            .folder
+            .as_ref()
+            .is_some_and(|page| page.tool.is_none() && self.is_inbox_page(page, cx));
+        let agenda_active = self.tool_page() == Some(folder_dashboard::ToolKind::Agenda);
         let show_controls =
             self.explorer_search_open || filter_active || !self.move_undo.is_empty();
 
@@ -13351,10 +13153,14 @@ impl Workspace {
                         })),
                     )
                     .child(
-                        rail_tool(
-                            "workspace-inbox",
-                            assets::IconName::Inbox,
-                            self.tr("Inbox", "Innboks"),
+                        ui.choice(
+                            rail_tool(
+                                "workspace-inbox",
+                                assets::IconName::Inbox,
+                                self.tr("Inbox", "Innboks"),
+                            ),
+                            inbox_active,
+                            cx,
                         )
                         // The count needs its own room beside the icon.
                         .when(inbox_count > 0, |button| {
@@ -13369,15 +13175,17 @@ impl Workspace {
                         })),
                     )
                     .child(
-                        rail_tool(
-                            "workspace-tasks",
-                            assets::IconName::ListTodo,
-                            self.tr("Tasks", "Oppgaver"),
+                        ui.choice(
+                            rail_tool(
+                                "workspace-tasks",
+                                assets::IconName::ListTodo,
+                                self.tr("Tasks", "Oppgaver"),
+                            ),
+                            agenda_active,
+                            cx,
                         )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.tasks_open = true;
-                            this.settings.panes.tasks = true;
-                            this.show_panel(Panel::Tasks, cx);
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.show_agenda(window, cx);
                         })),
                     )
                     .child(
@@ -14029,7 +13837,6 @@ impl Workspace {
                 this.children(render_linked_mentions(
                     doc,
                     page,
-                    self.vault.read(cx).root.as_deref(),
                     self.settings.language,
                     view.downgrade(),
                     cx,
@@ -16576,32 +16383,33 @@ fn folder_accent_color(name: &str, theme: &gpui_kit::component::ThemeColor) -> H
     palette[hash % palette.len()].opacity(0.85)
 }
 
-/// Keep the footer in the same reading column as Properties in both Live and Preview.
+/// The note's last line: how many notes link here. The list itself is the
+/// inspector's Links panel, which this opens. Keep the footer in the same
+/// reading column as Properties in both Live and Preview.
 pub(crate) fn render_linked_mentions(
     doc: &Entity<Document>,
     page: crate::typography::Page,
-    root: Option<&Path>,
     language: Language,
     view: WeakEntity<Workspace>,
     cx: &App,
 ) -> Option<Div> {
-    let mentions = &doc.read(cx).linked_mentions;
-    if mentions.is_empty() {
+    let count = doc.read(cx).linked_mentions.len();
+    if count == 0 {
         return None;
     }
-    let open = doc.read(cx).mentions_open;
     let ui = Metrics::get(cx);
     let theme = cx.theme().colors;
     let title = language.text("Backlinks", "Tilbakelenker");
-    let radius = cx.theme().radius;
     let source = doc.entity_id();
-    let toggle_doc = doc.clone();
-    let toggle_view = view.clone();
-    let toggle = h_flex()
-        .id("mentions-toggle")
-        .named_action(title, theme.ring)
-        .aria_expanded(open)
-        .aria_value(mentions.len().to_string())
+    let entry = h_flex()
+        .id("mentions-entry")
+        .named_action(
+            format!(
+                "{title} · {count} · {}",
+                language.text("Show in the inspector", "Vis i inspektøren")
+            ),
+            theme.ring,
+        )
         .w_full()
         .min_h(ui.row)
         .py_1()
@@ -16609,133 +16417,35 @@ pub(crate) fn render_linked_mentions(
         .items_center()
         .text_size(ui.label)
         .text_color(theme.muted_foreground)
-        .rounded(radius)
+        .rounded(cx.theme().radius)
         .cursor_pointer()
         .hover(move |s| s.bg(theme.muted.opacity(0.55)))
-        .child(
-            Icon::new(if open {
-                assets::IconName::ChevronDown
-            } else {
-                assets::IconName::ChevronRight
-            })
-            .size_4(),
-        )
+        .child(Icon::new(assets::IconName::Link2).size_4())
         .child(ui.section(title, cx))
-        .child(mentions.len().to_string())
+        .child(count.to_string())
+        .child(div().flex_1())
+        .child(Icon::new(assets::IconName::PanelRightOpen).size_4())
         .on_click(move |_, _, cx| {
-            toggle_doc.update(cx, |doc, cx| {
-                doc.mentions_open = !doc.mentions_open;
-                cx.notify();
+            let _ = view.update(cx, |ws, cx| {
+                // Keyboard activation skips the pane's mouse-down handler.
+                let group = ws
+                    .docs
+                    .iter()
+                    .position(|d| d.entity.entity_id() == source)
+                    .and_then(|ix| ws.layout.group_for(ws.doc_tokens[ix]));
+                if let Some(group) = group {
+                    ws.focus_pane(group, cx);
+                }
+                ws.backlinks_open = true;
+                ws.show_panel(Panel::Links, cx);
             });
-            // Preview belongs to the workspace, while Live observes the document.
-            let _ = toggle_view.update(cx, |_, cx| cx.notify());
         });
     Some(
         page.column(v_flex().w_full().flex_none())
             .border_t_1()
             .border_color(theme.border.opacity(0.5))
-            .child(toggle)
-            .when(open, |footer| {
-                let rows = mentions.iter().enumerate().map(|(ix, path)| {
-                    let rel = root
-                        .and_then(|root| path.strip_prefix(root).ok())
-                        .unwrap_or(path);
-                    let title = rel
-                        .file_stem()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned();
-                    let folder = rel.parent().filter(|p| !p.as_os_str().is_empty());
-                    let target = path.clone();
-                    let view = view.clone();
-                    h_flex()
-                        .id(("mention-row", ix))
-                        .named_action(rel.to_string_lossy().into_owned(), theme.ring)
-                        .w_full()
-                        .flex_shrink_0()
-                        .min_h(ui.target)
-                        .gap(ui.gap)
-                        .items_center()
-                        .pl(px(16.) + ui.gap / 2.)
-                        .pr_1()
-                        .rounded(radius)
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(theme.muted.opacity(0.45)))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(ui.label)
-                                .text_color(theme.foreground)
-                                .child(title),
-                        )
-                        .when_some(folder, |row, folder| {
-                            row.child(
-                                div()
-                                    .max_w(relative(0.5))
-                                    .truncate()
-                                    .text_size(ui.caption)
-                                    .text_color(theme.muted_foreground)
-                                    .child(folder.to_string_lossy().into_owned()),
-                            )
-                        })
-                        .on_click(move |_, window, cx| {
-                            let _ = view.update(cx, |ws, cx| {
-                                // Keyboard activation skips the pane's mouse-down handler.
-                                let Some(ix) =
-                                    ws.docs.iter().position(|d| d.entity.entity_id() == source)
-                                else {
-                                    return;
-                                };
-                                if let Some(group) = ws.layout.group_for(ws.doc_tokens[ix]) {
-                                    ws.focus_pane(group, cx);
-                                    ws.open_document(target.clone(), window, cx);
-                                }
-                            });
-                        })
-                });
-                footer.child(MentionList {
-                    rows: rows.collect(),
-                })
-            }),
+            .child(entry),
     )
-}
-
-#[derive(IntoElement)]
-struct MentionList {
-    rows: Vec<Stateful<Div>>,
-}
-
-impl RenderOnce for MentionList {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let count = self.rows.len();
-        let state = window.use_keyed_state(("mention-list", count), cx, |_, cx| {
-            let handles: Vec<_> = (0..count)
-                .map(|_| cx.focus_handle().tab_index(0).tab_stop(true))
-                .collect();
-            (handles, ScrollHandle::new(), std::cell::Cell::new(None))
-        });
-        let (handles, scroll, previous) = state.read(cx);
-        let focused = handles.iter().position(|handle| handle.is_focused(window));
-        // Only reveal on focus changes so a wheel gesture can scroll away.
-        if previous.replace(focused) != focused {
-            if let Some(index) = focused {
-                scroll.scroll_to_item(index);
-            }
-        }
-        v_flex()
-            .id("mention-rows")
-            .max_h(Metrics::get(cx).target * 4.)
-            .overflow_y_scroll()
-            .track_scroll(scroll)
-            .children(
-                self.rows
-                    .into_iter()
-                    .zip(handles)
-                    .map(|(row, handle)| row.track_focus(handle)),
-            )
-    }
 }
 
 /// Whether the file is an `.base` database spec.

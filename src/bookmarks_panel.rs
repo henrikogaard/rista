@@ -513,7 +513,7 @@ impl Workspace {
                 root: root.unwrap_or_default(),
                 center: graph.read(cx).local_center_path(),
             }
-        } else if let Some(folder) = &self.folder {
+        } else if let Some(folder) = self.folder.as_ref().filter(|page| page.tool.is_none()) {
             let Some(root) = self.vault.read(cx).root.clone() else {
                 self.note_status(self.tr("Open a vault first", "Åpne et hvelv først"), cx);
                 return;

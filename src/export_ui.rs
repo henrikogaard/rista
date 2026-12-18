@@ -2,7 +2,167 @@ use super::*;
 use crate::export::{ExportError, Format, Options, Output, Paper, Style};
 use std::sync::Arc;
 
+/// Changes the file format in the export dialog that is already open.
+pub(super) type SetFormat = Rc<dyn Fn(Format, &mut Window, &mut App)>;
+
+/// What the Export window makes. The first three are files of the open note.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ExportKind {
+    Pdf,
+    Html,
+    Docx,
+    Page,
+    Site,
+}
+
+impl ExportKind {
+    const ALL: [Self; 5] = [Self::Pdf, Self::Html, Self::Docx, Self::Page, Self::Site];
+
+    fn of(format: Format) -> Self {
+        match format {
+            Format::Pdf => Self::Pdf,
+            Format::Html => Self::Html,
+            Format::Docx => Self::Docx,
+        }
+    }
+
+    fn format(self) -> Option<Format> {
+        match self {
+            Self::Pdf => Some(Format::Pdf),
+            Self::Html => Some(Format::Html),
+            Self::Docx => Some(Format::Docx),
+            Self::Page | Self::Site => None,
+        }
+    }
+
+    fn label(self, l: Language) -> &'static str {
+        match self {
+            Self::Pdf => "PDF",
+            Self::Html => "HTML",
+            Self::Docx => "Word",
+            Self::Page => l.text("Web page", "Nettside"),
+            Self::Site => l.text("Website", "Nettsted"),
+        }
+    }
+
+    /// One line on what the choice gives.
+    fn detail(self, l: Language) -> &'static str {
+        match self {
+            Self::Pdf => l.text(
+                "This note as fixed pages with its own fonts.",
+                "Dette notatet som faste sider med notatets skrifttyper.",
+            ),
+            Self::Html => l.text(
+                "This note as one offline page. Fonts depend on the device.",
+                "Dette notatet som én frakoblet nettside. Skrifttypene avhenger av enheten.",
+            ),
+            Self::Docx => l.text(
+                "This note as editable text on light pages. Fonts and page breaks may vary.",
+                "Dette notatet som redigerbar tekst på lyse sider. Skrifttyper og sideskift kan variere.",
+            ),
+            Self::Page => l.text(
+                "This note as a page in a local folder. You check it in your browser first, and can update or remove it later.",
+                "Dette notatet som en side i en lokal mappe. Du kontrollerer den i nettleseren først, og kan oppdatere eller fjerne den senere.",
+            ),
+            Self::Site => l.text(
+                "Notes you choose as a small website in a local folder.",
+                "Notater du velger, som et lite nettsted i en lokal mappe.",
+            ),
+        }
+    }
+}
+
+/// The row that makes the three export dialogs one window. A kind that
+/// needs another dialog swaps this one for it; `in_place` changes the file
+/// format without leaving.
+pub(super) fn export_kinds(
+    current: ExportKind,
+    language: Language,
+    workspace: &WeakEntity<Workspace>,
+    busy: bool,
+    in_place: Option<SetFormat>,
+    cx: &App,
+) -> Div {
+    let ui = Metrics::get(cx);
+    let note = workspace
+        .upgrade()
+        .is_some_and(|workspace| workspace.read(cx).has_note_to_export(cx));
+    let mut row = h_flex().flex_wrap().gap_1();
+    for (index, kind) in ExportKind::ALL.into_iter().enumerate() {
+        // PDF pages are laid out by the system's own printing.
+        if kind == ExportKind::Pdf && !cfg!(target_os = "macos") {
+            continue;
+        }
+        let available = kind == current || kind == ExportKind::Site || note;
+        let workspace = workspace.clone();
+        let in_place = in_place.clone();
+        row = row.child(
+            ui.choice(
+                Button::new(("export-kind", index))
+                    .ghost()
+                    .small()
+                    .label(kind.label(language)),
+                kind == current,
+                cx,
+            )
+            .disabled(busy || !available)
+            .when(!available, |button| {
+                button.tooltip(language.text("Open a note first", "Åpne et notat først"))
+            })
+            .on_click(move |_, window, cx| {
+                if kind == current {
+                    return;
+                }
+                if let (Some(format), Some(set)) = (kind.format(), &in_place) {
+                    set(format, window, cx);
+                    return;
+                }
+                window.close_dialog(cx);
+                let workspace = workspace.clone();
+                window.defer(cx, move |window, cx| {
+                    let _ = workspace.update(cx, |ws, cx| ws.open_export(kind, window, cx));
+                });
+            }),
+        );
+    }
+    v_flex().w_full().gap_1p5().child(row).child(
+        div()
+            .text_label()
+            .text_color(cx.theme().muted_foreground)
+            .child(current.detail(language)),
+    )
+}
+
 impl Workspace {
+    fn has_note_to_export(&self, cx: &App) -> bool {
+        self.active_doc()
+            .is_some_and(|doc| crate::folder::home::is_note(&doc.read(cx).path))
+    }
+
+    /// The Export window, on the kind the reader asked for.
+    pub(super) fn open_export(
+        &mut self,
+        kind: ExportKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match kind.format() {
+            Some(format) => self.export_note(format, window, cx),
+            None if kind == ExportKind::Page => self.publish_note(window, cx),
+            None => self.open_site_export(window, cx),
+        }
+    }
+
+    /// Export from a menu: PDF where the system can make one.
+    pub(super) fn export_from_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let kind = if cfg!(target_os = "macos") {
+            ExportKind::Pdf
+        } else {
+            ExportKind::Html
+        };
+        self.open_export(kind, window, cx);
+    }
+
     pub(super) fn export_note(
         &mut self,
         format: Format,
@@ -13,7 +173,11 @@ impl Workspace {
             self.note_status(ExportError::Unsupported.message(self.settings.language), cx);
             return;
         }
-        let Some(doc) = self.active_doc().cloned() else {
+        let Some(doc) = self
+            .active_doc()
+            .filter(|_| self.has_note_to_export(cx))
+            .cloned()
+        else {
             self.note_status(
                 self.tr("Open a Markdown note first", "Åpne et Markdown-notat først"),
                 cx,
@@ -21,41 +185,17 @@ impl Workspace {
             return;
         };
         let doc = doc.read(cx);
-        if !matches!(
-            crate::file_preview::extension(&doc.path).as_str(),
-            "md" | "markdown"
-        ) {
-            self.note_status(
-                self.tr("Open a Markdown note first", "Åpne et Markdown-notat først"),
-                cx,
-            );
-            return;
-        }
         let source = doc.path.clone();
         let text = doc.editor.read(cx).value().to_string();
         let root = doc.vault_root.clone();
         let files = self.vault.read(cx).attachment_path_snapshot();
         let language = self.settings.language;
         let note_style = doc.resolved_style.clone();
-        let title = match format {
-            Format::Pdf => language.text("Export PDF", "Eksporter PDF"),
-            Format::Html => language.text("Export HTML", "Eksporter HTML"),
-            Format::Docx => language.text("Export DOCX", "Eksporter DOCX"),
-        };
-        let detail = match format {
-            Format::Pdf => language.text(
-                "Fixed pages with the note’s fonts.",
-                "Faste sider med notatets skrifttyper.",
-            ),
-            Format::Html => language.text(
-                "One offline page. Fonts depend on the device.",
-                "Én frakoblet nettside. Skrifttypene avhenger av enheten.",
-            ),
-            Format::Docx => language.text(
-                "Editable text on light pages. Fonts and page breaks may vary.",
-                "Redigerbar tekst på lyse sider. Skrifttyper og sideskift kan variere.",
-            ),
-        };
+        let name = source
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
         // Parse the same unsaved snapshot as the export, once, off the UI thread.
         let summary = Rc::new(RefCell::new(String::new()));
         let expanded = Rc::new(std::cell::Cell::new(false));
@@ -73,20 +213,80 @@ impl Workspace {
         })
         .detach();
         let view = cx.entity();
+        let workspace = cx.weak_entity();
         let options = Rc::new(RefCell::new(Options {
             format,
             ..Default::default()
         }));
         let error = Rc::new(RefCell::new(None::<SharedString>));
         let margin = cx.new(|cx| InputState::new(window, cx).default_value("20"));
+        let confirm: DialogConfirm = Rc::new({
+            let (view, options, margin, error) =
+                (view.clone(), options.clone(), margin.clone(), error.clone());
+            move |_, window, cx| {
+                let value = margin
+                    .read(cx)
+                    .value()
+                    .replace(',', ".")
+                    .parse::<f64>()
+                    .ok();
+                let chosen = *options.borrow();
+                let opts = Options {
+                    // A page on a screen has no margins to get wrong.
+                    margin_mm: if chosen.format == Format::Html {
+                        Options::default().margin_mm
+                    } else {
+                        value.unwrap_or(f64::NAN)
+                    },
+                    ..chosen
+                };
+                if !opts.valid() {
+                    *error.borrow_mut() = Some(
+                        language
+                            .text(
+                                "Enter a margin between 5 and 50 mm.",
+                                "Skriv inn en marg mellom 5 og 50 mm.",
+                            )
+                            .into(),
+                    );
+                    window.refresh();
+                    return false;
+                }
+                let style = Style::new(&view.read(cx).settings, &note_style, opts.active_theme, cx);
+                let (view, source, text, root, files) = (
+                    view.clone(),
+                    source.clone(),
+                    text.clone(),
+                    root.clone(),
+                    files.clone(),
+                );
+                window.defer(cx, move |window, cx| {
+                    view.update(cx, |this, cx| {
+                        this.save_export_snapshot(
+                            source, text, root, files, style, opts, window, cx,
+                        );
+                    });
+                });
+                true
+            }
+        });
         self.refocus(window, cx);
-        window.open_alert_dialog(cx, move |dialog, window, cx| {
+        window.open_dialog(cx, move |dialog, _, cx| {
             let ui = Metrics::get(cx);
             let margin_label = language.text("Margins (mm, 5–50)", "Marger (mm, 5–50)");
-            let row = || h_flex().w_full().gap(ui.gap).flex_wrap().justify_between();
+            let row = || {
+                h_flex()
+                    .w_full()
+                    .min_h(ui.row)
+                    .gap(ui.gap)
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+            };
             let state = *options.borrow();
+            let format = state.format;
             let show_details = expanded.get();
-            let details_label = language.text("Format details", "Om formatet");
+            let details_label = language.text("What is exported", "Hva som eksporteres");
             let colors = cx.theme().colors;
             let mut paper = h_flex().gap_1();
             for (id, label, value) in [
@@ -132,144 +332,144 @@ impl Workspace {
                         }),
                 );
             }
+            let set_format: SetFormat = Rc::new({
+                let (options, error) = (options.clone(), error.clone());
+                move |format, window, _| {
+                    options.borrow_mut().format = format;
+                    *error.borrow_mut() = None;
+                    window.refresh();
+                }
+            });
+            let view = view.clone();
             dialog
-                .title(title)
-                .w(px(460.).min(window.viewport_size().width - px(32.)))
-                .button_props(
-                    gpui_kit::component::dialog::DialogButtonProps::default()
-                        .show_cancel(true)
-                        .cancel_text(language.text("Cancel", "Avbryt"))
-                        .ok_text(language.text("Choose destination…", "Velg målmappe…")),
+                .named_dialog(
+                    language.text("Export", "Eksporter"),
+                    DialogSize::Medium,
+                    language,
+                    cx,
                 )
                 .child(
                     v_flex()
-                        .gap(ui.gap)
+                        .gap(ui.inset)
                         .text_label()
-                        .when(!summary.borrow().is_empty(), |col| {
-                            col.child(div().id("export-summary").role(Role::Status)
-                                .aria_label(summary.borrow().clone())
-                                .child(summary.borrow().clone()))
-                        })
-                        .when(format != Format::Html, |col| {
-                            col.child(
-                                row()
-                                    .child(ui.section(language.text("Paper size", "Papirstørrelse"), cx))
-                                    .child(paper),
-                            )
-                            .child(
-                                row()
-                                    .child(ui.section(margin_label, cx))
-                                    .child(Input::new(&margin).aria_label(margin_label).w(px(100.))),
-                            )
-                        })
-                        .when(format != Format::Docx, |col| {
-                            col.child(row()
-                                .child(ui.section(language.text("Appearance", "Utseende"), cx))
-                                .child(theme))
-                        })
-                        .child(h_flex().child(
-                            h_flex().id("export-details")
-                                .named_action(details_label, colors.ring)
-                                .aria_expanded(show_details)
-                                .min_h(ui.row)
-                                .gap_1()
-                                .rounded(cx.theme().radius)
-                                .cursor_pointer()
-                                .text_size(ui.label)
-                                .text_color(colors.muted_foreground)
-                                .hover(move |style| style.text_color(colors.foreground))
-                                .child(Icon::new(if show_details {
-                                    assets::IconName::ChevronDown
-                                } else {
-                                    assets::IconName::ChevronRight
-                                }).with_size(ui.icon))
-                                .child(details_label)
-                                .on_click({
-                                    let expanded = expanded.clone();
-                                    move |_, window, _| {
-                                        expanded.set(!expanded.get());
-                                        window.refresh();
-                                    }
+                        .child(export_kinds(
+                            ExportKind::of(format),
+                            language,
+                            &workspace,
+                            false,
+                            Some(set_format),
+                            cx,
+                        ))
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .child(
+                                    row()
+                                        .child(ui.section(language.text("Note", "Notat"), cx))
+                                        .child(div().min_w_0().truncate().child(name.clone())),
+                                )
+                                .when(format != Format::Html, |col| {
+                                    col.child(
+                                        row()
+                                            .child(ui.section(
+                                                language.text("Paper size", "Papirstørrelse"),
+                                                cx,
+                                            ))
+                                            .child(paper),
+                                    )
+                                    .child(
+                                        row().child(ui.section(margin_label, cx)).child(
+                                            Input::new(&margin)
+                                                .small()
+                                                .aria_label(margin_label)
+                                                .w(px(100.)),
+                                        ),
+                                    )
+                                })
+                                .when(format != Format::Docx, |col| {
+                                    col.child(
+                                        row()
+                                            .child(ui.section(
+                                                language.text("Appearance", "Utseende"),
+                                                cx,
+                                            ))
+                                            .child(theme),
+                                    )
                                 }),
-                        ))
-                        .when(show_details, |col| col.child(
-                            v_flex().gap_1()
-                                .text_size(ui.caption)
-                                .text_color(colors.muted_foreground)
-                                .child(detail)
-                                .child(language.text(
-                                    "Only this note is exported, including unsaved edits. Choose a new filename.",
-                                    "Bare dette notatet eksporteres, også ulagrede endringer. Velg et nytt filnavn.",
-                                ))
-                                .child(language.text(
-                                    "Local images, math and Mermaid become pictures. Unavailable content appears as a placeholder or source text.",
-                                    "Lokale bilder, matematikk og Mermaid blir bilder. Utilgjengelig innhold vises som plassholder eller kildetekst.",
-                                )),
-                        ))
+                        )
+                        .when(!summary.borrow().is_empty(), |col| {
+                            col.child(
+                                div()
+                                    .id("export-summary")
+                                    .role(Role::Status)
+                                    .aria_label(summary.borrow().clone())
+                                    .child(summary.borrow().clone()),
+                            )
+                        })
+                        .child(
+                            h_flex().child(
+                                h_flex()
+                                    .id("export-details")
+                                    .named_action(details_label, colors.ring)
+                                    .aria_expanded(show_details)
+                                    .min_h(ui.row)
+                                    .gap_1()
+                                    .rounded(cx.theme().radius)
+                                    .cursor_pointer()
+                                    .text_size(ui.label)
+                                    .text_color(colors.muted_foreground)
+                                    .hover(move |style| style.text_color(colors.foreground))
+                                    .child(
+                                        Icon::new(if show_details {
+                                            assets::IconName::ChevronDown
+                                        } else {
+                                            assets::IconName::ChevronRight
+                                        })
+                                        .with_size(ui.icon),
+                                    )
+                                    .child(details_label)
+                                    .on_click({
+                                        let expanded = expanded.clone();
+                                        move |_, window, _| {
+                                            expanded.set(!expanded.get());
+                                            window.refresh();
+                                        }
+                                    }),
+                            ),
+                        )
+                        .when(show_details, |col| {
+                            col.child(
+                                v_flex()
+                                    .gap_1()
+                                    .text_color(colors.muted_foreground)
+                                    .child(language.text(
+                                        "Only this note is exported, including unsaved edits. Choose a new filename.",
+                                        "Bare dette notatet eksporteres, også ulagrede endringer. Velg et nytt filnavn.",
+                                    ))
+                                    .child(language.text(
+                                        "Local images, math and Mermaid become pictures. Unavailable content appears as a placeholder or source text.",
+                                        "Lokale bilder, matematikk og Mermaid blir bilder. Utilgjengelig innhold vises som plassholder eller kildetekst.",
+                                    )),
+                            )
+                        })
                         .when_some(error.borrow().clone(), |col, error| {
-                            col.child(div().text_label().text_color(cx.theme().danger).child(error))
+                            col.child(crate::dialogs::problem("export-error", error, cx))
                         }),
                 )
+                .footer(dialog_footer(
+                    language.text("Cancel", "Avbryt"),
+                    (
+                        "export-choose",
+                        language.text("Choose destination…", "Velg målmappe…"),
+                    ),
+                    confirm.clone(),
+                ))
                 .on_ok({
-                    let note_style = note_style.clone();
-                    let (view, options, margin, error, source, text, root, files) = (
-                        view.clone(),
-                        options.clone(),
-                        margin.clone(),
-                        error.clone(),
-                        source.clone(),
-                        text.clone(),
-                        root.clone(),
-                        files.clone(),
-                    );
-                    move |_, window, cx| {
-                        let value = margin
-                            .read(cx)
-                            .value()
-                            .replace(',', ".")
-                            .parse::<f64>()
-                            .ok();
-                        let opts = Options {
-                            margin_mm: value.unwrap_or(f64::NAN),
-                            ..*options.borrow()
-                        };
-                        if !opts.valid() {
-                            *error.borrow_mut() = Some(
-                                language
-                                    .text(
-                                        "Enter a margin between 5 and 50 mm.",
-                                        "Skriv inn en marg mellom 5 og 50 mm.",
-                                    )
-                                    .into(),
-                            );
-                            window.refresh();
-                            return false;
-                        }
-                        let style = Style::new(&view.read(cx).settings, &note_style, opts.active_theme, cx);
-                        let (view, source, text, root, files) = (
-                            view.clone(),
-                            source.clone(),
-                            text.clone(),
-                            root.clone(),
-                            files.clone(),
-                        );
-                        window.close_dialog(cx);
-                        window.defer(cx, move |window, cx| {
-                            view.update(cx, |this, cx| {
-                                this.save_export_snapshot(
-                                    source, text, root, files, style, opts, window, cx,
-                                );
-                            });
-                        });
-                        false
-                    }
+                    let confirm = confirm.clone();
+                    move |event, window, cx| confirm(event, window, cx)
                 })
-                .on_cancel(|_, _, _| true)
-                .on_close({
-                    let view = view.clone();
-                    move |_, window, cx| {
-                        view.update(cx, |this, cx| this.refocus(window, cx));
-                    }
+                .on_close(move |_, window, cx| {
+                    view.update(cx, |this, cx| this.refocus(window, cx));
                 })
         });
     }

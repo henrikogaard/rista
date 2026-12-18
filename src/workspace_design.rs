@@ -70,6 +70,41 @@ pub(crate) trait TypeScale: Styled + Sized {
 
 impl<T: Styled> TypeScale for T {}
 
+/// The widest a page's column gets: a folder, the Inbox, the agenda.
+pub(crate) const PAGE_WIDTH: f32 = 1060.;
+
+/// A day as a reader says it: today, yesterday, or `3 Dec` / `3. des`,
+/// with the year when it is another one.
+pub(crate) fn day_label(
+    day: chrono::NaiveDate,
+    today: chrono::NaiveDate,
+    language: crate::settings::Language,
+) -> String {
+    use chrono::Datelike as _;
+    if day == today {
+        return language.text("Today", "I dag").into();
+    }
+    if Some(day) == today.pred_opt() {
+        return language.text("Yesterday", "I går").into();
+    }
+    if Some(day) == today.succ_opt() {
+        return language.text("Tomorrow", "I morgen").into();
+    }
+    let month: String = crate::date_phrase::calendar_month(day, language)
+        .chars()
+        .take(3)
+        .collect();
+    let short = match language {
+        crate::settings::Language::English => format!("{} {month}", day.day()),
+        crate::settings::Language::Norwegian => format!("{}. {month}", day.day()),
+    };
+    if day.year() == today.year() {
+        short
+    } else {
+        format!("{short} {}", day.year())
+    }
+}
+
 /// How strongly the accent tints a fill that carries ordinary text.
 pub(crate) const TINT: f32 = 0.14;
 
@@ -119,6 +154,41 @@ pub(crate) fn task_checkbox(
         .child(mark)
 }
 
+/// A filter that is on, with a button that takes it off.
+pub(crate) fn removable_chip(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    remove: impl Into<SharedString>,
+    cx: &App,
+    on_remove: impl Fn(&mut Window, &mut App) + 'static,
+) -> Div {
+    let theme = cx.theme();
+    h_flex()
+        .flex_none()
+        .items_center()
+        .pl_2()
+        .rounded(px(4.))
+        .bg(theme.primary.opacity(TINT))
+        .text_caption()
+        .text_color(theme.foreground)
+        .child(label.into())
+        .child(
+            div()
+                .id(id)
+                .named_action(remove, theme.ring)
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(24.))
+                .rounded(px(4.))
+                .cursor_pointer()
+                .text_color(theme.muted_foreground)
+                .hover(|s| s.text_color(theme.danger))
+                .child(Icon::new(IconName::X).size(px(10.)))
+                .on_click(move |_, window, cx| on_remove(window, cx)),
+        )
+}
+
 impl Metrics {
     pub fn get(cx: &App) -> Self {
         // WindowTheme installs the resolved vault values before each render.
@@ -158,6 +228,42 @@ impl Metrics {
             .py((self.header - self.target) / 2.)
             .gap_x(self.gap)
             .gap_y(px(6.))
+    }
+
+    /// The column a page's content sits in. The page centres it.
+    pub fn page_column(self) -> Div {
+        gpui_kit::component::v_flex()
+            .w_full()
+            .max_w(px(PAGE_WIDTH))
+            .gap(self.inset)
+            .px(self.margin)
+            .pt(self.inset)
+            .pb(self.margin)
+    }
+
+    /// A page's name with its mark, and a quiet note at the far end.
+    pub fn page_title(
+        self,
+        icon: IconName,
+        title: impl Into<SharedString>,
+        note: impl Into<SharedString>,
+        cx: &App,
+    ) -> Div {
+        let muted = cx.theme().muted_foreground;
+        h_flex()
+            .gap_3()
+            .items_center()
+            .child(Icon::new(icon).size_5().text_color(muted))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_2xl()
+                    .font_semibold()
+                    .child(title.into()),
+            )
+            .child(div().text_caption().text_color(muted).child(note.into()))
     }
 
     pub fn section(self, label: impl Into<SharedString>, cx: &App) -> Div {

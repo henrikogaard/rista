@@ -10,6 +10,7 @@ use crate::{
 use std::sync::Arc;
 
 struct SiteDialog {
+    workspace: WeakEntity<Workspace>,
     root: PathBuf,
     filters: IgnoreFilters,
     scroll: ScrollHandle,
@@ -34,7 +35,9 @@ impl Workspace {
             return;
         };
         let filters = vault.ignore_filters.clone();
+        let workspace = cx.weak_entity();
         let view = cx.new(|_| SiteDialog {
+            workspace: workspace.clone(),
             root,
             filters,
             scroll: ScrollHandle::new(),
@@ -49,10 +52,9 @@ impl Workspace {
             exported: false,
             error: None,
         });
-        let workspace = cx.weak_entity();
         window.open_dialog(cx, move |dialog, _, cx| {
             let workspace = workspace.clone();
-            let title = l.text("Export static site", "Eksporter statisk nettsted");
+            let title = l.text("Export", "Eksporter");
             let dialog = if view.read(cx).writing {
                 // Leaving halfway would hide an export that is still writing.
                 dialog
@@ -552,7 +554,7 @@ impl SiteDialog {
 
 impl Render for SiteDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let height = (window.viewport_size().height - px(380.)).clamp(px(96.), px(320.));
+        let height = (window.viewport_size().height - px(450.)).clamp(px(96.), px(320.));
         let body = if self.busy {
             let status = if self.writing {
                 self.language
@@ -578,7 +580,15 @@ impl Render for SiteDialog {
         };
         v_flex()
             .text_label()
-            .gap_2()
+            .gap(Metrics::get(cx).inset)
+            .child(export_ui::export_kinds(
+                export_ui::ExportKind::Site,
+                self.language,
+                &self.workspace,
+                self.busy,
+                None,
+                cx,
+            ))
             .child(body)
             .when_some(self.error.clone(), |col, error| {
                 col.child(

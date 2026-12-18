@@ -142,21 +142,19 @@ impl Workspace {
             self.note_status(self.tr("Open a folder first", "Åpne en mappe først"), cx);
             return;
         };
-        if !dir.is_dir() {
-            self.note_status(self.tr("The Inbox is empty", "Innboksen er tom"), cx);
-            return;
-        }
+        // Before the first capture there is no folder; the page says so.
         self.open_folder_page(dir, window, cx);
     }
 
-    /// The `Inbox/` folder page: oldest capture first, each row with
-    /// Open a capture by title, move it, or send it to the vault trash.
+    /// The `Inbox/` folder page: oldest capture first. Open a capture by
+    /// its row, move it to a folder, or send it to the vault trash.
     pub(super) fn render_inbox_page(
         &self,
         page: &folder_dashboard::FolderPage,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let muted = cx.theme().muted_foreground;
+        let lang = self.settings.language;
         let mut entries: Vec<_> = page
             .contents()
             .map(|contents| {
@@ -170,16 +168,19 @@ impl Workspace {
         entries
             .sort_by_cached_key(|entry| crate::inbox::capture_order_of(&entry.path, &entry.name));
         let ui = Metrics::get(cx);
-        let mut rows = v_flex().w_full().max_w(px(600.));
+        let today = chrono::Local::now().date_naive();
+        let count = entries.len();
+        let mut rows = v_flex().w_full();
         if entries.is_empty() {
-            rows = rows.child(
-                div()
-                    .px_2()
-                    .py_4()
-                    .text_label()
-                    .text_color(muted)
-                    .child(self.tr("The Inbox is empty", "Innboksen er tom")),
-            );
+            rows = rows.child(empty_state(
+                assets::IconName::Inbox,
+                self.tr("The Inbox is empty", "Innboksen er tom"),
+                self.tr(
+                    "Capture a thought and it waits here until you file it.",
+                    "Skriv ned en tanke, så venter den her til du har sortert den.",
+                ),
+                cx,
+            ));
         }
         for (ix, entry) in entries.into_iter().enumerate() {
             let path = entry.path.clone();
@@ -191,17 +192,25 @@ impl Workspace {
             } else {
                 entry.name.clone()
             };
+            let (preview, changed) = page.glimpse(&path).unwrap_or_default();
+            let changed = changed.map(|time| {
+                crate::workspace_design::day_label(
+                    chrono::DateTime::<chrono::Local>::from(time).date_naive(),
+                    today,
+                    lang,
+                )
+            });
             rows = rows.child(
                 h_flex()
                     .id(("inbox-row", ix))
                     .w_full()
                     .px_2()
-                    .min_h(ui.row)
+                    .py_1p5()
                     .gap(ui.gap)
-                    .rounded(cx.theme().radius)
+                    .border_b_1()
+                    .border_color(cx.theme().border.opacity(0.6))
                     .items_center()
-                    .text_label()
-                    .hover(|row| row.bg(cx.theme().muted))
+                    .hover(|row| row.bg(cx.theme().muted.opacity(0.45)))
                     .child(
                         h_flex()
                             .id(("inbox-open", ix))
@@ -211,16 +220,43 @@ impl Workspace {
                             )
                             .flex_1()
                             .min_w_0()
-                            .min_h(ui.target)
+                            .gap_3()
+                            .items_center()
+                            .rounded(cx.theme().radius)
                             .cursor_pointer()
-                            .child(div().w_full().truncate().child(label.clone()))
-                            .tooltip({
-                                let label = label.clone();
-                                move |window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(label.clone())
-                                        .build(window, cx)
-                                }
-                            })
+                            .child(
+                                Icon::new(match entry.kind {
+                                    Kind::Note => assets::IconName::FileText,
+                                    Kind::Image => assets::IconName::FileImage,
+                                    Kind::Database => assets::IconName::Database,
+                                    _ => assets::IconName::File,
+                                })
+                                .size_4()
+                                .flex_none()
+                                .text_color(muted),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .truncate()
+                                            .font_medium()
+                                            .child(label.clone()),
+                                    )
+                                    .when(!preview.is_empty(), |text| {
+                                        text.child(
+                                            div()
+                                                .w_full()
+                                                .truncate()
+                                                .text_label()
+                                                .text_color(muted)
+                                                .child(preview.to_string()),
+                                        )
+                                    }),
+                            )
                             .on_click(cx.listener({
                                 let path = path.clone();
                                 move |this, _, window, cx| {
@@ -228,11 +264,19 @@ impl Workspace {
                                 }
                             })),
                     )
+                    .children(changed.map(|changed| {
+                        div()
+                            .flex_none()
+                            .text_caption()
+                            .text_color(muted)
+                            .child(changed)
+                    }))
                     .child(
                         Button::new(("inbox-move", ix))
                             .ghost()
                             .small()
                             .min_h(ui.target)
+                            .icon(assets::IconName::FolderInput)
                             .accessibility_label(format!(
                                 "{} · {label}",
                                 self.tr("Move to…", "Flytt til…")
@@ -246,43 +290,65 @@ impl Workspace {
                             })),
                     )
                     .child(
-                        Button::new(("inbox-done", ix))
-                            .ghost()
-                            .small()
-                            .min_h(ui.target)
-                            .accessibility_label(format!(
+                        ui.tool(
+                            ("inbox-done", ix),
+                            assets::IconName::Trash,
+                            format!(
                                 "{} · {label}",
                                 self.tr("Move to trash", "Flytt til papirkurven")
-                            ))
-                            .label(self.tr("Move to trash", "Flytt til papirkurven"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.inbox_done(path.clone(), window, cx)
-                            })),
+                            ),
+                        )
+                        .text_color(muted)
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| this.inbox_done(path.clone(), window, cx),
+                        )),
                     ),
             );
         }
-        v_flex()
-            .size_full()
-            .tab_group()
+        let note = match count {
+            0 => String::new(),
+            1 => self.tr("1 capture", "1 notat").to_string(),
+            count => format!("{count} {}", self.tr("captures", "notater")),
+        };
+        let column = ui
+            .page_column()
+            .child(ui.page_title(
+                assets::IconName::Inbox,
+                self.tr("Inbox", "Innboks"),
+                note,
+                cx,
+            ))
+            .child(
+                div()
+                    .text_label()
+                    .text_color(muted)
+                    .child(self.tr(
+                        "Thoughts you captured, oldest first. Open one to finish it, move it to a folder, or bin it.",
+                        "Tanker du har skrevet ned, eldst først. Åpne en for å gjøre den ferdig, flytt den til en mappe, eller kast den.",
+                    )),
+            )
             .child(
                 h_flex()
-                    .w_full()
-                    .px_4()
-                    .py_3()
-                    .gap_3()
-                    .items_center()
-                    .justify_between()
+                    .gap(ui.gap)
+                    .flex_wrap()
                     .child(
-                        div()
-                            .text_lg()
-                            .font_semibold()
-                            .child(self.tr("Inbox", "Innboks")),
+                        Button::new("inbox-capture")
+                            .ghost()
+                            .small()
+                            .min_h(ui.target)
+                            .icon(assets::IconName::SquarePen)
+                            .label(self.tr("Quick capture", "Hurtignotat"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.on_quick_capture(&QuickCapture, window, cx)
+                            })),
                     )
-                    .when(!self.inbox_undo.is_empty(), |header| {
-                        header.child(
+                    .when(!self.inbox_undo.is_empty(), |row| {
+                        row.child(
                             Button::new("inbox-undo")
                                 .ghost()
                                 .small()
+                                .min_h(ui.target)
+                                .icon(assets::IconName::Undo2)
                                 .label(self.tr("Undo", "Angre"))
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.undo_inbox(window, cx)),
@@ -290,15 +356,18 @@ impl Workspace {
                         )
                     }),
             )
+            .child(rows);
+        v_flex()
+            .size_full()
+            .tab_group()
             .child(
                 div()
                     .id("inbox-list")
                     .flex_1()
                     .min_h_0()
-                    .px_2()
                     .overflow_y_scroll()
                     .track_scroll(&page.scroll)
-                    .child(rows),
+                    .child(v_flex().w_full().items_center().child(column)),
             )
             .into_any_element()
     }

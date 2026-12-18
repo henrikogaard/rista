@@ -61,6 +61,7 @@ impl Workspace {
                     ws.active_document_path(cx).as_ref() == Some(&source)
                 }) else { return };
                 let review = cx.new(|_| Publication {
+                    workspace: workspace.clone(),
                     lang, source, root, snapshot, destination: None, notice: None, busy: false,
                     previewed: false, confirming_removal: false, offset: 0,
                 });
@@ -68,7 +69,7 @@ impl Workspace {
                     let review = review.clone();
                     let workspace = workspace.clone();
                     dialog
-                        .named_dialog(lang.text("Publish note locally", "Publiser notat lokalt"), DialogSize::Medium, lang, cx)
+                        .named_dialog(lang.text("Export", "Eksporter"), DialogSize::Medium, lang, cx)
                         .overlay_closable(false)
                         .child(review.clone())
                         // Only the labelled action buttons may commit or withdraw the snapshot.
@@ -111,6 +112,7 @@ impl Error {
 }
 
 struct Publication {
+    workspace: WeakEntity<Workspace>,
     lang: Language,
     source: PathBuf,
     root: Option<PathBuf>,
@@ -343,16 +345,13 @@ impl Render for Publication {
         let needs_preview =
             self.snapshot.is_ok() && !self.previewed && !matches!(status, Some(Status::Current));
         let mut body = v_flex().w_full().gap_2().text_label().child(
-            div()
-                .text_caption()
-                .text_color(cx.theme().muted_foreground)
-                .child(
-                    self.source
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned(),
-                ),
+            div().font_medium().child(
+                self.source
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
         );
         if !self.confirming_removal {
             match &self.snapshot {
@@ -503,10 +502,18 @@ impl Render for Publication {
                     )
                 });
         }
-        let max_height = (window.viewport_size().height - px(225.)).clamp(px(100.), px(500.));
+        let max_height = (window.viewport_size().height - px(300.)).clamp(px(100.), px(500.));
         let mut content = v_flex()
             .w_full()
-            .gap_2()
+            .gap(Metrics::get(cx).inset)
+            .child(export_ui::export_kinds(
+                export_ui::ExportKind::Page,
+                l,
+                &self.workspace,
+                self.busy,
+                None,
+                cx,
+            ))
             .child(ScrollableElement::overflow_y_scrollbar(
                 body.max_h(max_height),
             ));

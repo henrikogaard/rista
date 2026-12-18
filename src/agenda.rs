@@ -1,4 +1,4 @@
-//! Agenda dialogs read the vault's open-task index. Every mutation opens
+//! The agenda page reads the vault's open-task index. Every mutation opens
 //! the source and goes through its editor, including the inspector checkbox.
 use super::*;
 use crate::properties::VaultTask;
@@ -41,13 +41,15 @@ impl Workspace {
         }
     }
 
+    /// The agenda as the reader left it: same scope, same filter text.
     pub(super) fn show_agenda(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_agenda(Filter::Today, window, cx);
+        self.open_agenda(None, window, cx);
     }
 
+    /// The agenda is a page. `scope` changes which tasks it lists.
     pub(super) fn open_agenda(
         &mut self,
-        filter: Filter,
+        scope: Option<Filter>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -55,11 +57,41 @@ impl Workspace {
             self.note_status(self.tr("Open a folder first", "Åpne en mappe først"), cx);
             return;
         }
+        let agenda = match &self.agenda {
+            Some(agenda) => agenda.clone(),
+            None => {
+                let agenda = self.new_agenda(window, cx);
+                self.agenda = Some(agenda.clone());
+                agenda
+            }
+        };
+        agenda.update(cx, |agenda, cx| {
+            if let Some(scope) = scope {
+                agenda.filter = scope;
+                agenda.page = 0;
+            }
+            // A change the reader undid in the note shows again.
+            agenda.changed.clear();
+            cx.notify();
+        });
+        let focus = agenda.read(cx).focus.clone();
+        self.open_tool_page(
+            folder_dashboard::PageTool {
+                kind: folder_dashboard::ToolKind::Agenda,
+                view: agenda.into(),
+                focus,
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn new_agenda(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<Agenda> {
         let language = self.settings.language;
         let workspace = cx.weak_entity();
         let vault = self.vault.clone();
         let query = cx.new(|cx| InputState::new(window, cx).placeholder(search_label(language)));
-        let body = cx.new(|cx: &mut Context<Agenda>| {
+        cx.new(|cx: &mut Context<Agenda>| {
             let files = cx.subscribe(&vault, |_, _, event: &VaultEvent, cx| {
                 if matches!(event, VaultEvent::Files { .. }) {
                     cx.notify();
@@ -82,26 +114,15 @@ impl Workspace {
                 workspace,
                 vault,
                 language,
-                filter,
-                query: query.clone(),
+                filter: Filter::Today,
+                query,
                 page: 0,
+                changed: Vec::new(),
+                focus: cx.focus_handle(),
+                scroll: ScrollHandle::new(),
                 _subscriptions: [files, search],
             }
-        });
-        window.open_dialog(cx, move |dialog, _, cx| {
-            dialog
-                .named_dialog(
-                    language.text("Task agenda", "Oppgaveagenda"),
-                    DialogSize::Large,
-                    language,
-                    cx,
-                )
-                .on_ok(|_, _, _| false)
-                .child(body.clone())
-        });
-        window.defer(cx, move |window, cx| {
-            query.update(cx, |input, cx| input.focus(window, cx))
-        });
+        })
     }
 
     pub(super) fn live_task_line(&self, cx: &App) -> Option<usize> {
@@ -157,56 +178,82 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let stale = self.tr(
-            "Task changed or unavailable. Reopen the agenda.",
-            "Oppgaven er endret eller utilgjengelig. Åpne agendaen på nytt.",
+            "The task has changed in its note. Try again.",
+            "Oppgaven er endret i notatet. Prøv igjen.",
         );
         if task.path.canonicalize().as_ref().ok() != Some(&task.path) {
             self.note_status(stale, cx);
             return;
         }
+        // A change made on the agenda page keeps the reader there. The note
+        // still opens, behind the page, so the change can be undone in it.
+        let agenda = self
+            .folder
+            .as_ref()
+            .and_then(|page| page.tool.clone())
+            .filter(|tool| {
+                tool.kind == folder_dashboard::ToolKind::Agenda
+                    && !matches!(action, TaskAction::Jump)
+            });
+        // The reader stays on the page, so the note is no step in the history.
+        let quiet = agenda.is_some() && !self.nav_suppress;
+        if quiet {
+            self.nav_suppress = true;
+        }
         self.open_document(task.path.clone(), window, cx);
-        let Some(doc) = self
+        if quiet {
+            self.nav_suppress = false;
+        }
+        let doc = self
             .active_doc()
             .filter(|d| d.read(cx).path == task.path)
-            .cloned()
-        else {
-            self.note_status(stale, cx);
-            return;
-        };
-        let applied = doc.update(cx, |doc, cx| {
-            if doc.conflict || doc.is_canvas || doc.is_read_only() || !doc.disk_matches_loaded() {
-                return false;
-            }
-            let source = doc.editor.read(cx).value();
-            match action {
-                TaskAction::Set(plan) => {
-                    let Some((range, replacement)) =
-                        task_plan::plan_edit(&source, task.line, &task.text, plan)
-                    else {
-                        return false;
-                    };
-                    if source[range.clone()] != replacement {
-                        doc.replace_range(range, replacement, window, cx);
+            .cloned();
+        // `Some(true)` when the note's text changed, `None` when it could not.
+        let edited = doc.as_ref().and_then(|doc| {
+            doc.update(cx, |doc, cx| {
+                if doc.conflict || doc.is_canvas || doc.is_read_only() || !doc.disk_matches_loaded()
+                {
+                    return None;
+                }
+                let source = doc.editor.read(cx).value();
+                let mut edited = false;
+                match action {
+                    TaskAction::Set(plan) => {
+                        let (range, replacement) =
+                            task_plan::plan_edit(&source, task.line, &task.text, plan)?;
+                        if source[range.clone()] != replacement {
+                            doc.replace_range(range, replacement, window, cx);
+                            edited = true;
+                        }
+                    }
+                    TaskAction::Complete | TaskAction::Jump => {
+                        if !task_plan::matches_task(&source, task.line, &task.text) {
+                            return None;
+                        }
+                        if matches!(action, TaskAction::Complete) {
+                            if !doc.toggle_task(task.line, window, cx) {
+                                return None;
+                            }
+                            edited = true;
+                        }
                     }
                 }
-                TaskAction::Complete | TaskAction::Jump => {
-                    if !task_plan::matches_task(&source, task.line, &task.text) {
-                        return false;
-                    }
-                    if matches!(action, TaskAction::Complete)
-                        && !doc.toggle_task(task.line, window, cx)
-                    {
-                        return false;
-                    }
-                }
-            }
-            doc.reveal_preview_line(task.line - 1, cx);
-            true
+                doc.reveal_preview_line(task.line - 1, cx);
+                Some(edited)
+            })
         });
-        if applied {
+        if let Some(tool) = agenda {
+            if edited == Some(true) {
+                if let Some(agenda) = &self.agenda {
+                    agenda.update(cx, |agenda, _| agenda.changed.push(task.clone()));
+                }
+            }
+            self.open_tool_page(tool, window, cx);
+        } else if let (Some(doc), Some(_)) = (doc, edited) {
             self.pending_editor_focus = Some((doc, Some(task.line)));
             cx.notify();
-        } else {
+        }
+        if edited.is_none() {
             self.note_status(stale, cx);
         }
     }
@@ -471,13 +518,44 @@ fn search_label(language: Language) -> &'static str {
     )
 }
 
-struct Agenda {
+/// The heading a task sits under: late ones together, then one per day.
+fn day_heading(due: Option<NaiveDate>, today: NaiveDate, language: Language) -> String {
+    match due {
+        None => language.text("No date", "Uten frist").into(),
+        Some(day) if day < today => language.text("Overdue", "Forfalt").into(),
+        Some(day) if day == today || Some(day) == today.succ_opt() => {
+            crate::workspace_design::day_label(day, today, language)
+        }
+        Some(day) => crate::date_phrase::label(day, language == Language::Norwegian),
+    }
+}
+
+/// Where a task lives, as a reader says it: `Projects / Plan`.
+fn note_label(path: &Path) -> String {
+    path.with_extension("")
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join(" / ")
+}
+
+fn same(a: &VaultTask, b: &VaultTask) -> bool {
+    a.line == b.line && a.path == b.path && a.text == b.text
+}
+
+/// The agenda page. The workspace keeps it, so its scope, filter text and
+/// position are as the reader left them.
+pub(super) struct Agenda {
     workspace: WeakEntity<Workspace>,
     vault: Entity<Vault>,
     language: Language,
     filter: Filter,
     query: Entity<InputState>,
     page: usize,
+    /// Tasks changed from this page that the index still lists as they were.
+    changed: Vec<VaultTask>,
+    focus: FocusHandle,
+    scroll: ScrollHandle,
     _subscriptions: [Subscription; 2],
 }
 
@@ -488,9 +566,12 @@ impl Agenda {
         task: &VaultTask,
         plan: Option<Plan>,
         context: String,
+        today: NaiveDate,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let lang = self.language;
+        let ui = Metrics::get(cx);
+        let theme = cx.theme();
         let (title, _) = task_plan::split(&task.text);
         let mut title = daily_carryover::display_text(title);
         if title.is_empty() {
@@ -523,77 +604,95 @@ impl Agenda {
             }
         }
         let details = details.join(" · ");
-        let button = |id: &'static str, label: String, action: Option<TaskAction>| {
+        let act = |action: Option<TaskAction>| {
             let task = task.clone();
             let workspace = self.workspace.clone();
-            Button::new((id, index))
-                .small()
-                .ghost()
-                .accessibility_label(format!("{label} · {title} · {details}"))
-                .label(label)
-                .on_click(move |_, window, cx| {
-                    window.close_dialog(cx);
-                    let workspace = workspace.clone();
-                    let task = task.clone();
-                    window.defer(cx, move |window, cx| {
-                        let _ = workspace.update(cx, |ws, cx| match action {
-                            Some(action) => ws.apply_task_action(&task, action, window, cx),
-                            None => ws.show_plan_form(task, window, cx),
-                        });
+            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                let workspace = workspace.clone();
+                let task = task.clone();
+                window.defer(cx, move |window, cx| {
+                    let _ = workspace.update(cx, |ws, cx| match action {
+                        Some(action) => ws.apply_task_action(&task, action, window, cx),
+                        None => ws.show_plan_form(task, window, cx),
                     });
-                })
+                });
+            }
         };
+        let complete = if plan.is_some_and(|p| p.repeat != Repeat::Once) {
+            lang.text("Complete and repeat", "Fullfør og gjenta")
+        } else {
+            lang.text("Complete task", "Fullfør oppgave")
+        };
+        let late = plan.is_some_and(|p| p.due < today);
         let date = plan.map_or_else(
             || lang.text("Set date", "Sett frist").to_owned(),
-            |p| p.due.to_string(),
+            |p| crate::workspace_design::day_label(p.due, today, lang),
         );
-        let complete = if plan.is_some_and(|p| p.repeat != Repeat::Once) {
-            lang.text("Complete & repeat", "Fullfør og gjenta")
-        } else {
-            lang.text("Complete", "Fullfør")
-        };
         h_flex()
             .w_full()
-            .gap_1()
+            .min_h(ui.row)
+            .gap(ui.gap)
+            .px_2()
             .py_1p5()
+            .items_center()
             .border_b_1()
-            .border_color(cx.theme().border)
+            .border_color(theme.border.opacity(0.6))
+            .hover(|row| row.bg(theme.muted.opacity(0.45)))
+            .child(
+                crate::workspace_design::task_checkbox(("agenda-done", index), false, true, cx)
+                    .aria_label(format!("{complete} · {title}"))
+                    .on_click(act(Some(TaskAction::Complete))),
+            )
             .child(
                 v_flex()
+                    .id(("agenda-open", index))
+                    .named_action(
+                        format!("{} · {title} · {details}", lang.text("Open", "Åpne")),
+                        theme.ring,
+                    )
                     .flex_1()
                     .min_w_0()
-                    .child(div().text_label().truncate().child(title.clone()))
+                    .rounded(theme.radius)
+                    .cursor_pointer()
+                    .child(div().w_full().truncate().child(title.clone()))
                     .child(
                         div()
-                            .text_caption()
-                            .text_color(cx.theme().muted_foreground)
+                            .w_full()
                             .truncate()
-                            .child(details.clone()),
-                    ),
+                            .text_label()
+                            .text_color(theme.muted_foreground)
+                            .child(details),
+                    )
+                    .on_click(act(Some(TaskAction::Jump))),
             )
-            .child(button(
-                "agenda-open",
-                lang.text("Open", "Åpne").into(),
-                Some(TaskAction::Jump),
-            ))
             .child(
-                button("agenda-date", date, None)
-                    .tooltip(lang.text("Edit due date in place", "Rediger fristen i notatet")),
+                Button::new(("agenda-date", index))
+                    .ghost()
+                    .small()
+                    .min_h(ui.target)
+                    .icon(assets::IconName::Calendar)
+                    .label(date.clone())
+                    .when(late, |button| button.text_color(theme.danger))
+                    .accessibility_label(format!(
+                        "{} · {date} · {title}",
+                        lang.text("Change the due date", "Endre fristen")
+                    ))
+                    .tooltip(lang.text("Change the due date", "Endre fristen"))
+                    .on_click(act(None)),
             )
-            .child(button(
-                "agenda-done",
-                complete.into(),
-                Some(TaskAction::Complete),
-            ))
     }
 }
 
 impl Render for Agenda {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        const PAGE: usize = 20;
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        const PAGE: usize = 50;
+        if let Some(workspace) = self.workspace.upgrade() {
+            self.language = workspace.read(cx).settings.language;
+        }
         let lang = self.language;
         let ui = Metrics::get(cx);
-        let filters = [
+        let muted = cx.theme().muted_foreground;
+        let scopes = [
             (Filter::Today, lang.text("Today", "I dag")),
             (Filter::Overdue, lang.text("Overdue", "Forfalt")),
             (Filter::Upcoming, lang.text("Upcoming", "Kommende")),
@@ -601,18 +700,31 @@ impl Render for Agenda {
             (Filter::All, lang.text("All", "Alle")),
         ];
         let now = Local::now().naive_local();
+        let today = now.date();
         let vault = self.vault.read(cx);
+        // The index has caught up once it no longer lists the line as it was.
+        self.changed
+            .retain(|old| vault.tasks.iter().any(|task| same(task, old)));
         let query = self.query.read(cx).value().trim().to_lowercase();
-        let source = |task: &VaultTask| {
-            let path = vault
+        let relative = |task: &VaultTask| {
+            vault
                 .root
                 .as_ref()
                 .and_then(|root| task.path.strip_prefix(root).ok())
-                .unwrap_or(&task.path);
-            format!("{} · {}", path.display(), task.line)
+                .unwrap_or(&task.path)
+                .to_path_buf()
         };
-        let mut tasks: Vec<_> = vault
+        let open: Vec<&VaultTask> = vault
             .tasks
+            .iter()
+            .filter(|task| !self.changed.iter().any(|old| same(task, old)))
+            .collect();
+        let counts = scopes.map(|(scope, _)| {
+            open.iter()
+                .filter(|task| scope.includes(task.plan, now))
+                .count()
+        });
+        let mut tasks: Vec<_> = open
             .iter()
             .filter_map(|task| {
                 let plan = task.plan;
@@ -621,7 +733,10 @@ impl Render for Agenda {
                 }
                 if !query.is_empty()
                     && !task.text.to_lowercase().contains(&query)
-                    && !source(task).to_lowercase().contains(&query)
+                    && !relative(task)
+                        .to_string_lossy()
+                        .to_lowercase()
+                        .contains(&query)
                     && !plan.is_some_and(|p| {
                         priorities(lang).into_iter().any(|(value, name)| {
                             p.priority == value && name.to_lowercase().contains(&query)
@@ -630,7 +745,7 @@ impl Render for Agenda {
                 {
                     return None;
                 }
-                Some((task, plan))
+                Some((*task, plan))
             })
             .collect();
         tasks.sort_by_key(|(_, plan)| {
@@ -639,134 +754,224 @@ impl Render for Agenda {
         let total = tasks.len();
         self.page = self.page.min(total.saturating_sub(1) / PAGE);
         let start = self.page * PAGE;
-        let mut rows = v_flex()
-            .w_full()
-            .max_h((window.viewport_size().height * 0.45).min(px(375.)));
+        let mut rows = v_flex().w_full();
+        let mut heading = None;
         for (index, (task, plan)) in tasks.into_iter().skip(start).take(PAGE).enumerate() {
-            rows = rows.child(self.row(index, task, plan, source(task), cx));
+            let group = day_heading(plan.map(|p| p.due), today, lang);
+            if heading.as_ref() != Some(&group) {
+                rows = rows.child(
+                    div()
+                        .px_2()
+                        .pt(if heading.is_some() { ui.inset } else { px(0.) })
+                        .pb_1()
+                        .child(ui.section(group.clone(), cx)),
+                );
+                heading = Some(group);
+            }
+            rows = rows.child(self.row(index, task, plan, note_label(&relative(task)), today, cx));
         }
-        v_flex()
-            .w_full()
-            .gap_2()
+        let none = vault.tasks.is_empty();
+        let empty = (total == 0).then(|| {
+            let (icon, title, hint) = if none {
+                (
+                    assets::IconName::ListTodo,
+                    lang.text("No open tasks", "Ingen åpne oppgaver"),
+                    lang.text(
+                        "Start a line with “- [ ] ” in a note and it shows up here.",
+                        "Start en linje med «- [ ] » i et notat, så dukker den opp her.",
+                    ),
+                )
+            } else if query.is_empty() && self.filter == Filter::Today {
+                (
+                    assets::IconName::CircleCheck,
+                    lang.text("Nothing due today", "Ingen frister i dag"),
+                    lang.text(
+                        "Later and undated tasks are under the other scopes.",
+                        "Senere oppgaver og oppgaver uten frist ligger under de andre utvalgene.",
+                    ),
+                )
+            } else {
+                (
+                    assets::IconName::Search,
+                    lang.text("No matching tasks", "Ingen oppgaver passer"),
+                    lang.text(
+                        "Try another scope, or clear the filter.",
+                        "Prøv et annet utvalg, eller fjern filteret.",
+                    ),
+                )
+            };
+            empty_state(icon, title, hint, cx).when(!none, |state| {
+                state.child(
+                    Button::new("agenda-clear-filters")
+                        .small()
+                        .min_h(ui.target)
+                        .label(if query.is_empty() {
+                            lang.text("View all tasks", "Vis alle oppgaver")
+                        } else {
+                            lang.text("Clear filters", "Fjern filtre")
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.filter = Filter::All;
+                            this.page = 0;
+                            this.query.update(cx, |input, cx| {
+                                input.set_value("", window, cx);
+                            });
+                            cx.notify();
+                        })),
+                )
+            })
+        });
+        let pages = (total > PAGE).then(|| {
+            h_flex()
+                .gap(ui.gap)
+                .items_center()
+                .text_label()
+                .text_color(muted)
+                .child(
+                    Button::new("agenda-previous")
+                        .small()
+                        .ghost()
+                        .min_h(ui.target)
+                        .label(lang.text("Previous", "Forrige"))
+                        .disabled(start == 0)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.page = this.page.saturating_sub(1);
+                            this.scroll.set_offset(point(px(0.), px(0.)));
+                            cx.notify();
+                        })),
+                )
+                .child(format!(
+                    "{}–{} / {total}",
+                    start + 1,
+                    (start + PAGE).min(total)
+                ))
+                .child(
+                    Button::new("agenda-next")
+                        .small()
+                        .ghost()
+                        .min_h(ui.target)
+                        .label(lang.text("Next", "Neste"))
+                        .disabled(start + PAGE >= total)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.page += 1;
+                            this.scroll.set_offset(point(px(0.), px(0.)));
+                            cx.notify();
+                        })),
+                )
+        });
+        let open_count = open.len();
+        let note = match open_count {
+            0 => String::new(),
+            count => format!("{count} {}", lang.text("open", "åpne")),
+        };
+        let column = ui
+            .page_column()
+            .child(ui.page_title(
+                assets::IconName::ListTodo,
+                lang.text("Tasks", "Oppgaver"),
+                note,
+                cx,
+            ))
+            .child(div().text_label().text_color(muted).child(lang.text(
+                "Open tasks from every note. Tick one to complete it, or change its date. The change is made in the note, which opens in a tab so you can undo it there.",
+                "Åpne oppgaver fra alle notater. Kryss av for å fullføre, eller endre fristen. Endringen gjøres i notatet, som åpnes i en fane slik at du kan angre den der.",
+            )))
             .child(
                 h_flex()
+                    .w_full()
                     .flex_wrap()
-                    .gap_1()
-                    .children(
-                        filters
-                            .into_iter()
-                            .enumerate()
-                            .map(|(index, (filter, label))| {
+                    .gap(ui.gap)
+                    .items_center()
+                    .child(h_flex().flex_wrap().gap_1().children(
+                        scopes.into_iter().zip(counts).enumerate().map(
+                            |(index, ((scope, label), count))| {
                                 Button::new(("agenda-filter", index))
                                     .small()
                                     .ghost()
                                     .label(label)
-                                    .map(|b| ui.choice(b, filter == self.filter, cx))
+                                    .accessibility_label(format!("{label} · {count}"))
+                                    .child(
+                                        div()
+                                            .text_caption()
+                                            .text_color(muted)
+                                            .child(count.to_string()),
+                                    )
+                                    .map(|b| ui.choice(b, scope == self.filter, cx))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.filter = filter;
+                                        this.filter = scope;
                                         this.page = 0;
                                         cx.notify();
                                     }))
-                            }),
+                            },
+                        ),
+                    ))
+                    .child(div().flex_1())
+                    .child(
+                        div().w(px(280.)).max_w_full().child(
+                            Input::new(&self.query)
+                                .small()
+                                .cleanable(true)
+                                .prefix(
+                                    Icon::new(assets::IconName::Search)
+                                        .size_3p5()
+                                        .text_color(muted),
+                                )
+                                .aria_label(search_label(lang)),
+                        ),
                     ),
             )
-            .child(
-                Input::new(&self.query)
-                    .small()
-                    .aria_label(search_label(lang)),
-            )
-            .when(total > 0, |d| d.child(rows.overflow_y_scrollbar()))
-            .when(total == 0, |d| {
-                let empty = vault.tasks.is_empty();
-                let message = if empty {
-                    lang.text(
-                        "No open tasks. Start a line with “- [ ] ” in a note.",
-                        "Ingen åpne oppgaver. Start en linje med «- [ ] » i et notat.",
-                    )
-                } else if query.is_empty() && self.filter == Filter::Today {
-                    lang.text("Nothing due today", "Ingen frister i dag")
-                } else {
-                    lang.text("No matching tasks", "Ingen oppgaver passer")
-                };
-                d.child(
-                    h_flex()
-                        .flex_wrap()
-                        .py_3()
-                        .gap_2()
-                        .justify_between()
-                        .text_label()
-                        .child(message)
-                        .when(!empty, |row| {
-                            row.child(
-                                Button::new("agenda-clear-filters")
-                                    .small()
-                                    .label(if query.is_empty() {
-                                        lang.text("View all tasks", "Vis alle oppgaver")
-                                    } else {
-                                        lang.text("Clear filters", "Fjern filtre")
-                                    })
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.filter = Filter::All;
-                                        this.page = 0;
-                                        this.query.update(cx, |input, cx| {
-                                            input.set_value("", window, cx);
-                                            input.focus(window, cx);
-                                        });
-                                        cx.notify();
-                                    })),
-                            )
-                        }),
-                )
-            })
-            .when(total > PAGE, |d| {
-                d.child(
-                    h_flex()
-                        .gap_2()
-                        .child(
-                            Button::new("agenda-previous")
-                                .small()
-                                .ghost()
-                                .label(lang.text("Previous", "Forrige"))
-                                .disabled(start == 0)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.page = this.page.saturating_sub(1);
-                                    cx.notify();
-                                })),
-                        )
-                        .child(format!(
-                            "{}–{} / {total}",
-                            start + 1,
-                            (start + PAGE).min(total)
-                        ))
-                        .child(
-                            Button::new("agenda-next")
-                                .small()
-                                .ghost()
-                                .label(lang.text("Next", "Neste"))
-                                .disabled(start + PAGE >= total)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.page += 1;
-                                    cx.notify();
-                                })),
-                        ),
-                )
-            })
+            .when(total > 0, |column| column.child(rows))
+            .children(empty)
+            .children(pages);
+        v_flex()
+            .size_full()
+            .tab_group()
+            .track_focus(&self.focus)
             .child(
                 div()
-                    .when(total == 0, |d| d.hidden())
-                    .text_caption()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(if cfg!(target_os = "macos") {
-                        lang.text(
-                            "Select a date to edit it. Changes open the source note for Undo (⌘Z).",
-                            "Velg en dato for å endre den. Angre endringer i kilden med ⌘Z.",
-                        )
-                    } else {
-                        lang.text(
-                            "Select a date to edit it. Changes open the source note for Undo (Ctrl+Z).",
-                            "Velg en dato for å endre den. Angre endringer i kilden med Ctrl+Z.",
-                        )
-                    }),
+                    .id("agenda-page")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .child(v_flex().w_full().items_center().child(column)),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{day_heading, note_label};
+    use crate::settings::Language;
+    use chrono::NaiveDate;
+    use std::path::Path;
+
+    #[test]
+    fn the_agenda_groups_late_tasks_and_names_the_days() {
+        let day = |d| NaiveDate::from_ymd_opt(2026, 12, d).unwrap();
+        let today = day(18);
+        let en = Language::English;
+        assert_eq!(day_heading(Some(day(3)), today, en), "Overdue");
+        assert_eq!(day_heading(Some(day(17)), today, en), "Overdue");
+        assert_eq!(day_heading(Some(today), today, en), "Today");
+        assert_eq!(day_heading(Some(day(19)), today, en), "Tomorrow");
+        assert_eq!(
+            day_heading(Some(day(21)), today, en),
+            "Monday 21 December 2026"
+        );
+        assert_eq!(day_heading(None, today, en), "No date");
+        let nb = Language::Norwegian;
+        assert_eq!(day_heading(Some(day(19)), today, nb), "I morgen");
+        assert_eq!(
+            day_heading(Some(day(21)), today, nb),
+            "mandag 21. desember 2026"
+        );
+        assert_eq!(day_heading(None, today, nb), "Uten frist");
+    }
+
+    #[test]
+    fn a_task_names_its_note_without_the_file_ending() {
+        assert_eq!(note_label(Path::new("Projects/Plan.md")), "Projects / Plan");
+        assert_eq!(note_label(Path::new("Today.md")), "Today");
     }
 }

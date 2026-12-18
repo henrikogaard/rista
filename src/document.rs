@@ -267,8 +267,6 @@ pub struct Document {
     pub(crate) preview_blocks: preview::Navigation,
     preview_locations: Vec<(usize, usize)>,
     mapped_preview: Option<gpui_kit::component::text::RenderedText>,
-    /// Whether the preview's linked-mentions footer is expanded.
-    pub mentions_open: bool,
     _subscriptions: Vec<Subscription>,
     vim: VimState,
     vim_enabled: bool,
@@ -537,7 +535,6 @@ impl Document {
             linked_mentions: Vec::new(),
             outgoing_links: Vec::new(),
             outgoing_unresolved: Vec::new(),
-            mentions_open: false,
             _subscriptions: Vec::new(),
             vim: VimState::new(),
             vim_enabled: settings.vim_mode && !is_canvas,

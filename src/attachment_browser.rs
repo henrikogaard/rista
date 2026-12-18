@@ -1,11 +1,13 @@
 //! On-demand attachment inventory, reference navigation and reviewed moves.
+//! It is a part of the Maintenance page.
 use super::*;
 use crate::attachments::{self, Attachment, Inventory, Usage};
 use crate::note_composer::ComposeError;
 use crate::vault_move::MovePlan;
 
-struct Browser {
-    workspace: Entity<Workspace>,
+pub(super) struct Browser {
+    workspace: WeakEntity<Workspace>,
+    vault: Entity<Vault>,
     root: PathBuf,
     language: Language,
     search: Entity<InputState>,
@@ -17,38 +19,30 @@ struct Browser {
     scroll: UniformListScrollHandle,
     scanning: bool,
     rescan: bool,
+    /// Files changed while the list was not on screen.
+    stale: bool,
     moving: Option<(PathBuf, crate::vault::ContentStamp)>,
     review: Option<Result<MovePlan, ComposeError>>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Workspace {
-    pub(super) fn show_attachments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.attachment_browser(false, window, cx);
-    }
-
-    pub(super) fn show_unused_attachments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.attachment_browser(true, window, cx);
-    }
-
-    fn attachment_browser(&mut self, unused: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn new_attachment_browser(
+        &mut self,
+        root: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Browser> {
         let lang = self.settings.language;
-        let Some(root) = self.vault.read(cx).root.clone() else {
-            self.note_status(lang.text("Open a folder first", "Åpne en mappe først"), cx);
-            return;
-        };
         let search = cx.new(|cx| {
-            let mut input = InputState::new(window, cx).placeholder(lang.text(
+            InputState::new(window, cx).placeholder(lang.text(
                 "Filter by path, type:pdf, >500kb or <2mb",
                 "Filtrer etter sti, type:pdf, >500kb eller <2mb",
-            ));
-            if unused {
-                input.set_value("type:image", window, cx);
-            }
-            input
+            ))
         });
         let destination = cx.new(|cx| InputState::new(window, cx));
-        let workspace = cx.entity();
+        let workspace = cx.weak_entity();
+        let vault = self.vault.clone();
         let view = cx.new(|cx: &mut Context<Browser>| {
             let subscriptions = vec![
                 cx.subscribe_in(&search, window, |this, _, event, window, cx| match event {
@@ -68,54 +62,51 @@ impl Workspace {
                         _ => {}
                     },
                 ),
-                cx.subscribe(&self.vault, |this, _, event, cx| {
-                    if matches!(event, VaultEvent::Files { .. }) {
+                cx.subscribe(&vault, |this, _, event, cx| {
+                    if !matches!(event, VaultEvent::Files { .. }) {
+                        return;
+                    }
+                    // A scan reads every file. A list nobody is looking at waits.
+                    let shown = this.workspace.upgrade().is_some_and(|workspace| {
+                        workspace
+                            .read(cx)
+                            .care_shows(vault_care::Part::Attachments, cx)
+                    });
+                    if shown {
                         this.refresh(cx);
+                    } else {
+                        this.stale = true;
                     }
                 }),
             ];
             Browser {
                 workspace,
+                vault,
                 root,
                 language: lang,
-                search: search.clone(),
+                search,
                 destination,
-                usage: unused.then_some(Usage::Unused),
+                usage: None,
                 inventory: Inventory::default(),
                 matches: vec![],
                 selected: 0,
                 scroll: UniformListScrollHandle::new(),
                 scanning: false,
                 rescan: false,
+                stale: false,
                 moving: None,
                 review: None,
                 _subscriptions: subscriptions,
             }
         });
-        let browser = view.clone();
-        window.open_dialog(cx, move |dialog, _, cx| {
-            dialog
-                .named_dialog(
-                    lang.text("Attachments", "Vedlegg"),
-                    DialogSize::Large,
-                    lang,
-                    cx,
-                )
-                // Single-line inputs also propagate Enter to their dialog.
-                // Keep the review open until the user confirms the plan.
-                .on_ok(|_, _, _| false)
-                .child(view.clone())
-        });
-        window.defer(cx, move |window, cx| {
-            // Refresh reads the workspace's vault after the opening action releases it.
-            browser.update(cx, |this, cx| this.refresh(cx));
-            search.update(cx, |input, cx| input.focus(window, cx))
-        });
+        view.update(cx, |browser, cx| browser.refresh(cx));
+        view
     }
 }
 
+/// A page has room for more rows than the dialog this list came from.
 fn list_height(rows: usize, row_height: Pixels) -> Pixels {
-    row_height * rows.min(6) as f32
+    row_height * rows.min(12) as f32
 }
 
 fn usage_label(usage: Option<Usage>, lang: Language) -> &'static str {
@@ -128,6 +119,45 @@ fn usage_label(usage: Option<Usage>, lang: Language) -> &'static str {
 }
 
 impl Browser {
+    pub(super) fn set_language(&mut self, language: Language) {
+        self.language = language;
+    }
+
+    /// Scan again if files changed while the list was away.
+    pub(super) fn catch_up(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.stale) {
+            self.refresh(cx);
+        }
+    }
+
+    /// Typing and the arrow keys go to the list from its filter.
+    pub(super) fn focus_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |input, cx| input.focus(window, cx));
+    }
+
+    /// Every attachment: what the "browse attachments" command asks for.
+    pub(super) fn show_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.usage.is_none() && self.search.read(cx).value().is_empty() {
+            return;
+        }
+        self.usage = None;
+        self.moving = None;
+        self.review = None;
+        self.search
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.filter(None, cx);
+    }
+
+    /// The images no note uses: what the "unused attachments" command asks for.
+    pub(super) fn only_unused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.usage = Some(Usage::Unused);
+        self.moving = None;
+        self.review = None;
+        self.search
+            .update(cx, |input, cx| input.set_value("type:image", window, cx));
+        self.filter(None, cx);
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.scanning {
             self.rescan = true;
@@ -135,13 +165,7 @@ impl Browser {
         }
         self.scanning = true;
         let root = self.root.clone();
-        let filters = self
-            .workspace
-            .read(cx)
-            .vault
-            .read(cx)
-            .ignore_filters
-            .clone();
+        let filters = self.vault.read(cx).ignore_filters.clone();
         cx.spawn(async move |this, cx| {
             let inventory = smol::unblock(move || attachments::scan(&root, &filters)).await;
             let _ = this.update(cx, |this, cx| {
@@ -203,9 +227,8 @@ impl Browser {
             None => (file.path.clone(), None, None),
         };
         let workspace = self.workspace.clone();
-        window.close_dialog(cx);
         window.defer(cx, move |window, cx| {
-            workspace.update(cx, |ws, cx| {
+            let _ = workspace.update(cx, |ws, cx| {
                 ws.navigate_search_result(path.clone(), line, window, cx);
                 if let Some(id) = card {
                     cx.on_next_frame(window, move |ws, window, cx| {
@@ -249,7 +272,7 @@ impl Browser {
         let Some((source, stamp)) = &self.moving else {
             return;
         };
-        let vault = self.workspace.read(cx).vault.read(cx);
+        let vault = self.vault.read(cx);
         let filters = vault.ignore_filters.clone();
         let same_vault = vault.root.as_ref() == Some(&self.root);
         let dest = attachments::destination(
@@ -258,13 +281,14 @@ impl Browser {
             &self.destination.read(cx).value(),
             &filters,
         );
+        let mut moved = false;
         let result = dest.and_then(|dest| {
             if !same_vault || crate::vault::content_stamp(source) != Some(*stamp) {
                 return Err(ComposeError::ExternalChange);
             }
             if let Some(Ok(plan)) = &self.review {
                 if plan.destination == dest {
-                    self.workspace.update(cx, |ws, cx| {
+                    let _ = self.workspace.update(cx, |ws, cx| {
                         if let Some(undo) =
                             ws.commit_checked_move(source, &dest, None, Some(plan), window, cx)
                         {
@@ -278,13 +302,18 @@ impl Browser {
                             );
                         }
                     });
-                    window.close_dialog(cx);
+                    moved = true;
                     return Ok(None);
                 }
             }
             MovePlan::prepare(&self.root, source, &dest, &filters, &[], None).map(Some)
         });
         self.review = result.transpose();
+        if moved {
+            // Back to the list, which the vault's own change then refreshes.
+            self.moving = None;
+            self.review = None;
+        }
         cx.notify();
     }
 
@@ -392,11 +421,13 @@ impl Browser {
             .gap_2()
             .cursor_pointer()
             .rounded(cx.theme().radius)
-            .text_caption()
-            .hover(|r| r.bg(cx.theme().muted))
-            .when(i == self.selected, |r| r.bg(cx.theme().secondary))
+            .hover(|r| r.bg(cx.theme().muted.opacity(0.45)))
+            .when(i == self.selected, |r| {
+                r.bg(cx.theme().primary.opacity(crate::workspace_design::TINT))
+                    .font_medium()
+            })
             .child(
-                div().flex_1().min_w_0().truncate().text_label().child(
+                div().flex_1().min_w_0().truncate().child(
                     file.path
                         .strip_prefix(&self.root)
                         .unwrap()
@@ -404,10 +435,17 @@ impl Browser {
                         .to_string(),
                 ),
             )
-            .child(div().text_color(cx.theme().muted_foreground).child(size))
             .child(
                 div()
-                    .w(px(66.))
+                    .text_label()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(size),
+            )
+            .child(
+                div()
+                    .w(px(72.))
+                    .text_label()
+                    .text_color(cx.theme().muted_foreground)
                     .child(usage_label(Some(file.usage()), self.language)),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -452,12 +490,20 @@ impl Render for Browser {
             format!("{} / {}", self.matches.len(), self.inventory.files.len())
         };
         filters = filters
-            .child(div().ml_auto().text_caption().child(status))
+            .child(
+                div()
+                    .ml_auto()
+                    .text_label()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(status),
+            )
             .child(
                 Button::new("reload-attachments")
                     .ghost()
                     .small()
-                    .label(lang.text("Refresh", "Oppdater"))
+                    .min_h(ui.target)
+                    .icon(assets::IconName::RefreshCw)
+                    .label(lang.text("Check again", "Sjekk på nytt"))
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
             );
         let hint = if self.inventory.incomplete {
@@ -465,13 +511,13 @@ impl Render for Browser {
                 "Noen lagrede filer kunne ikke kontrolleres. Referanselister kan være ufullstendige.")
         } else {
             lang.text(
-                "Saved files · ↑ ↓ to select · Enter to preview",
-                "Lagrede filer · ↑ ↓ for å velge · Enter for forhåndsvisning",
+                "Every file that is not a note, as saved on disk. ↑ ↓ to select, Enter to open.",
+                "Alle filer som ikke er notater, slik de er lagret. ↑ ↓ for å velge, Enter for å åpne.",
             )
         };
         let mut panel = v_flex()
             .w_full()
-            .gap_2()
+            .gap(ui.gap)
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 let last = this.matches.len().saturating_sub(1);
                 match event.keystroke.key.as_str() {
@@ -491,18 +537,33 @@ impl Render for Browser {
             .child(filters)
             .child(
                 div()
-                    .text_caption()
+                    .text_label()
                     .text_color(cx.theme().muted_foreground)
                     .child(hint),
             );
         let Some(file) = self.current() else {
             return panel.when(!self.scanning, |p| {
-                p.child(
-                    div()
-                        .py_3()
-                        .text_label()
-                        .child(lang.text("No matching attachments", "Ingen samsvarende vedlegg")),
-                )
+                p.child(if self.inventory.files.is_empty() {
+                    empty_state(
+                        assets::IconName::Paperclip,
+                        lang.text("No attachments", "Ingen vedlegg"),
+                        lang.text(
+                            "Pictures, PDFs and other files you add to the vault are listed here.",
+                            "Bilder, PDF-er og andre filer du legger i hvelvet, vises her.",
+                        ),
+                        cx,
+                    )
+                } else {
+                    empty_state(
+                        assets::IconName::Search,
+                        lang.text("No matching attachments", "Ingen samsvarende vedlegg"),
+                        lang.text(
+                            "Try another filter, or show all.",
+                            "Prøv et annet filter, eller vis alle.",
+                        ),
+                        cx,
+                    )
+                })
             });
         };
         let view = cx.entity();
@@ -543,11 +604,18 @@ impl Render for Browser {
             .border_t_1()
             .border_color(cx.theme().border)
             .pt_2()
-            .child(div().text_label().flex_1().min_w_0().truncate().child(name))
+            .child(
+                div()
+                    .font_medium()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(name),
+            )
             .child(
                 Button::new("preview-attachment")
                     .small()
-                    .label(lang.text("Preview", "Forhåndsvis"))
+                    .label(lang.text("Open", "Åpne"))
                     .on_click(cx.listener(|this, _, window, cx| this.open(None, window, cx))),
             )
             .child(
@@ -559,15 +627,11 @@ impl Render for Browser {
             );
         panel = panel.child(rows).child(actions).child(
             div()
-                .text_caption()
+                .text_label()
                 .text_color(cx.theme().muted_foreground)
                 .child(summary),
         );
-        let mut refs = v_flex()
-            .id("attachment-references")
-            .items_start()
-            .max_h(px(100.))
-            .overflow_y_scroll();
+        let mut refs = v_flex().id("attachment-references").items_start();
         for (i, reference) in file.references.iter().enumerate() {
             let note = reference.note.strip_prefix(&self.root).unwrap().display();
             let label = if reference.card.is_some() {
@@ -594,11 +658,11 @@ mod tests {
     use super::{list_height, px};
 
     #[test]
-    fn attachment_list_fits_short_results_then_scrolls_at_six_rows() {
+    fn attachment_list_fits_short_results_then_scrolls_at_twelve_rows() {
         for height in [28., 32., 36.] {
             assert_eq!(list_height(1, px(height)), px(height));
             assert_eq!(list_height(4, px(height)), px(4. * height));
-            assert_eq!(list_height(400, px(height)), px(6. * height));
+            assert_eq!(list_height(400, px(height)), px(12. * height));
         }
     }
 }

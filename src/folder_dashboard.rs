@@ -27,10 +27,26 @@ pub(super) struct FolderPage {
     pdf_embeds: preview::PdfEmbedViews,
     metadata: folder::Metadata,
     config: folder::Dashboard,
-    customizing: bool,
-    filters_open: bool,
     cards: Vec<FolderCard>,
     pub pages: [usize; 7],
+    /// A tool that takes the page in place of the folder: the agenda or
+    /// vault care. The path is then the vault itself.
+    pub tool: Option<PageTool>,
+}
+
+/// A view that is shown as a page, the way a folder is.
+#[derive(Clone)]
+pub(super) struct PageTool {
+    pub kind: ToolKind,
+    pub view: AnyView,
+    /// Where the keyboard goes when the page opens, so Tab goes on inside it.
+    pub focus: FocusHandle,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ToolKind {
+    Agenda,
+    Care,
 }
 
 #[derive(Clone)]
@@ -60,6 +76,36 @@ impl FolderPage {
     pub(super) fn contents(&self) -> Option<&folder::Contents> {
         self.contents.as_ref().ok()
     }
+
+    /// The opening words of a file on the page, and when it last changed.
+    pub(super) fn glimpse(&self, path: &Path) -> Option<(&str, Option<SystemTime>)> {
+        self.cards
+            .iter()
+            .find(|card| card.path == path)
+            .map(|card| (card.metadata.description.as_str(), card.modified))
+    }
+
+    /// A page for a tool. It reads nothing from the folder.
+    fn for_tool(path: PathBuf, scroll: ScrollHandle, tool: PageTool) -> Self {
+        Self {
+            metadata: folder::Metadata::parse("", ""),
+            path,
+            scroll,
+            contents: Err(std::io::Error::other("a tool page lists no files")),
+            introduction: None,
+            introduction_source: None,
+            introduction_error: false,
+            banner: None,
+            folds: preview::CalloutFolds::default(),
+            embeds: preview::EmbedViews::default(),
+            query_embeds: preview::QueryEmbedViews::default(),
+            pdf_embeds: preview::PdfEmbedViews::default(),
+            config: folder::Dashboard::default(),
+            cards: Vec::new(),
+            pages: [0; 7],
+            tool: Some(tool),
+        }
+    }
 }
 
 struct FolderCard {
@@ -69,7 +115,10 @@ struct FolderCard {
     metadata: folder::Metadata,
     banner: Option<preview::BannerSpec>,
     modified: Option<SystemTime>,
+    /// Notes below a folder, at any depth.
     count: usize,
+    /// Other files directly in a folder, counted when it holds no notes.
+    files: usize,
 }
 
 fn folder_icon(metadata: &folder::Metadata, fallback: assets::IconName, cx: &App) -> AnyElement {
@@ -100,6 +149,15 @@ impl Workspace {
         scroll: ScrollHandle,
         cx: &mut Context<Self>,
     ) -> FolderPage {
+        // A reload keeps the tool that has the page.
+        if let Some(tool) = self
+            .folder
+            .as_ref()
+            .filter(|page| page.path == path)
+            .and_then(|page| page.tool.clone())
+        {
+            return FolderPage::for_tool(path, scroll, tool);
+        }
         let contents = folder::read(&path).map(|mut contents| {
             contents.entries.retain(|entry| {
                 entry.kind == Kind::Folder
@@ -228,6 +286,15 @@ impl Workspace {
                                     .to_string_lossy()
                                     .into_owned()
                             };
+                        let count = if entry.kind == Kind::Folder {
+                            vault
+                                .notes
+                                .iter()
+                                .filter(|p| p.starts_with(&entry.path))
+                                .count()
+                        } else {
+                            0
+                        };
                         FolderCard {
                             path: entry.path.clone(),
                             kind: entry.kind,
@@ -249,12 +316,21 @@ impl Workspace {
                             modified: std::fs::metadata(&entry.path)
                                 .and_then(|m| m.modified())
                                 .ok(),
-                            count: if entry.kind == Kind::Folder {
-                                vault
-                                    .notes
-                                    .iter()
-                                    .filter(|p| p.starts_with(&entry.path))
-                                    .count()
+                            count,
+                            files: if entry.kind == Kind::Folder && count == 0 {
+                                folder::read(&entry.path).map_or(0, |inside| {
+                                    inside
+                                        .entries
+                                        .iter()
+                                        .filter(|file| file.kind != Kind::Folder)
+                                        .filter(|file| {
+                                            crate::file_preview::visible(
+                                                &file.path,
+                                                self.settings.show_other_files,
+                                            )
+                                        })
+                                        .count()
+                                })
                             } else {
                                 0
                             },
@@ -264,14 +340,6 @@ impl Workspace {
             })
             .unwrap_or_default();
         FolderPage {
-            filters_open: self
-                .folder
-                .as_ref()
-                .is_some_and(|p| p.path == path && p.filters_open),
-            customizing: self
-                .folder
-                .as_ref()
-                .is_some_and(|p| p.path == path && p.customizing),
             path,
             scroll,
             contents,
@@ -287,6 +355,7 @@ impl Workspace {
             config,
             cards,
             pages: [0; 7],
+            tool: None,
         }
     }
 
@@ -306,14 +375,44 @@ impl Workspace {
         }
         self.folder_search
             .update(cx, |input, cx| input.set_value("", window, cx));
+        // Leave a tool page first, or the reload below would keep it.
+        self.folder = None;
         self.folder = Some(self.load_folder_page(path.clone(), ScrollHandle::new(), cx));
         self.active = None;
         self.graph = None;
         self.peek = None;
-        self.record_nav(&path);
+        // The Inbox before its first capture has no folder to go back to.
+        if path.is_dir() {
+            self.record_nav(&path);
+        }
         self.persist_tabs(cx);
         self.focus_handle.focus(window, cx);
         cx.notify();
+    }
+
+    /// Show a tool as a page, where the editor is.
+    pub(super) fn open_tool_page(
+        &mut self,
+        tool: PageTool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.vault.read(cx).root.clone() else {
+            self.note_status(self.tr("Open a folder first", "Åpne en mappe først"), cx);
+            return;
+        };
+        tool.focus.focus(window, cx);
+        self.folder = Some(FolderPage::for_tool(root, ScrollHandle::new(), tool));
+        self.active = None;
+        self.graph = None;
+        self.peek = None;
+        self.persist_tabs(cx);
+        cx.notify();
+    }
+
+    /// The tool on the page, if the page is not a folder.
+    pub(super) fn tool_page(&self) -> Option<ToolKind> {
+        self.folder.as_ref()?.tool.as_ref().map(|tool| tool.kind)
     }
 
     fn edit_folder_introduction(
@@ -387,6 +486,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let ui = Metrics::get(cx);
+        if let Some(tool) = &page.tool {
+            return div()
+                .size_full()
+                .child(tool.view.clone())
+                .into_any_element();
+        }
         if self.is_inbox_page(page, cx) {
             return self.render_inbox_page(page, cx);
         }
@@ -401,7 +506,7 @@ impl Workspace {
         let title = page.metadata.title.clone();
         let mut content = v_flex()
             .w_full()
-            .max_w(px(1060.))
+            .max_w(px(crate::workspace_design::PAGE_WIDTH))
             .gap(ui.inset)
             .px(ui.margin)
             .pt(ui.inset)
@@ -512,9 +617,6 @@ impl Workspace {
                         row.child(self.folder_search_controls(page, cx))
                     }),
             );
-        if page.customizing {
-            content = content.child(self.edit_sections(&prefs, cx));
-        }
         let mut introduction = None;
         if let Some(intro) = &page.introduction {
             let view = cx.entity();
@@ -588,9 +690,7 @@ impl Workspace {
                 )))
             }
             Ok(contents) => {
-                if page.filters_open {
-                    content = content.child(self.folder_controls(page, cx));
-                }
+                content = content.children(self.folder_filter_chips(page, cx));
                 if contents.entries.is_empty() {
                     content = content.child(
                         v_flex()
@@ -705,6 +805,11 @@ impl Workspace {
                             cx,
                         ));
                     }
+                    if layout != folder::Layout::List {
+                        // Empty tiles of the same measure fill the last row,
+                        // so its cards keep the width of the rows above.
+                        rows = rows.children((0..CARD_COLUMNS).map(|_| card_width(div()).h_0()));
+                    }
                     group = group.child(rows);
                     content = content.child(group);
                 }
@@ -741,7 +846,9 @@ impl Workspace {
                             .when_some(page.banner.clone(), |d, banner| {
                                 d.child(render_banner(
                                     &banner,
-                                    div().max_w(px(1060.)).px(ui.margin),
+                                    div()
+                                        .max_w(px(crate::workspace_design::PAGE_WIDTH))
+                                        .px(ui.margin),
                                     cx,
                                 ))
                             })
@@ -803,7 +910,6 @@ impl Workspace {
             .px_2()
             .gap_3()
             .min_h(ui.row)
-            .bg(cx.theme().muted.opacity(0.45))
             .border_b_1()
             .border_color(cx.theme().border);
         for (ix, (sort, en, nb, width)) in [
@@ -826,7 +932,8 @@ impl Workspace {
                             .w_full()
                             .flex()
                             .items_center()
-                            .text_caption()
+                            .text_label()
+                            .text_color(cx.theme().muted_foreground)
                             .cursor_pointer()
                             .hover(|s| s.underline())
                             .when(file_sort == sort, |button| button.font_semibold())
@@ -893,7 +1000,6 @@ impl Workspace {
                     .min_h(ui.row)
                     .gap_3()
                     .items_center()
-                    .text_label()
                     .hover(|row| row.bg(cx.theme().muted))
                     .cursor_pointer()
                     .child(
@@ -918,6 +1024,7 @@ impl Workspace {
                         div()
                             .w(px(80.))
                             .truncate()
+                            .text_label()
                             .text_color(cx.theme().muted_foreground)
                             .child(if folder {
                                 self.tr("Folder", "Mappe").to_string()
@@ -928,14 +1035,14 @@ impl Workspace {
                     .child(
                         div()
                             .w(px(140.))
-                            .text_caption()
+                            .text_label()
                             .text_color(cx.theme().muted_foreground)
                             .child(modified),
                     )
                     .child(
                         div()
                             .w(px(80.))
-                            .text_caption()
+                            .text_label()
                             .text_color(cx.theme().muted_foreground)
                             .child(if folder {
                                 "—".into()
@@ -1099,6 +1206,26 @@ impl Workspace {
         let count =
             usize::from(!page.config.tag.is_empty()) + usize::from(!page.config.status.is_empty());
         let label = self.tr("Sort and filter", "Sorter og filtrer");
+        let lang = self.settings.language;
+        let view = cx.entity();
+        let config = page.config.clone();
+        let tags: Vec<String> = page
+            .cards
+            .iter()
+            .flat_map(|card| card.metadata.tags.iter().cloned())
+            .chain((!config.tag.is_empty()).then(|| config.tag.clone()))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let statuses: Vec<String> = page
+            .cards
+            .iter()
+            .map(|card| card.metadata.status.clone())
+            .chain(std::iter::once(config.status.clone()))
+            .filter(|status| !status.is_empty())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
         // Wrap the pair together, then let the field take the available width.
         h_flex()
             .gap(ui.gap)
@@ -1123,128 +1250,153 @@ impl Workspace {
                         } else {
                             format!("{label} · {count}")
                         }),
-                    page.filters_open,
+                    count > 0,
                     cx,
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(page) = &mut this.folder {
-                        page.filters_open = !page.filters_open;
-                        cx.notify();
-                    }
-                })),
+                .dropdown_menu_with_anchor(
+                    gpui_kit::Anchor::TopRight,
+                    move |menu, _, _| {
+                        // One choice of the view. The sort and the filters are
+                        // kept in the folder's introduction, for everyone.
+                        let choice = |label: String,
+                                  on: bool,
+                                  change: Rc<dyn Fn(&mut folder::Dashboard)>| {
+                        let view = view.clone();
+                        PopupMenuItem::new(label)
+                            .checked(on)
+                            .on_click(move |_, window, _| {
+                                let (view, change) = (view.clone(), change.clone());
+                                window.on_next_frame(move |window, cx| {
+                                    view.update(cx, |this, cx| {
+                                        let Some(page) = &this.folder else {
+                                            return;
+                                        };
+                                        let mut config = page.config.clone();
+                                        change(&mut config);
+                                        this.save_folder_view(config, window, cx);
+                                    });
+                                });
+                            })
+                    };
+                        let mut menu = menu
+                            .scrollable(true)
+                            .max_h(px(380.))
+                            .item(PopupMenuItem::label(lang.text("Sort by", "Sorter etter")));
+                        for (sort, name) in [
+                            (folder::Sort::Name, lang.text("Name", "Navn")),
+                            (
+                                folder::Sort::Modified,
+                                lang.text("Recently edited", "Sist redigert"),
+                            ),
+                            (folder::Sort::Type, lang.text("File type", "Filtype")),
+                        ] {
+                            menu = menu.item(choice(
+                                name.into(),
+                                config.sort == sort,
+                                Rc::new(move |config| config.sort = sort),
+                            ));
+                        }
+                        if !tags.is_empty() {
+                            menu = menu.separator().item(PopupMenuItem::label(
+                                lang.text("Show only the tag", "Vis bare emneknaggen"),
+                            ));
+                        }
+                        for tag in &tags {
+                            let value = tag.clone();
+                            menu = menu.item(choice(
+                                format!("#{tag}"),
+                                config.tag == *tag,
+                                Rc::new(move |config| {
+                                    config.tag = if config.tag == value {
+                                        String::new()
+                                    } else {
+                                        value.clone()
+                                    };
+                                }),
+                            ));
+                        }
+                        if !statuses.is_empty() {
+                            menu = menu.separator().item(PopupMenuItem::label(
+                                lang.text("Show only the status", "Vis bare statusen"),
+                            ));
+                        }
+                        for status in &statuses {
+                            let value = status.clone();
+                            menu = menu.item(choice(
+                                status.clone(),
+                                config.status == *status,
+                                Rc::new(move |config| {
+                                    config.status = if config.status == value {
+                                        String::new()
+                                    } else {
+                                        value.clone()
+                                    };
+                                }),
+                            ));
+                        }
+                        if count > 0 {
+                            menu = menu.separator().item(choice(
+                                lang.text("Clear filters", "Tøm filtre").into(),
+                                false,
+                                Rc::new(|config| {
+                                    config.tag.clear();
+                                    config.status.clear();
+                                }),
+                            ));
+                        }
+                        menu.separator().item(PopupMenuItem::label(lang.text(
+                            "Kept in the folder's introduction",
+                            "Lagres i mappens introduksjon",
+                        )))
+                    },
+                ),
             )
     }
 
-    fn folder_controls(&self, page: &FolderPage, cx: &mut Context<Self>) -> AnyElement {
-        let ui = Metrics::get(cx);
-        let mut controls = h_flex().w_full().gap(ui.gap).flex_wrap().child(
-            div()
-                .text_caption()
-                .text_color(cx.theme().muted_foreground)
-                .child(self.tr("Shared sort and filters", "Felles sortering og filtre")),
-        );
-        controls = controls.child(
-            Button::new("folder-sort")
-                .ghost()
-                .min_h(ui.target)
-                .small()
-                .icon(assets::IconName::ArrowDownWideNarrow)
-                .label(match page.config.sort {
-                    folder::Sort::Modified => self.tr("Recently edited", "Sist redigert"),
-                    folder::Sort::Name => self.tr("Name", "Navn"),
-                    folder::Sort::Type => self.tr("File type", "Filtype"),
-                })
-                .on_click(cx.listener(|this, _, window, cx| {
-                    if let Some(page) = &this.folder {
-                        let mut config = page.config.clone();
-                        config.sort = match config.sort {
-                            folder::Sort::Name => folder::Sort::Modified,
-                            folder::Sort::Modified => folder::Sort::Type,
-                            folder::Sort::Type => folder::Sort::Name,
-                        };
-                        this.save_folder_view(config, window, cx);
-                    }
-                })),
-        );
-        let tags: std::collections::BTreeSet<_> = page
-            .cards
-            .iter()
-            .flat_map(|c| c.metadata.tags.iter().cloned())
-            .collect();
-        let statuses: std::collections::BTreeSet<_> = page
-            .cards
-            .iter()
-            .map(|c| c.metadata.status.clone())
-            .filter(|s| !s.is_empty())
-            .collect();
-        let first_status = tags.len();
-        let has_filters = !tags.is_empty()
-            || !statuses.is_empty()
-            || !page.config.tag.is_empty()
-            || !page.config.status.is_empty();
-        let mut filters = h_flex().max_w_full().gap_1().flex_wrap();
-        for (ix, (value, is_tag)) in tags
-            .into_iter()
-            .map(|v| (v, true))
-            .chain(statuses.into_iter().map(|v| (v, false)))
-            .enumerate()
-        {
-            let selected = if is_tag {
-                page.config.tag == value
-            } else {
-                page.config.status == value
-            };
-            filters = filters.child(
-                ui.choice(
-                    Button::new(("folder-filter", ix))
-                        .ghost()
-                        .small()
-                        .when(ix == first_status && ix > 0, |button| button.ml(ui.gap))
-                        .label(if is_tag {
-                            format!("#{value}")
-                        } else {
-                            value.clone()
-                        }),
-                    selected,
-                    cx,
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if let Some(page) = &this.folder {
-                        let mut config = page.config.clone();
-                        let field = if is_tag {
-                            &mut config.tag
-                        } else {
-                            &mut config.status
-                        };
-                        *field = if *field == value {
-                            String::new()
-                        } else {
-                            value.clone()
-                        };
-                        this.save_folder_view(config, window, cx);
-                    }
-                })),
-            );
+    /// The filters that are on, each with a way to take it off.
+    fn folder_filter_chips(&self, page: &FolderPage, cx: &mut Context<Self>) -> Option<Div> {
+        let chips: Vec<(bool, String)> = [
+            (true, page.config.tag.clone()),
+            (false, page.config.status.clone()),
+        ]
+        .into_iter()
+        .filter(|(_, value)| !value.is_empty())
+        .collect();
+        if chips.is_empty() {
+            return None;
         }
-        if !page.config.tag.is_empty() || !page.config.status.is_empty() {
-            filters = filters.child(
-                Button::new("folder-clear-filters")
-                    .ghost()
-                    .small()
-                    .label(self.tr("Clear filters", "Tøm filtre"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if let Some(page) = &this.folder {
-                            let mut config = page.config.clone();
-                            config.tag.clear();
-                            config.status.clear();
-                            this.save_folder_view(config, window, cx);
-                        }
-                    })),
-            );
-        }
-        controls
-            .when(has_filters, |group| group.child(filters))
-            .into_any_element()
+        let view = cx.entity();
+        let lang = self.settings.language;
+        Some(
+            h_flex()
+                .w_full()
+                .flex_wrap()
+                .gap_1()
+                .children(chips.into_iter().enumerate().map(|(ix, (is_tag, value))| {
+                    let view = view.clone();
+                    let label = if is_tag { format!("#{value}") } else { value };
+                    crate::workspace_design::removable_chip(
+                        ("folder-filter-chip", ix),
+                        label.clone(),
+                        format!("{} {label}", lang.text("Remove filter", "Fjern filter")),
+                        cx,
+                        move |window, cx| {
+                            view.update(cx, |this, cx| {
+                                let Some(page) = &this.folder else {
+                                    return;
+                                };
+                                let mut config = page.config.clone();
+                                if is_tag {
+                                    config.tag.clear();
+                                } else {
+                                    config.status.clear();
+                                }
+                                this.save_folder_view(config, window, cx);
+                            });
+                        },
+                    )
+                })),
+        )
     }
 
     fn save_folder_view(
@@ -1326,18 +1478,56 @@ impl Workspace {
         };
         let list = layout == folder::Layout::List;
         let gallery = layout == folder::Layout::Gallery;
+        let muted = cx.theme().muted_foreground;
+        let details = if kind == Kind::Folder {
+            folder_count(card.count, card.files, self.settings.language)
+        } else if !card.metadata.status.is_empty() {
+            card.metadata.status.clone()
+        } else {
+            card.metadata
+                .tags
+                .iter()
+                .take(3)
+                .map(|t| format!("#{t}"))
+                .collect::<Vec<_>>()
+                .join("  ")
+        };
+        let details = (!details.is_empty()).then(|| {
+            div()
+                .min_w_0()
+                .text_caption()
+                .truncate()
+                .text_color(muted)
+                .child(details)
+        });
+        let resume = resume.then(|| {
+            let path = target.clone();
+            let label = Section::Continue.label(self.settings.language);
+            h_flex().flex_none().child(
+                Button::new("folder-resume")
+                    .small()
+                    .ghost()
+                    .when(gallery, |button| button.min_h(ui.target))
+                    .icon(assets::IconName::SquarePen)
+                    .label(label)
+                    .accessibility_label(format!("{label} · {}", card.metadata.title))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.continue_writing(&path, window, cx);
+                    })),
+            )
+        });
+        let title = div()
+            .min_w_0()
+            .truncate()
+            .font_medium()
+            .child(card.metadata.title.clone());
         let mut header = h_flex()
             .gap_2()
             .items_center()
             .child(folder_icon(&card.metadata, icon, cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .font_medium()
-                    .child(card.metadata.title.clone()),
-            );
+            // In a list the pin follows the name. A card keeps it in the corner.
+            .child(if list { title } else { title.flex_1() });
         if kind == Kind::Note {
             let relative = card
                 .path
@@ -1360,6 +1550,7 @@ impl Workspace {
                     pinned,
                     cx,
                 )
+                .when(!pinned, |button| button.text_color(muted.opacity(0.6)))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     if let Some(page) = &this.folder {
@@ -1378,91 +1569,76 @@ impl Workspace {
             .gap(ui.gap)
             .text_size(ui.label)
             .when(gallery, |d| d.flex_grow(1.))
-            .map(|d| if list { d.px_2().py_1() } else { d.p(ui.inset) })
-            .child(header);
-        if !list && !card.metadata.description.is_empty() {
-            body = body.child(
-                div()
-                    .max_h(px(36.))
-                    .line_height(px(18.))
-                    .overflow_hidden()
-                    .text_caption()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(card.metadata.description.clone()),
-            );
-        }
-        if let Some(banner) = card.banner.as_ref().filter(|_| gallery) {
-            let source: ImageSource = match &banner.source {
-                preview::BannerSource::File(p) => p.clone().into(),
-                preview::BannerSource::Remote(u) => u.clone().into(),
-            };
-            body = body.child(
-                img(source)
-                    .w_full()
-                    .h(px(110.))
-                    .rounded(cx.theme().radius)
-                    .object_fit(ObjectFit::Cover),
-            );
-        }
-        let details = if kind == Kind::Folder {
-            format!(
-                "{} {}",
-                card.count,
-                if card.count == 1 {
-                    self.tr("page", "side")
+            .map(|d| {
+                if list {
+                    d.px_2().py_0p5()
                 } else {
-                    self.tr("pages", "sider")
+                    d.p(ui.inset)
                 }
-            )
-        } else if !card.metadata.status.is_empty() {
-            card.metadata.status.clone()
-        } else {
-            card.metadata
-                .tags
-                .iter()
-                .take(3)
-                .map(|t| format!("#{t}"))
-                .collect::<Vec<_>>()
-                .join("  ")
-        };
-        let details = (!list && !details.is_empty()).then(|| {
-            div()
-                .when(gallery, |d| d.flex_1().min_w_0())
-                .text_caption()
-                .truncate()
-                .text_color(cx.theme().muted_foreground)
-                .child(details)
-        });
-        let resume = resume.then(|| {
-            let path = target.clone();
-            let label = Section::Continue.label(self.settings.language);
-            h_flex().child(
-                Button::new("folder-resume")
-                    .small()
-                    .ghost()
-                    .when(gallery, |button| button.min_h(ui.target))
-                    .icon(assets::IconName::SquarePen)
-                    .label(label)
-                    .accessibility_label(format!("{label} · {}", card.metadata.title))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.continue_writing(&path, window, cx);
-                    })),
-            )
-        });
-        // The row stretches its tiles. Keep the status on a shared baseline
-        // even when only one tile has a cover or a Continue writing action.
-        if gallery && (details.is_some() || resume.is_some()) {
+            });
+        if list {
+            // One line: the name and its pin, then what the page is at.
             body = body.child(
-                h_flex()
-                    .mt_auto()
-                    .min_h(ui.target)
-                    .gap(ui.gap)
-                    .children(details)
+                header
+                    .min_h(ui.row)
+                    .child(div().flex_1())
+                    .children(details.map(|details| details.max_w(relative(0.4))))
                     .children(resume),
             );
         } else {
-            body = body.children(details).children(resume);
+            body = body.child(header);
+            if !card.metadata.description.is_empty() {
+                body = body.child(
+                    div()
+                        .max_h(px(36.))
+                        .line_height(px(18.))
+                        .overflow_hidden()
+                        .text_caption()
+                        .text_color(muted)
+                        .child(card.metadata.description.clone()),
+                );
+            }
+            if gallery {
+                // Every tile has a picture area, so a row keeps one shape.
+                body = body.child(match card.banner.as_ref() {
+                    Some(banner) => {
+                        let source: ImageSource = match &banner.source {
+                            preview::BannerSource::File(p) => p.clone().into(),
+                            preview::BannerSource::Remote(u) => u.clone().into(),
+                        };
+                        img(source)
+                            .w_full()
+                            .h(px(110.))
+                            .rounded(cx.theme().radius)
+                            .object_fit(ObjectFit::Cover)
+                            .into_any_element()
+                    }
+                    None => div()
+                        .w_full()
+                        .h(px(110.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(cx.theme().radius)
+                        .bg(cx.theme().muted.opacity(0.35))
+                        .child(Icon::new(icon).size_6().text_color(muted.opacity(0.5)))
+                        .into_any_element(),
+                });
+            }
+            // The row stretches its tiles. Keep the status on a shared baseline
+            // even when only one tile has a Continue writing action.
+            if gallery && (details.is_some() || resume.is_some()) {
+                body = body.child(
+                    h_flex()
+                        .mt_auto()
+                        .min_h(ui.target)
+                        .gap(ui.gap)
+                        .children(details.map(|details| details.flex_1()))
+                        .children(resume),
+                );
+            } else {
+                body = body.children(details).children(resume);
+            }
         }
         v_flex()
             .id(SharedString::from(format!(
@@ -1472,9 +1648,7 @@ impl Workspace {
             .named_action(card.metadata.title.clone(), cx.theme().ring)
             .when(list, |d| d.w_full().rounded(cx.theme().radius))
             .when(!list, |d| {
-                d.w(px(228.))
-                    .flex_grow(1.)
-                    .max_w(px(504.))
+                card_width(d)
                     .border_1()
                     .border_color(cx.theme().border.opacity(0.65))
                     .rounded(cx.theme().radius_lg)
@@ -1512,6 +1686,26 @@ impl Workspace {
                 }
             }))
             .into_any_element()
+    }
+}
+
+/// The most cards that fit side by side in the page's column.
+const CARD_COLUMNS: usize = 4;
+
+/// The measure every card and every filler in a row shares.
+fn card_width<T: Styled>(card: T) -> T {
+    card.w(px(228.)).flex_grow(1.).max_w(px(504.))
+}
+
+/// What a folder holds, said in the words of the sidebar: pages when it
+/// has notes, files when it only has other things.
+fn folder_count(notes: usize, files: usize, lang: Language) -> String {
+    match (notes, files) {
+        (0, 0) => lang.text("Empty", "Tom").into(),
+        (0, 1) => lang.text("1 file", "1 fil").into(),
+        (0, files) => format!("{files} {}", lang.text("files", "filer")),
+        (1, _) => lang.text("1 page", "1 side").into(),
+        (notes, _) => format!("{notes} {}", lang.text("pages", "sider")),
     }
 }
 
