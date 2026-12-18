@@ -106,6 +106,20 @@ impl Migration {
         });
     }
 
+    /// Check again. The enabled plugins are read from the vault again first:
+    /// the page stays for as long as the vault is open, and they may have
+    /// been turned off since it opened. What was chosen for import stays.
+    fn check_again(&mut self, cx: &mut Context<Self>) {
+        let fresh = self.workspace.upgrade().and_then(|workspace| {
+            crate::vault_settings_import::plan_import(&self.plan.root, &workspace.read(cx).settings)
+                .ok()
+        });
+        if let Some(fresh) = fresh {
+            self.plan.unsupported_plugins = fresh.unsupported_plugins;
+        }
+        self.start(cx);
+    }
+
     fn start(&mut self, cx: &mut Context<Self>) {
         self.checking = true;
         self.scroll = ScrollHandle::new();
@@ -403,7 +417,7 @@ impl Migration {
                             .icon(assets::IconName::RefreshCw)
                             .label(l.text("Check again", "Sjekk på nytt"))
                             .disabled(busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.check_again(cx))),
                     )
                     .child(
                         Button::new("import-vault-settings")
@@ -517,7 +531,7 @@ impl Render for Migration {
                                 .small()
                                 .ghost()
                                 .label(l.text("Check again", "Sjekk på nytt"))
-                                .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
+                                .on_click(cx.listener(|this, _, _, cx| this.check_again(cx))),
                         )
                     }),
             )
