@@ -253,6 +253,22 @@ fallback such as Menlo.
   surface and gutters. The header holds the tabs, the start folder as quiet
   text and icon buttons with tooltips, never a raw key name as a label.
   The resize grip appears only on hover or drag.
+- **Heading rail** — marks at the note's outer edge, shorter for deeper
+  headings and thicker for the current one. Under a pointer that stays a
+  moment the rail opens the headings by name in a popover card beside it,
+  the current one with the muted fill and a heavier label. A pointer that
+  only crosses, or drags a selection there, opens nothing. The card stays
+  while the pointer is over it or the rail, also when a mark is clicked.
+- **Side by side** — every pane has its own tools. Those of the pane in use
+  are at full strength. In the others the icons rest at 80 % until the
+  pointer is over the row, which keeps an icon at three to one against the
+  pane in every built-in palette. Only the icon rests: a count beside it and
+  the focus ring stay at full strength. Never hide the tools, so each stays
+  one click away.
+- **Menu bar** — Rísta's own items follow the app's language and use title
+  case in English. The titles File, Edit, View and Window stay English,
+  because macOS finds them by name to add its own items, and those follow
+  the system.
 - **Zen mode** — hides workspace controls, the page header, the heading rail
   and backlinks, leaving only the note. Writers can opt into individual
   [writing statistics](docs/writing-goals.md) independently of the status bar.

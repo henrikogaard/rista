@@ -1898,6 +1898,33 @@ mod tests {
     }
 
     #[test]
+    fn menu_items_follow_the_language_and_the_titles_stay_english() {
+        let english = crate::menus(super::Language::English, true);
+        let norwegian = crate::menus(super::Language::Norwegian, true);
+        // macOS finds File, Edit, View and Window by these names.
+        for menus in [&english, &norwegian] {
+            let titles: Vec<_> = menus.iter().map(|menu| menu.name.to_string()).collect();
+            assert_eq!(titles, ["Rísta", "File", "Edit", "View", "Window"]);
+        }
+        for (en, nb) in english.iter().zip(&norwegian) {
+            assert_eq!(en.items.len(), nb.items.len());
+            for (en, nb) in en.items.iter().zip(&nb.items) {
+                match (en, nb) {
+                    (
+                        gpui_kit::MenuItem::Action { name: en, .. },
+                        gpui_kit::MenuItem::Action { name: nb, .. },
+                    ) => assert_ne!(en, nb, "{en} has no Norwegian name"),
+                    (gpui_kit::MenuItem::SystemMenu(en), gpui_kit::MenuItem::SystemMenu(nb)) => {
+                        assert_ne!(en.name, nb.name)
+                    }
+                    // A separator or a submenu sits in the same place in both.
+                    (en, nb) => assert_eq!(std::mem::discriminant(en), std::mem::discriminant(nb)),
+                }
+            }
+        }
+    }
+
+    #[test]
     fn discovery_conflict_names_both_actions_in_each_language() {
         let config =
             parse_config(r#"{"version":1,"bindings":{"quick_open":"secondary-k"}}"#).unwrap();

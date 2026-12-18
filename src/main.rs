@@ -639,7 +639,9 @@ fn menus(language: settings::Language, developer_tools: bool) -> Vec<Menu> {
     // Only builds that link Sparkle can actually check.
     if crate::updater::AVAILABLE {
         app_items.push(MenuItem::Action {
-            name: "Check for Updates…".into(),
+            name: language
+                .text("Check for Updates…", "Se etter oppdateringer…")
+                .into(),
             action: Box::new(CheckForUpdates),
             os_action: None,
             checked: false,
@@ -676,16 +678,22 @@ fn menus(language: settings::Language, developer_tools: bool) -> Vec<Menu> {
         disabled: false,
     });
     app_items.extend([
-        MenuItem::os_submenu("Services", SystemMenuType::Services),
+        MenuItem::os_submenu(
+            language.text("Services", "Tjenester"),
+            SystemMenuType::Services,
+        ),
         MenuItem::separator(),
         MenuItem::Action {
-            name: "Quit Rísta".into(),
+            name: language.text("Quit Rísta", "Avslutt Rísta").into(),
             action: Box::new(Quit),
             os_action: None,
             checked: false,
             disabled: false,
         },
     ]);
+    // The four titles stay English in every language. GPUI finds the Window
+    // menu by that name, and the bundle is English, so AppKit knows Edit and
+    // View by theirs when it adds Emoji & Symbols and Enter Full Screen.
     let mut menus = vec![
         Menu::new("Rísta").items(app_items),
         Menu::new("File").items([
@@ -716,21 +724,21 @@ fn menus(language: settings::Language, developer_tools: bool) -> Vec<Menu> {
             },
             MenuItem::separator(),
             MenuItem::Action {
-                name: "New File".into(),
+                name: language.text("New File", "Ny fil").into(),
                 action: Box::new(NewFile),
                 os_action: None,
                 checked: false,
                 disabled: false,
             },
             MenuItem::Action {
-                name: language.text("New canvas", "Nytt canvas").into(),
+                name: language.text("New Canvas", "Nytt canvas").into(),
                 action: Box::new(NewCanvas),
                 os_action: None,
                 checked: false,
                 disabled: false,
             },
             MenuItem::Action {
-                name: "New Folder".into(),
+                name: language.text("New Folder", "Ny mappe").into(),
                 action: Box::new(NewFolder),
                 os_action: None,
                 checked: false,
@@ -738,28 +746,28 @@ fn menus(language: settings::Language, developer_tools: bool) -> Vec<Menu> {
             },
             MenuItem::separator(),
             MenuItem::Action {
-                name: "Open File…".into(),
+                name: language.text("Open File…", "Åpne fil…").into(),
                 action: Box::new(OpenFile),
                 os_action: None,
                 checked: false,
                 disabled: false,
             },
             MenuItem::Action {
-                name: "Open Folder…".into(),
+                name: language.text("Open Folder…", "Åpne mappe…").into(),
                 action: Box::new(OpenFolder),
                 os_action: None,
                 checked: false,
                 disabled: false,
             },
             MenuItem::Action {
-                name: "Open Daily Note".into(),
+                name: language.text("Open Daily Note", "Åpne dagsnotat").into(),
                 action: Box::new(OpenDailyNote),
                 os_action: None,
                 checked: false,
                 disabled: false,
             },
             MenuItem::Action {
-                name: "Close Folder".into(),
+                name: language.text("Close Folder", "Lukk mappe").into(),
                 action: Box::new(CloseFolder),
                 os_action: None,
                 checked: false,
@@ -767,14 +775,14 @@ fn menus(language: settings::Language, developer_tools: bool) -> Vec<Menu> {
             },
             MenuItem::separator(),
             MenuItem::Action {
-                name: "Save".into(),
+                name: language.text("Save", "Lagre").into(),
                 action: Box::new(SaveFile),
                 os_action: None,
                 checked: false,
                 disabled: false,
             },
             MenuItem::Action {
-                name: "Save As…".into(),
+                name: language.text("Save As…", "Lagre som…").into(),
                 action: Box::new(SaveFileAs),
                 os_action: None,
                 checked: false,
@@ -801,7 +809,7 @@ fn menus(language: settings::Language, developer_tools: bool) -> Vec<Menu> {
             ),
             MenuItem::separator(),
             MenuItem::Action {
-                name: "Close Tab".into(),
+                name: language.text("Close Tab", "Lukk fane").into(),
                 action: Box::new(CloseTab),
                 os_action: None,
                 checked: false,
@@ -810,14 +818,14 @@ fn menus(language: settings::Language, developer_tools: bool) -> Vec<Menu> {
         ]),
         Menu::new("Edit").items([
             MenuItem::Action {
-                name: "Undo".into(),
+                name: language.text("Undo", "Angre").into(),
                 action: Box::new(input::Undo),
                 os_action: None,
                 checked: false,
                 disabled: false,
             },
             MenuItem::Action {
-                name: "Redo".into(),
+                name: language.text("Redo", "Gjør om").into(),
                 action: Box::new(input::Redo),
                 os_action: None,
                 checked: false,
@@ -825,21 +833,21 @@ fn menus(language: settings::Language, developer_tools: bool) -> Vec<Menu> {
             },
             MenuItem::separator(),
             MenuItem::Action {
-                name: "Cut".into(),
+                name: language.text("Cut", "Klipp ut").into(),
                 action: Box::new(input::Cut),
                 os_action: None,
                 checked: false,
                 disabled: false,
             },
             MenuItem::Action {
-                name: "Copy".into(),
+                name: language.text("Copy", "Kopier").into(),
                 action: Box::new(input::Copy),
                 os_action: None,
                 checked: false,
                 disabled: false,
             },
             MenuItem::Action {
-                name: "Paste".into(),
+                name: language.text("Paste", "Lim inn").into(),
                 action: Box::new(input::Paste),
                 os_action: None,
                 checked: false,
@@ -853,7 +861,7 @@ fn menus(language: settings::Language, developer_tools: bool) -> Vec<Menu> {
                 disabled: false,
             },
             MenuItem::Action {
-                name: "Select All".into(),
+                name: language.text("Select All", "Merk alt").into(),
                 action: Box::new(input::SelectAll),
                 os_action: None,
                 checked: false,
@@ -865,7 +873,7 @@ fn menus(language: settings::Language, developer_tools: bool) -> Vec<Menu> {
                 ProseAssistance,
             ),
             MenuItem::Action {
-                name: language.text("Find in note…", "Finn i notat…").into(),
+                name: language.text("Find in Note…", "Finn i notat…").into(),
                 action: Box::new(input::Search),
                 os_action: None,
                 checked: false,
@@ -873,7 +881,7 @@ fn menus(language: settings::Language, developer_tools: bool) -> Vec<Menu> {
             },
             MenuItem::Action {
                 name: language
-                    .text("Search vault contents…", "Søk i hvelvets innhold…")
+                    .text("Search Vault Contents…", "Søk i hvelvets innhold…")
                     .into(),
                 action: Box::new(OpenProjectSearch),
                 os_action: None,
@@ -882,14 +890,14 @@ fn menus(language: settings::Language, developer_tools: bool) -> Vec<Menu> {
             },
             MenuItem::separator(),
             MenuItem::Action {
-                name: "Duplicate Line".into(),
+                name: language.text("Duplicate Line", "Dupliser linjen").into(),
                 action: Box::new(DuplicateBlock),
                 os_action: None,
                 checked: false,
                 disabled: false,
             },
             MenuItem::Action {
-                name: "Toggle Comment".into(),
+                name: language.text("Toggle Comment", "Kommentar av/på").into(),
                 action: Box::new(ToggleComment),
                 os_action: None,
                 checked: false,
@@ -907,28 +915,30 @@ fn menus(language: settings::Language, developer_tools: bool) -> Vec<Menu> {
                 disabled: false,
             },
             MenuItem::Action {
-                name: "Source".into(),
+                name: language.text("Source", "Kilde").into(),
                 action: Box::new(ViewSource),
                 os_action: None,
                 checked: false,
                 disabled: false,
             },
             MenuItem::Action {
-                name: "Split".into(),
+                name: language.text("Split", "Delt").into(),
                 action: Box::new(ViewSplit),
                 os_action: None,
                 checked: false,
                 disabled: false,
             },
             MenuItem::Action {
-                name: "Preview".into(),
+                name: language.text("Preview", "Forhåndsvisning").into(),
                 action: Box::new(ViewPreview),
                 os_action: None,
                 checked: false,
                 disabled: false,
             },
             MenuItem::Action {
-                name: "Toggle Edit/Preview".into(),
+                name: language
+                    .text("Toggle Edit/Preview", "Veksle redigering/forhåndsvisning")
+                    .into(),
                 action: Box::new(ToggleEditPreview),
                 os_action: None,
                 checked: false,
@@ -936,14 +946,14 @@ fn menus(language: settings::Language, developer_tools: bool) -> Vec<Menu> {
             },
             MenuItem::separator(),
             MenuItem::Action {
-                name: "Graph View".into(),
+                name: language.text("Graph View", "Grafvisning").into(),
                 action: Box::new(OpenGraph),
                 os_action: None,
                 checked: false,
                 disabled: false,
             },
             MenuItem::Action {
-                name: "Local Graph".into(),
+                name: language.text("Local Graph", "Lokal graf").into(),
                 action: Box::new(OpenLocalGraph),
                 os_action: None,
                 checked: false,
@@ -951,7 +961,7 @@ fn menus(language: settings::Language, developer_tools: bool) -> Vec<Menu> {
             },
             MenuItem::Action {
                 name: language
-                    .text("Toggle local graph panel", "Vis/skjul lokalt grafpanel")
+                    .text("Toggle Local Graph Panel", "Vis/skjul lokalt grafpanel")
                     .into(),
                 action: Box::new(ToggleLocalGraphPanel),
                 os_action: None,
@@ -960,7 +970,7 @@ fn menus(language: settings::Language, developer_tools: bool) -> Vec<Menu> {
             },
             MenuItem::Action {
                 name: language
-                    .text("Toggle agent panel", "Vis/skjul agentpanel")
+                    .text("Toggle Agent Panel", "Vis/skjul agentpanel")
                     .into(),
                 action: Box::new(ToggleAgentPanel),
                 os_action: None,
@@ -991,14 +1001,14 @@ fn menus(language: settings::Language, developer_tools: bool) -> Vec<Menu> {
             },
             MenuItem::separator(),
             MenuItem::Action {
-                name: "Navigate Back".into(),
+                name: language.text("Navigate Back", "Gå tilbake").into(),
                 action: Box::new(NavigateBack),
                 os_action: None,
                 checked: false,
                 disabled: false,
             },
             MenuItem::Action {
-                name: "Navigate Forward".into(),
+                name: language.text("Navigate Forward", "Gå frem").into(),
                 action: Box::new(NavigateForward),
                 os_action: None,
                 checked: false,
@@ -1006,14 +1016,14 @@ fn menus(language: settings::Language, developer_tools: bool) -> Vec<Menu> {
             },
             MenuItem::separator(),
             MenuItem::Action {
-                name: "Toggle Sidebar".into(),
+                name: language.text("Toggle Sidebar", "Veksle sidepanel").into(),
                 action: Box::new(ToggleSidebar),
                 os_action: None,
                 checked: false,
                 disabled: false,
             },
             MenuItem::Action {
-                name: "Toggle Theme".into(),
+                name: language.text("Toggle Theme", "Veksle tema").into(),
                 action: Box::new(ToggleTheme),
                 os_action: None,
                 checked: false,
@@ -1042,7 +1052,7 @@ fn menus(language: settings::Language, developer_tools: bool) -> Vec<Menu> {
             MenuItem::Action {
                 name: language
                     .text(
-                        "Quick switcher · Files and folders…",
+                        "Quick Switcher · Files and Folders…",
                         "Hurtigåpning · Filer og mapper…",
                     )
                     .into(),
@@ -1052,7 +1062,7 @@ fn menus(language: settings::Language, developer_tools: bool) -> Vec<Menu> {
                 disabled: false,
             },
             MenuItem::Action {
-                name: language.text("Command palette…", "Kommandopalett…").into(),
+                name: language.text("Command Palette…", "Kommandopalett…").into(),
                 action: Box::new(OpenCommandPalette),
                 os_action: None,
                 checked: false,

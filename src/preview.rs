@@ -2297,14 +2297,11 @@ impl PropertiesPlugin {
             .is_some_and(|ctx| ctx.style.tag_token.is_some())
             || crate::theme::note_color("rista.tag", cx).is_some();
         let label = language.text("Properties", "Egenskaper");
-        h_flex()
-            .w_full()
-            .min_h(ui.row)
-            .flex_wrap()
-            .gap(px(6.))
-            .items_center()
-            .text_size(ui.label)
-            .children(tags.into_iter().take(SHOWN).enumerate().map(|(ix, tag)| {
+        let mut chips: Vec<_> = tags
+            .into_iter()
+            .take(SHOWN)
+            .enumerate()
+            .map(|(ix, tag)| {
                 let is_tag = tag.key == "tags";
                 let (fill, text) = if tag.key.eq_ignore_ascii_case("status") {
                     (
@@ -2371,32 +2368,48 @@ impl PropertiesPlugin {
                             });
                         }
                     })
-            }))
+            })
+            .collect();
+        // The last tag and the button that opens the rest wrap as one, so
+        // a narrow pane never leaves the button on a line of its own.
+        let last = chips.pop().map(|chip| chip.min_w_0().flex_shrink_1());
+        let tail = h_flex().max_w_full().min_w_0().gap(px(6.)).children(last);
+        h_flex()
+            .w_full()
+            .min_h(ui.row)
+            .flex_wrap()
+            .gap(px(6.))
+            .items_center()
+            .text_size(ui.label)
+            .children(chips)
             .child(
-                h_flex()
-                    // The expanded card's header, so keyboard focus survives.
-                    .id(("properties-header", key))
-                    .named_action(label, theme.ring)
-                    .aria_expanded(false)
-                    .aria_value(entries.len().to_string())
-                    .min_w(px(24.))
-                    .px_1()
-                    .gap_0p5()
-                    .justify_center()
-                    .items_center()
-                    .rounded(cx.theme().radius)
-                    .text_color(theme.muted_foreground)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme.muted).text_color(theme.foreground))
-                    .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx)
-                    })
-                    .when(hidden > 0, |more| more.child(format!("+{hidden}")))
-                    .child(Icon::new(gpui_kit::component::IconName::ChevronDown).size_3p5())
-                    .on_click(move |_, window, cx| {
-                        cx.stop_propagation();
-                        toggle(window);
-                    }),
+                tail.child(
+                    h_flex()
+                        // The expanded card's header, so keyboard focus survives.
+                        .id(("properties-header", key))
+                        .named_action(label, theme.ring)
+                        .aria_expanded(false)
+                        .aria_value(entries.len().to_string())
+                        .min_w(px(24.))
+                        .flex_none()
+                        .px_1()
+                        .gap_0p5()
+                        .justify_center()
+                        .items_center()
+                        .rounded(cx.theme().radius)
+                        .text_color(theme.muted_foreground)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.muted).text_color(theme.foreground))
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx)
+                        })
+                        .when(hidden > 0, |more| more.child(format!("+{hidden}")))
+                        .child(Icon::new(gpui_kit::component::IconName::ChevronDown).size_3p5())
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            toggle(window);
+                        }),
+                ),
             )
     }
 }

@@ -399,6 +399,8 @@ pub struct Workspace {
     cal_month: (i32, u32),
     /// Shared by tree rows, wikilinks, footnotes and base rows.
     peek: Option<(PeekKind, gpui::Point<gpui::Pixels>)>,
+    /// The pane whose document tools the pointer is over.
+    tools_under_pointer: Option<GroupId>,
     file_menu: Option<(Entity<PopupMenu>, gpui::Point<gpui::Pixels>)>,
     file_menu_sub: Option<Subscription>,
     /// Vault link graph — open as a full editor-area view (⌘G).
@@ -2191,6 +2193,7 @@ impl Workspace {
                 )
             },
             peek: None,
+            tools_under_pointer: None,
             file_menu: None,
             file_menu_sub: None,
             graph: None,
@@ -4467,11 +4470,10 @@ impl Workspace {
         if save_result.is_err() {
             let target = self.docs[ix].entity.clone();
             let view = cx.entity();
-            let heading = format!(
-                "{} “{}”?",
-                self.tr("Discard unsaved changes to", "Forkast ulagrede endringer i"),
-                title
-            );
+            let heading = match self.settings.language {
+                Language::English => format!("Discard unsaved changes to “{title}”?"),
+                Language::Norwegian => format!("Forkast ulagrede endringer i «{title}»?"),
+            };
             let description = if target.read(cx).is_untitled() {
                 self.tr(
                     "This note has no file yet. Cancel to keep writing or save it.",
@@ -11758,7 +11760,7 @@ impl Workspace {
                             } else {
                                 assets::IconName::PanelLeftClose
                             },
-                            self.tr("Toggle sidebar", "Vis/skjul sidepanel"),
+                            self.tr("Toggle sidebar", "Veksle sidepanel"),
                         )
                         .toggled(sidebar_visible)
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -15656,6 +15658,11 @@ impl Render for Workspace {
         // Escape and typing stay with the focused editor.
         if window.last_input_was_keyboard() || cx.has_active_drag() {
             self.peek = None;
+            self.close_heading_lists();
+        }
+        // Zen takes the tools away without a word that the pointer left them.
+        if self.zen {
+            self.tools_under_pointer = None;
         }
         if self.panel_active(Panel::Graph) && self.graph_dock.is_none() {
             self.ensure_graph_dock(window, cx);
