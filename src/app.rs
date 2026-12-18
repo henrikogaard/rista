@@ -11760,7 +11760,7 @@ impl Workspace {
                             } else {
                                 assets::IconName::PanelLeftClose
                             },
-                            self.tr("Toggle sidebar", "Vis/skjul sidepanel"),
+                            self.tr("Toggle sidebar", "Veksle sidepanel"),
                         )
                         .toggled(sidebar_visible)
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -15659,6 +15659,10 @@ impl Render for Workspace {
         if window.last_input_was_keyboard() || cx.has_active_drag() {
             self.peek = None;
             self.close_heading_lists();
+        }
+        // Zen takes the tools away without a word that the pointer left them.
+        if self.zen {
+            self.tools_under_pointer = None;
         }
         if self.panel_active(Panel::Graph) && self.graph_dock.is_none() {
             self.ensure_graph_dock(window, cx);
