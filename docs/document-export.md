@@ -1,12 +1,18 @@
 # Export a note
 
-Press **⌘K** in a Markdown note, search for **Export note**, and choose PDF,
-HTML or DOCX. The summary counts each link that will become plain text
-and flags omitted properties and comments. Open **Format details** for
-the rules for that file type. Click **Choose destination…** and save
-under a new name with the suggested extension. Press **Esc** to cancel.
-The export uses the editor text from when you opened the dialog, including
-unsaved changes. It leaves the note and existing output files alone.
+Open a Markdown note and choose **Export…** in its **…** menu, or press
+**⌘K** and search for **Export note**. The **Export** window opens on PDF, or
+on the format you searched for. Switch between **PDF**, **HTML** and **Word**
+at the top. Your paper size, margins and appearance stay as you set them.
+**Web page** and **Website** in the same row lead to
+[one published note](publish-note.md) and the [static site](static-site.md).
+
+The summary counts each link that will become plain text and flags omitted
+properties and comments. Open **What is exported** for the rules for that
+file type. Click **Choose destination…** and save under a new name with the
+suggested extension. Press **Esc** to cancel. The export uses the editor text
+from when you opened the window, including unsaved changes. It leaves the
+note and existing output files alone.
 
 | Format | What travels with the file |
 | --- | --- |
@@ -38,13 +44,19 @@ links so Rísta can publish the completed file without replacing another one.
 
 # Eksporter et notat
 
-Trykk **⌘K** i et Markdown-notat, søk etter **Eksporter notat** og velg
-PDF, HTML eller DOCX. Sammendraget teller hver lenke som blir ren tekst,
-og viser om egenskaper eller kommentarer utelates. Åpne **Om formatet**
-for å lese om filtypen. Trykk **Velg målmappe…** og
-lagre med et nytt navn og den foreslåtte filtypen. **Esc** avbryter.
-Eksporten bruker teksten da du åpnet dialogen, også ulagrede endringer.
-Notatet og eksisterende filer forblir uendret.
+Åpne et Markdown-notat og velg **Eksporter…** i **…**-menyen, eller trykk
+**⌘K** og søk etter **Eksporter notat**. Vinduet **Eksporter** åpnes på PDF,
+eller på formatet du søkte etter. Bytt mellom **PDF**, **HTML** og **Word**
+øverst. Papirstørrelse, marger og utseende blir stående. **Nettside** og
+**Nettsted** i samme rad fører til [ett publisert notat](publish-note.md) og
+[det statiske nettstedet](static-site.md).
+
+Sammendraget teller hver lenke som blir ren tekst, og viser om egenskaper
+eller kommentarer utelates. Åpne **Hva som eksporteres** for å lese om
+filtypen. Trykk **Velg målmappe…** og lagre med et nytt navn og den
+foreslåtte filtypen. **Esc** avbryter. Eksporten bruker teksten da du åpnet
+vinduet, også ulagrede endringer. Notatet og eksisterende filer forblir
+uendret.
 
 | Format | Innhold |
 | --- | --- |

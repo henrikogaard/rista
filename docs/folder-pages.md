@@ -107,20 +107,21 @@ files are not added to the Markdown task, tag, or link indexes.
 
 ## Browse attachments
 
-Open a vault and choose **Browse attachments…** in the command palette
-(`⌘K`). This lists saved attachments largest first, even when the tree hides
-them. Combine path words with a type and size range. For example,
+Open a vault and choose **Browse attachments** in the command palette
+(`⌘K`). It opens **Attachments** on the [Maintenance page](#maintenance) and
+lists saved attachments largest first, even when the tree hides them. Combine
+path words with a type and size range. For example,
 `assets type:pdf >500kb <2mb` finds PDFs under paths containing “assets”.
 Use `type:image` for all supported image extensions or `type:png` for one.
 Sizes use powers of 1024. A number without a unit means bytes.
 
-Select a file with ↑ or ↓ and press Enter to preview it in a tab. Choose a
-referring note to jump to its first matching line or a board to reveal the
-matching card. Each source is listed once. The browser refreshes after vault
-changes. Use **Refresh** for a new scan of saved files.
+Select a file with ↑ or ↓ and press Enter, or choose **Open**, to see it in a
+tab. Choose a referring note to jump to its first matching line or a board to
+reveal the matching card. Each source is listed once. The list refreshes after
+vault changes. Use **Check again** for a new scan of saved files.
 
 - **Used** means at least one saved reference resolved to this file.
-- **Unused** means the scan found no supported references. **Unused attachments…**
+- **Unused** means the scan found no supported references. **Unused attachments**
   selects this filter and `type:image`. No files are deleted.
 - **Unknown** means a link could point to more than one file or part of the
   scan failed. Known references stay visible. Moving is disabled for files
@@ -140,3 +141,21 @@ filename here means the vault root. Check the affected files before choosing
 conflicting edits and changed plans stop the move. Use **Undo last move**
 in the file explorer during the same session to restore the path and the
 original reference bytes.
+
+## Maintenance
+
+The **Maintenance** page keeps the vault's upkeep in one place. It opens
+beside your notes, like Home, and stays open while you work through a list.
+Each command below opens the page on its part. The parts show a count once
+they have been checked.
+
+| Part | Palette command | What it shows |
+| --- | --- | --- |
+| **Links** | **Check links** | Links whose target is missing, and notes that nothing links to. Select a row to open the note. **Check again** rereads the vault. |
+| **Attachments** | **Browse attachments**, **Unused attachments** | The list described above. |
+| **Compatibility** | **Check vault compatibility** | The [compatibility check](vault-settings-import.md#check-compatibility) with its three totals. **Import vault settings…** opens the import preview. |
+| **Deleted files** | **Restore deleted files** | Files moved to the vault trash, newest first, with the folder they came from, the day they went and their first words. **Restore** puts one back where it was. |
+
+If a file cannot be restored, for example because its old place is taken, it
+stays in the trash and the status bar says so. Nothing on this page deletes a
+file.

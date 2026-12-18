@@ -1,6 +1,7 @@
 # Publish one note locally
 
-Open a saved Markdown note. Press **⌘K** and choose **Publish note locally…**.
+Open a saved Markdown note. Press **⌘K** and choose **Publish note locally…**,
+or choose **Export…** in the note's **…** menu and then **Web page**.
 Rísta takes a snapshot of this editor, including unsaved changes. You can keep
 writing without publishing or creating an account.
 

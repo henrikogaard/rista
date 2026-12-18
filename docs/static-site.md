@@ -1,7 +1,8 @@
 # Export a static site
 
 Save the notes you want to share. Open their vault and choose **⌘K → Export
-static site…**. No account, server, or installation on the reader’s device is
+static site…**, or **Website** in the **Export** window. No account, server, or
+installation on the reader’s device is
 required. The resulting HTML works in a browser from disk or under a subfolder
 on a static host.
 
