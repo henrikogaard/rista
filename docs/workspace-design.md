@@ -58,8 +58,11 @@ Escape closes Settings. Changes take effect immediately.
 Each vault remembers these choices. Named workspace layouts also include
 the arrangement. In Live and Preview, note properties start collapsed
 unless you chose another state. **Settings → Editor → Properties** changes this
-choice for the workspace. Even with **Hidden**, use **Edit properties**
-in the inspector to change the YAML. Rearranging panels leaves Markdown
+choice for the workspace. In Live and Preview, **Edit properties** opens
+the properties in the note itself, where a click on a row changes its value
+and a click on the mark before a name changes its type. A note without
+properties is asked for the first one. In Source, and with **Hidden**,
+**Edit properties** lists them in a window instead. Rearranging panels leaves Markdown
 and frontmatter untouched.
 
 ### Panel verification

@@ -33,9 +33,9 @@ as needed for the affected features.
 
 ## Find and replace in a note
 
-- [ ] With the first Live paragraph active, use **⌘F** for a word found only in the second paragraph. Confirm **1/1**, a visible match and unchanged pane and mode. Repeat with no block active, inside a folded section, and from Source, Split and Preview.
-- [ ] Check zero results, repeated matches and wraparound with Return and Shift-Return. Escape should return keyboard focus to the note. Check a narrow pane and large type in both themes for overlap.
-- [ ] In Live, Source and Split, replace one match, then all matches. Save and compare exact bytes after each change and Undo. Include Unicode, a link and frontmatter. In Preview, confirm replacement requires **Edit in Source**. Confirm **⌘⇧F** still opens vault search.
+- [ ] With the first Live paragraph active, use **⌘F** for a word found only in the second paragraph. Find should take the place of the note tools in the header without moving the note. Confirm **1 of 1**, a visible match and unchanged pane and mode. Repeat with no block active, inside a folded section, and from Source, Split and Preview, and in Zen mode, where Find gets a row of its own.
+- [ ] Check **No results**, repeated matches and wraparound with Return and Shift-Return and with the two arrows. Escape should return keyboard focus to the note and bring the note tools back. Check a narrow pane and large type in both themes: Find should wrap under the path, never run off the pane.
+- [ ] In Live, Source and Split, replace one match, then all matches. Save and compare exact bytes after each change and Undo. Include Unicode, a link and frontmatter. In Preview, confirm the **Replace** button switches to Source first. Confirm **⌘⇧F** still opens vault search.
 
 ## Native file opening and windows
 
@@ -82,6 +82,17 @@ as needed for the affected features.
 - [ ] Edit and save a note three times, then open **Page history**. Each version shows its day and time. Select one, read the change, restore it and undo.
 - [ ] Run **Show tags**, **Show outline** and **Show backlinks**. Each should open the inspector on that panel instead of a dialog. Under a note, **Backlinks** shows a count and opens the same panel.
 - [ ] Start a terminal. The header should show the tabs, the folder it started in as quiet text, and icon buttons with tooltips for a new terminal, command-line tools, showing the folder, copying the output, interrupting and hiding. Run `sleep 30` and interrupt it.
+
+## Writing and finding
+
+- [ ] On an empty line type `/`. Each row should name a block and say in words what it is, in English and in Norwegian, with no letters coloured. Type `he`: **Heading 1** comes first with **He** coloured. Type `[[`: every note is listed with its folder, not its path, and no letters coloured. Type the start of a name: names that start with it come first, with those letters coloured. Type `![[`: images come first. Check `[[note#` and `[[note#^` for headings and blocks, and `#` for tags with their counts.
+- [ ] Hover a link to a note, a link in a property, a file in the tree and a footnote. The card should show the name, the folder and the first lines, wrapped, at a readable size. Near the foot of the window it should open above the pointer. A note with nothing in it should say so.
+- [ ] Select words in Live. The toolbar's buttons should be icons at the size of other tools, in the default and comfortable densities, above the selection and below it under a heading.
+- [ ] Open a note with properties in Live and choose **Edit properties**: the strip opens in the note, scrolled into view. Each type mark should sit level with its name. Change a value and a type. Run it on a note without properties (it asks for the first), in Source and with properties hidden (it lists them in a window), and on a canvas (a message).
+- [ ] In a note with fenced code in Rust, Python, JSON and an unknown language, check the colours in Live and Preview, light and dark. Write `$$ a^2 + b^2 = c^2 $$` on one line: Live should typeset it once the caret leaves the line. A link to a note that does not exist should be dimmer than one that does, in Live as in Preview, and a `[^1]` reference should take the link colour.
+- [ ] Open **Search vault contents**. Turn **Filters**, **Match case** and **Replace** on and off: each is filled while on. Choose each order from the menu and check the tick moves. **Bookmark** is unavailable until there is a query.
+- [ ] Open a PDF. The page should have margins and the toolbar icons with tooltips. Press **⌘F**, type a word and wait: the count appears in the field. Step with Return, Shift-Return and the arrows, then press Escape. Zoom out to 50 % and in to 300 %: the buttons stop at the limits.
+- [ ] Open the graph and the local graph beside a note. Notes with many links should have larger dots than notes with none, also when the map is zoomed out. On a canvas, a card for an image should show the whole picture.
 
 ## Dialogs, menus and messages
 
