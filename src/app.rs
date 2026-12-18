@@ -10609,6 +10609,9 @@ impl Workspace {
                         });
                     cx.notify();
                 });
+                if let Some(ix) = self.active {
+                    self.docs[ix].sections.preview_at_top();
+                }
                 if self.settings.view_mode == ViewMode::Live {
                     if let Some(live) = self.active.and_then(|ix| self.docs[ix].live.clone()) {
                         live.read(cx)
