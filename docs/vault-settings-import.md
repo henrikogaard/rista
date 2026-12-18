@@ -6,9 +6,11 @@ On first opening a vault with an `.obsidian` folder, Rísta offers a preview onc
 
 ## Check compatibility
 
-Choose **Check compatibility** in the preview or run **Check vault compatibility…** in the command palette. The optional check runs in the background against the files on disk. Save pending edits before checking them. Return to **Settings** to stop a running check or close the dialog to cancel. **Check again** rereads the notes. Reopen the preview to refresh preferences and enabled plugin IDs.
+Run **Check vault compatibility** in the command palette. It opens **Compatibility** on the [Maintenance page](folder-pages.md#maintenance), where the result stays beside your notes. The optional check runs in the background against the files on disk. Save pending edits before checking them. **Check again** rereads the notes and the list of enabled plugins, and **Import vault settings…** opens the preview.
 
-The three totals count findings. One note can contribute to several groups. Each group includes up to five examples with relative paths.
+The preview offers the same check. Choose **Check compatibility** there, return to **Settings** to stop a running check or close the dialog to cancel. Reopen the preview to refresh preferences and enabled plugin IDs.
+
+The three totals count findings. One note can contribute to several groups. **Unsupported** and **Needs review** list up to five examples each, with relative paths.
 
 - **Unsupported** includes CSS snippets, scripted templates, unknown template expressions, unsupported queries and recognizable plugin blocks. Recreate styles with [JSON snippets](style-snippets.md) or replace a script with a [declarative template](template-workflows.md). A plugin ID in the enabled list alone does not count as usage.
 - **Needs review** includes missing and ambiguous local targets, note classes, unsupported Canvas cards or geometry, Base problems and files skipped. A Base with both a table and an unsupported map contributes to two groups. Use a vault-relative path to disambiguate two notes with the same name.

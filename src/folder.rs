@@ -181,19 +181,68 @@ pub fn reading_line(line: &str) -> String {
     }
 }
 
+/// The words of a paragraph as a card shows them: no strike or highlight
+/// marks, no formulas, no footnote numbers and no pictures.
+fn reading(node: &markdown::mdast::Node, out: &mut String) {
+    use markdown::mdast::Node;
+    match node {
+        Node::Text(text) => {
+            // `==marked==` is not Markdown the parser knows. A lone `==`
+            // is left alone: it is more likely a comparison.
+            if text.value.matches("==").count() % 2 == 0 {
+                append_labels(&text.value.replace("==", ""), out)
+            } else {
+                append_labels(&text.value, out)
+            }
+        }
+        Node::InlineCode(code) => out.push_str(&code.value),
+        Node::InlineMath(_)
+        | Node::Math(_)
+        | Node::FootnoteReference(_)
+        | Node::Image(_)
+        | Node::Html(_) => {}
+        _ => {
+            if let Some(children) = node.children() {
+                for child in children {
+                    reading(child, out);
+                }
+            }
+        }
+    }
+}
+
+/// The first words of a note, without its marks: what a card shows.
 fn excerpt(body: &str) -> String {
-    let Ok(root) = markdown::to_mdast(body, &markdown::ParseOptions::default()) else {
+    let options = markdown::ParseOptions {
+        constructs: markdown::Constructs {
+            math_flow: true,
+            math_text: true,
+            ..markdown::Constructs::gfm()
+        },
+        ..markdown::ParseOptions::gfm()
+    };
+    let Ok(root) = markdown::to_mdast(body, &options) else {
         return String::new();
     };
     let mut text = String::new();
+    let mut taken = 0;
     if let Some(children) = root.children() {
         for paragraph in children
             .iter()
             .filter(|n| matches!(n, markdown::mdast::Node::Paragraph(_)))
-            .take(2)
         {
-            plain(paragraph, &mut text);
+            let mut words = String::new();
+            reading(paragraph, &mut words);
+            // A paragraph that was only a formula or a picture says nothing.
+            if words.trim().is_empty() {
+                continue;
+            }
+            text.push_str(&words);
             text.push(' ');
+            taken += 1;
+            if taken == 2 {
+                break;
+            }
         }
     }
     text.split_whitespace()
@@ -370,6 +419,18 @@ mod tests {
             "See docs now"
         );
         assert_eq!(inline_plain_text("[[unclosed"), "[[unclosed");
+    }
+
+    #[test]
+    fn a_card_reads_the_words_of_a_note_without_its_marks() {
+        let note = "A ~~struck~~ word[^1] and ==marked== text with `a == b`, \
+                    [a link](https://x.y) and [[Target|an alias]].\n\n$$ x^2 $$\n\n\
+                    ![](pier.png)\n\nThen 1 == 1 stays.\n\nA third paragraph.\n\n\
+                    [^1]: A footnote.";
+        assert_eq!(
+            Metadata::parse(note, "fallback").description,
+            "A struck word and marked text with a == b, a link and an alias. Then 1 == 1 stays."
+        );
     }
 
     #[test]

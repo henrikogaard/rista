@@ -6,12 +6,14 @@ use gpui_kit::component::checkbox::Checkbox;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-struct Migration {
+pub(super) struct Migration {
     workspace: WeakEntity<Workspace>,
     language: Language,
     plan: ImportPlan,
     selected: Vec<bool>,
     first_offer: bool,
+    /// On the Maintenance page it shows the check alone, without a footer.
+    page: bool,
     checking: bool,
     report: Option<Report>,
     cancel: Arc<AtomicBool>,
@@ -25,23 +27,24 @@ impl Drop for Migration {
 }
 
 impl Workspace {
-    pub(super) fn show_vault_import_preview(
+    pub(super) fn new_migration(
         &self,
         plan: ImportPlan,
         first_offer: bool,
         scan: bool,
-        window: &mut Window,
+        page: bool,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Entity<Migration> {
         let language = self.settings.language;
         let workspace = cx.weak_entity();
-        let panel = cx.new(|cx| {
+        cx.new(|cx| {
             let mut view = Migration {
-                workspace: workspace.clone(),
+                workspace,
                 language,
                 selected: vec![true; plan.preview.len()],
                 plan,
                 first_offer,
+                page,
                 checking: false,
                 report: None,
                 cancel: Arc::new(AtomicBool::new(false)),
@@ -51,7 +54,19 @@ impl Workspace {
                 view.start(cx)
             }
             view
-        });
+        })
+    }
+
+    pub(super) fn show_vault_import_preview(
+        &self,
+        plan: ImportPlan,
+        first_offer: bool,
+        scan: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let language = self.settings.language;
+        let panel = self.new_migration(plan, first_offer, scan, false, cx);
         window.open_dialog(cx, move |dialog, _, cx| {
             let view = panel.clone();
             dialog
@@ -73,6 +88,10 @@ impl Workspace {
 }
 
 impl Migration {
+    pub(super) fn set_language(&mut self, language: Language) {
+        self.language = language;
+    }
+
     fn dismiss(&self, window: &mut Window, cx: &mut App) {
         let workspace = self.workspace.clone();
         let root = self.plan.root.clone();
@@ -85,6 +104,20 @@ impl Migration {
                 ws.refocus(window, cx);
             });
         });
+    }
+
+    /// Check again. The enabled plugins are read from the vault again first:
+    /// the page stays for as long as the vault is open, and they may have
+    /// been turned off since it opened. What was chosen for import stays.
+    fn check_again(&mut self, cx: &mut Context<Self>) {
+        let fresh = self.workspace.upgrade().and_then(|workspace| {
+            crate::vault_settings_import::plan_import(&self.plan.root, &workspace.read(cx).settings)
+                .ok()
+        });
+        if let Some(fresh) = fresh {
+            self.plan.unsupported_plugins = fresh.unsupported_plugins;
+        }
+        self.start(cx);
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {
@@ -207,80 +240,211 @@ impl Migration {
         list
     }
 
-    fn summary(&self, cx: &App) -> impl IntoElement {
+    fn summary(&self, cx: &App) -> Div {
         let l = self.language;
-        let mut list = v_flex().w_full().gap_2();
-        let Some(report) = &self.report else {
-            return list.child(l.text("Checking local files…", "Sjekker lokale filer…"));
-        };
+        let ui = Metrics::get(cx);
         let theme = cx.theme();
-        list = list.child(div().font_semibold().child(format!(
-            "{} · {}",
-            l.text("Documents checked", "Sjekkede dokumenter"),
-            report.documents
-        )));
-        for level in [Level::Unsupported, Level::Partial, Level::Supported] {
-            let title = match level {
-                Level::Unsupported => l.text("Unsupported", "Ikke støttet"),
-                Level::Partial => l.text("Needs review", "Bør sjekkes"),
-                Level::Supported => l.text("Supported", "Støttet"),
-            };
-            let total: usize = report
+        let muted = theme.muted_foreground;
+        let mut list = v_flex().w_full().gap(ui.inset);
+        let Some(report) = &self.report else {
+            return list.child(
+                div()
+                    .text_color(muted)
+                    .child(l.text("Checking local files…", "Sjekker lokale filer…")),
+            );
+        };
+        let levels = [
+            (
+                Level::Unsupported,
+                assets::IconName::OctagonX,
+                theme.danger,
+                l.text("Unsupported", "Ikke støttet"),
+            ),
+            (
+                Level::Partial,
+                assets::IconName::TriangleAlert,
+                theme.warning,
+                l.text("Needs review", "Bør sjekkes"),
+            ),
+            (
+                Level::Supported,
+                assets::IconName::CircleCheck,
+                theme.success,
+                l.text("Supported", "Støttet"),
+            ),
+        ];
+        let total = |level: Level| -> usize {
+            report
                 .groups
                 .iter()
-                .filter(|(k, _)| info(**k, l).0 == level)
-                .map(|(_, g)| g.count)
-                .sum();
-            list = list.child(
+                .filter(|(kind, _)| info(**kind, l).0 == level)
+                .map(|(_, group)| group.count)
+                .sum()
+        };
+        // The answer first: how much of the vault is in each state.
+        let figure = |count: usize, label: &'static str| {
+            v_flex()
+                .flex_1()
+                .min_w(px(104.))
+                .px_3()
+                .py_2()
+                .rounded(theme.radius)
+                .bg(theme.muted.opacity(0.35))
+                .child(div().text_xl().font_semibold().child(count.to_string()))
+                .child(div().text_caption().text_color(muted).child(label))
+        };
+        list = list.child(
+            h_flex()
+                .w_full()
+                .flex_wrap()
+                // A label that wraps must not leave its tile taller than the others.
+                .items_stretch()
+                .gap(ui.gap)
+                .child(figure(
+                    report.documents,
+                    l.text("Documents checked", "Sjekkede dokumenter"),
+                ))
+                .children(
+                    levels
+                        .iter()
+                        .map(|(level, _, _, title)| figure(total(*level), title)),
+                ),
+        );
+        for (level, icon, colour, title) in levels {
+            let count = total(level);
+            if count == 0 {
+                continue;
+            }
+            let mut findings = v_flex().w_full().child(
                 h_flex()
                     .w_full()
-                    .justify_between()
+                    .gap_2()
+                    .items_center()
+                    .pb_1()
                     .border_b_1()
                     .border_color(theme.border)
-                    .py_1()
-                    .font_semibold()
-                    .child(title)
-                    .child(total.to_string()),
+                    .child(Icon::new(icon).size_4().flex_none().text_color(colour))
+                    .child(div().flex_1().min_w_0().font_medium().child(title))
+                    .child(div().text_color(muted).child(count.to_string())),
             );
             for (&kind, group) in &report.groups {
                 let (status, label, hint) = info(kind, l);
                 if status != level {
                     continue;
                 }
-                list = list.child(
+                findings = findings.child(
                     v_flex()
-                        .flex_none()
-                        .gap_1()
-                        .child(format!("{label} · {}", group.count))
-                        .when(!hint.is_empty(), |el| el.child(hint))
-                        .children(group.paths.iter().map(|p| {
-                            div()
-                                .text_caption()
-                                .text_color(theme.muted_foreground)
-                                .child(p.clone())
-                        })),
+                        .w_full()
+                        .py_1p5()
+                        .gap_0p5()
+                        .border_b_1()
+                        .border_color(theme.border.opacity(0.6))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .gap_2()
+                                .child(div().flex_1().min_w_0().truncate().child(label))
+                                .child(div().text_color(muted).child(group.count.to_string())),
+                        )
+                        .when(!hint.is_empty(), |el| {
+                            el.child(div().text_color(muted).child(hint))
+                        })
+                        // What works needs no examples.
+                        .when(level != Level::Supported, |el| {
+                            el.children(group.paths.iter().map(|path| {
+                                div()
+                                    .w_full()
+                                    .truncate()
+                                    .text_caption()
+                                    .text_color(muted)
+                                    .child(path.clone())
+                            }))
+                        }),
                 );
             }
+            list = list.child(findings);
         }
         if !report.enabled.is_empty() {
-            list = list
-                .child(
-                    div()
-                        .font_semibold()
-                        .child(l.text("Enabled plugins", "Aktiverte programtillegg")),
-                )
-                .child(l.text(
-                    "Enabled does not imply use. Plugins stay outside Rísta.",
-                    "Aktivering betyr ikke at tillegget er i bruk. Tillegg importeres ikke.",
-                ))
-                .child(report.enabled.join(", "));
+            list = list.child(
+                v_flex()
+                    .w_full()
+                    .gap_1()
+                    .child(
+                        div()
+                            .font_medium()
+                            .child(l.text("Enabled plugins", "Aktiverte programtillegg")),
+                    )
+                    .child(div().text_color(muted).child(l.text(
+                        "Enabled does not imply use. Plugins stay outside Rísta.",
+                        "Aktivering betyr ikke at tillegget er i bruk. Tillegg importeres ikke.",
+                    )))
+                    .child(report.enabled.join(", ")),
+            );
         }
         list
+    }
+
+    /// The check as a part of the Maintenance page: no tabs, no footer.
+    fn render_page(&self, cx: &mut Context<Self>) -> Div {
+        let l = self.language;
+        let ui = Metrics::get(cx);
+        let busy = self.report.is_none();
+        v_flex()
+            .w_full()
+            .gap(ui.inset)
+            .child(
+                h_flex()
+                    .w_full()
+                    .flex_wrap()
+                    .gap(ui.gap)
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(240.))
+                            .text_label()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(l.text(
+                                "What this vault uses that Rísta shows differently, or not at all. The check only reads files, and gives up to five examples of each finding.",
+                                "Hva dette hvelvet bruker som Rísta viser annerledes, eller ikke i det hele tatt. Sjekken leser bare filer, og gir opptil fem eksempler på hvert funn.",
+                            )),
+                    )
+                    .child(
+                        Button::new("repeat-scan")
+                            .small()
+                            .ghost()
+                            .min_h(ui.target)
+                            .icon(assets::IconName::RefreshCw)
+                            .label(l.text("Check again", "Sjekk på nytt"))
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.check_again(cx))),
+                    )
+                    .child(
+                        Button::new("import-vault-settings")
+                            .small()
+                            .ghost()
+                            .min_h(ui.target)
+                            .icon(assets::IconName::Download)
+                            .label(l.text("Import vault settings…", "Importer hvelvinnstillinger…"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let workspace = this.workspace.clone();
+                                window.defer(cx, move |window, cx| {
+                                    let _ = workspace.update(cx, |ws, cx| {
+                                        ws.show_vault_settings_import(false, false, window, cx)
+                                    });
+                                });
+                            })),
+                    ),
+            )
+            .child(self.summary(cx))
     }
 }
 
 impl Render for Migration {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.page {
+            return self.render_page(cx);
+        }
         let l = self.language;
         let busy = self.checking && self.report.is_none();
         let name = self
@@ -367,7 +531,7 @@ impl Render for Migration {
                                 .small()
                                 .ghost()
                                 .label(l.text("Check again", "Sjekk på nytt"))
-                                .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
+                                .on_click(cx.listener(|this, _, _, cx| this.check_again(cx))),
                         )
                     }),
             )

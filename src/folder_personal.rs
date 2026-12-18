@@ -186,24 +186,29 @@ impl Workspace {
             );
         }
         if !files {
+            // The list opens over the page, so the page keeps its place.
+            let view = cx.entity();
             picker = picker.child(
-                ui.choice(
-                    Button::new("folder-sections")
-                        .ghost()
-                        .small()
-                        .ml(ui.gap - px(2.))
-                        .icon(assets::IconName::SlidersHorizontal)
-                        .label(self.tr("Sections", "Seksjoner")),
-                    page.customizing,
-                    cx,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(page) = &mut this.folder {
-                        page.customizing = !page.customizing;
-                        page.scroll.set_offset(point(px(0.), px(0.)));
-                        cx.notify();
-                    }
-                })),
+                gpui_kit::component::popover::Popover::new("folder-sections-popover")
+                    .anchor(gpui_kit::Anchor::TopRight)
+                    .trigger(
+                        Button::new("folder-sections")
+                            .ghost()
+                            .small()
+                            .min_h(ui.target)
+                            .ml(ui.gap - px(2.))
+                            .icon(assets::IconName::SlidersHorizontal)
+                            .label(self.tr("Sections", "Seksjoner")),
+                    )
+                    .content(move |_, _, cx| {
+                        let workspace = view.read(cx);
+                        let prefs = workspace
+                            .folder
+                            .as_ref()
+                            .map(|page| workspace.folder_preferences(page, cx))
+                            .unwrap_or_default();
+                        sections_editor(&prefs, workspace.settings.language, &view, cx)
+                    }),
             );
         }
 
@@ -223,91 +228,6 @@ impl Workspace {
                     .child(label)
                     .child(picker.ml_auto()),
             )
-    }
-
-    pub(super) fn edit_sections(&self, prefs: &Preferences, cx: &mut Context<Self>) -> Div {
-        let order = prefs.sections();
-        let mut list = v_flex()
-            .w_full()
-            .max_w(px(420.))
-            .gap_1()
-            .child(div().text_label().font_medium().child(self.tr(
-                "My sections in this folder",
-                "Mine seksjoner i denne mappen",
-            )))
-            .child(
-                div()
-                    .text_caption()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(self.tr(
-                        "Only you see these changes. Empty sections hide automatically.",
-                        "Bare du ser endringene. Tomme seksjoner skjules automatisk.",
-                    )),
-            );
-        for (index, &section) in order.iter().enumerate() {
-            let label = section.label(self.settings.language);
-            let visible = prefs.visible(section);
-            let mut row = h_flex()
-                .gap_1()
-                .w_full()
-                .child(
-                    Button::new(("show-section", section as usize))
-                        .ghost()
-                        .small()
-                        .icon(if visible {
-                            assets::IconName::Eye
-                        } else {
-                            assets::IconName::EyeOff
-                        })
-                        .accessibility_label(format!("{} {label}", self.tr("Show", "Vis")))
-                        .tooltip(if visible {
-                            self.tr("Hide", "Skjul")
-                        } else {
-                            self.tr("Show", "Vis")
-                        })
-                        .toggled(visible)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.update_folder_preferences(|p| p.toggle(section), cx);
-                        })),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .text_label()
-                        .when(!visible, |d| d.text_color(cx.theme().muted_foreground))
-                        .child(label),
-                );
-            for (offset, icon, action, disabled) in [
-                (
-                    -1,
-                    assets::IconName::ChevronUp,
-                    self.tr("Move up", "Flytt opp"),
-                    index == 0,
-                ),
-                (
-                    1,
-                    assets::IconName::ChevronDown,
-                    self.tr("Move down", "Flytt ned"),
-                    index + 1 == order.len(),
-                ),
-            ] {
-                let name = format!("{action} · {label}");
-                row = row.child(
-                    Button::new(SharedString::from(format!("move-{section:?}-{offset}")))
-                        .ghost()
-                        .small()
-                        .icon(icon)
-                        .disabled(disabled)
-                        .accessibility_label(name.clone())
-                        .tooltip(name)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.update_folder_preferences(|p| p.shift(section, offset), cx);
-                        })),
-                );
-            }
-            list = list.child(row);
-        }
-        list
     }
 
     pub(super) fn sort_folder_files(&mut self, sort: TreeSort, cx: &mut Context<Self>) {
@@ -471,4 +391,99 @@ mod tests {
         assert_eq!(visits.resume_on_pin, None);
         assert_eq!(visits.recent, [paths[0].to_owned()]);
     }
+}
+
+/// Which sections this reader sees in the folder, and in what order. The
+/// arrows sit beside each name.
+fn sections_editor(prefs: &Preferences, lang: Language, view: &Entity<Workspace>, cx: &App) -> Div {
+    let theme = cx.theme();
+    let order = prefs.sections();
+    let change = |edit: Rc<dyn Fn(&mut Preferences)>| {
+        let view = view.clone();
+        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            let edit = edit.clone();
+            view.update(cx, |this, cx| {
+                this.update_folder_preferences(|prefs| edit(prefs), cx)
+            });
+        }
+    };
+    let mut list = v_flex()
+        .w(px(280.))
+        .child(div().text_label().font_medium().child(lang.text(
+            "My sections in this folder",
+            "Mine seksjoner i denne mappen",
+        )))
+        .child(
+            div()
+                .pb_2()
+                .text_caption()
+                .text_color(theme.muted_foreground)
+                .child(lang.text(
+                    "Only you see these changes. Empty sections hide automatically.",
+                    "Bare du ser endringene. Tomme seksjoner skjules automatisk.",
+                )),
+        );
+    for (index, &section) in order.iter().enumerate() {
+        let label = section.label(lang);
+        let visible = prefs.visible(section);
+        let mut row = h_flex()
+            .w_full()
+            .gap_0p5()
+            .items_center()
+            .child(
+                Button::new(("show-section", section as usize))
+                    .ghost()
+                    .small()
+                    .icon(if visible {
+                        assets::IconName::Eye
+                    } else {
+                        assets::IconName::EyeOff
+                    })
+                    .accessibility_label(format!("{} {label}", lang.text("Show", "Vis")))
+                    .tooltip(if visible {
+                        lang.text("Hide", "Skjul")
+                    } else {
+                        lang.text("Show", "Vis")
+                    })
+                    .toggled(visible)
+                    .on_click(change(Rc::new(move |prefs| prefs.toggle(section)))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_label()
+                    .when(!visible, |d| d.text_color(theme.muted_foreground))
+                    .child(label),
+            );
+        for (offset, icon, action, disabled) in [
+            (
+                -1,
+                assets::IconName::ChevronUp,
+                lang.text("Move up", "Flytt opp"),
+                index == 0,
+            ),
+            (
+                1,
+                assets::IconName::ChevronDown,
+                lang.text("Move down", "Flytt ned"),
+                index + 1 == order.len(),
+            ),
+        ] {
+            let name = format!("{action} · {label}");
+            row = row.child(
+                Button::new(SharedString::from(format!("move-{section:?}-{offset}")))
+                    .ghost()
+                    .small()
+                    .icon(icon)
+                    .disabled(disabled)
+                    .accessibility_label(name.clone())
+                    .tooltip(name)
+                    .on_click(change(Rc::new(move |prefs| prefs.shift(section, offset)))),
+            );
+        }
+        list = list.child(row);
+    }
+    list
 }

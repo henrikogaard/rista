@@ -205,6 +205,17 @@ fallback such as Menlo.
   (Modified, not `file.mtime`) and write a filter as a sentence. Marks that
   carry meaning (ticks, today, calendar and timeline entries) use the primary
   colour.
+- **Pages** — a list someone works through is a page beside the notes, not a
+  dialog over them: Home, a folder, Inbox, Tasks and Maintenance. Use
+  `page_column` for the reading width and `page_title` for the icon, the name
+  and a count. One muted sentence says what the page is for. Rows are one
+  pixel apart, with the name first and the actions at the right edge. Parts
+  of a page are quiet buttons in a row, the current one filled. Say what an
+  empty page is waiting for with `empty_state`. What belongs to one note,
+  such as its outline, tags and links, opens in the inspector instead.
+- **Export** — PDF, HTML, Word, web page and website share one row of kinds
+  at the top of the Export window. The line under the row says what the
+  chosen kind gives.
 - **Messages** — a small neutral card above the status bar says what just
   happened. It goes away by itself, sooner for a short message, and a click
   dismisses it. Keep the accent and warning colours out of it.
@@ -213,7 +224,9 @@ fallback such as Menlo.
   Keep warnings visible. Passing messages belong in the card above it. Group optional actions in
   **More status bar actions** when the window is narrow.
 - **Terminal** — independent rounded canvas below the editor, matching its
-  surface and gutters. The resize grip appears only on hover or drag.
+  surface and gutters. The header holds the tabs, the start folder as quiet
+  text and icon buttons with tooltips, never a raw key name as a label.
+  The resize grip appears only on hover or drag.
 - **Zen mode** — hides workspace controls, the page header, the heading rail
   and backlinks, leaving only the note. Writers can opt into individual
   [writing statistics](docs/writing-goals.md) independently of the status bar.

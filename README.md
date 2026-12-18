@@ -76,9 +76,10 @@ a local lighthouse illustration and a table built from the notes.
 ## Bring an existing vault
 
 Rísta opens a folder of Markdown directly. To try an Obsidian vault, open a
-fully downloaded copy and run **Check vault compatibility…** from `⌘K`.
-Review unresolved links, queries and plugin-specific content before choosing
-which [settings to import](docs/vault-settings-import.md).
+fully downloaded copy and run **Check vault compatibility** from `⌘K`.
+The result opens on the **Maintenance** page. Review unresolved links, queries
+and plugin-specific content before choosing which
+[settings to import](docs/vault-settings-import.md).
 
 The optional [Rísta Vault skill](skills/rista-vault/SKILL.md) helps an agent
 assess a folder, restyle a copy or write new notes. Copy the whole
@@ -132,6 +133,8 @@ into a test vault. Open the folder to see two pinned notes. Open
   in a local preview and export the reviewed pages to a folder.
 - [Export the current note](docs/document-export.md) as a PDF on macOS, a
   standalone HTML page or an editable Word document with local images.
+  **Export…** in the note’s **…** menu opens one window for these, the local
+  web page and the website.
 - Tabs that behave like a code editor's: single-click to preview, double-click or
   start typing to keep it open.
 - Autosave, session restore, local page history, and a zen mode for focused
@@ -141,17 +144,19 @@ into a test vault. Open the folder to see two pinned notes. Open
   punctuation, local grammar suggestions and macOS spelling in Live and Source.
 - **Quick capture** (`⌘⇧I`) saves a thought as its own note in `Inbox/`
   without leaving what you are writing; `rista inbox` does the same from the
-  terminal, Raycast, or Shortcuts. The **Inbox** view lists captures oldest
-  first. Select a title to open it. **Move to…** updates links and **Move to trash**
-  sends the item to the vault trash. Both moves support **Undo**.
+  terminal, Raycast, or Shortcuts. The **Inbox** page lists captures oldest
+  first, each with its first words and the day it was written. Select one to
+  open it. **Move to…** updates links and **Move to trash** sends the item to
+  the vault trash. Both moves support **Undo**.
 - The [local web clipper](docs/web-clipper.md) saves a selection, article,
   image or bookmark. Open the download to review Markdown, source, date and
   images before choosing a vault and saving to Inbox or another folder.
 - On macOS, [Desktop Capture](docs/desktop-capture.md) can stay in the menu
   bar after the editor quits. Choose a global shortcut or use **Share → Rísta**
   to review text, a link or an attachment before saving.
-- **[Task agenda](docs/task-agenda.md)** shows today's tasks, overdue dates,
-  upcoming work and local reminders. Use **Edit task due date…** to keep
+- **[Tasks](docs/task-agenda.md)** is a page of its own: today's tasks,
+  overdue dates, upcoming work and local reminders, grouped by day. Tick a
+  task there to complete it. Use **Edit task due date…** to keep
   a recurring checkbox in its project note, for example
   `- [ ] Review drawings @due(2027-01-08 high weekly 09:00)`.
 - **Daily notes** carry yesterday's loose ends forward: **Carry over unfinished
@@ -184,10 +189,12 @@ into a test vault. Open the folder to see two pinned notes. Open
   or jump to today’s tasks. Choose **Sections** to hide or reorder groups.
   Each folder remembers your view locally. The [shared introduction](docs/folder-pages.md)
   carries the default layout, pins, sort order and filters with your vault.
-- Choose [**Browse attachments…**](docs/folder-pages.md#browse-attachments)
-  in the command palette to filter files, jump to referring notes and review
-  link updates before moving or renaming a file. **Unused attachments…**
-  opens the same browser filtered to unreferenced images.
+- The **Maintenance** page gathers broken links, attachments, vault
+  compatibility and deleted files. Choose
+  [**Browse attachments**](docs/folder-pages.md#browse-attachments) in the
+  command palette to filter files, jump to referring notes and review link
+  updates before moving or renaming a file. **Unused attachments** opens the
+  same list filtered to unreferenced images.
 
 ### Notes that connect
 

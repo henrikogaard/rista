@@ -23,14 +23,15 @@ helper and Share extension. The [release history](../CHANGELOG.md) records the i
 | `src/search.rs`, `src/search_query.rs`, `src/search_service.rs` | Vault search UI, query parsing, matching and replacement plans. |
 | `src/canvas.rs`, `src/canvas_view.rs`, `src/canvas_history.rs` | Loss-preserving JSON Canvas model, native board interaction, and per-document Canvas history. |
 | `src/vault.rs` | Vault indexing and the 250 ms filesystem watcher; note and image indexes include cached wikilink aliases. |
-| `src/folder.rs`, `src/folder_dashboard.rs`, `src/folder_personal.rs` | Direct-child filesystem snapshots, folder introductions, dashboard rendering and breadcrumbs. |
+| `src/folder.rs`, `src/folder_dashboard.rs`, `src/folder_personal.rs` | Direct-child filesystem snapshots, folder introductions, dashboard rendering and breadcrumbs. `folder_dashboard.rs` also holds the page a tool is shown on. |
+| `src/agenda.rs`, `src/vault_care.rs`, `src/inbox_panel.rs` | The Tasks page, the Maintenance page with its four parts, and the Inbox page. |
 | `src/panel_layout.rs`, `src/panel_navigation.rs` | Stable panel identities, sidebar order, inspector groups, resizing and keyboard controls. |
-| `src/attachments.rs`, `src/attachment_browser.rs` | Background inventory of saved files, filters, preview and reference navigation. The browser coalesces watcher refreshes and renders visible file rows. |
+| `src/attachments.rs`, `src/attachment_browser.rs` | Background inventory of saved files, filters, preview and reference navigation. The browser is a part of the Maintenance page. It coalesces watcher refreshes and renders visible file rows. |
 | `src/vault_move.rs` | Shared reference resolution and move planning. Reviewed attachment moves recheck the plan, source stamp and open editors before applying the explorer transaction and recording undo. |
 | `src/extensions.rs`, `src/tools_panel.rs` | Bounded declarative JSON manifests, command registration, and per-launch process confirmation. |
 | `src/terminal_session.rs`, `src/terminal.rs` | Portable PTY lifecycle, bounded VT screen/scrollback, and native terminal input/rendering. |
 | `src/preview.rs` | Markdown preview and its `MarkdownPlugin` processing pipeline. |
-| `src/export_ui.rs`, `src/export.rs`, `src/export/`, `src/pdf_export_macos.rs` | [Document export](document-export.md) from a single editor snapshot, local image handling, WordprocessingML packaging and macOS printing. |
+| `src/export_ui.rs`, `src/export.rs`, `src/export/`, `src/pdf_export_macos.rs` | [Document export](document-export.md) from a single editor snapshot, local image handling, WordprocessingML packaging and macOS printing. `export_ui.rs` owns the row of kinds that the note, web page and website dialogs share, so they read as one Export window. |
 | `src/bases.rs`, `src/bases/` | YAML Bases, shared [report validation](structured-reports.md), native Dataview list, table and task previews, relations and rollups. `menus.rs` builds the menus of a view's tab, a column heading and the toolbar, and names file fields and filters in words. |
 | `src/collection_import.rs`, `src/collection_import/` | Preview and import [local note collections](collection-import.md). |
 | `src/site_ui.rs`, `src/site.rs`, `src/site/destination.rs` | [Static site export](static-site.md) freezes a selection of saved notes, shares the publication renderer and checks a private receipt before updating local pages. |
@@ -93,7 +94,17 @@ persisted reminder queue or operating-system notification registration.
 
 Folder dashboards are workspace destinations, not document tabs. They
 participate in navigation history and restore from `active_folder`; open document
-buffers remain intact while a folder is active. The filesystem snapshot refreshes
+buffers remain intact while a folder is active. The Tasks and Maintenance pages
+use the same place: `FolderPage.tool` holds the view to show and its focus
+handle, and `Workspace::open_tool_page` puts it there. A tool page is not
+saved as `active_folder`, so the window reopens on the note behind it. A
+change made on the Tasks page opens the task's note behind the page, where
+it can be undone, and the row is hidden until the index has read the note.
+The Maintenance page creates each part when it is first shown and reads
+links only when that part is asked for. While the page is off screen a file
+change only marks the attachments and the trash as stale, and they are read
+again when the page returns. Tool pages are not entries in the navigation
+history: Back leaves one for the note the reader came from. The filesystem snapshot refreshes
 after watcher-driven document reloads. Introductions prefer an open note buffer,
 otherwise read `<folder>.md` or `README.md` from disk. Tree disclosure never opens
 a page, and opening a page never reveals/expands its tree ancestors.
@@ -175,7 +186,7 @@ In **⌘K**, choose **Focus heading rail** (*Fokuser på overskriftslisten*).
 Use ↑/↓, Home or End, then Return or Space to jump. Escape returns to the
 note. **Toggle heading rail** (*Vis eller skjul overskriftslisten*) saves
 `show_heading_rail` in app settings. Focusing a hidden rail shows it again.
-The inspector outline, **Document outline…** and the palette’s heading
+The inspector outline, which **Show outline** opens, and the palette’s heading
 results use the same destinations. Back and Forward revisit sections in the
 pane’s current mode.
 

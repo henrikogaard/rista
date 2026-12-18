@@ -3180,7 +3180,6 @@ impl Render for LiveView {
                 this.children(crate::app::render_linked_mentions(
                     &self.doc,
                     page,
-                    vault_root.as_deref(),
                     settings_language,
                     self.workspace.clone(),
                     cx,

@@ -11,7 +11,7 @@ recommend keeping it. Read representative content before interpreting a count.
 | Checkboxes scattered through projects | Use **Task agenda** before adding metadata. Keep each task in its source note. Add `@due(2027-01-08)` only for an agreed date, before a trailing block ID. | Compare the open count and jump from a task to its source line. Preserve custom states, priorities and recurrence unless meanings match. |
 | Many links, aliases or identical note names | Use backlinks and the graph to inspect connections. For confirmed ambiguities use `[[Projects/Harbour/Plan\|Plan]]` with the actual vault-relative path. | Resolve the intended destination, aliases and embeds. Keep an ambiguous target unchanged until confirmed. |
 | Long pages, dense research or wide tables | Try the outline, heading rail and **Writing typography**. If requested, use a note-local `wide` class for a wide table. | Check a narrow pane and ensure other notes keep their width. |
-| Existing `.canvas`, `.base`, templates or query blocks | Inspect with **Check vault compatibility…**. Keep working constructs as they are. | Check actual cards, rows, links and results in the app. A syntax check alone is insufficient. |
+| Existing `.canvas`, `.base`, templates or query blocks | Inspect with **Check vault compatibility**. Keep working constructs as they are. | Check actual cards, rows, links and results in the app. A syntax check alone is insufficient. |
 
 ## A small transformation
 

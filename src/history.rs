@@ -481,6 +481,11 @@ fn move_to_trash_at(root: &Path, path: &Path, stamp: u64) -> io::Result<String> 
 }
 
 /// Trash contents in deletion order, oldest first.
+/// Where a deleted file waits. `trashed` is its name in the trash index.
+pub fn trashed_path(root: &Path, trashed: &str) -> PathBuf {
+    trash_dir(root).join(trashed)
+}
+
 pub fn trash_entries(root: &Path) -> Vec<TrashEntry> {
     read_index(root)
         .unwrap_or_default()

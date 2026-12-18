@@ -316,6 +316,10 @@ impl Workspace {
                     })),
             )
         });
+        let ui = Metrics::get(cx);
+        let muted = cx.theme().muted_foreground;
+        // Where the shell started. `cd` in the shell does not change it.
+        let started = crate::dialogs::home_path(&active.cwd);
         v_flex()
             .size_full()
             .bg(cx.theme().group_box)
@@ -323,12 +327,12 @@ impl Workspace {
             .overflow_hidden()
             .child(
                 h_flex()
-                    .h_9()
+                    .min_h_9()
                     .px_3()
                     .gap_2()
                     .items_center()
                     .child(
-                        div().flex_1().min_w_0().child(
+                        div().min_w_0().flex_shrink_1().child(
                             TabBar::new("terminal-tabs")
                                 .segmented()
                                 .small()
@@ -345,96 +349,107 @@ impl Workspace {
                         ),
                     )
                     .child(
-                        Button::new("terminal-new")
-                            .ghost()
-                            .xsmall()
-                            .icon(assets::IconName::Plus)
-                            .tooltip(self.tr("New terminal", "Ny terminal"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.confirm_tool(this.shell_launcher(), window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("terminal-tools")
-                            .ghost()
-                            .small()
-                            .label(self.tr("Tools…", "Verktøy…"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.on_open_tools(&OpenTools, window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("terminal-start-folder")
-                            .ghost()
-                            .xsmall()
-                            .icon(assets::IconName::FolderOpen)
-                            .tooltip(self.tr(
-                                "Reveal launch folder (shell cd does not change this)",
-                                "Vis startmappe (cd i skallet endrer ikke denne)",
+                        div()
+                            .id("terminal-started")
+                            .role(Role::Label)
+                            .aria_label(format!(
+                                "{} · {started}",
+                                self.tr("Started in", "Startet i")
                             ))
-                            .on_click(cx.listener({
-                                let cwd = active.cwd.clone();
-                                move |this, _, window, cx| {
-                                    this.open_folder_page(cwd.clone(), window, cx)
-                                }
-                            })),
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_ellipsis_start()
+                            .text_caption()
+                            .text_color(muted)
+                            .child(started.clone()),
                     )
                     .child(
-                        Button::new("terminal-copy")
-                            .ghost()
-                            .xsmall()
-                            .icon(assets::IconName::Copy)
-                            .tooltip(self.tr("Copy visible output", "Kopier synlig utdata"))
-                            .on_click({
-                                let terminal = terminal.clone();
-                                move |_, _, cx| terminal.update(cx, |t, cx| t.copy_output(cx))
-                            }),
-                    )
-                    .child(
-                        Button::new("terminal-interrupt")
-                            .ghost()
-                            .small()
-                            .label("Ctrl+C")
-                            .on_click({
-                                let terminal = terminal.clone();
-                                move |_, _, cx| terminal.update(cx, |t, cx| t.interrupt(cx))
-                            }),
-                    )
-                    .child(
-                        Button::new("terminal-stop")
-                            .ghost()
-                            .xsmall()
-                            .icon(assets::IconName::Square)
-                            .tooltip(self.tr("Stop process", "Stopp prosessen"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if let Some(tab) =
-                                    this.active_terminal.and_then(|ix| this.terminals.get(ix))
-                                {
-                                    this.close_terminal(tab.id, window, cx);
-                                }
-                            })),
-                    )
-                    .child(
-                        Button::new("terminal-hide")
-                            .ghost()
-                            .xsmall()
-                            .icon(assets::IconName::ChevronDown)
-                            .tooltip(self.tr(
-                                "Hide terminal (keeps running)",
-                                "Skjul terminalen (fortsetter å kjøre)",
-                            ))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.on_toggle_terminal(&ToggleTerminal, window, cx)
-                            })),
+                        h_flex()
+                            .flex_none()
+                            .gap_0p5()
+                            .text_color(muted)
+                            .child(
+                                ui.tool(
+                                    "terminal-new",
+                                    assets::IconName::Plus,
+                                    self.tr("New terminal", "Ny terminal"),
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.confirm_tool(this.shell_launcher(), window, cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                ui.tool(
+                                    "terminal-tools",
+                                    assets::IconName::Wrench,
+                                    self.tr("Command-line tools…", "Kommandolinjeverktøy…"),
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.on_open_tools(&OpenTools, window, cx)
+                                    },
+                                )),
+                            )
+                            .child(
+                                ui.tool(
+                                    "terminal-start-folder",
+                                    assets::IconName::FolderOpen,
+                                    self.tr(
+                                        "Show the folder it started in",
+                                        "Vis mappen den startet i",
+                                    ),
+                                )
+                                .on_click(cx.listener({
+                                    let cwd = active.cwd.clone();
+                                    move |this, _, window, cx| {
+                                        this.open_folder_page(cwd.clone(), window, cx)
+                                    }
+                                })),
+                            )
+                            .child(
+                                ui.tool(
+                                    "terminal-copy",
+                                    assets::IconName::Copy,
+                                    self.tr("Copy visible output", "Kopier synlig utdata"),
+                                )
+                                .on_click({
+                                    let terminal = terminal.clone();
+                                    move |_, _, cx| terminal.update(cx, |t, cx| t.copy_output(cx))
+                                }),
+                            )
+                            .child(
+                                ui.tool(
+                                    "terminal-interrupt",
+                                    assets::IconName::CircleStop,
+                                    self.tr(
+                                        "Interrupt the running command (Ctrl+C)",
+                                        "Avbryt kommandoen som kjører (Ctrl+C)",
+                                    ),
+                                )
+                                .on_click({
+                                    let terminal = terminal.clone();
+                                    move |_, _, cx| terminal.update(cx, |t, cx| t.interrupt(cx))
+                                }),
+                            )
+                            .child(
+                                ui.tool(
+                                    "terminal-hide",
+                                    assets::IconName::ChevronDown,
+                                    self.tr(
+                                        "Hide terminal (keeps running)",
+                                        "Skjul terminalen (fortsetter å kjøre)",
+                                    ),
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.on_toggle_terminal(&ToggleTerminal, window, cx)
+                                    },
+                                )),
+                            ),
                     ),
-            )
-            .child(
-                div()
-                    .px_3()
-                    .text_caption()
-                    .truncate()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(active.cwd.display().to_string()),
             )
             .child(div().flex_1().min_h_0().px_3().pb_2().child(terminal))
             .into_any_element()

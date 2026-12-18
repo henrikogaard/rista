@@ -18,20 +18,25 @@ task with a backlink at the destination.
 
 ## Find and change tasks
 
-Open **Task agenda** from the palette or **Agenda** in the Tasks inspector.
-**Today**, **Overdue** and **Upcoming** compare the due date to the local
-calendar day. **All** includes undated checkboxes. Tasks sort by date, then
-priority. Type part of a title, note path or priority to narrow the list.
+Open **Tasks** in the sidebar, **Task agenda** from the palette or **Agenda**
+in the Tasks inspector. The agenda is a page beside your notes, so it stays
+open while you work through it. **Today**, **Overdue** and **Upcoming**
+compare the due date to the local calendar day, and each shows its count.
+**All** includes undated checkboxes. Tasks are grouped by day and sorted by
+date, then priority. Type part of a title, note path or priority to narrow
+the list. Long lists show 50 tasks at a time.
 
-- **Open** jumps to the displayed note and line.
-- Click the date or **Set date** to edit a plan. **Remove due date** clears the
-  date, priority, repeat rule and reminder together.
-- **Complete** checks off a one-time task. **Complete & repeat** advances the
-  date on the same open line. The note's checkbox and ⌘Enter do the same.
-  Manually typing `[x]` ends a series.
-- Changes open the original note. Use ⌘Z there to undo the last edit. If the
-  task changed while a dialog was open, check the note and reopen the agenda.
-  The list follows saved files in the open folder, including external edits.
+- Select the task text to jump to its note and line.
+- Tick the checkbox to complete a one-time task. On a repeating task the
+  checkbox advances the date on the same open line. The note's checkbox and
+  ⌘Enter do the same. Manually typing `[x]` ends a series.
+- Select the date, or **Set date** on an undated task, to edit a plan.
+  **Remove due date** clears the date, priority, repeat rule and reminder
+  together.
+- A change is written in the task's note, which opens in a tab behind the
+  page. Go to that tab and use ⌘Z to undo the last edit. If the task changed
+  in its note meanwhile, the status bar says so and nothing is written. The
+  list follows saved files in the open folder, including external edits.
 
 ## Dates and reminders
 

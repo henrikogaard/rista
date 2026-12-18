@@ -645,75 +645,15 @@ impl Workspace {
             .into_any_element()
     }
 
-    pub(super) fn show_outline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.active.and_then(|i| self.docs.get(i)) else {
+    /// The outline is a panel in the inspector.
+    pub(super) fn show_outline(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if self.active_doc().is_none() {
             self.note_status(self.tr("Open a note first", "Åpne et notat først"), cx);
             return;
-        };
-        let headings = tab.headings(cx);
-        let current = tab.current_heading(self.settings.view_mode, cx);
-        let language = self.settings.language;
-        let view = cx.entity();
-        let scroll = ScrollHandle::new();
-        if let Some(ix) = current {
-            scroll.scroll_to_item(ix);
         }
-        window.open_dialog(cx, move |dialog, _, cx| {
-            let theme = cx.theme();
-            let list = v_flex()
-                .id("outline-list")
-                .w_full()
-                .max_h(px(360.))
-                .overflow_y_scroll()
-                .track_scroll(&scroll)
-                .when(headings.is_empty(), |list| {
-                    list.child(hint(
-                        language.text("No headings yet", "Ingen overskrifter ennå"),
-                        cx,
-                    ))
-                })
-                .children(headings.iter().enumerate().map(|(ix, heading)| {
-                    let (line, level, text) = heading;
-                    let line = *line;
-                    let view = view.clone();
-                    let selected = current == Some(ix);
-                    div()
-                        .id(("outline-row", ix))
-                        .role(Role::Button)
-                        .aria_label(heading_name(language, heading, selected))
-                        .tab_index(0)
-                        .focus_visible(|s| s.border_2().border_color(theme.ring))
-                        .w_full()
-                        .py_1p5()
-                        .flex_shrink_0()
-                        .rounded(cx.theme().radius)
-                        .pl(px(12. * *level as f32))
-                        .pr_2()
-                        .text_label()
-                        .truncate()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme.muted))
-                        .when(selected, |s| {
-                            s.bg(theme.accent)
-                                .text_color(theme.accent_foreground)
-                                .font_semibold()
-                        })
-                        .child(text.clone())
-                        .on_click(move |_, window, cx| {
-                            window.close_dialog(cx);
-                            view.update(cx, |ws, cx| ws.jump_section(line, window, cx));
-                        })
-                }));
-            dialog
-                .named_dialog(
-                    language.text("Outline", "Disposisjon"),
-                    DialogSize::Small,
-                    language,
-                    cx,
-                )
-                .overlay_closable(true)
-                .child(list)
-        });
+        self.outline_open = true;
+        self.settings.panes.outline = true;
+        self.show_panel(Panel::Outline, cx);
     }
 }
 

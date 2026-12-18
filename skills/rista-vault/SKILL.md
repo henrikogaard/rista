@@ -40,7 +40,7 @@ queries. Missing keys mean no signal was observed. Without Python, inspect
 representative saved files and report the sample size.
 
 1. Compare representative notes, introductions, attachment paths, task conventions and frequently used fields. Sample an exception as well as the common case. Identify what already works and leave it alone.
-2. On a **copy**, use **Open vault…** and **Check vault compatibility…** in the command palette if Rísta is available. Record Unsupported, Needs review, Supported and skipped items separately. Counts describe findings and can overlap. Check block and heading links manually. If no app is available, mark rendering and resolution unverified.
+2. On a **copy**, use **Open vault…** and **Check vault compatibility** in the command palette if Rísta is available. Record Unsupported, Needs review, Supported and skipped items separately. Counts describe findings and can overlap. Check block and heading links manually. If no app is available, mark rendering and resolution unverified.
 3. Rank recommendations by benefit and risk. For each, give the observed pattern, affected count or sample, native alternative, smallest useful edit, what stays untouched and how to verify it. Separate changes to shared files from personal UI choices. Avoid scoring a vault by how many features it uses.
 
 ## Adapt the copy

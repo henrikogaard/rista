@@ -37,8 +37,9 @@ hidden files. Without exclusions, recovery data in the vault can travel too.
   version** keeps the draft locally. **Overwrite disk** first preserves the
   disk version in vault history or local recovery for standalone files.
   If either version changes during review, compare again.
-- **History…** or **Page history** in the command palette lists local recovery
-  copies followed by vault snapshots. Select a version, review the changes,
+- **History…**, or **Page history** in the note's **…** menu and the command
+  palette, lists local recovery copies followed by vault snapshots, each with
+  its day and time. Select a version, review what restoring it would change,
   then choose **Restore this version**. This edits the current buffer and
   uses the normal save guard. A conflict still needs resolution. Restoring a
   trashed file also requires the old name to be free.

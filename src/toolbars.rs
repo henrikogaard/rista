@@ -191,7 +191,7 @@ impl Workspace {
                 move |menu, _, cx| {
                     let workspace = view.read(cx);
                     let language = workspace.settings.language;
-                    tools
+                    let menu = tools
                         .iter()
                         .fold(menu.check_side(Side::Right), |menu, &tool| {
                             let (icon, active) = if let Some((_, mode)) = pane {
@@ -216,9 +216,99 @@ impl Workspace {
                                 Some(id) => row.shortcut(id),
                                 None => row,
                             })
-                        })
+                        });
+                    match pane {
+                        Some((group, _)) => {
+                            workspace.note_actions(menu, group, &view, !tools.is_empty(), cx)
+                        }
+                        None => menu,
+                    }
                 },
             )
+    }
+
+    /// Whether the pane's document is a note, and whether it keeps a history.
+    /// A picture or a PDF is neither, and has no actions of its own.
+    fn note_action_kinds(&self, group: GroupId, cx: &App) -> (bool, bool) {
+        let Some(doc) = self
+            .layout
+            .selected(group)
+            .and_then(|token| self.doc_tokens.iter().position(|item| *item == token))
+            .and_then(|index| self.docs.get(index))
+        else {
+            return (false, false);
+        };
+        let doc = doc.entity.read(cx);
+        (
+            crate::folder::home::is_note(&doc.path),
+            !doc.is_read_only() && !doc.is_untitled(),
+        )
+    }
+
+    /// What can be done with the note as a whole. These were only in the
+    /// command palette; the header's menu is where a reader looks first.
+    fn note_actions(
+        &self,
+        menu: PopupMenu,
+        group: GroupId,
+        view: &Entity<Self>,
+        separate: bool,
+        cx: &App,
+    ) -> PopupMenu {
+        let (note, history) = self.note_action_kinds(group, cx);
+        if !note && !history {
+            return menu;
+        }
+        let language = self.settings.language;
+        let row = |icon,
+                   label: &'static str,
+                   command: Option<&str>,
+                   run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+            let row = menu_row(view, icon, label, move |this, window, cx| {
+                if this.layout.selected(group).is_none() {
+                    return;
+                }
+                this.focus_pane(group, cx);
+                run(this, window, cx);
+            });
+            match command {
+                Some(id) => row.shortcut(id),
+                None => row,
+            }
+        };
+        let mut menu = if separate { menu.separator() } else { menu };
+        if note {
+            menu = menu.item(row(
+                assets::IconName::Share,
+                language.text("Export…", "Eksporter…"),
+                None,
+                Self::export_from_menu,
+            ));
+        }
+        if history {
+            menu = menu.item(row(
+                assets::IconName::FileClock,
+                language.text("Page history", "Sidehistorikk"),
+                Some("open_page_history"),
+                Self::show_history,
+            ));
+        }
+        if note {
+            menu = menu
+                .item(row(
+                    assets::IconName::LayoutTemplate,
+                    language.text("Insert template…", "Sett inn mal…"),
+                    Some("insert_template"),
+                    Self::show_templates,
+                ))
+                .item(row(
+                    assets::IconName::Scissors,
+                    language.text("Merge into another note…", "Slå sammen med et annet notat…"),
+                    Some("merge_note"),
+                    Self::show_merge_dialog,
+                ));
+        }
+        menu
     }
 
     pub(super) fn workspace_tools(&self, width: Pixels, cx: &Context<Self>) -> Div {
@@ -332,11 +422,13 @@ impl Workspace {
             return None;
         }
         let unpinned = self.settings.toolbar_layout.unpinned(Bar::Document);
+        // The "…" menu also holds the note's own actions, so a note always has it.
+        let (note, history) = self.note_action_kinds(group, cx);
+        let menu = note || history || !unpinned.is_empty();
         let mut overflow = self
             .document_headers
             .get(&group)
             .map(|header| {
-                let menu = !unpinned.is_empty();
                 let keep = visible_tools(tools.as_slice(), ui, header.size.width, mentions, menu);
                 tools.split_off(keep)
             })
@@ -376,7 +468,7 @@ impl Workspace {
                     })),
             );
         }
-        if !overflow.is_empty() {
+        if note || history || !overflow.is_empty() {
             row = row.child(self.more_tools(Bar::Document, overflow, Some((group, mode)), cx));
         }
         Some(row)
@@ -522,7 +614,7 @@ impl Workspace {
                         self.reminders_due
                     ))
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_agenda(crate::task_plan::Filter::Reminders, window, cx)
+                        this.open_agenda(Some(crate::task_plan::Filter::Reminders), window, cx)
                     })),
             );
         }
