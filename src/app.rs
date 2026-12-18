@@ -5003,9 +5003,12 @@ impl Workspace {
             name = format!("Untitled {n}.base");
         }
         let path = root.join(&name);
+        // The name comes first, then what every file has. Listing no columns
+        // would show the vault's first properties in alphabetical order.
         let spec = format!(
-            "filters:\n  and:\n    - file.folder != \"{}\"\nviews:\n  - type: table\n    name: Table\n",
-            self.settings.templates_dir
+            "filters:\n  and:\n    - file.folder != \"{}\"\nviews:\n  - type: table\n    name: {}\n    order:\n      - file.name\n      - file.folder\n      - file.tags\n      - file.mtime\n",
+            self.settings.templates_dir,
+            self.tr("Table", "Tabell")
         );
         if std::fs::write(&path, spec.as_bytes()).is_ok() {
             self.vault.update(cx, |vault, cx| vault.refresh(cx));
@@ -8160,6 +8163,24 @@ impl Workspace {
         self.set_pane_view_mode(self.layout.focused(), pane_mode, window, cx);
     }
 
+    /// Show a document as source in the pane it is open in.
+    pub(crate) fn edit_source_of(
+        &mut self,
+        source: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let group = self
+            .docs
+            .iter()
+            .position(|doc| doc.entity.entity_id() == source)
+            .and_then(|ix| self.doc_tokens.get(ix))
+            .and_then(|token| self.layout.group_for(*token));
+        if let Some(group) = group {
+            self.set_pane_view_mode(group, PaneMode::Source, window, cx);
+        }
+    }
+
     fn set_pane_view_mode(
         &mut self,
         group: GroupId,
@@ -10330,90 +10351,47 @@ impl Workspace {
         Ok(())
     }
 
-    /// Click a Properties row's type glyph — the property type
-    /// picker: coerce the value to the chosen type and write it back.
-    pub fn show_property_type_picker(
-        &mut self,
-        key: String,
-        edit: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.active_doc().is_none() {
-            return;
-        }
-        let view = cx.entity();
-        let language = self.language();
-        window.open_dialog(cx, move |dialog, _window, cx| {
-            let mut list = v_flex().w_full().py_1();
-            for (tix, (label, kind, icon)) in [
-                (
-                    language.text("Text", "Tekst"),
-                    "text",
-                    assets::IconName::Type,
-                ),
-                (
-                    language.text("List", "Liste"),
-                    "list",
-                    assets::IconName::List,
-                ),
-                (
-                    language.text("Number", "Tall"),
-                    "number",
-                    assets::IconName::Hash,
-                ),
-                (
-                    language.text("Checkbox", "Avmerkingsboks"),
-                    "checkbox",
-                    assets::IconName::SquareCheck,
-                ),
-                (
-                    language.text("Date", "Dato"),
-                    "date",
-                    assets::IconName::Calendar,
-                ),
-                (
-                    language.text("Time", "Tid"),
-                    "time",
-                    assets::IconName::Clock,
-                ),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let view = view.clone();
-                let key = key.clone();
-                let edit = edit.clone();
-                list = list.child(
-                    picker_row(("prop-type", tix), Some(icon), label, None, false, cx).on_click(
-                        move |_, window, cx| {
-                            let value = coerce_property_value(&edit, kind);
-                            view.update(cx, |this, cx| {
-                                if let Some(path) =
-                                    this.active_doc().map(|d| d.read(cx).path.clone())
-                                {
-                                    this.set_note_property(path, &key, value, window, cx);
-                                }
-                                this.refocus(window, cx);
-                            });
-                            window.close_dialog(cx);
-                        },
-                    ),
-                );
-            }
-            dialog
-                .named_dialog(
-                    format!(
-                        "{} {key}",
-                        language.text("Property type for", "Egenskapstype for")
-                    ),
-                    DialogSize::Small,
-                    language,
-                    cx,
-                )
-                .overlay_closable(true)
-                .child(list)
-        });
+    /// The types a property can have, for the menu beside its type mark.
+    /// Choosing one rewrites the value as that type.
+    pub(crate) fn property_type_menu(
+        menu: PopupMenu,
+        workspace: &WeakEntity<Self>,
+        key: &str,
+        edit: &str,
+        current: assets::IconName,
+        language: Language,
+    ) -> PopupMenu {
+        let types = [
+            ("Text", "Tekst", "text", assets::IconName::Type),
+            ("List", "Liste", "list", assets::IconName::List),
+            ("Number", "Tall", "number", assets::IconName::Hash),
+            (
+                "Checkbox",
+                "Avmerkingsboks",
+                "checkbox",
+                assets::IconName::SquareCheck,
+            ),
+            ("Date", "Dato", "date", assets::IconName::Calendar),
+            ("Time", "Tid", "time", assets::IconName::Clock),
+        ];
+        // The tick goes on the right, so every type keeps its own mark.
+        let menu = menu.check_side(gpui_kit::component::Side::Right);
+        types.into_iter().fold(menu, |menu, (en, nb, kind, icon)| {
+            let (workspace, key, edit) = (workspace.clone(), key.to_string(), edit.to_string());
+            menu.item(
+                PopupMenuItem::new(language.text(en, nb))
+                    .icon(icon)
+                    .checked(icon == current)
+                    .on_click(move |_, window, cx| {
+                        let value = coerce_property_value(&edit, kind);
+                        let _ = workspace.update(cx, |this, cx| {
+                            if let Some(path) = this.active_doc().map(|d| d.read(cx).path.clone()) {
+                                this.set_note_property(path, &key, value, window, cx);
+                            }
+                        });
+                    }),
+            )
+        })
     }
 
     fn show_delete_confirm(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {

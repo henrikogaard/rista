@@ -1,9 +1,10 @@
 //! Read-only preview. The entire row opens its source, including task lines.
-use super::{BaseView, Computed};
+use super::{BaseView, Computed, SpecSrc};
 use crate::workspace_design::TypeScale as _;
 
+use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Sizable as _};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::rc::Rc;
@@ -31,45 +32,123 @@ impl BaseView {
             .text_label()
             .text_color(theme.foreground);
         if let Some(error) = &result.error {
-            let title = if error == "dataviewjs" {
+            let script = error == "dataviewjs";
+            let own_file = matches!(self.spec_src, SpecSrc::Doc(_));
+            let title = if script {
+                lang.text("Rísta does not run scripts", "Rísta kjører ikke skript")
+            } else {
                 lang.text(
-                    "Rísta does not run scripts. Use LIST or TABLE in a dataview block.",
-                    "Rísta kjører ikke skript. Bruk en dataview-blokk med LIST eller TABLE.",
+                    "This view cannot be shown",
+                    "Denne visningen kan ikke vises",
+                )
+            };
+            let hint = if script {
+                lang.text(
+                    "Use LIST or TABLE in a dataview block instead.",
+                    "Bruk LIST eller TABLE i en dataview-blokk i stedet.",
+                )
+            } else if own_file {
+                lang.text(
+                    "Something in the file is not understood. Open the source and check what is named below.",
+                    "Noe i filen blir ikke forstått. Åpne kilden og kontroller det som er nevnt under.",
                 )
             } else {
-                lang.text("Cannot show this report. Check the view, fields and expressions in the source.",
-                          "Kan ikke vise rapporten. Kontroller visningen, feltene og uttrykkene i kilden.")
+                lang.text(
+                    "Check the view, fields and expressions in the source.",
+                    "Kontroller visningen, feltene og uttrykkene i kilden.",
+                )
             };
+            // What the reader of the file needs: where it went wrong.
+            let detail = (!script).then(|| {
+                div()
+                    .text_caption()
+                    .text_color(theme.muted_foreground)
+                    .child(error.clone())
+            });
+            let label = format!("{title}. {hint} {error}");
             let this = cx.entity();
-            return frame
-                .when(result.view_names.len() > 1, |d| {
-                    d.child(h_flex().flex_wrap().gap_1().children(
-                        result.view_names.iter().enumerate().map(|(i, name)| {
-                            let this = this.clone();
-                            Button::new(("report-view", i))
-                                .small()
-                                .ghost()
-                                .label(name.clone())
-                                .when(i == self.view_ix, |b| b.bg(theme.secondary))
-                                .on_click(move |_, _, cx| {
-                                    this.update(cx, |view, cx| {
-                                        view.view_ix = i;
-                                        view.sort = None;
-                                        cx.notify();
-                                    })
+            let frame = frame.when(result.view_names.len() > 1, |d| {
+                d.child(h_flex().flex_wrap().gap_1().children(
+                    result.view_names.iter().enumerate().map(|(i, name)| {
+                        let this = this.clone();
+                        Button::new(("report-view", i))
+                            .small()
+                            .ghost()
+                            .label(name.clone())
+                            .when(i == self.view_ix, |b| b.bg(theme.secondary))
+                            .on_click(move |_, _, cx| {
+                                this.update(cx, |view, cx| {
+                                    view.view_ix = i;
+                                    view.sort = None;
+                                    cx.notify();
                                 })
-                        }),
-                    ))
-                })
+                            })
+                    }),
+                ))
+            });
+            // A database file has the pane to itself. A report inside a note
+            // stays as small as the lines around it.
+            if own_file {
+                return frame
+                    .child(
+                        crate::dialogs::empty_state(assets::IconName::CircleAlert, title, hint, cx)
+                            .id("report-alert")
+                            .role(Role::Alert)
+                            .aria_label(label)
+                            .children(detail.map(|detail| detail.max_w(px(480.)).text_center()))
+                            .child(
+                                Button::new("report-source")
+                                    .small()
+                                    .label(lang.text("Edit source", "Rediger kilden"))
+                                    .on_click({
+                                        // The pane this file is in, which need
+                                        // not be the one that has focus.
+                                        let workspace = self.workspace.clone();
+                                        let source = match &self.spec_src {
+                                            SpecSrc::Doc(doc) => Some(doc.entity_id()),
+                                            _ => None,
+                                        };
+                                        move |_, window, cx| {
+                                            let Some(source) = source else {
+                                                return;
+                                            };
+                                            let _ = workspace.update(cx, |workspace, cx| {
+                                                workspace.edit_source_of(source, window, cx)
+                                            });
+                                        }
+                                    }),
+                            ),
+                    )
+                    .into_any_element();
+            }
+            return frame
                 .child(
-                    div()
+                    h_flex()
                         .id("report-alert")
                         .role(Role::Alert)
-                        .aria_label(format!("{title} {error}"))
-                        .text_color(theme.danger)
-                        .child(title),
+                        .aria_label(label)
+                        .items_start()
+                        .gap_2()
+                        .child(
+                            Icon::new(assets::IconName::CircleAlert)
+                                .size(px(14.))
+                                .mt(px(2.))
+                                .text_color(theme.danger),
+                        )
+                        .child(
+                            v_flex()
+                                .min_w_0()
+                                .gap_0p5()
+                                .child(div().font_medium().child(title))
+                                .child(
+                                    div()
+                                        .text_caption()
+                                        .text_color(theme.muted_foreground)
+                                        .child(hint),
+                                )
+                                .children(detail),
+                        ),
                 )
-                .child(div().text_caption().child(error.clone()))
                 .into_any_element();
         }
         let mut headers = result.headers.clone();

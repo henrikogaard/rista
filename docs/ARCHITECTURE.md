@@ -31,7 +31,7 @@ helper and Share extension. The [release history](../CHANGELOG.md) records the i
 | `src/terminal_session.rs`, `src/terminal.rs` | Portable PTY lifecycle, bounded VT screen/scrollback, and native terminal input/rendering. |
 | `src/preview.rs` | Markdown preview and its `MarkdownPlugin` processing pipeline. |
 | `src/export_ui.rs`, `src/export.rs`, `src/export/`, `src/pdf_export_macos.rs` | [Document export](document-export.md) from a single editor snapshot, local image handling, WordprocessingML packaging and macOS printing. |
-| `src/bases.rs`, `src/bases/` | YAML Bases, shared [report validation](structured-reports.md), native Dataview list, table and task previews, relations and rollups. |
+| `src/bases.rs`, `src/bases/` | YAML Bases, shared [report validation](structured-reports.md), native Dataview list, table and task previews, relations and rollups. `menus.rs` builds the menus of a view's tab, a column heading and the toolbar, and names file fields and filters in words. |
 | `src/collection_import.rs`, `src/collection_import/` | Preview and import [local note collections](collection-import.md). |
 | `src/site_ui.rs`, `src/site.rs`, `src/site/destination.rs` | [Static site export](static-site.md) freezes a selection of saved notes, shares the publication renderer and checks a private receipt before updating local pages. |
 | `src/template_dialog.rs`, `src/template_workflows.rs`, `src/templater.rs` | [Template previews](template-workflows.md), per-vault folder and periodic rules, and supported substitutions. |
