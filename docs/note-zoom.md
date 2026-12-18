@@ -1,6 +1,6 @@
 # Note text size and zoom
 
-Choose **Settings → Note text size** to set the default body size from 10 to
+Choose **Settings → Typography → Note text size** to set the default body size from 10 to
 28 px. By default Live, Source and Preview use the same size. In Split,
 both sides change together unless Source has an explicit size. The setting
 applies across notes and windows and survives a restart.

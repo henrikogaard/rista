@@ -29,15 +29,18 @@ The disclosure below the note lets you read the list in place.
 ## Arrange panels
 
 Press ⌘K, search for **Arrange panels** (**Ordne paneler**) and press Return.
-You can also choose **Arrange panels…** in the **…** menu beside Notes or
-use the sliders beside the inspector heading.
+This opens the **Panels** page of [Settings](settings.md). You can also
+choose **Arrange panels…** in the **…** menu beside Notes or use the sliders
+beside the inspector heading.
 Tab and Shift-Tab move between controls. Space activates the focused control.
-Escape closes the dialog. Changes take effect immediately.
+Escape closes Settings. Changes take effect immediately.
 
 - **Sidebar** controls Navigation (the workspace shortcuts), Pinned, Notes
   and Calendar. Drag a name onto a row to reorder it. In either panel list,
   hover over a row or press Tab to reveal the available move arrows.
-  Choose **Shown** to hide a section and **Hidden** to restore it. F6 reveals
+  Turn the switch at the end of a row off to hide a section and on to
+  restore it. **Show sidebar** and **Show inspector** do the same for a
+  whole side. F6 reveals
   and focuses Notes even when the sidebar is closed. Folder icons are
   neutral until you turn on folder colours. Icons, colours and file tree density can differ from the rest of the workspace.
 - **Inspector** lists Properties, Outline, Links, Tasks, Tags, Local graph
@@ -54,7 +57,7 @@ Escape closes the dialog. Changes take effect immediately.
 
 Each vault remembers these choices. Named workspace layouts also include
 the arrangement. In Live and Preview, note properties start collapsed
-unless you chose another state. **Settings → Properties** changes this
+unless you chose another state. **Settings → Editor → Properties** changes this
 choice for the workspace. Even with **Hidden**, use **Edit properties**
 in the inspector to change the YAML. Rearranging panels leaves Markdown
 and frontmatter untouched.

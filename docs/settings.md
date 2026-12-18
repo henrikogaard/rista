@@ -1,20 +1,36 @@
 # Find and change settings
 
-Open **Settings** with ⌘, on macOS. The search field has focus. You can
-type either English or Norwegian, even if the menus use the other language.
-Try `soft wrap`, `tekstbryting`, `innrykk` or `zoom`. A search can combine
-a category with a keyword, such as `editor wrap`.
+Open **Settings** with ⌘, on macOS. Settings is one window in the middle
+of the workspace. The categories are on the left and the options of the
+chosen category are on the right. The search field has focus. You can type
+either English or Norwegian, even if the menus use the other language. Try
+`soft wrap`, `tekstbryting`, `innrykk` or `zoom`. A search can combine a
+category with a keyword, such as `editor wrap`.
 
-Use ↑ and ↓ to select a result, then Return to focus its control. Use Space
-on a switch or a choice, and Tab or Shift-Tab to move between controls.
-The category name beside **Results** opens related controls. Choose
-**Results** to return to your search and selected row. Clear the field to
-browse all categories.
+With the field empty, ↑ and ↓ walk the categories and Return moves to the
+first control on the page. While you search, ↑ and ↓ select a result and
+Return opens it. Use Space on a switch or a choice, and Tab or Shift-Tab to
+move between controls. Choose **Results** above an opened result to return
+to your search and selected row. Clear the field to return to the category
+you came from.
 
-Search for **Vault preferences**, **Writing typography** or **Theme gallery**
-to open the panel directly. They are also in **General**, **Typography**
-and **Appearance**, respectively. Results group matching settings first,
-then keyboard shortcuts. Choosing a shortcut opens its binding editor.
+Pages that used to be separate dialogs are part of the window:
+
+| Page | Where | Also opened by |
+|---|---|---|
+| Vault preferences | **General → Vault preferences → Review…** | Searching for `vault preferences` |
+| Transfer preferences | **General → Transfer preferences → Export or import…** | **Transfer preferences…** in the command palette |
+| Writing typography | **Typography** | **Writing typography** in the command palette |
+| Workspace presets | **Workspace → Workspace presets → Choose…** | **Workspace presets** in the command palette |
+| Saved layouts | **Workspace** | The layouts button in the toolbar and the load, rename and delete layout commands |
+| Arrange panels | **Panels** | **Arrange panels** in the command palette and the **…** menus of the side panels |
+| Plugins and the plugin directory | **Extensions** | **Manage extensions…** in Tools |
+
+A page opened from a row shows its category in front of its name. Choose the
+category on the left to go back. The **Theme gallery** still opens as its
+own browser, from **Appearance → Theme gallery → Browse…**. Results group
+matching settings first, then keyboard shortcuts. Choosing a shortcut opens
+its binding editor.
 
 The command palette (⌘K) also has a **Settings** group. Choose a setting
 there to go straight to its control. For example, **Editor · Soft wrap**
@@ -22,12 +38,13 @@ opens the switch.
 
 ## Choose where changes apply
 
-Settings opens on **This vault** when a vault is open. Check the vault name
-beside the selector. Choose **App defaults** to edit shared values without
-closing the vault or leaving the current page. The selection stays in place
-as you search, open Writing typography and return to Settings. Pages with
-more than one scope group the controls under headings. The selector only
-appears where a vault can override an app default.
+Settings opens on **This vault** when a vault is open. The selector is at
+the top right of the page, with the vault name beside it. Choose
+**App defaults** to edit shared values without closing the vault or leaving
+the current page. The selection stays in place as you search and move
+between pages, including Writing typography and Vault preferences. Pages
+with more than one scope group the controls under headings. The selector
+only appears where a vault can override an app default.
 
 App defaults update every vault that inherits the setting. If the open note
 still looks the same, check **This vault** for an override. **Use app value**
@@ -37,11 +54,12 @@ With no vault open, Settings edits app defaults directly.
 
 ## Try a change
 
-Keep a note open while you adjust its appearance. Settings makes room for
-the page, temporarily hiding side panels when necessary. Choose **Appearance**
-to try a light or dark palette, **Typography** for note or interface text
-size, or **Workspace** for density. A note with its own
-[style snippet](style-snippets.md) can override an app font or text size.
+Choose **Appearance** to pick a light or dark palette. Each palette is a
+small card drawn in its own colours, and the chosen one carries a tick.
+**Typography** shows a sample page beside the font and size controls, and
+**Workspace** sets the density. The window dims the workspace while it is
+open, so close Settings to see a change in your own note. A note with its
+own [style snippet](style-snippets.md) can override an app font or text size.
 
 Changes save immediately. When a control differs from its built-in default,
 **Reset** in App defaults shows the value it will restore. **Cancel preview**
@@ -64,7 +82,9 @@ Changes to app shortcuts preserve active vault bindings.
 paths relative to each vault. Leave a note folder empty to use the vault
 root. Press Return or leave a text field to save a valid entry. An inline
 warning marks an invalid folder. The last valid folder stays in use.
-As you type a date format, the filename beneath it shows what the pattern
+**Daily notes and templates** lists the six kinds of dated note in one
+table, with the folder, the file name pattern and the next file each would
+create. As you type a date format, that file name follows what the pattern
 would produce today.
 
 ## Customize the toolbars and status bar
@@ -112,8 +132,10 @@ binding. Choosing the command itself runs it.
 **Unbind** removes the current shortcut. **Reset** removes a custom binding,
 restoring the app shortcut in a vault or the built-in shortcut in app defaults.
 
-**Keyboard shortcuts** focuses its own filter. Press Return after filtering
-to reach the first matching command. Expand a row with Space to record,
+**Keyboard shortcuts** focuses its own filter and lists the commands in
+groups: files and notes, dates and tasks, writing, view, finding your way,
+and windows and app. A command without keys shows a dash. Press Return
+after filtering to reach the first matching command. Expand a row with Space to record,
 remove or reset its shortcut. The footer shows which vault or app
 defaults you are editing. **Reset all** asks you to confirm the scope and
 number of custom bindings, including those hidden by the filter. **Reload**
@@ -121,10 +143,14 @@ reads the keymap again.
 
 ## Local files and tools
 
-**General** changes the menu language. **Extensions** opens the extensions
-folder and manages style snippets. **Agents and terminal** links to agent
-setup and controls the terminal font and shell. Shell changes apply to new
-tabs. See [Extensions and terminal](extensions.md) for local configuration.
+**General** changes the menu language. **Settings folder** there opens the
+folder containing `settings.json` and, if you have custom shortcuts,
+`keymap.json`. Quit Rísta before editing these files.
 
-**Advanced** opens the folder containing `settings.json` and, if you have
-custom shortcuts, `keymap.json`. Quit Rísta before editing these files.
+**Extensions** opens the extensions folder, reviews what each
+[plugin](plugin-api.md) may do in the open vault, browses a
+[local plugin directory](plugin-directory.md) and manages style snippets.
+The plugin rows need **Show developer tools**. **Agents and terminal**
+links to agent setup and controls the terminal font and shell. Shell
+changes apply to new tabs. See [Extensions and terminal](extensions.md)
+for local configuration.

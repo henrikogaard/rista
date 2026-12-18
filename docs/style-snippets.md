@@ -59,11 +59,12 @@ semantic names such as `foreground`, `muted.foreground`, `link`,
 `caution`, `attention`, `failure`, `fail`, `missing`, `danger`, `error`, `bug`,
 `example`, `quote`, and `cite`.
 
-Open **Settings → General → Vault preferences** with a Markdown note active. In a
-standalone window, choose **App defaults and note style**. Select a width
-class or a local snippet, then choose **Save classes to note**. The change
-uses normal editor undo, autosave and conflict protection. Closing the dialog
-discards the selection. **Reset note style** stages removal of the supported
+Open **Settings → General → Vault preferences → Review…** with a Markdown
+note active. In a standalone window, the row is called **App defaults and
+note style**. Select a width class or a local snippet, then choose **Save
+classes to note**. The change uses normal editor undo, autosave and conflict
+protection. Leaving the page or closing Settings without saving discards
+the selection. **Reset note style** stages removal of the supported
 classes and keeps unknown classes. Save to apply it.
 
 Only class names go in the note. Simple strings, inline lists and block lists

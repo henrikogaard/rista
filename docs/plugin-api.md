@@ -14,7 +14,8 @@ It requires numeric `major.minor.patch` release labels for comparing updates.
 
 Save this as `.rista/plugins/prompt.json` inside a test vault. Create the
 directories if necessary. To share a plugin across vaults, put the file in
-the folder opened by **Tools → Open extensions folder** instead. Each vault
+the folder opened by **Settings → Extensions → Extensions folder → Open
+folder** instead. Each vault
 needs its own approval.
 
 ```json
@@ -32,8 +33,10 @@ needs its own approval.
 }
 ```
 
-1. Open the vault. Press **⌘K → Open tools → Manage plugins… → Review…**.
-   If Tools is hidden, turn on **Show developer tools** in Settings.
+1. Open the vault. Open **Settings → Extensions** and choose **Review…**
+   beside the plugin. **Manage extensions…** in Tools opens the same page.
+   If the plugin rows are missing, turn on **Show developer tools** under
+   **Toolbars and status bar**.
 2. Choose **Deny** to leave the command unavailable. Reopen the review,
    check **Show a status message**, then choose **Enable**.
 3. Press **⌘K**, type `Listen` and press Return. Look for the question in
@@ -110,12 +113,15 @@ Bruk [utvidelseskatalogen](plugin-directory.md#lokal-utvidelseskatalog)
 for å dele utgivelser og sammenligne versjoner uten nett.
 
 Lagre [eksempelet](#try-a-command) som `.rista/plugins/prompt.json` i et
-testhvelv. Opprett mappene ved behov. Legg filen i mappen fra **Verktøy →
-Åpne utvidelsesmappen** hvis den skal være tilgjengelig i flere hvelv.
+testhvelv. Opprett mappene ved behov. Legg filen i mappen fra
+**Innstillinger → Utvidelser → Utvidelsesmappe → Åpne mappe** hvis den skal
+være tilgjengelig i flere hvelv.
 Hvert hvelv krever egen godkjenning.
 
-1. Velg **⌘K → Åpne verktøy → Administrer utvidelser… → Se gjennom…**.
-   Slå på utviklerverktøy i innstillingene hvis valget mangler.
+1. Åpne **Innstillinger → Utvidelser** og velg **Se gjennom…** ved
+   programtillegget. **Administrer utvidelser…** i Verktøy åpner samme side.
+   Slå på utviklerverktøy under **Verktøylinjer og statuslinje** hvis
+   radene mangler.
 2. Velg **Avslå** og sjekk at kommandoen mangler i paletten. Åpne
    gjennomgangen igjen, merk **Vis en statusmelding** og velg **Aktiver**.
 3. Trykk **⌘K**, skriv `Lytt` og trykk Retur. Spørsmålet vises på

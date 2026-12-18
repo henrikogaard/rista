@@ -13,7 +13,8 @@ supported. Adapters and providers are not bundled: Rísta does not install tools
 or authenticate, and credentials remain with the configured tools. There is no
 JavaScript/WASM runtime.
 
-Create and inspect a manifest, then choose **Tools → Reload**. No process runs
+Create and inspect a manifest, then open **Tools** again. Rísta reads the
+extension folders each time Tools opens. No process runs
 on discovery, reload, startup, or vault opening. Launching an agent requires
 explicit confirmation showing its executable, arguments, vault working
 directory, and unsandboxed permissions. Processes launch directly with an
@@ -161,7 +162,7 @@ this vault” grant or background lifecycle hook exists.
 
 **⌘J** shows/hides the panel. Pin **Terminal** under Settings → Toolbars and
 status bar to get a button for it too. The default shell starts in the current folder as an interactive login shell on Unix/macOS.
-Settings → Terminal can select an executable (blank uses `$SHELL`), an installed
+Settings → Agents and terminal can select an executable (blank uses `$SHELL`), an installed
 monospace/Nerd Font, and font size. Shell changes affect new sessions; typography
 changes affect existing ones. zsh loads its normal startup files and Oh My Zsh
 configuration; Rísta never writes those files. A prompt that needs Nerd Font

@@ -71,6 +71,17 @@ as needed for the affected features.
 - [ ] Trigger a short and a long message. Each should appear above the status bar, stay long enough to read, go away by itself and leave typing focus in the note.
 - [ ] Press **⌘N** with and without a vault open. An empty note should be ready for typing at once.
 
+## Settings
+
+- [ ] Press **⌘,** with a vault open. Settings should open in the middle of the window with the search field focused, **General** selected and **This vault** chosen. ↑ and ↓ should walk the categories, and Return should move to the first control of the page. Escape and the close button should close Settings and put the keyboard back in the note.
+- [ ] Type `wrap`, press Return, change the switch and choose **Results**. The search and the selected row should still be there. Clear the field and check that the last category returns.
+- [ ] Run **Arrange panels**, **Workspace presets**, **Transfer preferences…**, **Writing typography** and **Load workspace layout** from the command palette. Each should open its page of Settings and never a separate dialog.
+- [ ] On **Appearance**, pick another palette card and then **Cancel preview**. On **Panels**, hide and show a section with its switch. On **Workspace**, save the layout under a name, then rename and delete it. Focus should return to Settings after each prompt.
+- [ ] Turn off **Show developer tools** and check that **Agents and terminal** and the plugin rows under **Extensions** are gone, also from search. Turn it back on from a search for `terminal`.
+- [ ] Run **Workspace presets** from the command palette and press Tab twice, then Escape. The focus ring should stay inside Settings and Escape should close it. Repeat after choosing **Apply**.
+- [ ] Open **Transfer preferences**, go back to **General**, change the language and open **Transfer preferences** again. The page should use the new language and list it as the value.
+- [ ] Repeat one page in a light palette, in Norwegian and in a window 820 points wide.
+
 ## Themes, input, and accessibility
 
 - [ ] Repeat representative editor, preview, vault, and `.base` cases in both dark and light themes.
