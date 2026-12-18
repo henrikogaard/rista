@@ -14,6 +14,7 @@ use crate::sentence_focus::{Dimming, FocusLayer, Typewriter};
 use crate::settings::NoteMetrics;
 use crate::style_snippets::Typography;
 use crate::typography::Flow;
+use crate::workspace_design::TypeScale as _;
 use gpui_kit::assets;
 use gpui_kit::base::{ElementExt, StyledExt};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -1179,6 +1180,12 @@ impl LiveView {
         selection.is_empty().then_some(selection.start)
     }
 
+    /// No block is open for editing and no caret has been placed yet.
+    pub(crate) fn is_untouched(&self, cx: &App) -> bool {
+        let editor = self.doc.read(cx).editor.read(cx);
+        self.active_range.is_none() && editor.selected_range() == (0..0) && editor.text().len() > 0
+    }
+
     pub fn focus_active_or_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let sel = self.doc.read(cx).editor.read(cx).selected_range();
         if self.document_selection(cx) != Some(sel.clone())
@@ -2019,7 +2026,7 @@ impl LiveView {
                 .child(
                     Button::new("live-fmt-bold")
                         .ghost()
-                        .xsmall()
+                        .small()
                         .label("B")
                         .named_icon(crate::hotkeys::hint(
                             cx,
@@ -2033,7 +2040,7 @@ impl LiveView {
                 .child(
                     Button::new("live-fmt-italic")
                         .ghost()
-                        .xsmall()
+                        .small()
                         .label("I")
                         .named_icon(crate::hotkeys::hint(
                             cx,
@@ -2047,7 +2054,7 @@ impl LiveView {
                 .child(
                     Button::new("live-fmt-strike")
                         .ghost()
-                        .xsmall()
+                        .small()
                         .label("S")
                         .named_icon(crate::hotkeys::hint(
                             cx,
@@ -2061,7 +2068,7 @@ impl LiveView {
                 .child(
                     Button::new("live-fmt-code")
                         .ghost()
-                        .xsmall()
+                        .small()
                         .icon(assets::IconName::Code)
                         .named_icon(crate::hotkeys::hint(
                             cx,
@@ -2075,7 +2082,7 @@ impl LiveView {
                 .child(
                     Button::new("live-fmt-highlight")
                         .ghost()
-                        .xsmall()
+                        .small()
                         .icon(assets::IconName::Highlighter)
                         .named_icon(crate::hotkeys::hint(
                             cx,
@@ -2089,7 +2096,7 @@ impl LiveView {
                 .child(
                     Button::new("live-fmt-link")
                         .ghost()
-                        .xsmall()
+                        .small()
                         .icon(assets::IconName::Link2)
                         .named_icon(language.text("Wikilink", "Wikilenke"))
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -2099,7 +2106,7 @@ impl LiveView {
                 .child(
                     Button::new("live-fmt-h2")
                         .ghost()
-                        .xsmall()
+                        .small()
                         .icon(assets::IconName::Heading2)
                         .named_icon(crate::hotkeys::hint(
                             cx,
@@ -2121,7 +2128,7 @@ impl LiveView {
                     .child(
                         Button::new("live-fmt-agent")
                             .ghost()
-                            .xsmall()
+                            .small()
                             .icon(assets::IconName::MessageSquareQuote)
                             .label(language.text("Ask Agent", "Spør agent"))
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -2158,7 +2165,11 @@ impl LiveView {
         } else if let Some(target) = url.strip_prefix("missing:") {
             let target = target.to_string();
             ws.update(cx, |this, cx| {
-                this.note_status(format!("No file named “{}”", target), cx);
+                let message = this.language().pick(
+                    format!("No file named “{target}”"),
+                    format!("Ingen filer heter «{target}»"),
+                );
+                this.note_status(message, cx);
             });
         } else if let Some(tag) = url.strip_prefix("tag:") {
             let query = format!("#{tag}");
@@ -3115,7 +3126,7 @@ impl Render for LiveView {
                         div()
                             .w_full()
                             .px_2()
-                            .text_sm()
+                            .text_label()
                             .truncate()
                             .child(hint.clone()),
                     )

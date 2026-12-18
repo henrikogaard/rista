@@ -622,7 +622,7 @@ impl Workspace {
                         .px_3()
                         .py_1()
                         .bg(theme.muted)
-                        .text_sm()
+                        .text_label()
                         .truncate()
                         .child(heading_name(language, &headings[ix], current == Some(ix))),
                 )
@@ -667,7 +667,10 @@ impl Workspace {
                 .overflow_y_scroll()
                 .track_scroll(&scroll)
                 .when(headings.is_empty(), |list| {
-                    list.child(language.text("No headings", "Ingen overskrifter"))
+                    list.child(hint(
+                        language.text("No headings yet", "Ingen overskrifter ennå"),
+                        cx,
+                    ))
                 })
                 .children(headings.iter().enumerate().map(|(ix, heading)| {
                     let (line, level, text) = heading;
@@ -683,9 +686,10 @@ impl Workspace {
                         .w_full()
                         .py_1p5()
                         .flex_shrink_0()
+                        .rounded(cx.theme().radius)
                         .pl(px(12. * *level as f32))
                         .pr_2()
-                        .text_sm()
+                        .text_label()
                         .truncate()
                         .cursor_pointer()
                         .hover(|s| s.bg(theme.muted))
@@ -694,19 +698,19 @@ impl Workspace {
                                 .text_color(theme.accent_foreground)
                                 .font_semibold()
                         })
-                        .child(format!(
-                            "{}{}  ·  L{line}",
-                            if selected { "▸ " } else { "" },
-                            text
-                        ))
+                        .child(text.clone())
                         .on_click(move |_, window, cx| {
                             window.close_dialog(cx);
                             view.update(cx, |ws, cx| ws.jump_section(line, window, cx));
                         })
                 }));
             dialog
-                .title(language.text("Outline", "Disposisjon"))
-                .w(px(380.))
+                .named_dialog(
+                    language.text("Outline", "Disposisjon"),
+                    DialogSize::Small,
+                    language,
+                    cx,
+                )
                 .overlay_closable(true)
                 .child(list)
         });

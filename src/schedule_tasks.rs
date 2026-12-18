@@ -7,10 +7,13 @@
 //! Everything here is pure and tested without GPUI; the picker view at the
 //! bottom owns only its own input state, and `app.rs` runs the transaction.
 
-use crate::daily_carryover::{self, GoToDateView};
+use crate::daily_carryover;
+use crate::date_field::DateField;
 use crate::date_phrase;
+use crate::dialogs::picker_row;
 use crate::settings::{Language, Period};
 use chrono::{Duration, NaiveDate};
+use gpui_kit::assets::IconName;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, WindowExt as _};
 use gpui_kit::*;
 use std::ops::Range;
@@ -107,10 +110,10 @@ pub fn tasks_in_selection(text: &str, selection: Range<usize>) -> Vec<(usize, St
 
 type OnPick = Rc<dyn Fn(Choice, &mut Window, &mut App)>;
 
-/// The picker dialog body: the quick choices as rows, then the Go to date
-/// input for "Pick date…".
+/// The picker dialog body: the near days and weeks on the left, every other
+/// day on the right.
 pub struct ScheduleView {
-    date: Entity<GoToDateView>,
+    date: Entity<DateField>,
     today: NaiveDate,
     language: Language,
     on_pick: OnPick,
@@ -125,7 +128,7 @@ impl ScheduleView {
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
-            date: cx.new(|cx| GoToDateView::new(today, language, window, cx).with_weekly_notes()),
+            date: cx.new(|cx| DateField::new(today, language, window, cx).with_weekly_notes()),
             today,
             language,
             on_pick: Rc::new(on_pick),
@@ -134,7 +137,7 @@ impl ScheduleView {
 
     pub fn focus(this: &Entity<Self>, window: &mut Window, cx: &mut App) {
         let date = this.read(cx).date.clone();
-        GoToDateView::focus(&date, window, cx);
+        DateField::focus(&date, window, cx);
     }
 
     /// The typed date, once it reads as one (Enter in the dialog).
@@ -145,57 +148,47 @@ impl ScheduleView {
 
 impl Render for ScheduleView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
         let norwegian = self.language == Language::Norwegian;
-        let mut list = v_flex().w_full().gap_0p5();
-        for (index, choice) in Choice::QUICK.into_iter().enumerate() {
-            let (period, date) = choice.target(self.today);
-            let hint = match period {
-                Period::Day => date_phrase::label(date, norwegian),
-                _ => String::new(),
-            };
-            let on_pick = self.on_pick.clone();
-            list = list.child(
-                h_flex()
-                    .id(("schedule-choice", index))
-                    .w_full()
-                    .px_3()
-                    .py_1()
-                    .gap_3()
-                    .justify_between()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme.muted))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(theme.foreground)
-                            .child(choice.label(norwegian)),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(hint),
-                    )
-                    .on_click(move |_, window, cx| {
-                        window.close_dialog(cx);
-                        on_pick(choice, window, cx);
+        let list = Choice::QUICK
+            .into_iter()
+            .enumerate()
+            .map(|(index, choice)| {
+                let (period, date) = choice.target(self.today);
+                let detail = match period {
+                    Period::Day => date_phrase::label(date, norwegian),
+                    _ => self.language.text("Weekly note", "Ukenotat").to_owned(),
+                };
+                let on_pick = self.on_pick.clone();
+                picker_row(
+                    ("schedule-choice", index),
+                    Some(match period {
+                        Period::Day => IconName::CalendarDays,
+                        _ => IconName::CalendarRange,
                     }),
-            );
-        }
-        v_flex()
+                    choice.label(norwegian),
+                    Some(detail.into()),
+                    false,
+                    cx,
+                )
+                .on_click(move |_, window, cx| {
+                    window.close_dialog(cx);
+                    on_pick(choice, window, cx);
+                })
+            });
+        h_flex()
             .w_full()
-            .gap_2()
-            .child(list)
+            .items_start()
+            .gap_4()
+            .child(v_flex().flex_1().min_w_0().gap_0p5().children(list))
             .child(
                 div()
-                    .px_3()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(Choice::Date(self.today).label(norwegian)),
+                    .w(px(252.))
+                    .flex_none()
+                    .pl_4()
+                    .border_l_1()
+                    .border_color(cx.theme().border)
+                    .child(self.date.clone()),
             )
-            .child(self.date.clone())
     }
 }
 

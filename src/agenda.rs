@@ -88,10 +88,14 @@ impl Workspace {
                 _subscriptions: [files, search],
             }
         });
-        window.open_dialog(cx, move |dialog, window, _| {
+        window.open_dialog(cx, move |dialog, _, cx| {
             dialog
-                .named_dialog(language.text("Task agenda", "Oppgaveagenda"), language)
-                .w(px(650.).min(window.viewport_size().width - px(32.)))
+                .named_dialog(
+                    language.text("Task agenda", "Oppgaveagenda"),
+                    DialogSize::Large,
+                    language,
+                    cx,
+                )
                 .on_ok(|_, _, _| false)
                 .child(body.clone())
         });
@@ -212,16 +216,11 @@ impl Workspace {
         let language = self.settings.language;
         let (title, current) = task_plan::split(&task.text);
         let title = daily_carryover::display_text(title);
+        let today = Local::now().date_naive();
         let due = cx.new(|cx| {
-            let mut input = InputState::new(window, cx).placeholder("YYYY-MM-DD");
-            input.set_value(
-                current
-                    .map_or_else(|| Local::now().date_naive(), |p| p.due)
-                    .to_string(),
-                window,
-                cx,
-            );
-            input
+            let mut field = DateField::new(today, language, window, cx);
+            field.set_date(current.map_or(today, |plan| plan.due), window, cx);
+            field
         });
         let time = cx.new(|cx| {
             let mut input = InputState::new(window, cx).placeholder("HH:MM");
@@ -259,10 +258,10 @@ impl Workspace {
                 true
             }
         });
-        window.open_dialog(cx, move |dialog, window, _| {
+        window.open_dialog(cx, move |dialog, _, cx| {
             let mut footer = dialog_footer(
                 language.text("Cancel", "Avbryt"),
-                ("save-task-date", language.text("Save date", "Lagre frist")),
+                ("save-task-date", language.text("Save", "Lagre")),
                 confirm.clone(),
             );
             if current.is_some() {
@@ -270,7 +269,7 @@ impl Workspace {
                 footer = footer.child(
                     Button::new("clear-task-plan")
                         .ghost()
-                        .label(language.text("Remove plan", "Fjern plan"))
+                        .label(language.text("Remove due date", "Fjern fristen"))
                         .on_click(move |_, window, cx| {
                             window.close_dialog(cx);
                             clear(None, window, cx);
@@ -279,10 +278,11 @@ impl Workspace {
             }
             dialog
                 .named_dialog(
-                    language.text("Edit task due date", "Rediger frist for oppgave"),
+                    language.text("Due date", "Frist"),
+                    DialogSize::Medium,
                     language,
+                    cx,
                 )
-                .w(px(470.).min(window.viewport_size().width - px(32.)))
                 .child(body.clone())
                 .footer(footer)
                 .on_ok({
@@ -290,16 +290,14 @@ impl Workspace {
                     move |event, window, cx| confirm(event, window, cx)
                 })
         });
-        window.defer(cx, move |window, cx| {
-            due.update(cx, |input, cx| input.focus(window, cx))
-        });
+        window.defer(cx, move |window, cx| DateField::focus(&due, window, cx));
     }
 }
 
 struct PlanForm {
     language: Language,
     title: String,
-    due: Entity<InputState>,
+    due: Entity<DateField>,
     time: Entity<InputState>,
     priority: Priority,
     repeat: Repeat,
@@ -308,10 +306,10 @@ struct PlanForm {
 
 impl PlanForm {
     fn validate(&mut self, cx: &mut Context<Self>) -> Option<Plan> {
-        let Some(due) = task_plan::parse_date(self.due.read(cx).value().trim()) else {
+        let Some(due) = self.due.read(cx).resolve(cx) else {
             self.error = Some(self.language.text(
-                "Use a valid date (YYYY-MM-DD).",
-                "Bruk en gyldig dato (ÅÅÅÅ-MM-DD).",
+                "Click a day, or write a date such as next friday.",
+                "Klikk på en dag, eller skriv en dato, for eksempel neste fredag.",
             ));
             cx.notify();
             return None;
@@ -360,90 +358,108 @@ impl Render for PlanForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = self.language;
         let ui = Metrics::get(cx);
-        let due = lang.text("Due date", "Frist");
-        let time = lang.text(
-            "In-app reminder (optional)",
-            "Påminnelse i appen (valgfritt)",
-        );
-        let label = |s: &'static str| {
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(s)
+        let time = lang.text("Remind me at", "Påminn meg kl.");
+        let group = |name: &'static str| {
+            v_flex().w_full().gap_1p5().child(
+                div()
+                    .text_size(ui.label)
+                    .text_color(cx.theme().muted_foreground)
+                    .child(name),
+            )
         };
+        let priorities =
+            h_flex()
+                .flex_wrap()
+                .gap_1()
+                .children(priorities(lang).into_iter().enumerate().map(
+                    |(index, (value, name))| {
+                        ui.choice(
+                            Button::new(("priority", index)).ghost().label(name),
+                            self.priority == value,
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.priority = value;
+                            cx.notify();
+                        }))
+                    },
+                ));
+        let repeats =
+            h_flex()
+                .flex_wrap()
+                .gap_1()
+                .children(
+                    repeats(lang)
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, (value, name))| {
+                            ui.choice(
+                                Button::new(("repeat", index)).ghost().label(name),
+                                self.repeat == value,
+                                cx,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.repeat = value;
+                                    cx.notify();
+                                },
+                            ))
+                        }),
+                );
         v_flex()
             .w_full()
-            .gap_3()
-            .child(div().text_sm().truncate().child(self.title.clone()))
+            .gap_4()
+            .child(
+                div()
+                    .text_size(ui.label + px(1.))
+                    .text_color(cx.theme().muted_foreground)
+                    .truncate()
+                    .child(self.title.clone()),
+            )
             .child(
                 h_flex()
                     .w_full()
-                    .gap_3()
+                    .items_start()
+                    .gap_5()
+                    .child(div().w(px(236.)).flex_none().child(self.due.clone()))
                     .child(
                         v_flex()
                             .flex_1()
-                            .gap_1()
-                            .child(label(due))
-                            .child(Input::new(&self.due).aria_label(due)),
-                    )
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .gap_1()
-                            .child(label(time))
-                            .child(Input::new(&self.time).aria_label(time)),
+                            .min_w_0()
+                            .gap_4()
+                            .child(
+                                group(time).child(Input::new(&self.time).aria_label(time)),
+                            )
+                            .child(group(lang.text("Priority", "Prioritet")).child(priorities))
+                            .child(group(lang.text("Repeat", "Gjenta")).child(repeats))
+                            .child(
+                                div()
+                                    .text_size(ui.caption)
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(if self.repeat == Repeat::Once {
+                                        lang.text(
+                                            "Saved in the note as @due(…).",
+                                            "Lagres i notatet som @due(…).",
+                                        )
+                                    } else {
+                                        lang.text(
+                                            "Saved in the note as @due(…). Completing the task moves it to its next date.",
+                                            "Lagres i notatet som @due(…). Når du fullfører oppgaven, får den neste dato.",
+                                        )
+                                    }),
+                            ),
                     ),
             )
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(label(lang.text("Priority", "Prioritet")))
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .children(priorities(lang).into_iter().enumerate().map(
-                                |(index, (value, name))| {
-                                    Button::new(("priority", index))
-                                        .small()
-                                        .ghost()
-                                        .label(name)
-                                        .map(|b| ui.choice(b, self.priority == value, cx))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.priority = value;
-                                            cx.notify();
-                                        }))
-                                },
-                            )),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(label(lang.text("Repeat", "Gjenta")))
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .children(repeats(lang).into_iter().enumerate().map(
-                                |(index, (value, name))| {
-                                    Button::new(("repeat", index))
-                                        .small()
-                                        .ghost()
-                                        .label(name)
-                                        .map(|b| ui.choice(b, self.repeat == value, cx))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.repeat = value;
-                                            cx.notify();
-                                        }))
-                                },
-                            )),
-                    ),
-            )
-            .child(label(lang.text(
-                "Writes @due(…) here. Completing a repeating task advances its date.",
-                "Skriver @due(…) her. Gjentakende oppgaver får ny frist ved fullføring.",
-            )))
-            .when_some(self.error, |d, error| {
-                d.child(div().text_sm().text_color(cx.theme().danger).child(error))
+            .when_some(self.error, |form, error| {
+                form.child(
+                    div()
+                        .id("plan-error")
+                        .role(Role::Alert)
+                        .aria_label(error)
+                        .text_size(ui.label)
+                        .text_color(cx.theme().danger)
+                        .child(error),
+                )
             })
     }
 }
@@ -546,10 +562,10 @@ impl Agenda {
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(div().text_sm().truncate().child(title.clone()))
+                    .child(div().text_label().truncate().child(title.clone()))
                     .child(
                         div()
-                            .text_xs()
+                            .text_caption()
                             .text_color(cx.theme().muted_foreground)
                             .truncate()
                             .child(details.clone()),
@@ -678,7 +694,7 @@ impl Render for Agenda {
                         .py_3()
                         .gap_2()
                         .justify_between()
-                        .text_sm()
+                        .text_label()
                         .child(message)
                         .when(!empty, |row| {
                             row.child(
@@ -738,7 +754,7 @@ impl Render for Agenda {
             .child(
                 div()
                     .when(total == 0, |d| d.hidden())
-                    .text_xs()
+                    .text_caption()
                     .text_color(cx.theme().muted_foreground)
                     .child(if cfg!(target_os = "macos") {
                         lang.text(

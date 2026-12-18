@@ -286,9 +286,67 @@ pub(super) fn write(root: &Path, path: &Path, text: &str) -> Result<(), Problem>
     })
 }
 
+/// A heading without its `{{placeholders}}`, which say nothing in a list.
+fn without_placeholders(heading: &str) -> String {
+    let (mut plain, mut rest) = (String::new(), heading);
+    while let Some((before, after)) = rest.split_once("{{") {
+        let Some((_, after)) = after.split_once("}}") else {
+            break;
+        };
+        plain.push_str(before);
+        rest = after;
+    }
+    plain.push_str(rest);
+    plain.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// What a template holds, for a row in a list: its headings, or the first
+/// line of text when it has none.
+pub(super) fn outline(template: &str) -> String {
+    let lines = || {
+        crate::folder::body(template)
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+    };
+    fn heading(line: &str) -> Option<&str> {
+        line.starts_with('#')
+            .then(|| line.trim_start_matches('#').strip_prefix(' '))
+            .flatten()
+    }
+    let headings = lines()
+        .filter_map(heading)
+        .map(without_placeholders)
+        .filter(|heading| !heading.is_empty())
+        .take(4)
+        .collect::<Vec<_>>();
+    if headings.is_empty() {
+        return lines()
+            .find(|line| heading(line).is_none())
+            .unwrap_or_default()
+            .to_owned();
+    }
+    headings.join(" · ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_template_is_summed_up_by_its_headings() {
+        assert_eq!(
+            outline("---\ntags: [meeting]\n---\n\n# {{title}}\n\nText\n\n## Agenda {{date}}\n## Actions\n"),
+            "Agenda · Actions"
+        );
+        assert_eq!(
+            outline("# {{title}}\n\nNotes from {{date}}"),
+            "Notes from {{date}}"
+        );
+        assert_eq!(outline("\nDear {{name}},\n\nThanks"), "Dear {{name}},");
+        assert_eq!(outline("#tag only"), "#tag only");
+        assert_eq!(outline(""), "");
+    }
     #[cfg(unix)]
     use crate::app::template_files;
     use std::fs;

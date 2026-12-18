@@ -424,16 +424,21 @@ impl Workspace {
                             .font_semibold()
                             .child(title),
                     )
-                    .child(div().text_xs().text_color(muted_foreground).child(if root {
-                        self.tr("Vault home", "Hvelvets startside")
-                    } else {
-                        self.tr("This folder and subfolders", "Denne mappen og undermapper")
-                    })),
+                    .child(
+                        div()
+                            .text_caption()
+                            .text_color(muted_foreground)
+                            .child(if root {
+                                self.tr("Vault home", "Hvelvets startside")
+                            } else {
+                                self.tr("This folder and subfolders", "Denne mappen og undermapper")
+                            }),
+                    ),
             )
             .when(!page.metadata.description.is_empty(), |d| {
                 d.child(
                     div()
-                        .text_sm()
+                        .text_label()
                         .text_color(muted_foreground)
                         .child(page.metadata.description.clone()),
                 )
@@ -567,7 +572,7 @@ impl Workspace {
         if page.introduction_error {
             content = content.child(
                 div()
-                    .text_sm()
+                    .text_label()
                     .text_color(cx.theme().muted_foreground)
                     .child(self.tr(
                         "Could not read the introduction",
@@ -577,7 +582,7 @@ impl Workspace {
         }
         match &page.contents {
             Err(_) => {
-                content = content.child(div().text_sm().child(self.tr(
+                content = content.child(div().text_label().child(self.tr(
                     "This folder is unavailable. Use the breadcrumbs to go back.",
                     "Denne mappen er utilgjengelig. Bruk mappestien for å gå tilbake.",
                 )))
@@ -596,7 +601,7 @@ impl Workspace {
                             ))
                             .child(
                                 div()
-                                    .text_sm()
+                                    .text_label()
                                     .text_color(cx.theme().muted_foreground)
                                     .child(self.tr(
                                         "Create a note or add files to this folder.",
@@ -704,13 +709,16 @@ impl Workspace {
                     content = content.child(group);
                 }
                 if !page.cards.is_empty() && !matched && filtered {
-                    content =
-                        content.child(div().py_6().text_sm().text_color(muted_foreground).child(
-                            self.tr(
+                    content = content.child(
+                        div()
+                            .py_6()
+                            .text_label()
+                            .text_color(muted_foreground)
+                            .child(self.tr(
                                 "No matching pages. Clear search or filters.",
                                 "Ingen treff. Tøm søk eller filtre.",
-                            ),
-                        ));
+                            )),
+                    );
                 }
             }
         }
@@ -818,7 +826,7 @@ impl Workspace {
                             .w_full()
                             .flex()
                             .items_center()
-                            .text_xs()
+                            .text_caption()
                             .cursor_pointer()
                             .hover(|s| s.underline())
                             .when(file_sort == sort, |button| button.font_semibold())
@@ -847,7 +855,7 @@ impl Workspace {
                 div()
                     .px_3()
                     .py_4()
-                    .text_sm()
+                    .text_label()
                     .text_color(cx.theme().muted_foreground)
                     .child(self.tr(
                         "No matching files. Check the search and file filters.",
@@ -885,7 +893,7 @@ impl Workspace {
                     .min_h(ui.row)
                     .gap_3()
                     .items_center()
-                    .text_sm()
+                    .text_label()
                     .hover(|row| row.bg(cx.theme().muted))
                     .cursor_pointer()
                     .child(
@@ -920,14 +928,14 @@ impl Workspace {
                     .child(
                         div()
                             .w(px(140.))
-                            .text_xs()
+                            .text_caption()
                             .text_color(cx.theme().muted_foreground)
                             .child(modified),
                     )
                     .child(
                         div()
                             .w(px(80.))
-                            .text_xs()
+                            .text_caption()
                             .text_color(cx.theme().muted_foreground)
                             .child(if folder {
                                 "—".into()
@@ -1025,7 +1033,10 @@ impl Workspace {
     ) -> AnyElement {
         let first = folder::page_range(total, 0);
         if total <= first.len() {
-            return div().text_xs().child(total.to_string()).into_any_element();
+            return div()
+                .text_caption()
+                .child(total.to_string())
+                .into_any_element();
         }
         let range = folder::page_range(total, page.pages[section]);
         let current = range.start / first.len();
@@ -1033,7 +1044,7 @@ impl Workspace {
         h_flex()
             .gap_1()
             .items_center()
-            .text_xs()
+            .text_caption()
             .text_color(cx.theme().muted_foreground)
             .child(format!(
                 "{}–{} {} {total}",
@@ -1065,7 +1076,7 @@ impl Workspace {
                     let path = page.path.clone();
                     Button::new(SharedString::from(format!("folder-page-{section}-{id}")))
                         .ghost()
-                        .xsmall()
+                        .small()
                         .label(label)
                         .named_icon(self.tr(en, nb))
                         .disabled(target == current)
@@ -1128,7 +1139,7 @@ impl Workspace {
         let ui = Metrics::get(cx);
         let mut controls = h_flex().w_full().gap(ui.gap).flex_wrap().child(
             div()
-                .text_xs()
+                .text_caption()
                 .text_color(cx.theme().muted_foreground)
                 .child(self.tr("Shared sort and filters", "Felles sortering og filtre")),
         );
@@ -1187,7 +1198,7 @@ impl Workspace {
                 ui.choice(
                     Button::new(("folder-filter", ix))
                         .ghost()
-                        .xsmall()
+                        .small()
                         .when(ix == first_status && ix > 0, |button| button.ml(ui.gap))
                         .label(if is_tag {
                             format!("#{value}")
@@ -1219,7 +1230,7 @@ impl Workspace {
             filters = filters.child(
                 Button::new("folder-clear-filters")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .label(self.tr("Clear filters", "Tøm filtre"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         if let Some(page) = &this.folder {
@@ -1375,7 +1386,7 @@ impl Workspace {
                     .max_h(px(36.))
                     .line_height(px(18.))
                     .overflow_hidden()
-                    .text_xs()
+                    .text_caption()
                     .text_color(cx.theme().muted_foreground)
                     .child(card.metadata.description.clone()),
             );
@@ -1417,7 +1428,7 @@ impl Workspace {
         let details = (!list && !details.is_empty()).then(|| {
             div()
                 .when(gallery, |d| d.flex_1().min_w_0())
-                .text_xs()
+                .text_caption()
                 .truncate()
                 .text_color(cx.theme().muted_foreground)
                 .child(details)

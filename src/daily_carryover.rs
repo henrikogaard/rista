@@ -1,8 +1,8 @@
-//! Daily notes: carry unfinished tasks over to today, and "Go to date…".
+//! Daily notes: carry unfinished tasks over to today.
 //!
-//! The text rewrites are pure so they test without GPUI. The two small
-//! dialog views at the bottom own only their own input and checkbox state;
-//! `app.rs` runs the filesystem transaction.
+//! The text rewrites are pure so they test without GPUI. The small dialog
+//! view at the bottom owns only its checkbox state; `app.rs` runs the
+//! filesystem transaction.
 //!
 //! Source tasks are marked `- [x] text (moved to [[today]])`, not `- [>]`:
 //! the editor and preview only draw `[ ]`/`[x]` boxes, so a `[>]` line would
@@ -14,13 +14,12 @@ use crate::note_composer::{
     extract_reference_definitions, parse, rebase_markdown_links, ComposeError,
 };
 use crate::properties::FenceTracker;
-use crate::schedule_tasks::Choice;
 use crate::settings::Language;
+use crate::workspace_design::TypeScale as _;
 use chrono::{Duration, NaiveDate};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme};
+use gpui_kit::component::{v_flex, ActiveTheme};
 use gpui_kit::*;
 use markdown::mdast::Node;
 use std::path::{Component, Path, PathBuf};
@@ -562,7 +561,7 @@ impl Render for CarryoverView {
                         .px_3()
                         .pt_2()
                         .pb_0p5()
-                        .text_xs()
+                        .text_caption()
                         .text_color(theme.muted_foreground)
                         .child(date_phrase::label(row.candidate.date, norwegian)),
                 );
@@ -584,110 +583,6 @@ impl Render for CarryoverView {
             .child(ScrollableElement::overflow_y_scrollbar(
                 list.max_h(px(400.)),
             ))
-    }
-}
-
-/// The "Go to date…" dialog body: an input with the resolved date, or a
-/// muted note when the text isn't a date, under it.
-pub struct GoToDateView {
-    input: Entity<InputState>,
-    today: NaiveDate,
-    language: Language,
-    weekly_notes: bool,
-    _change: Subscription,
-}
-
-impl GoToDateView {
-    pub fn new(
-        today: NaiveDate,
-        language: Language,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let example = today.format("%Y-%m-%d");
-        let placeholder = match language {
-            Language::Norwegian => format!("{example}, neste fredag, for 3 dager siden…"),
-            _ => format!("{example}, next friday, 3 days ago…"),
-        };
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
-        let change = cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                cx.notify();
-            }
-        });
-        Self {
-            input,
-            today,
-            language,
-            weekly_notes: false,
-            _change: change,
-        }
-    }
-
-    pub fn focus(this: &Entity<Self>, window: &mut Window, cx: &mut App) {
-        let input = this.read(cx).input.clone();
-        input.update(cx, |input, cx| input.focus(window, cx));
-    }
-
-    /// Week phrases name the weekly note, so the preview says so
-    /// instead of showing a day (Schedule task…).
-    pub fn with_weekly_notes(mut self) -> Self {
-        self.weekly_notes = true;
-        self
-    }
-
-    /// The text typed so far.
-    pub fn text(&self, cx: &App) -> String {
-        self.input.read(cx).value().to_string()
-    }
-
-    /// The date the input names right now.
-    pub fn resolve(&self, cx: &App) -> Option<NaiveDate> {
-        date_phrase::parse(self.input.read(cx).value().as_ref(), self.today)
-    }
-}
-
-impl Render for GoToDateView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let typed = !self.input.read(cx).value().trim().is_empty();
-        let norwegian = self.language == Language::Norwegian;
-        let week = self
-            .weekly_notes
-            .then(|| date_phrase::week_offset(self.input.read(cx).value().as_ref()))
-            .flatten();
-        let note = match (week, self.resolve(cx), typed) {
-            (Some(offset), _, _) => {
-                let choice = if offset == 0 {
-                    Choice::ThisWeek
-                } else {
-                    Choice::NextWeek
-                };
-                div().text_color(theme.foreground).child(format!(
-                    "{} — {}",
-                    choice.label(norwegian),
-                    self.language.text("weekly note", "ukenotat")
-                ))
-            }
-            (None, Some(date), _) => div().text_color(theme.foreground).child(date_phrase::label(
-                date,
-                self.language == Language::Norwegian,
-            )),
-            (None, None, true) => div().text_color(theme.muted_foreground).child(
-                self.language
-                    .text("Not a date I can read", "Kan ikke lese dette som en dato"),
-            ),
-            (None, None, false) => div(),
-        };
-        v_flex()
-            .w_full()
-            .gap_2()
-            .child(
-                div()
-                    .w_full()
-                    .child(Input::new(&self.input).appearance(true)),
-            )
-            .child(h_flex().px_1().h_4().text_xs().child(note))
     }
 }
 

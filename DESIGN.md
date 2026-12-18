@@ -92,6 +92,9 @@ Syntax colours live under `highlight.syntax`; retain that nested object.
 ## Typography
 
 - Keep interface labels compact and distinguish headings with size and weight.
+  Use `TypeScale`: `text_label` (12 px at the default UI size) for controls and
+  supporting text, `text_caption` (11 px) for counts and metadata. Nothing in
+  the interface is smaller than that. Both follow the UI font size.
   Source uses a configurable monospace family. Terminal preferences are separate.
 - Keep rendered text and the focused paragraph aligned. Compare wraps, line
   spacing, caret position and scroll position at small and large sizes, including
@@ -126,7 +129,9 @@ fallback such as Menlo.
 
 - **Selection and focus** — never add a decorative stripe to one edge of a
   row, card, callout or drop target. Use a flat fill and a heavier title for
-  selection. Preserve the text inset when the selection moves. Use one
+  selection. Preserve the text inset when the selection moves. An open menu
+  button or a pressed toggle is a neutral fill, never the accent. Switches
+  use the accent when on and a grey track when off. Use one
   continuous focus outline inside the control bounds. Check all four edges
   in both appearances, especially on fields inside scrolling dialogs.
   Keep structural dividers and the neutral rules for ordinary Markdown
@@ -152,7 +157,7 @@ fallback such as Menlo.
   before the block, and the heading rail at the outer edge.
   Test with a narrow column, large type and a long title.
 - **File tree** — `TreeItem` folders before files, depth ≤ 12, dotfiles and
-  `.git/node_modules/target/dist` hidden. Context menu: New file here / Rename / Delete.
+  `.git/node_modules/target/dist` hidden.
 - **Tabs** — use a medium-weight title on a quiet fill for the current tab.
   Reserve the ring for keyboard focus. Keep the close target in place when
   its icon is hidden. Use icons for distinct content such as a daily note,
@@ -166,10 +171,27 @@ fallback such as Menlo.
 - **Quick switcher** — sidebar file and folder navigation uses the same
   result rows as the palette. Both pickers link to vault-content search.
   Shortcut hints follow the active keymap and omit unbound keystrokes.
-- **Dialogs** — `open_dialog` for palette/search; `open_alert_dialog` for
-  destructive confirms; `open_sheet_at(Placement::Right)` for settings.
+- **Dialogs** — every dialog uses the frame in `src/dialogs.rs`: one surface
+  and padding, a heading with a close button, and one of three widths. Small
+  (420) asks one thing, Medium (560) holds a form or a list, Large (760) a
+  table or a comparison. Cancel sits left of one filled button that names the
+  action, such as **Rename** or **Move to trash**. `Prompt` asks for one or
+  more values and keeps a refused one in place with the reason. Use
+  `question` for confirmations, `picker_row` for choices, `switch_row` for
+  on and off, `facts` for a command or a folder, and `empty_state` for
+  nothing yet. Write paths with `~`.
+- **Dates** — `DateField` in `src/date_field.rs`: type a date in words or
+  digits, or click a day. Never ask for a typed date alone.
+- **Menus** — build rows with `menu_row`: an icon, a short name and the
+  command's shortcut on the right. Open a menu from its button, aligned to
+  its edge, so it never covers the button. Put the destructive row last,
+  after a separator. Choices that need more input end in **…**.
+- **Messages** — a small neutral card above the status bar says what just
+  happened. It goes away by itself, sooner for a short message, and a click
+  dismisses it. Keep the accent and warning colours out of it.
 - **Status bar** — use a quiet row for the word count, reading time, goals,
-  selection and position. The path and developer tools can be pinned too. Keep warnings visible. Group optional actions in
+  selection and position. The path and developer tools can be pinned too.
+  Keep warnings visible. Passing messages belong in the card above it. Group optional actions in
   **More status bar actions** when the window is narrow.
 - **Terminal** — independent rounded canvas below the editor, matching its
   surface and gutters. The resize grip appears only on hover or drag.

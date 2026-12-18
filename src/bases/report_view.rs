@@ -1,5 +1,6 @@
 //! Read-only preview. The entire row opens its source, including task lines.
 use super::{BaseView, Computed};
+use crate::workspace_design::TypeScale as _;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Sizable as _};
@@ -27,7 +28,7 @@ impl BaseView {
             .w_full()
             .p_2()
             .gap_1()
-            .text_sm()
+            .text_label()
             .text_color(theme.foreground);
         if let Some(error) = &result.error {
             let title = if error == "dataviewjs" {
@@ -68,7 +69,7 @@ impl BaseView {
                         .text_color(theme.danger)
                         .child(title),
                 )
-                .child(div().text_xs().child(error.clone()))
+                .child(div().text_caption().child(error.clone()))
                 .into_any_element();
         }
         let mut headers = result.headers.clone();
@@ -103,7 +104,7 @@ impl BaseView {
                 .aria_label(format!("{} · {total}", result.view_names[0]))
                 .justify_between()
                 .px_2()
-                .text_xs()
+                .text_caption()
                 .text_color(theme.muted_foreground)
                 .child(result.view_names[0].clone())
                 .child(total),
@@ -119,7 +120,7 @@ impl BaseView {
                     div()
                         .px_2()
                         .py_1()
-                        .text_xs()
+                        .text_caption()
                         .bg(theme.secondary)
                         .child(columns(headers.clone())),
                 )

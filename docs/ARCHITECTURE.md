@@ -15,6 +15,7 @@ helper and Share extension. The [release history](../CHANGELOG.md) records the i
 | `src/windows.rs`, `src/editor_layout.rs` | Window creation and session restore, split tree, tab groups, selected tab and view mode per group. |
 | `src/app.rs` | Workspace destinations, active pane, focus, dialogs, palette and action routing. |
 | `src/actions.rs`, `src/hotkeys.rs` | Action types, command IDs, default shortcuts, keymap overrides and conflict checks. |
+| `src/workspace_design.rs`, `src/dialogs.rs`, `src/menus.rs`, `src/date_field.rs`, `src/workspace_menus.rs` | Shared spacing and type sizes, the dialog frame, prompts and rows, menu rows with icons and shortcuts, the typed-or-clicked date field, and the workspace's file, tab, notes and vault menus. |
 | `src/writing.rs`, `src/writing_goals.rs` | Source counts, active editor selection, local targets by path and per-tab session baselines. |
 | `src/toolbar_layout.rs`, `src/toolbars.rs`, `src/settings_panel/toolbars.rs` | Ordered pins per window, developer tool visibility, toolbar controls and document status. |
 | `src/document.rs` | Editor state, dirty baseline, save/conflict handling, autosave, and preview synchronization. |

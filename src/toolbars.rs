@@ -1,8 +1,9 @@
 //! Workspace, document and status controls share actions between their pinned
 //! buttons and compact menus. File state and warnings stay outside the pins.
 use super::*;
+use crate::menus::MenuRowExt;
 use crate::toolbar_layout::{Bar, Tool, ToolbarLayout};
-use gpui_kit::component::status_bar::StatusBar;
+use gpui_kit::component::{status_bar::StatusBar, Side};
 
 pub(super) fn shortcut_tip(label: &str, command: &str, cx: &App) -> String {
     crate::hotkeys::shortcut(cx, command).map_or_else(
@@ -12,9 +13,9 @@ pub(super) fn shortcut_tip(label: &str, command: &str, cx: &App) -> String {
 }
 
 impl Tool {
-    fn tip(self, language: Language, cx: &App) -> String {
-        let label = self.label(language);
-        let id = match self {
+    /// The command behind the tool, for its shortcut.
+    fn command(self) -> Option<&'static str> {
+        Some(match self {
             Self::Graph => "toggle_local_graph_panel",
             Self::Agent => "toggle_agent_panel",
             Self::Palette => "open_command_palette",
@@ -28,9 +29,16 @@ impl Tool {
             Self::Width => "toggle_readable_width",
             Self::Tools => "open_tools",
             Self::Terminal => "toggle_terminal",
-            _ => return label.to_owned(),
-        };
-        shortcut_tip(label, id, cx)
+            _ => return None,
+        })
+    }
+
+    fn tip(self, language: Language, cx: &App) -> String {
+        let label = self.label(language);
+        match self.command() {
+            Some(id) => shortcut_tip(label, id, cx),
+            None => label.to_owned(),
+        }
     }
 }
 
@@ -149,6 +157,7 @@ impl Workspace {
         pane: Option<(GroupId, ViewMode)>,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        let view = cx.entity();
         let label = if bar == Bar::Document {
             self.tr("More document actions", "Flere dokumenthandlinger")
         } else if bar == Bar::Status {
@@ -170,45 +179,43 @@ impl Workspace {
                 assets::IconName::Ellipsis,
                 label,
             )
-            .on_click(
-                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                    let workspace = cx.weak_entity();
-                    let origin = window
-                        .focused(cx)
-                        .unwrap_or_else(|| this.focus_handle.clone());
-                    let menu = PopupMenu::build(window, cx, |mut menu, _, cx| {
-                        for &tool in &tools {
+            .text_color(cx.theme().muted_foreground)
+            .dropdown_menu_with_anchor(
+                if bar == Bar::Status {
+                    gpui_kit::Anchor::BottomRight
+                } else {
+                    gpui_kit::Anchor::TopRight
+                },
+                move |menu, _, cx| {
+                    let workspace = view.read(cx);
+                    let language = workspace.settings.language;
+                    tools
+                        .iter()
+                        .fold(menu.check_side(Side::Right), |menu, &tool| {
                             let (icon, active) = if let Some((_, mode)) = pane {
-                                let (_, icon, active) = this.document_tool_state(tool, mode);
+                                let (_, icon, active) = workspace.document_tool_state(tool, mode);
                                 (icon, active)
                             } else {
-                                this.tool_state(tool)
+                                workspace.tool_state(tool)
                             };
-                            let view = workspace.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(tool.tip(this.settings.language, cx))
-                                    .icon(icon)
-                                    .checked(active.unwrap_or_default())
-                                    .on_click(move |_, window, _| {
-                                        let view = view.clone();
-                                        window.on_next_frame(move |window, cx| {
-                                            let _ = view.update(cx, |ws, cx| {
-                                                if let Some((group, _)) = pane {
-                                                    ws.activate_document_tool(
-                                                        group, tool, window, cx,
-                                                    )
-                                                } else {
-                                                    ws.activate_tool(tool, window, cx)
-                                                }
-                                            });
-                                        });
-                                    }),
-                            );
-                        }
-                        menu.action_context(origin)
-                    });
-                    this.present_workspace_menu(menu, event.position(), window, cx);
-                }),
+                            let row = menu_row(
+                                &view,
+                                icon,
+                                tool.label(language),
+                                move |this, window, cx| match pane {
+                                    Some((group, _)) => {
+                                        this.activate_document_tool(group, tool, window, cx)
+                                    }
+                                    None => this.activate_tool(tool, window, cx),
+                                },
+                            )
+                            .checked(active.unwrap_or_default());
+                            menu.item(match tool.command() {
+                                Some(id) => row.shortcut(id),
+                                None => row,
+                            })
+                        })
+                },
             )
     }
 
@@ -324,11 +331,11 @@ impl Workspace {
         }
         let unpinned = self.settings.toolbar_layout.unpinned(Bar::Document);
         let mut overflow = self
-            .document_widths
+            .document_headers
             .get(&group)
-            .map(|&width| {
+            .map(|header| {
                 let menu = !unpinned.is_empty();
-                let keep = visible_tools(tools.as_slice(), ui, width, mentions, menu);
+                let keep = visible_tools(tools.as_slice(), ui, header.size.width, mentions, menu);
                 tools.split_off(keep)
             })
             .unwrap_or_default();
@@ -441,7 +448,7 @@ impl Workspace {
             .filter(|_| self.folder.is_none())
             .map(|doc| doc.read(cx));
         let text = doc.filter(|doc| !doc.is_read_only() && doc.canvas_view.is_none());
-        let compact = width < px(740.) || self.status_note.is_some();
+        let compact = width < px(740.);
         let mut row = h_flex()
             .w_full()
             .items_center()
@@ -506,7 +513,7 @@ impl Workspace {
             row = row.child(
                 Button::new("due-reminders")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .label(format!(
                         "{} · {}",
                         self.tr("Reminders", "Påminnelser"),
@@ -581,16 +588,6 @@ impl Workspace {
         }
         if !overflow.is_empty() {
             row = row.child(self.more_tools(Bar::Status, overflow, None, cx));
-        }
-        if let Some(note) = &self.status_note {
-            row = row.child(
-                div()
-                    .min_w_0()
-                    .max_w_full()
-                    .truncate()
-                    .text_color(cx.theme().warning)
-                    .child(note.clone()),
-            );
         }
         StatusBar::new()
             .px(ui.inset)

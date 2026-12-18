@@ -1,9 +1,9 @@
 # Task agenda
 
 To keep a task in its project note, put the caret on the checkbox and choose
-**Edit task due date…** in the command palette (⌘K). Enter a date and optionally
-choose a priority, a repeat rule and a reminder time. **Save date** writes a
-suffix directly in the note. Other Markdown readers can display it as text.
+**Edit task due date…** in the command palette (⌘K). Click a day, or write a
+date such as `2027-01-04` or `next friday`. You can add a priority, a repeat
+rule and a reminder time. **Save** writes a suffix directly in the note. Other Markdown readers can display it as text.
 
 ```markdown
 - [ ] Prepare the invoice @due(2027-01-04)
@@ -24,7 +24,7 @@ calendar day. **All** includes undated checkboxes. Tasks sort by date, then
 priority. Type part of a title, note path or priority to narrow the list.
 
 - **Open** jumps to the displayed note and line.
-- Click the date or **Set date** to edit a plan. **Remove plan** clears the
+- Click the date or **Set date** to edit a plan. **Remove due date** clears the
   date, priority, repeat rule and reminder together.
 - **Complete** checks off a one-time task. **Complete & repeat** advances the
   date on the same open line. The note's checkbox and ⌘Enter do the same.

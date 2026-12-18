@@ -2,9 +2,11 @@
 //! round-trips through the note's `--- YAML ---` block, plus a vault-wide
 //! tag index (`tags:` frontmatter + inline `#tags`).
 
-use crate::accessibility::{ActionExt, DialogExt};
+use crate::accessibility::ActionExt;
+use crate::dialogs::{DialogExt, DialogSize};
 use crate::document::Document;
 use crate::settings::Language;
+use crate::workspace_design::TypeScale as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::date_picker::{DatePicker, DatePickerEvent, DatePickerState, DateTime};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -35,6 +37,14 @@ pub fn frontmatter_span(text: &str) -> Option<Range<usize>> {
         offset += line.len();
     }
     None
+}
+
+/// Where a command should insert when the caret still sits at byte 0, above
+/// the properties. Text placed there would push the opening `---` off the
+/// first line, and the whole block would stop being read as properties.
+pub(crate) fn caret_below_frontmatter(text: &str, selection: &Range<usize>) -> Option<usize> {
+    let span = frontmatter_span(text)?;
+    (selection.start == 0 && selection.end == 0).then_some(span.end)
 }
 
 /// YAML body inside the frontmatter block (between the delimiters).
@@ -1023,10 +1033,15 @@ impl Render for PropertiesPanel {
                 }
             }
             if row.kind == PropKind::List {
-                value_cell =
-                    value_cell.child(div().text_xs().text_color(theme.muted_foreground).child(
-                        language.text("Separate items with commas.", "Skill elementer med komma."),
-                    ));
+                value_cell = value_cell.child(
+                    div()
+                        .text_caption()
+                        .text_color(theme.muted_foreground)
+                        .child(
+                            language
+                                .text("Separate items with commas.", "Skill elementer med komma."),
+                        ),
+                );
             }
             if !select_suggestions.is_empty() {
                 let target = row.value.clone();
@@ -1038,7 +1053,7 @@ impl Render for PropertiesPanel {
                         .gap_1()
                         .child(
                             div()
-                                .text_xs()
+                                .text_caption()
                                 .text_color(theme.muted_foreground)
                                 .child(language.text("Suggestions", "Forslag")),
                         )
@@ -1048,7 +1063,7 @@ impl Render for PropertiesPanel {
                                 let picked = value.clone();
                                 Button::new(("prop-value-chip", ix * 100 + chip_ix))
                                     .ghost()
-                                    .xsmall()
+                                    .small()
                                     .label(picked.clone())
                                     .on_click(move |_, window, cx| {
                                         target.update(cx, |input, cx| {
@@ -1080,7 +1095,7 @@ impl Render for PropertiesPanel {
                                 let picked = value.clone();
                                 Button::new(("prop-key-chip", ix * 100 + chip_ix))
                                     .ghost()
-                                    .xsmall()
+                                    .small()
                                     .label(picked.clone())
                                     .on_click(move |_, window, cx| {
                                         target.update(cx, |input, cx| {
@@ -1180,10 +1195,14 @@ pub fn open_properties(
     cx: &mut App,
 ) {
     let panel = cx.new(|cx| PropertiesPanel::new(doc, schema, language, window, cx));
-    window.open_dialog(cx, move |dialog, _window, _cx| {
+    window.open_dialog(cx, move |dialog, _window, cx| {
         dialog
-            .named_dialog(language.text("Properties", "Egenskaper"), language)
-            .w(px(560.))
+            .named_dialog(
+                language.text("Properties", "Egenskaper"),
+                DialogSize::Medium,
+                language,
+                cx,
+            )
             .overlay_closable(true)
             .child(panel.clone())
     });
@@ -1192,8 +1211,8 @@ pub fn open_properties(
 #[cfg(test)]
 mod tests {
     use super::{
-        initial_control_value, row_kind, row_value_text, value_from_text, vault_schema, PropKind,
-        PropertyControl,
+        caret_below_frontmatter, initial_control_value, row_kind, row_value_text, value_from_text,
+        vault_schema, PropKind, PropertyControl,
     };
     use serde_yaml::Value;
     use std::path::PathBuf;
@@ -1208,6 +1227,17 @@ mod tests {
         ));
         std::fs::create_dir_all(&root).unwrap();
         root
+    }
+
+    #[test]
+    fn commands_at_an_untouched_caret_stay_below_the_properties() {
+        let raw = "---\ntags: [a]\n---\n\n# Title\n";
+        assert_eq!(caret_below_frontmatter(raw, &(0..0)), Some(18));
+        assert_eq!(&raw[18..], "\n# Title\n");
+        // A caret or selection someone placed stays where it is.
+        assert_eq!(caret_below_frontmatter(raw, &(20..20)), None);
+        assert_eq!(caret_below_frontmatter(raw, &(0..9)), None);
+        assert_eq!(caret_below_frontmatter("# Title\n", &(0..0)), None);
     }
 
     #[test]

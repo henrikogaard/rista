@@ -1,0 +1,677 @@
+//! One frame for every dialog, so they share a surface, a padding, three
+//! widths, a heading, a way out and a pair of buttons.
+use crate::accessibility::{ActionExt, IconButtonExt};
+use crate::settings::Language;
+use crate::workspace_design::Metrics;
+use gpui_kit::assets::IconName;
+use gpui_kit::base::StyledExt;
+use gpui_kit::component::{
+    button::{Button, ButtonVariant, ButtonVariants as _},
+    dialog::{AlertDialog, Dialog, DialogClose, DialogFooter},
+    h_flex,
+    input::{Input, InputState},
+    scroll::ScrollableElement as _,
+    switch::Switch,
+    v_flex, ActiveTheme, Disableable, Icon, Sizable, WindowExt as _,
+};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// Small asks one thing, Medium holds a form or a list, Large a table or a
+/// long text. The frame shrinks by itself in a narrow window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum DialogSize {
+    Small,
+    Medium,
+    Large,
+}
+
+impl DialogSize {
+    fn width(self) -> Pixels {
+        px(match self {
+            Self::Small => 420.,
+            Self::Medium => 560.,
+            Self::Large => 760.,
+        })
+    }
+}
+
+fn frame<T: Styled>(dialog: T, cx: &App) -> T {
+    dialog
+        .bg(cx.theme().popover)
+        .px(px(20.))
+        .pt(px(16.))
+        .pb(px(20.))
+}
+
+pub(crate) trait DialogExt {
+    /// The shared frame with a heading and a named close button.
+    fn named_dialog(
+        self,
+        title: impl Into<SharedString>,
+        size: DialogSize,
+        language: Language,
+        cx: &App,
+    ) -> Self;
+
+    /// The same frame without a way out, while it writes files.
+    fn locked_dialog(self, title: impl Into<SharedString>, size: DialogSize, cx: &App) -> Self;
+}
+
+impl DialogExt for Dialog {
+    fn named_dialog(
+        self,
+        title: impl Into<SharedString>,
+        size: DialogSize,
+        language: Language,
+        cx: &App,
+    ) -> Self {
+        frame(self, cx)
+            .width(size.width())
+            .close_button(false)
+            .title(DialogHeading {
+                title: title.into(),
+                language: Some(language),
+            })
+    }
+
+    fn locked_dialog(self, title: impl Into<SharedString>, size: DialogSize, cx: &App) -> Self {
+        frame(self, cx)
+            .width(size.width())
+            .close_button(false)
+            .title(DialogHeading {
+                title: title.into(),
+                language: None,
+            })
+    }
+}
+
+pub(crate) trait AlertExt {
+    /// A question with Cancel and one action. Name the action after what it
+    /// does, and pass `destructive_action` when it can't be taken back.
+    fn question(
+        self,
+        title: impl Into<SharedString>,
+        action: impl Into<SharedString>,
+        variant: ButtonVariant,
+        language: Language,
+        cx: &App,
+    ) -> Self;
+}
+
+impl AlertExt for AlertDialog {
+    fn question(
+        self,
+        title: impl Into<SharedString>,
+        action: impl Into<SharedString>,
+        variant: ButtonVariant,
+        language: Language,
+        cx: &App,
+    ) -> Self {
+        frame(self, cx)
+            .width(DialogSize::Small.width())
+            .title(DialogHeading {
+                title: title.into(),
+                language: None,
+            })
+            .show_cancel(true)
+            .cancel_text(language.text("Cancel", "Avbryt"))
+            .ok_text(action)
+            .ok_variant(variant)
+    }
+}
+
+/// A question is answered with its buttons, so only dialogs with a
+/// language carry a close button.
+#[derive(IntoElement)]
+struct DialogHeading {
+    title: SharedString,
+    language: Option<Language>,
+}
+
+impl RenderOnce for DialogHeading {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let ui = Metrics::get(cx);
+        h_flex()
+            .w_full()
+            .min_h(ui.row)
+            .gap(ui.gap)
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .id("dialog-heading")
+                    .role(Role::Heading)
+                    .aria_label(self.title.clone())
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(ui.label + px(2.))
+                    .font_semibold()
+                    .child(self.title),
+            )
+            .when_some(self.language, |row, language| {
+                row.child(
+                    div()
+                        .size(ui.target)
+                        .flex_shrink_0()
+                        // Line the mark up with the right edge of the fields.
+                        .mr(-(ui.target - px(14.)) / 2.)
+                        .child(DialogClose::new().trigger(|button| {
+                            button
+                                .ghost()
+                                .small()
+                                .icon(IconName::Close)
+                                .named_icon(language.text("Close", "Lukk"))
+                                .size(ui.target)
+                        })),
+                )
+            })
+    }
+}
+
+/// What a dialog's main button and its Enter key both run; false keeps the
+/// dialog open.
+pub(crate) type DialogConfirm = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) -> bool>;
+
+/// Keep both actions reachable by Tab. Enter in the body uses the same
+/// confirmation callback as the primary button.
+pub(crate) fn dialog_footer(
+    cancel: &'static str,
+    action: (&'static str, &'static str),
+    confirm: DialogConfirm,
+) -> DialogFooter {
+    dialog_footer_enabled(cancel, action, confirm, true)
+}
+
+pub(crate) fn dialog_footer_enabled(
+    cancel: &'static str,
+    action: (&'static str, &'static str),
+    confirm: DialogConfirm,
+    enabled: bool,
+) -> DialogFooter {
+    footer_then(cancel, action, confirm, enabled, Rc::new(|_, _| {}))
+}
+
+/// What a dialog still has to do once it is gone, such as putting the
+/// keyboard back where it was.
+type DialogClosed = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// The buttons close the dialog themselves, which skips its `on_close`, so
+/// they run `closed` as well.
+fn footer_then(
+    cancel: &'static str,
+    (confirm_id, confirm_label): (&'static str, &'static str),
+    confirm: DialogConfirm,
+    enabled: bool,
+    closed: DialogClosed,
+) -> DialogFooter {
+    DialogFooter::new()
+        .child(Button::new("dialog-cancel").label(cancel).on_click({
+            let closed = closed.clone();
+            move |_, window, cx| {
+                window.close_dialog(cx);
+                closed(window, cx);
+            }
+        }))
+        .child(
+            Button::new(confirm_id)
+                .label(confirm_label)
+                .primary()
+                .disabled(!enabled)
+                .on_click(move |event, window, cx| {
+                    if confirm(event, window, cx) {
+                        window.close_dialog(cx);
+                        closed(window, cx);
+                    }
+                }),
+        )
+}
+
+/// A few text fields with Cancel and one action: rename, new tag, new group.
+/// A refused value stays in the dialog, with the reason under the fields.
+pub(crate) struct Prompt {
+    pub(crate) title: SharedString,
+    /// Each field with its name. A single field shows no label, because the
+    /// title already says what to type.
+    pub(crate) fields: Vec<(&'static str, Entity<InputState>)>,
+    pub(crate) hint: Option<&'static str>,
+    pub(crate) action: &'static str,
+    pub(crate) language: Language,
+}
+
+impl Prompt {
+    pub(crate) fn open(
+        self,
+        window: &mut Window,
+        cx: &mut App,
+        confirm: impl Fn(&mut Window, &mut App) -> Result<(), SharedString> + 'static,
+    ) {
+        self.open_then(window, cx, confirm, |_, _| {})
+    }
+
+    /// `closed` runs however the prompt ends, to put the keyboard back.
+    pub(crate) fn open_then(
+        self,
+        window: &mut Window,
+        cx: &mut App,
+        confirm: impl Fn(&mut Window, &mut App) -> Result<(), SharedString> + 'static,
+        closed: impl Fn(&mut Window, &mut App) + 'static,
+    ) {
+        let closed: DialogClosed = Rc::new(closed);
+        let Self {
+            title,
+            fields,
+            hint,
+            action,
+            language,
+        } = self;
+        let problem: Rc<RefCell<Option<SharedString>>> = Rc::default();
+        let focus = fields.first().map(|(_, input)| input.clone());
+        let confirm: DialogConfirm = Rc::new({
+            let problem = problem.clone();
+            move |_, window, cx| {
+                let refused = confirm(window, cx).err();
+                let done = refused.is_none();
+                *problem.borrow_mut() = refused;
+                window.refresh();
+                done
+            }
+        });
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let ui = Metrics::get(cx);
+            let theme = cx.theme();
+            let single = fields.len() == 1;
+            let problem = problem.borrow().clone();
+            let note = problem.clone().or(hint.map(SharedString::from));
+            dialog
+                .named_dialog(title.clone(), DialogSize::Small, language, cx)
+                .child(
+                    v_flex()
+                        .w_full()
+                        .gap(ui.gap)
+                        .children(fields.iter().map(|(label, input)| {
+                            v_flex()
+                                .w_full()
+                                .gap_1()
+                                .when(!single, |field| {
+                                    field.child(
+                                        div()
+                                            .text_size(ui.label)
+                                            .text_color(theme.muted_foreground)
+                                            .child(*label),
+                                    )
+                                })
+                                .child(Input::new(input).aria_label(*label).appearance(true))
+                        }))
+                        .when_some(note, |body, note| {
+                            body.child(
+                                div()
+                                    .id("prompt-note")
+                                    .role(Role::Status)
+                                    .text_size(ui.label)
+                                    .text_color(if problem.is_some() {
+                                        theme.danger
+                                    } else {
+                                        theme.muted_foreground
+                                    })
+                                    .child(note),
+                            )
+                        }),
+                )
+                .footer(footer_then(
+                    language.text("Cancel", "Avbryt"),
+                    ("prompt-confirm", action),
+                    confirm.clone(),
+                    true,
+                    closed.clone(),
+                ))
+                .on_ok({
+                    let confirm = confirm.clone();
+                    move |event, window, cx| confirm(event, window, cx)
+                })
+                .on_close({
+                    let closed = closed.clone();
+                    move |_, window, cx| closed(window, cx)
+                })
+        });
+        if let Some(input) = focus {
+            window.defer(cx, move |window, cx| {
+                input.update(cx, |input, cx| {
+                    input.focus(window, cx);
+                    input.select_all(window, cx);
+                });
+            });
+        }
+    }
+}
+
+/// One choice in a dialog's list: a name, and a quieter line under it when
+/// the name alone can't tell two rows apart.
+pub(crate) fn picker_row(
+    id: impl Into<ElementId>,
+    icon: Option<IconName>,
+    name: impl Into<SharedString>,
+    detail: Option<SharedString>,
+    selected: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let ui = Metrics::get(cx);
+    let theme = cx.theme();
+    let name = name.into();
+    let label = match &detail {
+        Some(detail) => format!("{name} · {detail}").into(),
+        None => name.clone(),
+    };
+    let hover = theme.muted;
+    h_flex()
+        .id(id)
+        .named_action(label, theme.ring)
+        .aria_selected(selected)
+        .w_full()
+        .min_h(ui.row)
+        .flex_none()
+        .px(ui.gap)
+        .py_1()
+        .gap(ui.gap)
+        .items_center()
+        .rounded(theme.radius)
+        .cursor_pointer()
+        .when(!selected, |row| row.hover(move |row| row.bg(hover)))
+        .when(selected, |row| row.bg(theme.muted_foreground.opacity(0.20)))
+        .when_some(icon, |row, icon| {
+            row.child(
+                Icon::new(icon)
+                    .with_size(ui.icon)
+                    .flex_none()
+                    .text_color(theme.muted_foreground),
+            )
+        })
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(ui.label + px(1.))
+                        .when(selected, |name| name.font_medium())
+                        .child(name),
+                )
+                .when_some(detail, |text, detail| {
+                    text.child(
+                        div()
+                            .truncate()
+                            .text_size(ui.caption)
+                            .text_color(theme.muted_foreground)
+                            .child(detail),
+                    )
+                }),
+        )
+}
+
+/// What a list, panel or page shows while it has nothing: a mark, what is
+/// missing and what to do about it. Add a button as a child when there is one.
+pub(crate) fn empty_state(
+    icon: IconName,
+    title: impl Into<SharedString>,
+    hint: impl Into<SharedString>,
+    cx: &App,
+) -> Div {
+    let ui = Metrics::get(cx);
+    let theme = cx.theme();
+    v_flex()
+        .w_full()
+        .items_center()
+        .justify_center()
+        .gap(ui.gap)
+        .px(ui.margin)
+        .py(ui.margin)
+        .child(
+            Icon::new(icon)
+                .size(px(20.))
+                .text_color(theme.muted_foreground),
+        )
+        .child(
+            v_flex()
+                .items_center()
+                .gap_1()
+                .max_w(px(320.))
+                .text_center()
+                .child(
+                    div()
+                        .text_size(ui.label + px(1.))
+                        .font_medium()
+                        .child(title.into()),
+                )
+                .child(
+                    div()
+                        .text_size(ui.label)
+                        .text_color(theme.muted_foreground)
+                        .child(hint.into()),
+                ),
+        )
+}
+
+/// A control with its name above it.
+pub(crate) fn field(name: impl Into<SharedString>, control: impl IntoElement, cx: &App) -> Div {
+    v_flex()
+        .w_full()
+        .gap_1p5()
+        .child(
+            div()
+                .text_size(Metrics::get(cx).label)
+                .text_color(cx.theme().muted_foreground)
+                .child(name.into()),
+        )
+        .child(control)
+}
+
+/// One quiet line that says what a control does.
+pub(crate) fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .text_size(Metrics::get(cx).label)
+        .text_color(cx.theme().muted_foreground)
+        .child(text.into())
+}
+
+/// Why something was refused, read out as well as shown.
+pub(crate) fn problem(id: &'static str, text: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
+    let text = text.into();
+    div()
+        .id(id)
+        .role(Role::Alert)
+        .aria_label(text.clone())
+        .text_size(Metrics::get(cx).label)
+        .text_color(cx.theme().danger)
+        .child(text)
+}
+
+/// Something that is on or off: what it does on the left, a switch on the
+/// right.
+pub(crate) fn switch_row(
+    id: &'static str,
+    name: &'static str,
+    detail: Option<&'static str>,
+    on: bool,
+    enabled: bool,
+    cx: &App,
+    change: impl Fn(&bool, &mut Window, &mut App) + 'static,
+) -> Div {
+    let ui = Metrics::get(cx);
+    h_flex()
+        .w_full()
+        .min_h(ui.row)
+        .py_1()
+        .gap(ui.inset)
+        .justify_between()
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(div().text_size(ui.label + px(1.)).child(name))
+                .when_some(detail, |text, detail| text.child(hint(detail, cx))),
+        )
+        .child(
+            Switch::new(id)
+                .small()
+                .checked(on)
+                .disabled(!enabled)
+                .accessibility_label(name)
+                .on_click(change),
+        )
+}
+
+/// The single button of a dialog that only reports something. It ends the
+/// dialog the way Escape does, so what the dialog does on closing still runs.
+pub(crate) fn closing_footer(language: Language) -> DialogFooter {
+    DialogFooter::new().child(
+        Button::new("dialog-done")
+            .label(language.text("Close", "Lukk"))
+            .primary()
+            .on_click(|_, window, cx| {
+                window.dispatch_action(Box::new(gpui_kit::base::actions::Cancel), cx)
+            }),
+    )
+}
+
+/// A report read top to bottom. It takes the height it needs and scrolls
+/// when the list is long.
+pub(crate) fn result_lines(
+    id: &'static str,
+    lines: &[String],
+    scroll: &ScrollHandle,
+    cx: &App,
+) -> AnyElement {
+    let ui = Metrics::get(cx);
+    div()
+        .relative()
+        .w_full()
+        .child(
+            v_flex()
+                .id(id)
+                .w_full()
+                .max_h(px(420.))
+                .gap(ui.gap)
+                .text_size(ui.label + px(1.))
+                .track_scroll(scroll)
+                .overflow_y_scroll()
+                .children(
+                    lines
+                        .iter()
+                        .map(|line| div().flex_none().w_full().child(line.clone())),
+                ),
+        )
+        .vertical_scrollbar(scroll)
+        .into_any_element()
+}
+
+/// Named values someone should read before agreeing, such as the command and
+/// the folder it runs in.
+pub(crate) fn facts(rows: impl IntoIterator<Item = (&'static str, String)>, cx: &App) -> Div {
+    let ui = Metrics::get(cx);
+    let theme = cx.theme();
+    v_flex()
+        .w_full()
+        .gap(ui.gap)
+        .p(ui.inset)
+        .rounded(theme.radius)
+        .bg(theme.muted)
+        .children(rows.into_iter().map(|(name, value)| {
+            v_flex()
+                .w_full()
+                .child(
+                    div()
+                        .text_size(ui.caption)
+                        .text_color(theme.muted_foreground)
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .font_family(theme.mono_font_family.clone())
+                        .text_size(ui.label)
+                        .child(value),
+                )
+        }))
+}
+
+/// A program and its arguments as one line someone could type in a terminal.
+/// Every argument stays visible, quoted when its edges would be unclear.
+pub(crate) fn command_line<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
+    parts
+        .into_iter()
+        .map(|part| {
+            let plain = !part.is_empty()
+                && part
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || "_-./:=@%+,~".contains(c));
+            if plain {
+                part.to_string()
+            } else {
+                format!("'{}'", part.replace('\'', "'\\''"))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A path the way people write it, with `~` for their own folder.
+pub(crate) fn home_path(path: &std::path::Path) -> String {
+    let home = directories::UserDirs::new().map(|dirs| dirs.home_dir().to_owned());
+    tilde(path, home.as_deref())
+}
+
+/// The path someone wrote, with `~` read as their own folder.
+pub(crate) fn from_home_path(text: &str) -> std::path::PathBuf {
+    let text = text.trim();
+    let rest = (text == "~").then_some("").or(text.strip_prefix("~/"));
+    match rest.zip(directories::UserDirs::new()) {
+        Some(("", dirs)) => dirs.home_dir().to_owned(),
+        Some((rest, dirs)) => dirs.home_dir().join(rest),
+        None => text.into(),
+    }
+}
+
+fn tilde(path: &std::path::Path, home: Option<&std::path::Path>) -> String {
+    match home.and_then(|home| path.strip_prefix(home).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{command_line, tilde, DialogSize};
+    use std::path::Path;
+
+    #[test]
+    fn a_command_line_keeps_every_argument_apart() {
+        assert_eq!(command_line(["/bin/sh", "-l", "-i"]), "/bin/sh -l -i");
+        assert_eq!(
+            command_line(["run", "two words", "", "it's; rm"]),
+            "run 'two words' '' 'it'\\''s; rm'"
+        );
+    }
+
+    #[test]
+    fn paths_below_home_start_with_a_tilde() {
+        let home = Some(Path::new("/Users/someone"));
+        assert_eq!(tilde(Path::new("/Users/someone/Notes"), home), "~/Notes");
+        assert_eq!(tilde(Path::new("/Users/someone"), home), "~");
+        assert_eq!(
+            tilde(Path::new("/Users/someone-else"), home),
+            "/Users/someone-else"
+        );
+        assert_eq!(tilde(Path::new("/tmp/a"), None), "/tmp/a");
+    }
+
+    #[test]
+    fn dialogs_come_in_three_widths() {
+        let widths =
+            [DialogSize::Small, DialogSize::Medium, DialogSize::Large].map(DialogSize::width);
+        assert!(widths.windows(2).all(|pair| pair[0] < pair[1]));
+    }
+}

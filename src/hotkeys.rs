@@ -712,6 +712,11 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
     commands
 }
 
+/// The command's action, so a menu row can show the keys bound to it.
+pub(crate) fn action(id: &str) -> Option<Box<dyn Action>> {
+    command(id).map(action_for)
+}
+
 fn action_for(spec: CommandSpec) -> Box<dyn Action> {
     match spec.target {
         CommandTarget::Action(factory) => factory(),

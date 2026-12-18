@@ -74,9 +74,8 @@ unknown fields are left untouched. These writes belong to Composer's guarded
 multi-file Undo/Redo; applying one clears the board's independent local
 snapshot history so it cannot restore pre-transaction references.
 
-**New File** defaults to creating a note; choose **Canvas** for a board. The
-dedicated **New Canvas** command remains available from the File menu, palette,
-and vault tree.
+**New File** (`⌘N`) creates a note. **New canvas** makes a board from the
+File menu, the Notes **…** menu, the palette and the vault tree.
 
 ## Deferred scope
 

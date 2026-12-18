@@ -58,10 +58,14 @@ impl Workspace {
                 scroll: ScrollHandle::new(),
             }
         });
-        window.open_dialog(cx, move |dialog, window, _| {
+        window.open_dialog(cx, move |dialog, _, cx| {
             dialog
-                .named_dialog(l.text("Plugin directory", "Utvidelseskatalog"), l)
-                .w(px(640.).min(window.viewport_size().width - px(28.)))
+                .named_dialog(
+                    l.text("Plugin directory", "Utvidelseskatalog"),
+                    DialogSize::Large,
+                    l,
+                    cx,
+                )
                 .on_ok(|_, _, _| false)
                 .child(directory.clone())
         });
@@ -283,18 +287,17 @@ impl Directory {
         }
         let notice = l.text("Only this vault changes. The plugin will be disabled. Review permissions in Manage plugins before enabling it.",
             "Bare dette hvelvet endres. Utvidelsen blir deaktivert. Se gjennom tillatelsene i Administrer utvidelser før du aktiverer den.");
-        window.open_dialog(cx, move |dialog, window, _| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let owner = owner.clone();
             dialog
-                .named_dialog(title, l)
-                .w(px(600.).min(window.viewport_size().width - px(28.)))
+                .named_dialog(title, DialogSize::Medium, l, cx)
                 .overlay_closable(false)
                 .on_ok(|_, _, _| false)
                 .child(
                     v_flex()
                         .w_full()
                         .gap_2()
-                        .text_sm()
+                        .text_label()
                         .max_h((window.viewport_size().height - px(245.)).clamp(px(90.), px(410.)))
                         .children(lines.iter().enumerate().map(|(i, text)| {
                             div()
@@ -307,7 +310,7 @@ impl Directory {
                         }))
                         .overflow_y_scrollbar(),
                 )
-                .child(div().text_sm().child(notice))
+                .child(div().text_label().child(notice))
                 .footer(
                     DialogFooter::new()
                         .child(
@@ -389,7 +392,7 @@ impl Directory {
                         .id(("package-state", index))
                         .role(Role::Status)
                         .aria_label(status)
-                        .text_xs()
+                        .text_caption()
                         .text_color(cx.theme().muted_foreground)
                         .child(status),
                 );
@@ -408,7 +411,7 @@ impl Directory {
                     .id(("listing-detail", index * 5 + i))
                     .role(Role::Label)
                     .aria_label(text.clone())
-                    .text_xs()
+                    .text_caption()
                     .child(text)
             }))
     }
@@ -419,7 +422,7 @@ impl Render for Directory {
         let l = self.language;
         let open = l.text("Open catalog…", "Åpne katalog…");
         let previous = l.text("Previous versions", "Tidligere versjoner");
-        let mut content = v_flex().w_full().gap_2().text_sm()
+        let mut content = v_flex().w_full().gap_2().text_label()
             .child(l.text("Open a local JSON catalog to compare plugins offline. Browsing runs nothing. Check the author and source before installing.",
                 "Åpne en lokal JSON-katalog for å sammenligne utvidelser uten nett. Ingenting kjøres. Sjekk forfatter og kilde før installasjon."))
             .child(h_flex().w_full().gap_2().flex_wrap()
@@ -486,7 +489,7 @@ impl Render for Directory {
                 h_flex()
                     .gap_2()
                     .w_full()
-                    .text_xs()
+                    .text_caption()
                     .text_color(cx.theme().muted_foreground)
                     .child(
                         div()

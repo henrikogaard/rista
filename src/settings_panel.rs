@@ -11,6 +11,7 @@ use navigation::{search_prompt, Navigation};
 use preview::{Preview, Refresh};
 
 use crate::app::Workspace;
+use crate::dialogs::AlertExt;
 use crate::hotkeys::{self, CommandSpec, HotkeyNotice};
 use crate::scoped_preferences::{Bindings, Overrides};
 use crate::settings::{
@@ -20,6 +21,7 @@ use crate::settings::{
 use crate::spellcheck;
 use crate::theme;
 use crate::windows::WindowManager;
+use crate::workspace_design::TypeScale as _;
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -934,7 +936,7 @@ impl SettingsView {
 
     fn shortcut_label(shortcut: Option<&str>, unbound: &str) -> gpui_kit::Div {
         let Some(shortcut) = shortcut else {
-            return h_flex().child(div().text_xs().child(unbound.to_string()));
+            return h_flex().child(div().text_caption().child(unbound.to_string()));
         };
         let keys = shortcut
             .split_whitespace()
@@ -942,7 +944,7 @@ impl SettingsView {
             .map(Kbd::new)
             .collect::<Vec<_>>();
         if keys.is_empty() {
-            h_flex().child(div().text_xs().child(shortcut.to_string()))
+            h_flex().child(div().text_caption().child(shortcut.to_string()))
         } else {
             h_flex().items_center().gap_1().children(keys)
         }
@@ -986,7 +988,7 @@ impl SettingsView {
         if !has_commands {
             rows = rows.child(
                 div()
-                    .text_xs()
+                    .text_caption()
                     .text_color(cx.theme().muted_foreground)
                     .child(language.text("No matching shortcuts", "Ingen snarveier samsvarer")),
             );
@@ -1000,7 +1002,7 @@ impl SettingsView {
             };
             section.child(
                 div()
-                    .text_xs()
+                    .text_caption()
                     .text_color(cx.theme().muted_foreground)
                     .child(scope),
             )
@@ -1008,7 +1010,7 @@ impl SettingsView {
         if let Some(notice) = self.hotkey_notice.clone().or_else(|| hotkeys::warning(cx)) {
             section = section.child(
                 div()
-                    .text_xs()
+                    .text_caption()
                     .text_color(cx.theme().muted_foreground)
                     .child(notice.message(language)),
             );
@@ -1073,7 +1075,7 @@ impl SettingsView {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_xs()
+                    .text_caption()
                     .text_color(cx.theme().muted_foreground)
                     .child(scope.clone()),
             )
@@ -1130,19 +1132,19 @@ impl SettingsView {
                 "Dette omfatter også snarveier utenfor filteret."
             )
         );
-        window.open_alert_dialog(cx, move |dialog, _, _| {
+        window.open_alert_dialog(cx, move |dialog, _, cx| {
             let view = view.clone();
             let root = root.clone();
             let before = before.clone();
             dialog
-                .title(language.text("Reset all shortcuts?", "Tilbakestille alle snarveier?"))
-                .description(description.clone())
-                .button_props(
-                    gpui_kit::component::dialog::DialogButtonProps::default()
-                        .show_cancel(true)
-                        .cancel_text(language.text("Cancel", "Avbryt"))
-                        .ok_text(language.text("Reset all", "Tilbakestill alle")),
+                .question(
+                    language.text("Reset all shortcuts?", "Tilbakestille alle snarveier?"),
+                    language.text("Reset all", "Tilbakestill alle"),
+                    crate::theme::destructive_action(cx),
+                    language,
+                    cx,
                 )
+                .description(description.clone())
                 .on_ok(move |_, window, cx| {
                     view.update(cx, |this, cx| {
                         if this.shortcut_root() == root
@@ -1187,7 +1189,7 @@ impl SettingsView {
                 div()
                     .flex_1()
                     .min_w(px(120.))
-                    .text_sm()
+                    .text_label()
                     .child(spec.label(language)),
             )
             .child(current_label);
@@ -1313,7 +1315,7 @@ impl SettingsView {
                     .when(custom, |row| {
                         row.child(
                             div()
-                                .text_xs()
+                                .text_caption()
                                 .text_color(cx.theme().muted_foreground)
                                 .child(language.text("After reset", "Etter tilbakestilling")),
                         )
@@ -1484,7 +1486,7 @@ impl SettingsView {
                             .role(Role::Label)
                             .aria_label(format!("{label} · {name}"))
                             .w(px(180.))
-                            .text_xs()
+                            .text_caption()
                             .text_color(cx.theme().muted_foreground)
                             .truncate()
                             .child(name),
@@ -1498,7 +1500,7 @@ impl SettingsView {
         let muted = cx.theme().muted_foreground;
         let mut view = v_flex().gap_2();
         if !spellcheck::is_supported() {
-            return view.child(div().text_xs().text_color(muted).child(language.text(
+            return view.child(div().text_caption().text_color(muted).child(language.text(
                 "Spell checking is unavailable on this platform.",
                 "Stavekontroll er ikke tilgjengelig på denne plattformen.",
             )));
@@ -1602,7 +1604,7 @@ impl SettingsView {
         if matches.is_empty() {
             return view.child(
                 div()
-                    .text_xs()
+                    .text_caption()
                     .text_color(muted)
                     .child(language.text("No matching languages", "Ingen språk funnet")),
             );
@@ -1663,7 +1665,7 @@ impl SettingsView {
                 div()
                     .flex_1()
                     .min_w(px(100.))
-                    .text_sm()
+                    .text_label()
                     .text_color(cx.theme().muted_foreground)
                     .child(label),
             )
@@ -1733,10 +1735,10 @@ impl SettingsView {
             let scope = id.scope();
             let inheritable = editing_vault && scope == Scope::Selected && !id.fields().is_empty();
             let muted = cx.theme().muted_foreground;
-            let control_label = || div().text_sm().text_color(muted).child(label);
+            let control_label = || div().text_label().text_color(muted).child(label);
             let grouped_terminal = matches!(page, Target::Category(Category::Terminal));
             if grouped_terminal && id == Setting::TerminalFont {
-                rows = rows.child(div().text_sm().font_semibold().mt_2().child("Terminal"));
+                rows = rows.child(div().text_label().font_semibold().mt_2().child("Terminal"));
             }
             let terminal_label = |text: &'static str| {
                 if grouped_terminal {
@@ -1756,7 +1758,7 @@ impl SettingsView {
                         .id(("folder-error", id as usize))
                         .role(Role::Status)
                         .aria_label(format!("{label} · {message}"))
-                        .text_xs()
+                        .text_caption()
                         .text_color(cx.theme().danger)
                         .child(message)
                 })
@@ -1846,7 +1848,7 @@ impl SettingsView {
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_caption()
                             .text_color(cx.theme().muted_foreground)
                             .child(settings.language.text(
                                 "For a custom palette, edit the JSON copy, reload themes and choose it in Appearance.",
@@ -1856,7 +1858,7 @@ impl SettingsView {
                     .when(self.theme_write_failed, |view| {
                         view.child(
                             div()
-                                .text_xs()
+                                .text_caption()
                                 .text_color(cx.theme().danger)
                                 .child(settings.language.text(
                                     "Could not create theme file. Check folder permissions.",
@@ -1869,7 +1871,7 @@ impl SettingsView {
                         |view| {
                             view.child(
                                 div()
-                                    .text_xs()
+                                    .text_caption()
                                     .text_color(cx.theme().danger)
                                     .child(format!(
                                         "{}: {}",
@@ -1885,7 +1887,7 @@ impl SettingsView {
                 Setting::Snippets => v_flex().gap_2()
                     .child(
                         div()
-                            .text_xs()
+                            .text_caption()
                             .font_semibold()
                             .text_color(cx.theme().muted_foreground)
                             .child(settings.language.text("STYLE SNIPPETS", "STILUTDRAG")),
@@ -1933,7 +1935,7 @@ impl SettingsView {
                         |view| {
                             view.child(
                                 div()
-                                    .text_xs()
+                                    .text_caption()
                                     .text_color(cx.theme().danger)
                                     .child(settings.language.text(
                                         "Could not open the snippets folder. Check folder permissions.",
@@ -1944,7 +1946,7 @@ impl SettingsView {
                     )
                     .when(!snippets.entries().is_empty(), |view| view.child(
                         div()
-                            .text_xs()
+                            .text_caption()
                             .text_color(cx.theme().muted_foreground)
                             .child(settings.language.text(
                                 "These switches follow the current scope. A note can also select a snippet through cssclasses.",
@@ -1988,7 +1990,7 @@ impl SettingsView {
                         |view| {
                             view.child(
                                 div()
-                                    .text_xs()
+                                    .text_caption()
                                     .text_color(cx.theme().muted_foreground)
                                     .child(settings.language.text(
                                         "No snippets yet. Add JSON files in this folder and see the Style snippets guide.",
@@ -2012,13 +2014,13 @@ impl SettingsView {
                                             .w_full()
                                             .min_w_0()
                                             .truncate()
-                                            .text_xs()
+                                            .text_caption()
                                             .text_color(cx.theme().danger)
                                             .child(warning.filename.clone()),
                                     )
                                     .child(
                                         div()
-                                            .text_xs()
+                                            .text_caption()
                                             .text_color(cx.theme().danger)
                                             .child(settings.language.text(
                                             warning.reason.text().0,
@@ -2035,7 +2037,7 @@ impl SettingsView {
                                 div()
                                     .w_full()
                                     .min_w_0()
-                                    .text_xs()
+                                    .text_caption()
                                     .text_color(cx.theme().danger)
                                     .child(settings.language.text(
                                         "Live reload is unavailable; use Reload to refresh snippets.",
@@ -2167,7 +2169,7 @@ impl SettingsView {
                                 };
                             }, window))))
                     .when(settings.last_vault.is_some(), |row| {
-                        row.child(div().text_xs().text_color(muted).child(language.text(
+                        row.child(div().text_caption().text_color(muted).child(language.text(
                             "This layout is saved for the current vault.",
                             "Oppsettet lagres for dette hvelvet.",
                         )))
@@ -2266,7 +2268,7 @@ impl SettingsView {
                 .child(Self::row(cx, terminal_label(language.text("Font size", "Skriftstørrelse")), Input::new(&self.terminal_size_input).aria_label(settings.language.text("Font size", "Skriftstørrelse")).w(px(90.)))),
                 Setting::Shell => v_flex().gap_2()
                 .child(Self::row(cx, terminal_label(language.text("Shell", "Kommandotolk")), Input::new(&self.terminal_shell_input).aria_label(settings.language.text("Shell", "Kommandotolk")).w(px(180.))))
-                .child(div().text_xs().text_color(cx.theme().muted_foreground).child(if cfg!(windows) {
+                .child(div().text_caption().text_color(cx.theme().muted_foreground).child(if cfg!(windows) {
                     settings.language.text(
                         "Leave the shell blank for Windows PowerShell. Changes apply to new tabs.",
                         "La kommandotolk stå tom for å bruke Windows PowerShell. Endringen gjelder nye faner.")
@@ -2336,10 +2338,10 @@ impl SettingsView {
                                 cx.notify();
                             })))
                         .when(self.folder_failed == Some(id), |view| {
-                            view.child(div().text_xs().text_color(cx.theme().danger)
+                            view.child(div().text_caption().text_color(cx.theme().danger)
                                 .child(language.text("Could not open the folder.", "Kunne ikke åpne mappen.")))
                         })
-                        .child(div().text_xs().text_color(cx.theme().muted_foreground).child(if plugin {
+                        .child(div().text_caption().text_color(cx.theme().muted_foreground).child(if plugin {
                             language.text("Tools reloads extensions when opened. Agent presets are available in the Agent panel.", "Verktøy laster inn utvidelser når panelet åpnes. Du finner agentene i agentpanelet.")
                         } else {
                             language.text("Rísta keeps app preferences in settings.json and custom shortcuts in keymap.json. Quit before editing these files.", "Rísta lagrer innstillinger i settings.json og egne snarveier i keymap.json. Avslutt før du redigerer filene.")
@@ -2378,7 +2380,7 @@ impl SettingsView {
                             .justify_between()
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_caption()
                                     .text_color(cx.theme().muted_foreground)
                                     .child(value),
                             )

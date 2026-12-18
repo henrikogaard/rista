@@ -22,11 +22,41 @@ fn target(input: &Entity<InputState>, cx: &App) -> Option<usize> {
     input.read(cx).value().parse().ok().filter(|&n| n > 0)
 }
 
-fn field(label: &'static str, input: &Entity<InputState>) -> Div {
-    v_flex()
-        .gap_1()
-        .child(div().text_sm().child(label))
-        .child(Input::new(input).aria_label(label))
+/// A goal: its field, the usual sizes one click away, and what it counts.
+fn goal(
+    id: &'static str,
+    name: &'static str,
+    input: &Entity<InputState>,
+    counts: String,
+    cx: &App,
+) -> Div {
+    let current = target(input, cx);
+    let ui = Metrics::get(cx);
+    let sizes = [250, 500, 1000, 2000].into_iter().map(|words: usize| {
+        let input = input.clone();
+        ui.choice(
+            Button::new((id, words)).ghost().label(words.to_string()),
+            current == Some(words),
+            cx,
+        )
+        .on_click(move |_, window, cx| {
+            input.update(cx, |input, cx| {
+                input.set_value(words.to_string(), window, cx);
+                input.focus(window, cx);
+            });
+            window.refresh();
+        })
+    });
+    crate::dialogs::field(
+        name,
+        h_flex()
+            .w_full()
+            .gap_1()
+            .child(div().w(px(112.)).child(Input::new(input).aria_label(name)))
+            .children(sizes),
+        cx,
+    )
+    .child(crate::dialogs::hint(counts, cx))
 }
 
 impl Workspace {
@@ -54,6 +84,7 @@ impl Workspace {
             return;
         };
         let path = doc.read(cx).path.clone();
+        let words = word_stats(&doc.read(cx).editor.read(cx).value()).0;
         let saved = path.to_str().is_some_and(|p| !p.is_empty());
         let document = goal_input(self.settings.writing_goals.get(&path).copied(), window, cx);
         let session = goal_input(doc.read(cx).session_goal.map(|g| g.target), window, cx);
@@ -115,29 +146,66 @@ impl Workspace {
             }
         });
         window.open_dialog(cx, move |dialog, _, cx| {
-            let muted = cx.theme().muted_foreground;
-            let help = |text: &'static str| div().text_xs().text_color(muted).child(text);
             dialog
-                .named_dialog(lang.text("Writing goals", "Skrivemål"), lang)
-                .w(px(456.))
-                .child(v_flex().gap_2()
-                    .when(saved, |v| v.child(field(lang.text("Document goal in words", "Dokumentmål i ord"), &document)))
-                    .child(help(if saved {
-                        lang.text("Saved locally for this file. The note stays unchanged.", "Lagres lokalt for denne filen. Notatet forblir uendret.")
-                    } else {
-                        lang.text("Save the note first to set a document goal.", "Lagre notatet først for å angi et dokumentmål.")
-                    }))
-                    .child(field(lang.text("Session goal in new words", "Øktmål i nye ord"), &session))
-                    .child(help(lang.text(
-                        "Net words added since you set the goal. Closing this tab ends the session. Clear a field to remove its goal.",
-                        "Netto antall nye ord siden du satte målet. Økten avsluttes når du lukker fanen. Tøm et felt for å fjerne målet."
-                    )))
-                    .child(help(lang.text(
-                        "Spaces and line breaks separate words. Markdown, frontmatter and code count too. Choose figures in Settings → Toolbars and status bar.",
-                        "Mellomrom og linjeskift skiller ord. Markdown, metadata og kode teller også. Velg tall i Innstillinger → Verktøylinjer og statuslinje."
-                    )))
-                    .when_some(error.get(), |v, message| v.child(div().id("goal-error").text_sm().text_color(cx.theme().danger).role(Role::Alert).aria_label(message).child(message))))
-                .footer(dialog_footer(lang.text("Cancel", "Avbryt"), ("save-writing-goals", lang.text("Save", "Lagre")), confirm.clone()))
+                .named_dialog(
+                    lang.text("Writing goals", "Skrivemål"),
+                    DialogSize::Small,
+                    lang,
+                    cx,
+                )
+                .child(
+                    v_flex()
+                        .w_full()
+                        .gap_4()
+                        .map(|form| {
+                            if saved {
+                                form.child(goal(
+                                    "note-goal",
+                                    lang.text("Words in this note", "Ord i dette notatet"),
+                                    &document,
+                                    match lang {
+                                        Language::English => format!("{words} words now."),
+                                        Language::Norwegian => format!("{words} ord nå."),
+                                    },
+                                    cx,
+                                ))
+                            } else {
+                                form.child(crate::dialogs::hint(
+                                    lang.text(
+                                        "Save the note to set a goal for its length.",
+                                        "Lagre notatet for å sette et mål for lengden.",
+                                    ),
+                                    cx,
+                                ))
+                            }
+                        })
+                        .child(goal(
+                            "session-goal",
+                            lang.text("New words in this session", "Nye ord i denne økten"),
+                            &session,
+                            lang.text(
+                                "Counts from now until you close the tab.",
+                                "Teller fra nå til du lukker fanen.",
+                            )
+                            .to_owned(),
+                            cx,
+                        ))
+                        .child(crate::dialogs::hint(
+                            lang.text(
+                                "Leave a field empty for no goal. Progress shows in the status bar.",
+                                "La feltet stå tomt for ikke å ha et mål. Fremdriften vises i statuslinjen.",
+                            ),
+                            cx,
+                        ))
+                        .when_some(error.get(), |form, message| {
+                            form.child(crate::dialogs::problem("goal-error", message, cx))
+                        }),
+                )
+                .footer(dialog_footer(
+                    lang.text("Cancel", "Avbryt"),
+                    ("save-writing-goals", lang.text("Save", "Lagre")),
+                    confirm.clone(),
+                ))
                 .on_ok({
                     let confirm = confirm.clone();
                     move |event, window, cx| confirm(event, window, cx)

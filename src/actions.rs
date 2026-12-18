@@ -109,7 +109,7 @@ pub struct PairInsert {
     pub pair: &'static str,
 }
 
-/// Editor menu "Highlight color" — `emoji` is one of
+/// Editor menu "Highlight colour" — `emoji` is one of
 /// `preview::HIGHLIGHT_COLORS` (`""` removes the color).
 #[derive(Clone, Debug, PartialEq, gpui_kit::Action)]
 #[action(namespace = rista, no_json)]

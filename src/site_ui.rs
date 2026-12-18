@@ -50,20 +50,19 @@ impl Workspace {
             error: None,
         });
         let workspace = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, window, cx| {
+        window.open_dialog(cx, move |dialog, _, cx| {
             let workspace = workspace.clone();
             let title = l.text("Export static site", "Eksporter statisk nettsted");
             let dialog = if view.read(cx).writing {
+                // Leaving halfway would hide an export that is still writing.
                 dialog
-                    .title(title)
+                    .locked_dialog(title, DialogSize::Large, cx)
                     .keyboard(false)
                     .overlay_closable(false)
-                    .close_button(false)
             } else {
-                dialog.named_dialog(title, l)
+                dialog.named_dialog(title, DialogSize::Large, l, cx)
             };
             dialog
-                .w(px(690.).min(window.viewport_size().width - px(28.)))
                 .on_ok(|_, _, _| false)
                 .on_close(move |_, window, cx| {
                     let _ = workspace.update(cx, |this, cx| {
@@ -440,7 +439,7 @@ impl SiteDialog {
                 row = row
                     .child(
                         div()
-                            .text_xs()
+                            .text_caption()
                             .font_semibold()
                             .child(group[0].reason.heading(l)),
                     )
@@ -578,7 +577,7 @@ impl Render for SiteDialog {
             self.select_pages(height, cx)
         };
         v_flex()
-            .text_sm()
+            .text_label()
             .gap_2()
             .child(body)
             .when_some(self.error.clone(), |col, error| {

@@ -3,15 +3,15 @@
 [Norsk bokmål](#skrivemål-og-statistikk)
 
 Open a note and press ⌘K. Choose **Writing goals**, enter either or both
-targets and choose **Save**. Clear a field or enter zero to remove a goal.
+targets, or click one of the usual sizes, and choose **Save**. Clear a field or enter zero to remove a goal.
 Escape cancels. Reaching a target leaves the editor in focus.
 
-- **Document goal** compares the entire note with your target. Save an
+- **Words in this note** compares the entire note with your target. Save an
   untitled note first. Rísta remembers the target by path in local settings
   and updates the path when you rename or move the note inside Rísta. Save As
   and moves outside the app leave the target at the old path. Opening another
   note at that path reuses it. No goal or progress is written to Markdown.
-- **Session goal** counts net new words in this tab from the moment you set
+- **New words in this session** counts net new words in this tab from the moment you set
   the goal. Starting at 300 words and reaching 320 shows 20. Deleting or
   undoing ten words brings it back to 10. Progress bottoms out at zero.
   Adjusting the target keeps the original starting point. Clear it, save
@@ -43,15 +43,15 @@ counts even when the line and column are hidden.
 ## Skrivemål og statistikk
 
 Åpne et notat og trykk ⌘K. Velg **Skrivemål**, fyll ut ett eller begge
-feltene og velg **Lagre**. Tøm et felt eller skriv null for å fjerne et mål.
+feltene, eller klikk på en av de vanlige størrelsene, og velg **Lagre**. Tøm et felt eller skriv null for å fjerne et mål.
 Escape avbryter. Du kan fortsette å skrive når du når målet.
 
-- **Dokumentmål** gjelder hele notatet. Lagre et nytt notat først. Rísta
+- **Ord i dette notatet** gjelder hele notatet. Lagre et nytt notat først. Rísta
   husker målet i lokale innstillinger og oppdaterer filstien når du flytter
   notatet eller endrer navnet i Rísta. Ved **Lagre som** og flytting utenfor
   appen blir målet igjen på den gamle stien. Et annet notat på samme sti får
   det samme målet. Verken mål eller fremdrift skrives til Markdown-filen.
-- **Øktmål** teller netto nye ord i fanen fra du angir målet. Øker teksten
+- **Nye ord i denne økten** teller netto nye ord i fanen fra du angir målet. Øker teksten
   fra 300 til 320 ord, viser telleren 20. Sletter du ti ord eller angrer
   tilsvarende, viser den 10. Telleren går aldri under null. Du kan justere
   målet uten å miste fremdrift. Tøm feltet, lagre og angi målet på nytt for

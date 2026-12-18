@@ -52,14 +52,18 @@ impl Workspace {
             }
             view
         });
-        window.open_dialog(cx, move |dialog, window, _| {
+        window.open_dialog(cx, move |dialog, _, cx| {
             let view = panel.clone();
             dialog
-                .title(language.text(
-                    "Vault compatibility and import",
-                    "Hvelvkompatibilitet og import",
-                ))
-                .w(px(625.).min(window.viewport_size().width - px(24.)))
+                .named_dialog(
+                    language.text(
+                        "Vault compatibility and import",
+                        "Hvelvkompatibilitet og import",
+                    ),
+                    DialogSize::Medium,
+                    language,
+                    cx,
+                )
                 .child(panel.clone())
                 .on_close(move |_, window, cx| {
                     view.update(cx, |panel, cx| panel.dismiss(window, cx));
@@ -251,7 +255,7 @@ impl Migration {
                         .when(!hint.is_empty(), |el| el.child(hint))
                         .children(group.paths.iter().map(|p| {
                             div()
-                                .text_xs()
+                                .text_caption()
                                 .text_color(theme.muted_foreground)
                                 .child(p.clone())
                         })),
@@ -306,14 +310,14 @@ impl Render for Migration {
         v_flex()
             .gap_3()
             .w_full()
-            .text_sm()
+            .text_label()
             .child(
                 v_flex()
                     .gap_1()
                     .child(div().font_semibold().child(name.into_owned()))
                     .child(
                         div()
-                            .text_xs()
+                            .text_caption()
                             .text_color(theme.muted_foreground)
                             .child(self.plan.root.display().to_string()),
                     )

@@ -35,7 +35,7 @@ The desktop app is built in Rust with GPUI.
   the first save, autosave and session restore work as usual.
 - Choose **Create vault…** (`⌘⇧N`) to make a new folder, **Open vault…**
   (`⌘⇧O`) to use an existing folder or select a recent vault. In a vault,
-  `⌘N` offers a note or canvas and `⌘⇧N` makes a subfolder. If Rísta finds
+  `⌘N` opens an empty note and `⌘⇧N` makes a subfolder. If Rísta finds
   compatible Obsidian settings, [preview or skip the import](docs/vault-settings-import.md).
 - Choose **Open file…** (`⌘O`) for one document. You can also open Markdown
   files from Finder.
@@ -158,8 +158,9 @@ into a test vault. Open the folder to see two pinned notes. Open
   tasks** lists the open `- [ ]` tasks from the last seven daily notes, copies
   the ones you keep under `## Carried over` in today's note with a link back,
   and marks them `- [x] … (moved to [[today]])` at the source, as one undoable
-  step. **Go to date…** opens a day's note from a typed date: `2026-11-18`,
-  `next friday`, `3 days ago`, `i morgen`, `forrige mandag`.
+  step. **Go to date…** opens a day's note. Click a day in the calendar or
+  type a date: `2026-11-18`, `next friday`, `3 days ago`, `i morgen`,
+  `forrige mandag`.
 - **Schedule task…** (`⌘⇧M`) moves the current or selected tasks to a daily
   or weekly note. You can also right-click a task and choose **Move to daily
   or weekly note…**. Pick today, tomorrow, this week, next week or a date.

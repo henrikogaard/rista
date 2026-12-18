@@ -104,101 +104,59 @@ impl Workspace {
         } else {
             language.text("Save workspace layout", "Lagre arbeidsoppsett")
         };
-        let input = cx.new(|cx| InputState::new(window, cx));
-        if let Some(name) = &previous {
-            input.update(cx, |input, cx| input.set_value(name.clone(), window, cx));
+        let name = previous.clone().unwrap_or_default();
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(name));
+        let (view, closing) = (cx.entity(), cx.entity());
+        Prompt {
+            title: title.into(),
+            fields: vec![(language.text("Name", "Navn"), input.clone())],
+            hint: None,
+            action: if previous.is_some() {
+                language.text("Rename", "Gi nytt navn")
+            } else {
+                language.text("Save", "Lagre")
+            },
+            language,
         }
-        let error = Rc::new(RefCell::new(None::<SharedString>));
-        let view = cx.entity();
-        let focus_input = input.clone();
-        window.open_alert_dialog(cx, move |dialog, _, cx| {
-            dialog
-                .title(title)
-                .w(rems(26.))
-                .button_props(
-                    gpui_kit::component::dialog::DialogButtonProps::default()
-                        .show_cancel(true)
-                        .cancel_text(language.text("Cancel", "Avbryt"))
-                        .ok_text(if previous.is_some() {
-                            language.text("Rename", "Gi nytt navn")
-                        } else {
-                            language.text("Save", "Lagre")
-                        }),
-                )
-                .child(
-                    v_flex()
-                        .gap_2()
-                        .child(language.text("Name", "Navn"))
-                        .child(Input::new(&input))
-                        .when_some(error.borrow().clone(), |column, error| {
-                            column.child(div().text_sm().text_color(cx.theme().danger).child(error))
-                        }),
-                )
-                .on_ok({
-                    let view = view.clone();
-                    let input = input.clone();
-                    let previous = previous.clone();
-                    let error = error.clone();
-                    move |_, window, cx| {
-                        let raw = input.read(cx).value().to_string();
-                        view.update(cx, |this, cx| {
-                            this.sync_workspace_catalog(cx);
-                            let name = match workspace_name(
-                                &raw,
-                                &this.settings.workspace_layouts,
-                                previous.as_deref(),
-                            ) {
-                                Ok(name) => name,
-                                Err(reason) => {
-                                    *error.borrow_mut() = Some(reason.message(language).into());
-                                    window.refresh();
-                                    cx.notify();
-                                    return false;
-                                }
-                            };
-                            let session = if let Some(previous) = &previous {
-                                let Some(session) =
-                                    this.settings.workspace_layouts.remove(previous)
-                                else {
-                                    *error.borrow_mut() = Some(
-                                        language
-                                            .text(
-                                                "This layout no longer exists.",
-                                                "Oppsettet finnes ikke lenger.",
-                                            )
-                                            .into(),
-                                    );
-                                    window.refresh();
-                                    cx.notify();
-                                    return false;
-                                };
-                                session
-                            } else {
-                                this.persist_tabs(cx);
-                                WindowSession::from_settings(0, &this.settings)
-                            };
-                            this.settings.workspace_layouts.insert(name, session);
-                            this.persist_settings(cx);
-                            this.note_status(
-                                language.text("Workspace layout saved", "Arbeidsoppsett lagret"),
-                                cx,
-                            );
-                            true
-                        })
-                    }
+        .open_then(
+            window,
+            cx,
+            move |_, cx| {
+                let raw = input.read(cx).value().to_string();
+                view.update(cx, |this, cx| {
+                    this.sync_workspace_catalog(cx);
+                    let name =
+                        workspace_name(&raw, &this.settings.workspace_layouts, previous.as_deref())
+                            .map_err(|reason| SharedString::from(reason.message(language)))?;
+                    let session = if let Some(previous) = &previous {
+                        this.settings
+                            .workspace_layouts
+                            .remove(previous)
+                            .ok_or_else(|| {
+                                language.text(
+                                    "This layout no longer exists.",
+                                    "Oppsettet finnes ikke lenger.",
+                                )
+                            })?
+                    } else {
+                        this.persist_tabs(cx);
+                        WindowSession::from_settings(0, &this.settings)
+                    };
+                    this.settings.workspace_layouts.insert(name, session);
+                    this.persist_settings(cx);
+                    this.note_status(
+                        language.text("Workspace layout saved", "Arbeidsoppsett lagret"),
+                        cx,
+                    );
+                    Ok(())
                 })
-                .on_close({
-                    let view = view.clone();
-                    move |_, window, cx| {
-                        view.update(cx, |this, cx| {
-                            this.focus_active_pane_after_mount(window, cx)
-                        })
-                    }
+            },
+            move |window, cx| {
+                closing.update(cx, |this, cx| {
+                    this.focus_active_pane_after_mount(window, cx)
                 })
-        });
-        window.defer(cx, move |window, cx| {
-            focus_input.update(cx, |input, cx| input.focus(window, cx))
-        });
+            },
+        );
     }
 
     pub(super) fn show_workspace_picker(
@@ -256,7 +214,7 @@ impl Workspace {
         let state = cx.new(|cx| CommandState::new(window, cx));
         let focus_once = std::cell::Cell::new(true);
         let view = cx.entity();
-        window.open_dialog(cx, move |dialog, window, _| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             // The first render chooses the list or the search field as the
             // focus target. Focusing earlier can land on a hidden input.
             if focus_once.take() {
@@ -266,11 +224,12 @@ impl Workspace {
                 });
             }
             dialog
-                .w(window.rem_size() * 30.)
-                .title(match language {
-                    Language::English => command.label(),
-                    Language::Norwegian => command.label_norwegian(),
-                })
+                .named_dialog(
+                    language.text(command.label(), command.label_norwegian()),
+                    DialogSize::Small,
+                    language,
+                    cx,
+                )
                 .overlay_closable(true)
                 .child(
                     Command::new(&state)
@@ -357,18 +316,17 @@ impl Workspace {
         let view = cx.entity();
         window.open_alert_dialog(cx, move |dialog, _, cx| {
             dialog
-                .title(title.clone())
+                .question(
+                    title.clone(),
+                    language.text("Delete layout", "Slett oppsettet"),
+                    crate::theme::destructive_action(cx),
+                    language,
+                    cx,
+                )
                 .description(language.text(
                     "Only the saved layout is removed. Your notes and open windows are unchanged.",
                     "Bare det lagrede oppsettet fjernes. Notater og åpne vinduer beholdes.",
                 ))
-                .button_props(
-                    gpui_kit::component::dialog::DialogButtonProps::default()
-                        .show_cancel(true)
-                        .cancel_text(language.text("Cancel", "Avbryt"))
-                        .ok_text(language.text("Delete", "Slett")),
-                )
-                .ok_variant(crate::theme::destructive_action(cx))
                 .on_ok({
                     let view = view.clone();
                     let name = name.clone();

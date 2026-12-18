@@ -1,11 +1,12 @@
-use super::{preview, Language, Path, PathBuf, Plan, Status};
-use crate::accessibility::folder_label;
+use super::{preview, Language, Path, Plan, Status};
+use crate::dialogs::{from_home_path, hint, home_path, DialogExt, DialogSize};
+use gpui_kit::base::StyledExt as _;
 use gpui_kit::{
     component::{
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{Input, InputState},
-        v_flex, ActiveTheme, Disableable, Sizable, WindowExt,
+        v_flex, ActiveTheme, Disableable, WindowExt,
     },
     prelude::FluentBuilder,
     *,
@@ -16,11 +17,7 @@ const PAGE: usize = 8;
 
 pub(crate) fn open(lang: Language, root: Option<&Path>, window: &mut Window, cx: &mut App) {
     let default = root
-        .map(|path| {
-            path.join(lang.text("Imported notes", "Importerte notater"))
-                .display()
-                .to_string()
-        })
+        .map(|path| home_path(&path.join(lang.text("Imported notes", "Importerte notater"))))
         .unwrap_or_default();
     let source = cx.new(|cx| InputState::new(window, cx));
     let destination = cx.new(|cx| InputState::new(window, cx).default_value(default));
@@ -33,13 +30,15 @@ pub(crate) fn open(lang: Language, root: Option<&Path>, window: &mut Window, cx:
         page: 0,
         message: None,
     });
-    window.open_dialog(cx, move |dialog, _, _| {
+    window.open_dialog(cx, move |dialog, _, cx| {
         let submit = view.clone();
         let cancel = view.clone();
         dialog
-            .title(lang.text("Import note collection", "Importer notatsamling"))
-            .w(px(600.))
-            .close_button(false)
+            .locked_dialog(
+                lang.text("Import notes", "Importer notater"),
+                DialogSize::Medium,
+                cx,
+            )
             .overlay_closable(false)
             .child(view.clone())
             .on_ok(move |_, _, cx| {
@@ -77,8 +76,8 @@ impl ImportView {
         if !matches!(self.stage, Stage::Choose) {
             return;
         }
-        let source = PathBuf::from(self.source.read(cx).value().as_ref());
-        let destination = PathBuf::from(self.destination.read(cx).value().as_ref());
+        let source = from_home_path(&self.source.read(cx).value());
+        let destination = from_home_path(&self.destination.read(cx).value());
         let lang = self.lang;
         self.stage = Stage::Scanning;
         self.message = None;
@@ -134,10 +133,10 @@ impl ImportView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let field = field.clone();
-        let value = field.read(cx).value();
-        let heading = folder_label(label, Path::new(value.as_ref()), true, cx);
-        v_flex().gap_1().child(heading).child(
+        crate::dialogs::field(
+            label,
             h_flex()
+                .w_full()
                 .gap_2()
                 .child(Input::new(&field).aria_label(label).flex_1().min_w_0())
                 .child(
@@ -158,11 +157,7 @@ impl ImportView {
                                         let _ = window.update(|window, cx| {
                                             view.update(cx, |_, cx| {
                                                 field.update(cx, |s, cx| {
-                                                    s.set_value(
-                                                        path.display().to_string(),
-                                                        window,
-                                                        cx,
-                                                    );
+                                                    s.set_value(home_path(path), window, cx);
                                                     s.focus(window, cx);
                                                 })
                                             })
@@ -173,19 +168,65 @@ impl ImportView {
                             .detach();
                         })),
                 ),
+            cx,
         )
     }
 
     fn form(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let l = self.lang;
-        v_flex().gap_3()
-            .child(v_flex().gap_1().text_color(cx.theme().muted_foreground)
-                .child(l.text("Notion · Unzip Markdown & CSV. Databases stay as CSV files.", "Notion · Pakk ut Markdown og CSV. Databaser beholdes som CSV-filer."))
-                .child(l.text("Bear · Export Markdown with tags and attachments. No backups or TextBundles.", "Bear · Eksporter Markdown med tagger og vedlegg. Ingen sikkerhetskopier eller TextBundle."))
-                .child(l.text("Apple Notes · Export as Markdown on macOS 26 or later. App links stay unchanged.", "Apple Notater · Eksporter som Markdown på macOS 26 eller nyere. Applenker beholdes.")))
-            .child(self.field(&self.source, l.text("Export folder", "Eksportmappe"), l.text("Choose export folder", "Velg eksportmappe"), cx))
-            .child(self.field(&self.destination, l.text("Destination folder", "Målmappe"), l.text("Choose destination folder", "Velg målmappe"), cx))
-            .child(l.text("Use separate folders. Preview reads files without writing anything.", "Bruk separate mapper. Forhåndsvisning leser filer uten å skrive noe."))
+        let apps = [
+            (
+                "Notion",
+                l.text(
+                    "Export as Markdown & CSV, then unzip. Databases stay CSV files.",
+                    "Eksporter som Markdown og CSV, og pakk ut. Databaser forblir CSV-filer.",
+                ),
+            ),
+            (
+                "Bear",
+                l.text(
+                    "Export as Markdown with tags and attachments.",
+                    "Eksporter som Markdown med emneknagger og vedlegg.",
+                ),
+            ),
+            (
+                "Apple Notes",
+                l.text(
+                    "Export as Markdown on macOS 26 or later.",
+                    "Eksporter som Markdown på macOS 26 eller nyere.",
+                ),
+            ),
+        ];
+        v_flex()
+            .w_full()
+            .gap_4()
+            .child(v_flex().w_full().gap_1p5().children(apps.map(|(app, how)| {
+                h_flex()
+                    .w_full()
+                    .items_start()
+                    .gap_3()
+                    .child(div().w(px(84.)).flex_none().font_medium().child(app))
+                    .child(hint(how, cx).flex_1().min_w_0())
+            })))
+            .child(self.field(
+                &self.source,
+                l.text("Exported notes", "Eksporterte notater"),
+                l.text("Choose export folder", "Velg eksportmappe"),
+                cx,
+            ))
+            .child(self.field(
+                &self.destination,
+                l.text("Import into", "Importer til"),
+                l.text("Choose destination folder", "Velg målmappe"),
+                cx,
+            ))
+            .child(hint(
+                l.text(
+                    "Preview shows what would happen. Nothing is written yet.",
+                    "Forhåndsvisningen viser hva som ville skje. Ingenting skrives ennå.",
+                ),
+                cx,
+            ))
     }
 
     fn report(&self, plan: &Plan, done: bool, cx: &mut Context<Self>) -> impl IntoElement {
@@ -245,41 +286,49 @@ impl ImportView {
                     .child(row)
             })
             .collect::<Vec<_>>();
-        v_flex()
-            .gap_2()
-            .child(heading)
-            .child(folder_label(
-                l.text("Export folder", "Eksportmappe"),
-                &plan.source,
-                false,
-                cx,
-            ))
-            .child(folder_label(
-                l.text("Destination folder", "Målmappe"),
-                &plan.destination,
-                false,
-                cx,
-            ))
-            .child(format!(
-                "{} {notes} · {} {} · {} {} · {} {conflicts} · {} {}",
-                l.text("Notes", "Notater"),
-                l.text("Attachments", "Vedlegg"),
-                plan.files.len() - notes,
+        let counts = [
+            (l.text("Notes", "Notater"), notes),
+            (l.text("Attachments", "Vedlegg"), plan.files.len() - notes),
+            (
                 if done {
                     l.text("Written", "Skrevet")
                 } else {
                     l.text("New", "Nye")
                 },
                 plan.new_count(),
-                l.text("Conflicts", "Konflikter"),
-                l.text("Warnings", "Varsler"),
-                plan.warnings.len()
+            ),
+            (l.text("Conflicts", "Konflikter"), conflicts),
+            (l.text("Warnings", "Varsler"), plan.warnings.len()),
+        ];
+        v_flex()
+            .w_full()
+            .gap_3()
+            .child(div().font_medium().child(heading))
+            .child(hint(
+                format!(
+                    "{} → {}",
+                    home_path(&plan.source),
+                    home_path(&plan.destination)
+                ),
+                cx,
             ))
+            .child(
+                h_flex()
+                    .w_full()
+                    .flex_wrap()
+                    .gap_4()
+                    .children(counts.map(|(name, count)| {
+                        h_flex()
+                            .gap_1()
+                            .child(div().font_semibold().child(count.to_string()))
+                            .child(hint(name, cx))
+                    })),
+            )
             .child(
                 v_flex()
                     .bg(cx.theme().muted)
-                    .p_2()
-                    .rounded_md()
+                    .p_3()
+                    .rounded(cx.theme().radius)
                     .gap_1()
                     .children(rows),
             )
@@ -289,7 +338,6 @@ impl ImportView {
                         .gap_2()
                         .child(
                             Button::new("previous")
-                                .small()
                                 .label(l.text("Previous", "Forrige"))
                                 .disabled(start == 0)
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -300,7 +348,6 @@ impl ImportView {
                         .child(format!("{}–{end} / {total}", start + 1))
                         .child(
                             Button::new("next")
-                                .small()
                                 .label(l.text("Next", "Neste"))
                                 .disabled(end == total)
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -375,13 +422,13 @@ impl Render for ImportView {
         v_flex()
             .id("collection-import")
             .role(Role::Dialog)
-            .aria_label(l.text("Import note collection", "Importer notatsamling"))
+            .aria_label(l.text("Import notes", "Importer notater"))
             .w_full()
             .gap_3()
-            .text_sm()
+            .text_base()
             .child(body)
             .when_some(self.message.clone(), |v, message| {
-                v.child(div().text_color(cx.theme().danger).child(message))
+                v.child(crate::dialogs::problem("import-problem", message, cx))
             })
             .child(actions)
     }

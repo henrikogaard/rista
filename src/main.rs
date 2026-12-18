@@ -23,8 +23,10 @@ mod cli_install;
 mod cli_ipc;
 mod collection_import;
 mod daily_carryover;
+mod date_field;
 mod date_phrase;
 mod decorations;
+mod dialogs;
 mod document;
 mod editor_layout;
 mod emoji;
@@ -44,6 +46,7 @@ mod inbox;
 mod link_health;
 mod live_editor;
 mod math;
+mod menus;
 mod mermaid;
 mod native_path;
 mod note_composer;
@@ -720,7 +723,7 @@ fn menus(language: settings::Language, developer_tools: bool) -> Vec<Menu> {
                 disabled: false,
             },
             MenuItem::Action {
-                name: language.text("New Canvas", "Nytt lerret").into(),
+                name: language.text("New canvas", "Nytt canvas").into(),
                 action: Box::new(NewCanvas),
                 os_action: None,
                 checked: false,

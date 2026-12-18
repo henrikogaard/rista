@@ -67,6 +67,7 @@ for palette in constant("RISTA_PALETTES"):
             "hint": palette["muted_foreground"], "predictive": palette["muted_foreground"],
         }.items():
             theme["highlight"]["syntax"][key]["color"] = value
+    theme["colors"]["switch.background"] = theme["colors"]["muted.foreground"] + "66"
     themes.append(theme)
 
 

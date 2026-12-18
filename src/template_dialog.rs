@@ -1,6 +1,7 @@
 //! Two steps: edit a proposed workflow, then review a frozen expansion.
 //! Creating once never changes preferences. Saving a rule never creates a file.
 use super::*;
+use crate::dialogs::{facts, problem};
 use crate::templater::{self, Diagnostic, Expanded};
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
@@ -148,11 +149,15 @@ impl Workspace {
                 error: None,
             }
         });
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, _, cx| {
             let submit = form.clone();
             dialog
-                .title(lang.text("Template workflows", "Maler og regler"))
-                .w(px(540.))
+                .named_dialog(
+                    lang.text("Template workflows", "Maler og regler"),
+                    DialogSize::Medium,
+                    lang,
+                    cx,
+                )
                 .child(form.clone())
                 .on_ok(move |_, window, cx| {
                     submit.update(cx, |form, cx| form.preview(window, cx));
@@ -353,8 +358,7 @@ impl Form {
 impl Render for Form {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = self.settings.language;
-        let muted = cx.theme().muted_foreground;
-        let mut content = v_flex().w_full().gap_3().text_sm();
+        let mut content = v_flex().w_full().gap_4();
         let mut actions = h_flex().gap_2().justify_end().child(
             Button::new("cancel-templates")
                 .label(lang.text("Cancel", "Avbryt"))
@@ -393,12 +397,12 @@ impl Render for Form {
                         .font_semibold()
                         .child(vault_rel(&self.root, &review.path)),
                 )
-                .child(div().text_xs().text_color(muted).child(summary))
+                .child(hint(summary, cx))
                 .child(
                     Textarea::new(&review.markdown)
                         .aria_label(lang.text("Expanded Markdown", "Utvidet Markdown"))
                         .readonly(true)
-                        .h(px(174.)),
+                        .h(px(220.)),
                 )
                 .when(review.malformed, |col| {
                     col.child(lang.text(
@@ -413,13 +417,13 @@ impl Render for Form {
                     ))
                 })
                 .when(review.collision, |col| {
-                    col.child(
-                        div()
-                            .text_color(cx.theme().danger)
-                            .child(TemplateProblem::Collision.message(lang)),
-                    )
+                    col.child(problem(
+                        "template-collision",
+                        TemplateProblem::Collision.message(lang),
+                        cx,
+                    ))
                 })
-                .child(div().text_xs().text_color(muted).child(help));
+                .child(hint(help, cx));
             actions = actions
                 .child(
                     Button::new("edit-rule")
@@ -448,11 +452,11 @@ impl Render for Form {
                         ),
                 );
         } else {
-            let workflow = lang.text("Workflow", "Arbeidsflyt");
+            let kind = lang.text("For", "Gjelder");
             let template = lang.text("Template", "Mal");
             let folder = lang.text("Folder", "Mappe");
             let name = if self.period.is_some() {
-                lang.text("Filename format", "Filnavnformat")
+                lang.text("File name", "Filnavn")
             } else {
                 lang.text("Note name", "Notatnavn")
             };
@@ -460,59 +464,99 @@ impl Render for Form {
                 "" | "." => lang.text("the vault root", "roten av hvelvet"),
                 dir => dir,
             };
+            let becomes = TemplateRule {
+                period: self.period,
+                template: None,
+                folder: self.folder.read(cx).value().trim().to_owned(),
+                name: self.name.read(cx).value().trim().to_owned(),
+            }
+            .destination(&self.root, chrono::Local::now().date_naive())
+            .map(|path| vault_rel(&self.root, &path));
             content = content
+                .child(field(
+                    kind,
+                    Select::new(&self.scope).accessibility_label(kind).w_full(),
+                    cx,
+                ))
                 .child(
-                    v_flex().gap_1().child(workflow)
-                        .child(Select::new(&self.scope).accessibility_label(workflow).w_full()),
+                    field(
+                        template,
+                        Select::new(&self.source)
+                            .accessibility_label(template)
+                            .w_full(),
+                        cx,
+                    )
+                    .when(self.templates_empty, |col| {
+                        let help = lang.text(
+                            "No templates yet. Save a note in {folder} to add one.",
+                            "Ingen maler ennå. Lagre et notat i {folder} for å lage en.",
+                        );
+                        col.child(hint(help.replace("{folder}", template_dir), cx))
+                    }),
                 )
                 .child(
-                    v_flex().gap_1().child(template)
-                        .child(Select::new(&self.source).accessibility_label(template).w_full())
-                        .when(self.templates_empty, |col| {
-                            let help = lang.text(
-                                "Save a Markdown file in {folder} to add your first template. Then reopen this dialog.",
-                                "Lagre en Markdown-fil i {folder} for å lage din første mal. Åpne deretter dette vinduet på nytt.",
-                            );
-                            col.child(div().text_xs().text_color(muted).child(help.replace("{folder}", template_dir)))
-                        }),
-                )
-                .child(
-                    h_flex().gap_3()
+                    h_flex()
+                        .items_start()
+                        .gap_3()
                         .child(
-                            v_flex().flex_1().min_w_0().gap_1().child(folder)
-                                .child(Input::new(&self.folder).aria_label(folder)),
+                            field(folder, Input::new(&self.folder).aria_label(folder), cx)
+                                .flex_1()
+                                .min_w_0(),
                         )
                         .child(
-                            v_flex().flex_1().min_w_0().gap_1().child(name)
-                                .child(Input::new(&self.name).aria_label(name)),
+                            field(name, Input::new(&self.name).aria_label(name), cx)
+                                .flex_1()
+                                .min_w_0(),
                         ),
                 )
-                .child(h_flex().child(
-                    Button::new("template-examples")
-                        .small()
-                        .ghost()
-                        .label(if self.show_examples {
-                            lang.text("Hide examples", "Skjul eksempler")
-                        } else {
-                            lang.text("Show examples", "Vis eksempler")
-                        })
-                        .on_click(cx.listener(|form, _, _, cx| {
-                            form.show_examples = !form.show_examples;
-                            cx.notify();
-                        })),
-                ))
-                .when(self.show_examples, |col| {
-                    col.child(div().text_xs().text_color(muted).child(lang.text(
-                        "Moment formats · YYYY-MM-DD · GGGG-[W]WW · YYYY-[Q]Q",
-                        "Moment-formater · YYYY-MM-DD · GGGG-[W]WW · YYYY-[Q]Q",
-                    )))
-                    .child(div().font_family(cx.theme().mono_font_family.clone()).text_xs()
-                        .child("{{title}} · {{date:DD.MM.YYYY}} · {{time:HH:mm}} · {{cursor}}\n<% tp.file.selection() %> · <% tp.file.include('[[Note]]') %>"))
+                .child(match becomes {
+                    Some(path) => hint(
+                        format!(
+                            "{} {path}",
+                            lang.text("Today this makes", "I dag gir dette")
+                        ),
+                        cx,
+                    ),
+                    None => hint(
+                        lang.text(
+                            "Give it a name that works as a file name.",
+                            "Gi det et navn som fungerer som filnavn.",
+                        ),
+                        cx,
+                    ),
                 })
-                .child(div().text_xs().text_color(muted).child(lang.text(
-                    "Preview uses the current selection. Only Insert template reads the clipboard.",
-                    "Forhåndsvisningen bruker utvalget. Bare Sett inn mal leser utklippstavlen.",
-                )));
+                .child(
+                    h_flex().child(
+                        Button::new("template-examples")
+                            .ghost()
+                            .ml(px(-10.))
+                            .icon(if self.show_examples {
+                                assets::IconName::ChevronDown
+                            } else {
+                                assets::IconName::ChevronRight
+                            })
+                            .label(lang.text("Date and tag examples", "Eksempler på datoer og felter"))
+                            .on_click(cx.listener(|form, _, _, cx| {
+                                form.show_examples = !form.show_examples;
+                                cx.notify();
+                            })),
+                    ),
+                )
+                .when(self.show_examples, |col| {
+                    col.child(facts(
+                        [
+                            (
+                                lang.text("Dates in a file name", "Datoer i filnavn"),
+                                "YYYY-MM-DD\nGGGG-[W]WW\nYYYY-[Q]Q".to_owned(),
+                            ),
+                            (
+                                lang.text("Fields in a template", "Felter i en mal"),
+                                "{{title}}\n{{date:DD.MM.YYYY}}\n{{time:HH:mm}}\n{{cursor}}\n<% tp.file.selection() %>\n<% tp.file.include('[[Note]]') %>".to_owned(),
+                            ),
+                        ],
+                        cx,
+                    ))
+                });
             actions = actions.child(
                 Button::new("preview-rule")
                     .label(lang.text("Preview", "Forhåndsvis"))
@@ -522,7 +566,7 @@ impl Render for Form {
         }
         content
             .when_some(self.error.clone(), |col, error| {
-                col.child(div().text_color(cx.theme().danger).child(error))
+                col.child(problem("template-problem", error, cx))
             })
             .child(actions)
     }

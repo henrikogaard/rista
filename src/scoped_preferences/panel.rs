@@ -5,6 +5,7 @@ use crate::properties::frontmatter_cssclasses;
 use crate::settings::{Language, Settings};
 use crate::style_snippets::StyleSnippetCatalog;
 use crate::windows::{save_preferences, WindowManager};
+use crate::workspace_design::TypeScale as _;
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Disableable, Selectable, Sizable};
@@ -209,7 +210,7 @@ impl Panel {
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_caption()
                     .text_color(cx.theme().muted_foreground)
                     .child(source),
             )
@@ -360,7 +361,7 @@ impl Render for Panel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let app = &cx.global::<WindowManager>().settings;
         let language = app.language;
-        let mut view = v_flex().gap_3().px_1().pb_4().flex_none().text_sm();
+        let mut view = v_flex().gap_3().px_1().pb_4().flex_none().text_label();
         if root(&self.workspace, cx) != self.root {
             return view.child(language.text(
                 "Vault changed. Reopen preferences.",
@@ -388,7 +389,7 @@ impl Render for Panel {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_xs()
+                                .text_caption()
                                 .text_color(cx.theme().muted_foreground)
                                 .child(name.into_owned()),
                         )
@@ -512,7 +513,7 @@ impl Render for Panel {
                         h_flex()
                             .pl_3()
                             .gap_2()
-                            .text_xs()
+                            .text_caption()
                             .child(div().w(px(112.)).child(typography_label(key, language)))
                             .child(div().flex_1().min_w_0().child(value_label(value, language))),
                     );

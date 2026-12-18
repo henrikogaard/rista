@@ -93,6 +93,14 @@ pub enum Language {
 }
 
 impl Language {
+    /// The right one of two built strings, for messages that name something.
+    pub fn pick<T>(self, english: T, norwegian: T) -> T {
+        match self {
+            Self::English => english,
+            Self::Norwegian => norwegian,
+        }
+    }
+
     pub fn text(self, english: &'static str, norwegian: &'static str) -> &'static str {
         match self {
             Self::English => english,

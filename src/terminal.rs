@@ -1,3 +1,4 @@
+use crate::workspace_design::TypeScale as _;
 use crate::{settings::Language, terminal_session::Session};
 use gpui_kit::component::{v_flex, ActiveTheme};
 use gpui_kit::prelude::FluentBuilder;
@@ -561,7 +562,7 @@ impl Render for Terminal {
             .when_some(status, |d, status| {
                 d.child(
                     div()
-                        .text_xs()
+                        .text_caption()
                         .text_color(cx.theme().muted_foreground)
                         .child(status),
                 )

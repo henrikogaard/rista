@@ -228,7 +228,7 @@ impl Workspace {
             filters = filters.child(
                 Button::new(("explorer-filter", ix))
                     .ghost()
-                    .xsmall()
+                    .small()
                     .label(self.tr(en, nb))
                     .selected(filter == selected)
                     .toggled(filter == selected)
@@ -297,7 +297,7 @@ impl Workspace {
                         .child(
                             Button::new("explorer-sort-label")
                                 .ghost()
-                                .xsmall()
+                                .small()
                                 .label(match self.settings.tree_sort {
                                     TreeSort::Name => self.tr("Name ↑", "Navn ↑"),
                                     TreeSort::Modified => self.tr("Modified ↓", "Endret ↓"),
@@ -329,7 +329,7 @@ impl Workspace {
                 d.child(
                     Button::new("undo-file-move")
                         .ghost()
-                        .xsmall()
+                        .small()
                         .label(self.tr("Undo last move", "Angre siste flytting"))
                         .on_click(
                             cx.listener(|this, _, window, cx| this.undo_file_move(window, cx)),
@@ -558,7 +558,7 @@ impl Workspace {
                         .w_full()
                         .px_3()
                         .py_4()
-                        .text_sm()
+                        .text_label()
                         .text_color(cx.theme().muted_foreground)
                         .child(language.text(
                             "No matches. Try a shorter name or part of a path.",

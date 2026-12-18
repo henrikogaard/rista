@@ -1,7 +1,7 @@
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{self, Editor, EditorState, Input, InputEvent, InputState};
-use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::text::{TextView, TextViewState, TextViewStyle};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Disableable, Sizable, WindowExt};
 use gpui_kit::prelude::*;
@@ -13,10 +13,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::accessibility::IconButtonExt;
 use crate::canvas::{CanvasDocument, CanvasFragment, Geometry};
+use crate::dialogs::{DialogExt, DialogSize, Prompt};
 use crate::document::Document;
+use crate::menus::menu_row;
 use crate::settings::Language;
+use crate::workspace_design::TypeScale as _;
 
 static NEXT_EDIT_SESSION: AtomicU64 = AtomicU64::new(1);
+
+/// What a row in a card's menu does, given the card's id and its JSON.
+type CardAction =
+    fn(&mut CanvasView, &str, &serde_json::Value, &mut Window, &mut Context<CanvasView>);
 
 struct InlineEdit {
     node_id: String,
@@ -443,6 +450,8 @@ pub(crate) struct CanvasView {
     drag: Option<Drag>,
     snap_drag: bool,
     context_position: Option<(i64, i64)>,
+    /// The card under the last right-click, which the menu then acts on.
+    context_card: Option<String>,
     space_down: bool,
     status: Option<String>,
     search_query: Option<String>,
@@ -553,6 +562,7 @@ impl CanvasView {
             drag: None,
             snap_drag: true,
             context_position: None,
+            context_card: None,
             space_down: false,
             status: None,
             search_query: None,
@@ -1140,45 +1150,41 @@ impl CanvasView {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("https://"));
         let view = cx.entity().downgrade();
         let language = self.language;
-        window.open_dialog(cx, move |dialog, _, _| {
-            dialog
-                .title(language.text("Add link", "Legg til lenke"))
-                .child(Input::new(&input).appearance(true))
-                .on_close({
-                    let view = view.clone();
-                    move |_, window, cx| {
-                        let _ = view.update(cx, |this, cx| this.focus_after_overlay(window, cx));
-                    }
+        let field = input.clone();
+        let closing = view.clone();
+        Prompt {
+            title: language.text("Add link", "Legg til lenke").into(),
+            fields: vec![(language.text("Web address", "Nettadresse"), field)],
+            hint: None,
+            action: language.text("Add", "Legg til"),
+            language,
+        }
+        .open_then(
+            window,
+            cx,
+            move |window, cx| {
+                let url = input.read(cx).value().trim().to_string();
+                view.update(cx, |this, cx| {
+                    let Some(mut next) = this.model.clone() else {
+                        return Ok(());
+                    };
+                    let id = next.add_link(position.0, position.1, &url).map_err(|_| {
+                        language.text(
+                            "Enter an address that starts with http:// or https://",
+                            "Skriv inn en adresse som starter med http:// eller https://",
+                        )
+                    })?;
+                    this.selected.clear();
+                    this.selected.insert(id);
+                    this.apply_model(next, window, cx);
+                    Ok(())
                 })
-                .on_ok({
-                    let input = input.clone();
-                    let view = view.clone();
-                    move |_, window, cx| {
-                        let url = input.read(cx).value().trim().to_string();
-                        let view = view.clone();
-                        window.defer(cx, move |window, cx| {
-                            let _ = view.update(cx, |this, cx| {
-                                let Some(mut next) = this.model.clone() else {
-                                    return;
-                                };
-                                match next.add_link(position.0, position.1, &url) {
-                                    Ok(id) => {
-                                        this.selected.clear();
-                                        this.selected.insert(id);
-                                        this.apply_model(next, window, cx);
-                                    }
-                                    Err(_) => this.status_error(
-                                        "Enter an HTTP or HTTPS URL.",
-                                        "Skriv inn en HTTP- eller HTTPS-adresse.",
-                                        cx,
-                                    ),
-                                }
-                            });
-                        });
-                        true
-                    }
-                })
-        });
+                .unwrap_or(Ok(()))
+            },
+            move |window, cx| {
+                let _ = closing.update(cx, |this, cx| this.focus_after_overlay(window, cx));
+            },
+        );
     }
 
     fn add_file_path(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
@@ -1450,13 +1456,21 @@ impl CanvasView {
                 body = body.child(
                     v_flex()
                         .gap_1()
-                        .child(div().text_xs().child(language.text(en, nb).to_string()))
+                        .child(
+                            div()
+                                .text_caption()
+                                .child(language.text(en, nb).to_string()),
+                        )
                         .child(control),
                 );
             }
             dialog
-                .title(language.text("Canvas selection", "Canvas-utvalg"))
-                .w(px(420.))
+                .named_dialog(
+                    language.text("Canvas selection", "Canvas-utvalg"),
+                    DialogSize::Small,
+                    language,
+                    cx,
+                )
                 .child(body)
                 .on_close({
                     let view = view.clone();
@@ -1856,6 +1870,82 @@ impl CanvasView {
             }
         }
         self.apply_model(next, window, cx);
+    }
+
+    /// What can be done with the card that was right-clicked.
+    fn card_menu(
+        menu: PopupMenu,
+        view: &Entity<Self>,
+        id: &str,
+        language: Language,
+        cx: &App,
+    ) -> PopupMenu {
+        use assets::IconName as I;
+        let node = view
+            .read(cx)
+            .model
+            .as_ref()
+            .and_then(|model| model.node(id))
+            .cloned()
+            .unwrap_or_default();
+        let opens = matches!(node["type"].as_str(), Some("file" | "link"));
+        // Every row acts on the card under the pointer.
+        let row = |icon, en, nb, run: CardAction| {
+            let (id, node) = (id.to_owned(), node.clone());
+            menu_row(
+                view,
+                icon,
+                language.text(en, nb),
+                move |this, window, cx| {
+                    this.selected.clear();
+                    this.selected.insert(id.clone());
+                    run(this, &id, &node, window, cx);
+                },
+            )
+        };
+        let menu = menu.item(row(
+            I::SquarePen,
+            "Edit",
+            "Rediger",
+            |this, id, node, window, cx| match node["type"].as_str() {
+                Some("text") => this.begin_inline_edit(id, window, cx),
+                Some("link" | "group" | "file") => this.open_inspector(window, cx),
+                _ => this.fit_selection(true, window, cx),
+            },
+        ));
+        let menu = if opens {
+            menu.item(row(
+                I::ArrowUpRight,
+                "Open",
+                "Åpne",
+                |this, _, node, window, cx| match node["type"].as_str() {
+                    Some("file") => this.open_file_card(node, window, cx),
+                    _ => this.open_link_card(node, cx),
+                },
+            ))
+        } else {
+            menu
+        };
+        menu.item(row(
+            I::Copy,
+            "Duplicate",
+            "Dupliser",
+            |this, _, _, window, cx| this.duplicate_selected(window, cx),
+        ))
+        .separator()
+        .item(row(
+            I::Trash,
+            "Delete",
+            "Slett",
+            |this, _, _, window, cx| this.delete_selected(window, cx),
+        ))
+    }
+
+    /// Where the board was right-clicked, or the middle of the view.
+    fn take_context_position(&mut self, window: &Window) -> (i64, i64) {
+        self.context_position
+            .take()
+            .unwrap_or_else(|| self.center_world(window))
     }
 
     fn center_world(&self, window: &Window) -> (i64, i64) {
@@ -2560,7 +2650,7 @@ impl CanvasView {
             );
             if !available {
                 card = card.child(
-                    div().text_xs().text_color(theme.warning).child(
+                    div().text_caption().text_color(theme.warning).child(
                         self.language
                             .text("File unavailable", "Filen er utilgjengelig"),
                     ),
@@ -2587,13 +2677,13 @@ impl CanvasView {
             card = card
                 .child(
                     div()
-                        .text_sm()
+                        .text_label()
                         .font_semibold()
                         .child(self.language.text("Link", "Lenke")),
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .text_caption()
                         .text_color(theme.muted_foreground)
                         .child(node["url"].as_str().unwrap_or_default().to_string()),
                 );
@@ -2685,7 +2775,7 @@ impl CanvasView {
                     .absolute()
                     .left(px(8.))
                     .top(px(8.))
-                    .text_xs()
+                    .text_caption()
                     .text_color(theme.muted_foreground)
                     .child(
                         node["label"]
@@ -2697,7 +2787,7 @@ impl CanvasView {
         } else {
             card = card.child(
                 div()
-                    .text_xs()
+                    .text_caption()
                     .text_color(theme.muted_foreground)
                     .child(format!(
                         "{}: {}",
@@ -2792,44 +2882,37 @@ impl Render for CanvasView {
             .label(language.text("Add", "Legg til"))
             .disabled(read_only || self.model.is_none())
             .dropdown_menu(move |menu, _, _| {
-                let view = add_view.clone();
-                menu.item(
-                    PopupMenuItem::new(language.text("Text card", "Tekstkort")).on_click({
-                        let view = view.clone();
-                        move |_, window, cx| {
-                            view.update(cx, |this, cx| this.add_text(window, cx));
-                        }
-                    }),
-                )
-                .item(
-                    PopupMenuItem::new(language.text("File card…", "Filkort…")).on_click({
-                        let view = view.clone();
-                        move |_, window, cx| {
-                            view.update(cx, |this, cx| this.pick_canvas_file(window, cx));
-                        }
-                    }),
-                )
-                .item(
-                    PopupMenuItem::new(language.text("Link card", "Lenkekort")).on_click({
-                        let view = view.clone();
-                        move |_, window, cx| {
-                            view.update(cx, |this, cx| this.add_link(window, cx));
-                        }
-                    }),
-                )
-                .item(
-                    PopupMenuItem::new(if has_selection {
-                        language.text("Group selection", "Grupper utvalg")
-                    } else {
-                        language.text("Group", "Gruppe")
-                    })
-                    .on_click({
-                        let view = view.clone();
-                        move |_, window, cx| {
-                            view.update(cx, |this, cx| this.add_group(window, cx));
-                        }
-                    }),
-                )
+                let row = |icon, en, nb, run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+                    menu_row(&add_view, icon, language.text(en, nb), run)
+                };
+                menu.item(row(
+                    assets::IconName::SquarePen,
+                    "Text card",
+                    "Tekstkort",
+                    Self::add_text,
+                ))
+                .item(row(
+                    assets::IconName::FileText,
+                    "File card…",
+                    "Filkort…",
+                    Self::pick_canvas_file,
+                ))
+                .item(row(
+                    assets::IconName::Link2,
+                    "Link card…",
+                    "Lenkekort…",
+                    Self::add_link,
+                ))
+                .item(if has_selection {
+                    row(
+                        assets::IconName::Group,
+                        "Group selection",
+                        "Grupper utvalg",
+                        Self::add_group,
+                    )
+                } else {
+                    row(assets::IconName::Group, "Group", "Gruppe", Self::add_group)
+                })
             });
         let overflow = Button::new("canvas-commands")
             .ghost()
@@ -2838,216 +2921,213 @@ impl Render for CanvasView {
             .accessibility_label(language.text("Selection actions", "Handlinger for utvalg"))
             .disabled(!has_selection)
             .dropdown_menu(move |menu, _, _| {
-                let view = overflow_view.clone();
-                menu.item(
-                    PopupMenuItem::new(language.text("Edit selection…", "Rediger utvalg…"))
-                        .on_click({
-                            let view = view.clone();
-                            move |_, window, cx| {
-                                view.update(cx, |this, cx| this.open_inspector(window, cx));
-                            }
-                        }),
-                )
-                .item(
-                    PopupMenuItem::new(language.text("Duplicate", "Dupliser")).on_click({
-                        let view = view.clone();
-                        move |_, window, cx| {
-                            view.update(cx, |this, cx| this.duplicate_selected(window, cx));
-                        }
-                    }),
-                )
-                .item(
-                    PopupMenuItem::new(
-                        language.text("Convert text to note", "Gjør tekst om til notat"),
+                use assets::IconName as I;
+                let row = |icon, en, nb, run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+                    menu_row(&overflow_view, icon, language.text(en, nb), run)
+                };
+                // Lining up needs two cards, spreading out needs three.
+                let arrange = |icon, en, nb, action: &'static str, cards: usize| {
+                    menu_row(
+                        &overflow_view,
+                        icon,
+                        language.text(en, nb),
+                        move |this, window, cx| this.align_selected(action, window, cx),
                     )
-                    .disabled(!can_convert)
-                    .on_click({
-                        let view = view.clone();
-                        move |_, window, cx| {
-                            view.update(cx, |this, cx| {
-                                this.convert_selected_text_to_file(window, cx)
-                            });
-                        }
-                    }),
-                )
-                .item(
-                    PopupMenuItem::new(language.text("Align left", "Juster til venstre"))
-                        .disabled(selection_count < 2)
-                        .on_click({
-                            let view = view.clone();
-                            move |_, window, cx| {
-                                view.update(cx, |this, cx| this.align_selected("left", window, cx));
-                            }
-                        }),
-                )
-                .item(
-                    PopupMenuItem::new(language.text("Align center", "Juster midtstilt"))
-                        .disabled(selection_count < 2)
-                        .on_click({
-                            let view = view.clone();
-                            move |_, window, cx| {
-                                view.update(cx, |this, cx| {
-                                    this.align_selected("center", window, cx)
-                                });
-                            }
-                        }),
-                )
-                .item(
-                    PopupMenuItem::new(language.text("Distribute horizontally", "Fordel vannrett"))
-                        .disabled(selection_count < 3)
-                        .on_click({
-                            let view = view.clone();
-                            move |_, window, cx| {
-                                view.update(cx, |this, cx| {
-                                    this.align_selected("distribute-horizontal", window, cx)
-                                });
-                            }
-                        }),
-                )
-                .map(|mut menu| {
-                    for (action, en, nb) in [
-                        ("right", "Align right", "Juster til høyre"),
-                        ("top", "Align top", "Juster øverst"),
-                        ("middle", "Align middle", "Juster midten"),
-                        ("bottom", "Align bottom", "Juster nederst"),
-                        (
-                            "distribute-vertical",
-                            "Distribute vertically",
-                            "Fordel loddrett",
-                        ),
-                    ] {
-                        let view = view.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(language.text(en, nb))
-                                .disabled(selection_count < 2)
-                                .on_click(move |_, window, cx| {
-                                    view.update(cx, |this, cx| {
-                                        this.align_selected(action, window, cx)
-                                    });
-                                }),
-                        );
-                    }
-                    let view = view.clone();
-                    menu.item(
-                        PopupMenuItem::new(language.text("Fit selection", "Tilpass utvalg"))
-                            .on_click(move |_, window, cx| {
-                                view.update(cx, |this, cx| this.fit_selection(true, window, cx));
-                            }),
+                    .disabled(selection_count < cards)
+                };
+                let menu = menu
+                    .item(row(
+                        I::SlidersHorizontal,
+                        "Edit selection…",
+                        "Rediger utvalg…",
+                        Self::open_inspector,
+                    ))
+                    .item(row(
+                        I::Copy,
+                        "Duplicate",
+                        "Dupliser",
+                        Self::duplicate_selected,
+                    ))
+                    .item(
+                        row(
+                            I::FileText,
+                            "Convert text to note",
+                            "Gjør tekst om til notat",
+                            Self::convert_selected_text_to_file,
+                        )
+                        .disabled(!can_convert),
                     )
-                })
-                .item(
-                    PopupMenuItem::new(language.text("Bring to front", "Flytt fremst")).on_click({
-                        let view = view.clone();
-                        move |_, window, cx| {
-                            view.update(cx, |this, cx| this.reorder_selected(true, window, cx));
-                        }
-                    }),
-                )
-                .item(
-                    PopupMenuItem::new(language.text("Send to back", "Flytt bakerst")).on_click({
-                        let view = view.clone();
-                        move |_, window, cx| {
-                            view.update(cx, |this, cx| this.reorder_selected(false, window, cx));
-                        }
-                    }),
-                )
-                .item(
-                    PopupMenuItem::new(language.text("Delete", "Slett")).on_click({
-                        let view = view.clone();
-                        move |_, window, cx| {
-                            view.update(cx, |this, cx| this.delete_selected(window, cx));
-                        }
-                    }),
-                )
+                    .separator();
+                let menu = [
+                    (
+                        I::AlignStartVertical,
+                        "Align left",
+                        "Juster til venstre",
+                        "left",
+                        2,
+                    ),
+                    (
+                        I::AlignCenterVertical,
+                        "Align center",
+                        "Juster midtstilt",
+                        "center",
+                        2,
+                    ),
+                    (
+                        I::AlignEndVertical,
+                        "Align right",
+                        "Juster til høyre",
+                        "right",
+                        2,
+                    ),
+                    (
+                        I::AlignStartHorizontal,
+                        "Align top",
+                        "Juster øverst",
+                        "top",
+                        2,
+                    ),
+                    (
+                        I::AlignCenterHorizontal,
+                        "Align middle",
+                        "Juster midten",
+                        "middle",
+                        2,
+                    ),
+                    (
+                        I::AlignEndHorizontal,
+                        "Align bottom",
+                        "Juster nederst",
+                        "bottom",
+                        2,
+                    ),
+                    (
+                        I::AlignHorizontalSpaceBetween,
+                        "Distribute horizontally",
+                        "Fordel vannrett",
+                        "distribute-horizontal",
+                        3,
+                    ),
+                    (
+                        I::AlignVerticalSpaceBetween,
+                        "Distribute vertically",
+                        "Fordel loddrett",
+                        "distribute-vertical",
+                        3,
+                    ),
+                ]
+                .into_iter()
+                .fold(menu, |menu, (icon, en, nb, action, cards)| {
+                    menu.item(arrange(icon, en, nb, action, cards))
+                });
+                menu.separator()
+                    .item(row(
+                        I::Maximize,
+                        "Fit selection",
+                        "Tilpass utvalg",
+                        |this, window, cx| this.fit_selection(true, window, cx),
+                    ))
+                    .item(row(
+                        I::BringToFront,
+                        "Bring to front",
+                        "Flytt fremst",
+                        |this, window, cx| this.reorder_selected(true, window, cx),
+                    ))
+                    .item(row(
+                        I::SendToBack,
+                        "Send to back",
+                        "Flytt bakerst",
+                        |this, window, cx| this.reorder_selected(false, window, cx),
+                    ))
+                    .separator()
+                    .item(row(I::Trash, "Delete", "Slett", Self::delete_selected))
             });
-        let toolbar = h_flex()
-            .w_full()
-            .min_h(ui.header)
-            .px(ui.inset)
-            .gap_1()
-            .items_center()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(add_menu)
-            .child(
-                Button::new("canvas-fit")
-                    .ghost()
-                    .small()
-                    .label(language.text("Fit", "Tilpass"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.fit_selection(false, window, cx);
-                    })),
-            )
-            .child(overflow)
-            .when_some(self.search_query.as_ref(), |bar, _| {
-                bar.child(
-                    div()
-                        .w(px(160.))
-                        .min_w(px(80.))
-                        .child(Input::new(&self.search_input).appearance(true)),
+        let toolbar =
+            h_flex()
+                .w_full()
+                .min_h(ui.header)
+                .px(ui.inset)
+                .gap_1()
+                .items_center()
+                .border_b_1()
+                .border_color(theme.border)
+                .child(add_menu)
+                .child(
+                    Button::new("canvas-fit")
+                        .ghost()
+                        .small()
+                        .label(language.text("Fit", "Tilpass"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.fit_selection(false, window, cx);
+                        })),
                 )
-            })
-            .child(
-                Button::new("canvas-find")
-                    .ghost()
-                    .small()
-                    .icon(assets::IconName::Search)
-                    .named_icon(language.text("Find", "Finn"))
-                    .on_click(cx.listener(|this, _, window, cx| this.begin_search(window, cx))),
-            )
-            .child(div().flex_1())
-            .child(
-                Button::new("canvas-undo")
-                    .ghost()
-                    .small()
-                    .icon(assets::IconName::Undo)
-                    .named_icon(language.text("Undo", "Angre"))
-                    .disabled(read_only || !can_undo)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.apply_document_history(false, window, cx)
-                    })),
-            )
-            .child(
-                Button::new("canvas-redo")
-                    .ghost()
-                    .small()
-                    .icon(assets::IconName::Redo)
-                    .named_icon(language.text("Redo", "Gjør om"))
-                    .disabled(read_only || !can_redo)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.apply_document_history(true, window, cx)
-                    })),
-            )
-            .when(
-                self.model.as_ref().is_some_and(|model| {
-                    model
-                        .nodes()
-                        .iter()
-                        .any(|node| model.geometry_is_unsupported(node))
-                }),
-                |bar| {
+                .child(overflow)
+                .when_some(self.search_query.as_ref(), |bar, _| {
                     bar.child(
                         div()
-                            .text_xs()
-                            .text_color(theme.warning)
-                            .child(language.text(
+                            .w(px(160.))
+                            .min_w(px(80.))
+                            .child(Input::new(&self.search_input).appearance(true)),
+                    )
+                })
+                .child(
+                    Button::new("canvas-find")
+                        .ghost()
+                        .small()
+                        .icon(assets::IconName::Search)
+                        .named_icon(language.text("Find", "Finn"))
+                        .on_click(cx.listener(|this, _, window, cx| this.begin_search(window, cx))),
+                )
+                .child(div().flex_1())
+                .child(
+                    Button::new("canvas-undo")
+                        .ghost()
+                        .small()
+                        .icon(assets::IconName::Undo)
+                        .named_icon(language.text("Undo", "Angre"))
+                        .disabled(read_only || !can_undo)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.apply_document_history(false, window, cx)
+                        })),
+                )
+                .child(
+                    Button::new("canvas-redo")
+                        .ghost()
+                        .small()
+                        .icon(assets::IconName::Redo)
+                        .named_icon(language.text("Redo", "Gjør om"))
+                        .disabled(read_only || !can_redo)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.apply_document_history(true, window, cx)
+                        })),
+                )
+                .when(
+                    self.model.as_ref().is_some_and(|model| {
+                        model
+                            .nodes()
+                            .iter()
+                            .any(|node| model.geometry_is_unsupported(node))
+                    }),
+                    |bar| {
+                        bar.child(div().text_caption().text_color(theme.warning).child(
+                            language.text(
                                 "Some cards have unsupported geometry",
                                 "Noen kort har geometri som ikke støttes",
-                            )),
-                    )
-                },
-            )
-            .when_some(self.status.clone(), |bar, status| {
-                bar.child(
-                    div()
-                        .min_w_0()
-                        .flex_1()
-                        .overflow_hidden()
-                        .text_xs()
-                        .text_color(theme.warning)
-                        .child(status),
+                            ),
+                        ))
+                    },
                 )
-            });
+                .when_some(self.status.clone(), |bar, status| {
+                    bar.child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .overflow_hidden()
+                            .text_caption()
+                            .text_color(theme.warning)
+                            .child(status),
+                    )
+                });
 
         if self.error.is_some() {
             let body = self.frame(cx)
@@ -3056,7 +3136,7 @@ impl Render for CanvasView {
                     div()
                         .flex_1()
                         .p_4()
-                        .text_sm()
+                        .text_label()
                         .text_color(theme.danger)
                         .child(language.text(
                             "This Canvas could not be parsed as JSON Canvas. Its original contents are preserved.",
@@ -3367,11 +3447,6 @@ impl Render for CanvasView {
                 let node_type = node["type"].as_str().unwrap_or_default().to_string();
                 let is_group = node_type == "group";
                 let node = node.clone();
-                let context_node = node.clone();
-                let context_id = id.clone();
-                let context_type = node_type.clone();
-                let view = cx.entity();
-                let language = self.language;
                 let press_id = id.clone();
                 let card = self.render_card(&id, &node, geometry, cx).on_mouse_down(
                     MouseButton::Left,
@@ -3379,72 +3454,7 @@ impl Render for CanvasView {
                         this.press_node(&press_id, event, window, cx)
                     }),
                 );
-                Some((
-                    is_group,
-                    card.context_menu(move |menu, _, _| {
-                        menu.item(
-                            PopupMenuItem::new(language.text("Edit", "Rediger")).on_click({
-                                let view = view.clone();
-                                let id = context_id.clone();
-                                let node_type = context_type.clone();
-                                move |_, window, cx| {
-                                    view.update(cx, |this, cx| {
-                                        this.selected.clear();
-                                        this.selected.insert(id.clone());
-                                        match node_type.as_str() {
-                                            "text" => this.begin_inline_edit(&id, window, cx),
-                                            "link" | "group" | "file" => {
-                                                this.open_inspector(window, cx)
-                                            }
-                                            _ => this.fit_selection(true, window, cx),
-                                        }
-                                    });
-                                }
-                            }),
-                        )
-                        .item(
-                            PopupMenuItem::new(language.text("Open", "Åpne"))
-                                .disabled(!matches!(context_type.as_str(), "file" | "link"))
-                                .on_click({
-                                    let view = view.clone();
-                                    let node = context_node.clone();
-                                    move |_, window, cx| {
-                                        view.update(cx, |this, cx| match node["type"].as_str() {
-                                            Some("file") => this.open_file_card(&node, window, cx),
-                                            Some("link") => this.open_link_card(&node, cx),
-                                            _ => this.fit_selection(true, window, cx),
-                                        });
-                                    }
-                                }),
-                        )
-                        .item(
-                            PopupMenuItem::new(language.text("Duplicate", "Dupliser")).on_click({
-                                let view = view.clone();
-                                let id = context_id.clone();
-                                move |_, window, cx| {
-                                    view.update(cx, |this, cx| {
-                                        this.selected.clear();
-                                        this.selected.insert(id.clone());
-                                        this.duplicate_selected(window, cx);
-                                    });
-                                }
-                            }),
-                        )
-                        .item(
-                            PopupMenuItem::new(language.text("Delete", "Slett")).on_click({
-                                let view = view.clone();
-                                let id = context_id.clone();
-                                move |_, window, cx| {
-                                    view.update(cx, |this, cx| {
-                                        this.selected.clear();
-                                        this.selected.insert(id.clone());
-                                        this.delete_selected(window, cx);
-                                    });
-                                }
-                            }),
-                        )
-                    }),
-                ))
+                Some((is_group, card))
             })
             .collect::<Vec<_>>();
         // Group frames sit under the edges; every other card sits above them.
@@ -3720,7 +3730,8 @@ impl Render for CanvasView {
                 MouseButton::Right,
                 cx.listener(|this, event: &MouseDownEvent, _, _| {
                     let position = this.window_to_board(event.position);
-                    if this.hit_node(position).is_none() && this.hit_edge(position).is_none() {
+                    let card = this.hit_node(position);
+                    if card.is_none() && this.hit_edge(position).is_none() {
                         this.context_position = Some((
                             ((f64::from(position.x) - this.viewport.x) / this.zoom).round() as i64
                                 - 140,
@@ -3728,6 +3739,9 @@ impl Render for CanvasView {
                                 - 90,
                         ));
                     }
+                    // A card being edited keeps the menu it had: its editor's.
+                    let editing = this.editing.as_ref().map(|edit| &edit.node_id);
+                    this.context_card = card.filter(|id| editing != Some(id));
                 }),
             )
             .child(grid_canvas.absolute().size_full())
@@ -3758,60 +3772,50 @@ impl Render for CanvasView {
                     )
                 },
             )
+            // One menu for the whole board. A menu on each card as well would
+            // open underneath this one.
             .context_menu({
                 let view = cx.entity();
                 let language = self.language;
-                move |menu, _, _| {
-                    menu.item(
-                        PopupMenuItem::new(language.text("Add text card", "Legg til tekstkort"))
-                            .on_click({
-                                let view = view.clone();
-                                move |_, window, cx| {
-                                    view.update(cx, |this, cx| {
-                                        let position = this
-                                            .context_position
-                                            .take()
-                                            .unwrap_or_else(|| this.center_world(window));
-                                        this.add_text_at(position, window, cx);
-                                    });
-                                }
-                            }),
-                    )
-                    .item(
-                        PopupMenuItem::new(language.text("Add link card", "Legg til lenkekort"))
-                            .on_click({
-                                let view = view.clone();
-                                move |_, window, cx| {
-                                    view.update(cx, |this, cx| {
-                                        let position = this
-                                            .context_position
-                                            .take()
-                                            .unwrap_or_else(|| this.center_world(window));
-                                        this.add_link_at(position, window, cx);
-                                    });
-                                }
-                            }),
-                    )
-                    .item(
-                        PopupMenuItem::new(language.text("Add file card", "Legg til filkort"))
-                            .on_click({
-                                let view = view.clone();
-                                move |_, window, cx| {
-                                    view.update(cx, |this, cx| this.pick_canvas_file(window, cx));
-                                }
-                            }),
-                    )
-                    .map(|menu| {
-                        menu.item(
-                            PopupMenuItem::new(language.text("Add group", "Legg til gruppe"))
-                                .on_click({
-                                    let view = view.clone();
-                                    move |_, window, cx| {
-                                        view.update(cx, |this, cx| this.add_group(window, cx));
-                                    }
-                                }),
-                        )
-                    })
+                move |menu, _, cx| {
+                    let card = view.read(cx).context_card.clone();
+                    if let Some(id) = card {
+                        return Self::card_menu(menu, &view, &id, language, cx);
+                    }
+                    let row =
+                        |icon, en, nb, run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+                            menu_row(&view, icon, language.text(en, nb), run)
+                        };
+                    menu.item(row(
+                        assets::IconName::SquarePen,
+                        "Add text card",
+                        "Legg til tekstkort",
+                        |this, window, cx| {
+                            let position = this.take_context_position(window);
+                            this.add_text_at(position, window, cx);
+                        },
+                    ))
+                    .item(row(
+                        assets::IconName::FileText,
+                        "Add file card…",
+                        "Legg til filkort…",
+                        Self::pick_canvas_file,
+                    ))
+                    .item(row(
+                        assets::IconName::Link2,
+                        "Add link card…",
+                        "Legg til lenkekort…",
+                        |this, window, cx| {
+                            let position = this.take_context_position(window);
+                            this.add_link_at(position, window, cx);
+                        },
+                    ))
+                    .item(row(
+                        assets::IconName::Group,
+                        "Add group",
+                        "Legg til gruppe",
+                        Self::add_group,
+                    ))
                 }
             });
         self.frame(cx)

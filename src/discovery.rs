@@ -163,7 +163,7 @@ pub(super) fn path_item(path: &Path, root: Option<&Path>) -> CommandItem {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_sm()
+                                .text_label()
                                 .truncate()
                                 .child(title.clone()),
                         )
@@ -171,7 +171,7 @@ pub(super) fn path_item(path: &Path, root: Option<&Path>) -> CommandItem {
                             row.child(
                                 div()
                                     .max_w(relative(0.5))
-                                    .text_xs()
+                                    .text_caption()
                                     .truncate()
                                     .text_color(theme.muted_foreground)
                                     .child(folder),
@@ -182,7 +182,7 @@ pub(super) fn path_item(path: &Path, root: Option<&Path>) -> CommandItem {
                     col.child(
                         div()
                             .pl(px(22.))
-                            .text_xs()
+                            .text_caption()
                             .truncate()
                             .text_color(theme.muted_foreground)
                             .child(snippet),
@@ -293,7 +293,7 @@ impl Picker {
             .child(
                 Button::new("switch-picker")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .label(switch)
                     .on_click(move |_, window, cx| {
                         let action = match self {
@@ -306,7 +306,7 @@ impl Picker {
             .child(
                 Button::new("picker-search-vault")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .label(if vault.is_open() {
                         hotkeys::hint(
                             cx,
@@ -345,7 +345,7 @@ impl Picker {
                         Button::new("quick-open-create")
                             .ml_auto()
                             .primary()
-                            .xsmall()
+                            .small()
                             .icon(assets::IconName::FilePlus)
                             .label(language.text("Create note", "Opprett notat"))
                             .on_click(move |_, window, cx| {

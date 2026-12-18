@@ -2,10 +2,11 @@ use super::{
     current, entries, files, hotkeys, missing_asset, review, selection, style_snippets, theme,
     Bindings, Language, Receipt, Row, Settings, Status, Value,
 };
-use crate::accessibility::DialogExt;
 use crate::app::Workspace;
+use crate::dialogs::{DialogExt, DialogSize};
 use crate::style_snippets::StyleSnippetCatalog;
 use crate::windows::{self, WindowManager};
+use crate::workspace_design::TypeScale as _;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::scroll::ScrollableElement;
@@ -55,11 +56,16 @@ impl Workspace {
                 page: 0,
             }
         });
-        window.open_dialog(cx, move |dialog, window, _| {
+        window.open_dialog(cx, move |dialog, _, cx| {
             let owner = owner.clone();
             dialog
-                .named_dialog(l.text("Transfer preferences", "Overfør innstillinger"), l)
-                .width((window.viewport_size().width - px(28.)).min(px(640.)))
+                .named_dialog(
+                    l.text("Transfer preferences", "Overfør innstillinger"),
+                    DialogSize::Medium,
+                    l,
+                    cx,
+                )
+                // The panel is tall, so it starts near the top of a short window.
                 .margin_top(px(20.))
                 .child(panel.clone())
                 .on_close(move |_, window, cx| {
@@ -476,12 +482,12 @@ impl Render for Panel {
         } else {
             l.text("Apply", "Bruk")
         };
-        let mut panel = v_flex().gap_2().text_sm().child(controls).child(hint);
+        let mut panel = v_flex().gap_2().text_label().child(controls).child(hint);
         if let Some(path) = &self.root {
             panel = panel.child(
                 crate::accessibility::folder_label(l.text("Vault", "Hvelv"), path, false, cx)
                     .flex_none()
-                    .text_xs()
+                    .text_caption()
                     .h(rems(1.35))
                     .line_height(rems(1.35)),
             );

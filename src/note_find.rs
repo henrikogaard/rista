@@ -433,7 +433,7 @@ impl Workspace {
                     .id("note-find-count")
                     .role(Role::Status)
                     .aria_label(count.clone())
-                    .text_sm()
+                    .text_label()
                     .text_color(if empty {
                         cx.theme().muted_foreground
                     } else {
@@ -574,7 +574,7 @@ impl Workspace {
                 )
             })
             .when_some(find.source_hint.clone(), |bar, hint| {
-                bar.child(div().w_full().truncate().text_sm().child(hint))
+                bar.child(div().w_full().truncate().text_label().child(hint))
             });
         Some(bar.into_any_element())
     }
