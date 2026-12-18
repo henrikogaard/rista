@@ -1,10 +1,11 @@
 # Writing typography
 
-Choose **Settings → Writing typography** or press **⌘K** and search for
-**Writing typography**. Changes save immediately in the scope shown under the
-tabs, **App defaults** or **This vault**. The preview uses that scope. An open
-note can also reflect vault overrides and style snippets. Scroll to see the
-whole sample. No setting writes to the Markdown file.
+Choose **Settings → Typography** or press **⌘K** and search for
+**Writing typography**. The controls sit beside a sample page, or above it
+in a narrow window. Changes save immediately in the scope chosen at the top
+of Settings, **App defaults** or **This vault**. The sample uses that scope.
+An open note can also reflect vault overrides and style snippets. Scroll to
+see the whole sample. No setting writes to the Markdown file.
 
 ## A reading page in four steps
 

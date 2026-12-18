@@ -317,7 +317,7 @@ impl Render for Studio {
             Appearance::Light => 1,
             Appearance::System => 2,
         };
-        let height = (window.viewport_size().height - px(298.)).clamp(px(205.), px(388.));
+        let height = (window.viewport_size().height - px(270.)).clamp(px(205.), px(416.));
         let panel = v_flex()
             .w(px(if compact { 213. } else { 245. }))
             .id("theme-fields")
@@ -416,6 +416,14 @@ impl Render for Studio {
                             .child(Tab::new().label(t("Day", "Dag")))
                             .on_click(cx.listener(|this, &i, w, cx| this.show(i, w, cx))),
                     )
+                    .when(!compact, |row| {
+                        row.child(
+                            div()
+                                .text_caption()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(t("Starts from", "Starter fra")),
+                        )
+                    })
                     .child(
                         Select::new(&self.sources[side])
                             .small()
@@ -463,27 +471,29 @@ impl Render for Studio {
                     )),
             )
             .child(
-                div()
-                    .text_caption()
-                    .text_color(cx.theme().muted_foreground)
-                    .max_h(px(42.))
-                    .overflow_hidden()
-                    .child(self.status.clone().unwrap_or_else(|| {
-                        t(
-                            "Save creates a new pair. Your originals stay available.",
-                            "Lagring oppretter et nytt par. Originalene beholdes.",
-                        )
-                        .to_owned()
-                    })),
-            )
-            .child(
                 h_flex()
                     .gap_2()
                     .pt_2()
                     .flex_none()
                     .border_t_1()
                     .border_color(cx.theme().border)
-                    .child(div().flex_1())
+                    // What saving does, or why it did not, sits beside the buttons.
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_caption()
+                            .text_color(cx.theme().muted_foreground)
+                            .max_h(px(42.))
+                            .overflow_hidden()
+                            .child(self.status.clone().unwrap_or_else(|| {
+                                t(
+                                    "Save creates a new pair. Your originals stay available.",
+                                    "Lagring oppretter et nytt par. Originalene beholdes.",
+                                )
+                                .to_owned()
+                            })),
+                    )
                     .child(
                         div()
                             .text_caption()

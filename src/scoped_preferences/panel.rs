@@ -42,42 +42,9 @@ fn root(workspace: &WeakEntity<Workspace>, cx: &App) -> Option<PathBuf> {
         .clone()
 }
 
-pub(crate) fn button(workspace: WeakEntity<Workspace>, language: Language, cx: &App) -> Button {
-    let label = match root(&workspace, cx) {
-        Some(path) => format!(
-            "{} · {}",
-            language.text("Vault preferences", "Hvelvinnstillinger"),
-            path.file_name()
-                .unwrap_or(path.as_os_str())
-                .to_string_lossy()
-        ),
-        None => language
-            .text("App defaults and note style", "Standardvalg og notatstil")
-            .to_string(),
-    };
-    Button::new("vault-preferences")
-        .small()
-        .label(label)
-        .on_click(move |_, window, cx| open(workspace.clone(), language, window, cx))
-}
-
-pub(crate) fn open(
-    workspace: WeakEntity<Workspace>,
-    language: Language,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    window.defer(cx, move |window, cx| {
-        let title = if root(&workspace, cx).is_some() {
-            language.text("Vault preferences", "Hvelvinnstillinger")
-        } else {
-            language.text("App defaults and note style", "Standardvalg og notatstil")
-        };
-        let panel = cx.new(|cx| Panel::new(workspace.clone(), cx));
-        let _ = workspace.update(cx, |ws, cx| {
-            ws.open_settings_detail(title, panel.into(), window, cx)
-        });
-    });
+/// Every choice of the vault at a glance, as a page of the settings window.
+pub(crate) fn panel(workspace: WeakEntity<Workspace>, cx: &mut App) -> AnyView {
+    cx.new(|cx| Panel::new(workspace, cx)).into()
 }
 
 impl Panel {
@@ -145,7 +112,10 @@ impl Panel {
                 editor.set_selected_range(range, cx);
                 editor.replace(replacement, window, cx);
             });
-            ws.update(cx, |ws, cx| ws.settings_back(window, cx));
+            // The page stays open and now matches the note.
+            self.original = self.selected.clone();
+            self.error = None;
+            cx.notify();
         } else {
             self.error = Some(message);
             cx.notify();
@@ -361,40 +331,12 @@ impl Render for Panel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let app = &cx.global::<WindowManager>().settings;
         let language = app.language;
-        let mut view = v_flex().gap_3().px_1().pb_4().flex_none().text_label();
+        let mut view = v_flex().gap_3().flex_none().text_label();
         if root(&self.workspace, cx) != self.root {
             return view.child(language.text(
                 "Vault changed. Reopen preferences.",
                 "Hvelvet er endret. Åpne innstillingene på nytt.",
             ));
-        }
-        if let Some(path) = &self.root {
-            let name = path
-                .file_name()
-                .unwrap_or(path.as_os_str())
-                .to_string_lossy();
-            view = view.child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        crate::settings_panel::scope_tabs(language, &name, self.show_app, cx)
-                            .on_click(cx.listener(|this, &index, _, cx| {
-                                this.show_app = index == 1;
-                                cx.notify();
-                            })),
-                    )
-                    .when(!self.show_app, |bar| {
-                        bar.child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_caption()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(name.into_owned()),
-                        )
-                    }),
-            );
         }
         let target = if self.show_app {
             None
@@ -453,7 +395,7 @@ impl Render for Panel {
                     .w_full()
                     .items_center()
                     .min_h(px(26.))
-                    .child(div().w(px(140.)).flex_none().child(row.label))
+                    .child(div().w(px(200.)).flex_none().child(row.label))
                     .child(div().flex_1().min_w_0().child(
                         if key == "typography"
                             && enabled

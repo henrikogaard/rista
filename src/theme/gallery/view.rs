@@ -329,21 +329,27 @@ impl Browser {
                 )
             }),
         );
+        let name = |text: &'static str| {
+            div()
+                .text_caption()
+                .text_color(cx.theme().muted_foreground)
+                .child(text)
+        };
         h_flex()
-            .w_full()
+            .flex_none()
             .flex_wrap()
-            .gap_2()
-            .justify_between()
+            .gap_x_3()
+            .gap_y_1()
             .child(
                 h_flex()
-                    .gap_2()
-                    .child(l.text("Appearance", "Utseende"))
+                    .gap_1()
+                    .child(name(l.text("Appearance", "Utseende")))
                     .child(modes),
             )
             .child(
                 h_flex()
-                    .gap_2()
-                    .child(l.text("Style", "Stil"))
+                    .gap_1()
+                    .child(name(l.text("Style", "Stil")))
                     .child(styles),
             )
     }
@@ -442,7 +448,7 @@ impl Browser {
             .on_click(cx.listener(move |view, _, _, cx| view.select(index, cx)))
     }
 
-    fn actions(&self, item: &Item, cx: &Context<Self>) -> impl IntoElement {
+    fn actions(&self, item: &Item, status: &'static str, cx: &Context<Self>) -> impl IntoElement {
         let l = self.lang;
         let button = |id: &'static str, label: &'static str, action| {
             Button::new(id)
@@ -450,7 +456,7 @@ impl Browser {
                 .label(label)
                 .on_click(cx.listener(move |view, _, _, cx| view.commit(action, cx)))
         };
-        let row = h_flex().gap_2().flex_wrap();
+        let row = h_flex().gap_2().flex_wrap().items_center();
         if self.confirm_remove {
             return row
                 .child(l.text(
@@ -488,7 +494,17 @@ impl Browser {
                     })
                     .on_click(cx.listener(|view, _, w, cx| view.try_on(w, cx))),
             )
-            .child(div().flex_1());
+            .child(
+                div()
+                    .id("gallery-status")
+                    .role(Role::Status)
+                    .aria_label(status)
+                    .flex_1()
+                    .min_w(px(120.))
+                    .text_caption()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(status),
+            );
         let Some(revision) = item.revision() else {
             return row.child(
                 button("install", l.text("Install", "Installer"), Change::Install).primary(),
@@ -588,26 +604,38 @@ impl Render for Browser {
                 );
         }
         let compact = window.viewport_size().width < px(780.);
-        let height = (window.viewport_size().height - px(280.)).clamp(px(230.), px(394.));
+        // The filters share the search row unless the window is narrow.
+        let chrome = if compact { 280. } else { 250. };
+        let height = (window.viewport_size().height - px(chrome)).clamp(px(230.), px(424.));
         let search = Input::new(&self.search)
             .small()
             .aria_label(l.text("Search themes", "Søk etter tema"));
-        let mut panel = base
-            .pt_1()
-            .child(
-                div()
-                    .capture_key_down(cx.listener(|view, e: &KeyDownEvent, _, cx| {
-                        let next = match e.keystroke.key.as_str() {
-                            "up" => view.selected.saturating_sub(1),
-                            "down" => (view.selected + 1).min(view.matches.len().saturating_sub(1)),
-                            _ => return,
-                        };
-                        view.select(next, cx);
-                        cx.stop_propagation();
-                    }))
-                    .child(search),
-            )
-            .child(self.filters(cx));
+        let mut panel = base.pt_1().child(
+            h_flex()
+                .w_full()
+                .flex_wrap()
+                .items_center()
+                .gap_x_3()
+                .gap_y_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(200.))
+                        .capture_key_down(cx.listener(|view, e: &KeyDownEvent, _, cx| {
+                            let next = match e.keystroke.key.as_str() {
+                                "up" => view.selected.saturating_sub(1),
+                                "down" => {
+                                    (view.selected + 1).min(view.matches.len().saturating_sub(1))
+                                }
+                                _ => return,
+                            };
+                            view.select(next, cx);
+                            cx.stop_propagation();
+                        }))
+                        .child(search),
+                )
+                .child(self.filters(cx)),
+        );
         if self.gallery.skipped > 0 {
             panel = panel.child(
                 div()
@@ -713,19 +741,10 @@ impl Render for Browser {
             )
             .child(
                 div()
-                    .id("gallery-status")
-                    .role(Role::Status)
-                    .aria_label(status)
-                    .text_caption()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(status),
-            )
-            .child(
-                div()
                     .pt_2()
                     .border_t_1()
                     .border_color(cx.theme().border)
-                    .child(self.actions(item, cx)),
+                    .child(self.actions(item, status, cx)),
             )
     }
 }

@@ -7,7 +7,7 @@ use the top row for system controls, hold Fn when pressing F6.
 
 | Goal | Keys |
 | --- | --- |
-| Restore a section or panel | ⌘K → Arrange panels → Return. Tab to Sidebar or Inspector and press Space. Tab to the hidden item and press Space to show it. The move and size buttons also work without dragging. |
+| Restore a section or panel | ⌘K → Arrange panels → Return opens **Settings → Panels**. Tab to **Show sidebar** or **Show inspector** and press Space. Tab to the switch of the hidden item and press Space to show it. The move and size buttons also work without dragging. |
 | Reach the files | F6 reveals the sidebar and focuses the tree. Up and Down move between entries. Right expands a folder and Left collapses it. Return opens the selected note or folder page. Escape goes back to the editor. |
 | Write and save | ⌘2 selects Source. Type Markdown and press ⌘S. ⌘1 switches to Live. |
 | Find a note | ⌘⇧F opens project search. Type a query, use the arrows and press Return to open a result. Escape dismisses the search and restores focus. |

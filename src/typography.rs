@@ -8,7 +8,7 @@ use crate::style_snippets::{self, merge_typography, ResolvedStyle, Typography};
 use gpui_kit::component::{ActiveTheme, Theme};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-pub(crate) use panel::{entry, open};
+pub(crate) use panel::panel;
 
 struct Fonts {
     installed: Vec<String>,

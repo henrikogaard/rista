@@ -159,14 +159,10 @@ impl Workspace {
         );
     }
 
-    pub(super) fn show_workspace_picker(
-        &mut self,
-        command: PaletteCmd,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.refocus(window, cx);
-        let language = self.settings.language;
+    /// Saved layouts live on the Workspace page of the settings window.
+    pub(crate) fn layouts_page(&self, cx: &mut Context<Self>) -> Div {
+        let ui = Metrics::get(cx);
+        let muted = cx.theme().muted_foreground;
         let names = cx
             .global::<crate::windows::WindowManager>()
             .settings
@@ -174,131 +170,112 @@ impl Workspace {
             .keys()
             .cloned()
             .collect::<Vec<_>>();
-        let manage = command == PaletteCmd::LoadWorkspace;
-        if names.is_empty() && !manage {
-            self.note_status(
-                language.text("No saved workspace layouts", "Ingen lagrede arbeidsoppsett"),
-                cx,
-            );
-            return;
-        }
-        let items = names
-            .iter()
-            .map(|name| {
-                CommandItem::new()
-                    .label(name.clone())
-                    .icon(assets::IconName::AppWindow)
-            })
-            .collect::<Vec<_>>();
-        let commands: &[PaletteCmd] = if names.is_empty() {
-            &[PaletteCmd::SaveWorkspace, PaletteCmd::WorkspacePresets]
-        } else {
-            &[
-                PaletteCmd::WorkspacePresets,
-                PaletteCmd::SaveWorkspace,
-                PaletteCmd::RenameWorkspace,
-                PaletteCmd::DeleteWorkspace,
-            ]
-        };
-        let management = commands
-            .iter()
-            .map(|command| {
-                CommandItem::new()
-                    .label(match language {
-                        Language::English => command.label(),
-                        Language::Norwegian => command.label_norwegian(),
-                    })
-                    .icon(command.spec().0)
-            })
-            .collect::<Vec<_>>();
-        let state = cx.new(|cx| CommandState::new(window, cx));
-        let focus_once = std::cell::Cell::new(true);
-        let view = cx.entity();
-        window.open_dialog(cx, move |dialog, window, cx| {
-            // The first render chooses the list or the search field as the
-            // focus target. Focusing earlier can land on a hidden input.
-            if focus_once.take() {
-                let state = state.downgrade();
-                window.on_next_frame(move |window, cx| {
-                    let _ = state.update(cx, |state, cx| state.focus(window, cx));
-                });
-            }
-            dialog
-                .named_dialog(
-                    language.text(command.label(), command.label_norwegian()),
-                    DialogSize::Small,
-                    language,
-                    cx,
-                )
-                .overlay_closable(true)
+        let mut page = v_flex().w_full().gap_1().child(
+            h_flex()
+                .w_full()
+                .gap_4()
+                .items_center()
                 .child(
-                    Command::new(&state)
-                        .placeholder(language.text("Find a layout…", "Finn et oppsett…"))
-                        .searchable(!names.is_empty())
-                        .filterable(true)
-                        .max_h(rems(24.))
-                        .group(
-                            CommandGroup::new()
-                                .label(language.text("Saved layouts", "Lagrede oppsett"))
-                                .items(items.clone()),
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_0p5()
+                        .child(
+                            div()
+                                .text_label()
+                                .child(self.tr("Saved layouts", "Lagrede oppsett")),
                         )
-                        .when(manage, |picker| {
-                            picker.group(
-                                CommandGroup::new()
-                                    .label(if names.is_empty() {
-                                        language.text(
-                                            "No saved layouts yet",
-                                            "Ingen lagrede oppsett ennå",
-                                        )
-                                    } else {
-                                        language.text("Manage layouts", "Administrer oppsett")
-                                    })
-                                    .items(management.clone()),
-                            )
-                        })
-                        .on_confirm({
-                            let view = view.clone();
-                            let names = names.clone();
-                            move |index, window, cx| {
-                                let name = (index.section == 0)
-                                    .then(|| names.get(index.row).cloned())
-                                    .flatten();
-                                let next = (index.section == 1 && manage)
-                                    .then(|| commands.get(index.row).copied())
-                                    .flatten();
-                                window.close_dialog(cx);
-                                // The next dialog must open after the previous modal restores focus.
-                                let view = view.clone();
-                                window.defer(cx, move |window, cx| {
-                                    view.update(cx, |this, cx| {
-                                        if let Some(next) = next {
-                                            this.run_command(next, window, cx);
-                                        } else if let Some(name) = name {
-                                            match command {
-                                                PaletteCmd::RenameWorkspace => {
-                                                    this.show_workspace_name(Some(name), window, cx)
-                                                }
-                                                PaletteCmd::DeleteWorkspace => {
-                                                    this.confirm_delete_workspace(name, window, cx)
-                                                }
-                                                _ => this.load_workspace(&name, window, cx),
-                                            }
-                                        }
-                                    })
-                                });
-                            }
-                        })
-                        .on_cancel(|window, cx| window.close_dialog(cx)),
+                        .child(div().text_caption().text_color(muted).child(self.tr(
+                            "Keep the open tabs, panes and panels under a name and bring them back later.",
+                            "Ta vare på åpne faner, ruter og paneler under et navn, og hent dem frem igjen senere.",
+                        ))),
                 )
-                .on_close({
-                    let view = view.clone();
-                    move |_, window, cx| {
-                        view.update(cx, |this, cx| {
-                            this.focus_active_pane_after_mount(window, cx)
-                        })
-                    }
-                })
-        });
+                .child(
+                    Button::new("layout-save")
+                        .small()
+                        .flex_none()
+                        .label(self.tr("Save current layout…", "Lagre gjeldende oppsett…"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.show_workspace_name(None, window, cx)
+                        })),
+                ),
+        );
+        if names.is_empty() {
+            return page.child(
+                div()
+                    .id("no-saved-layouts")
+                    .role(Role::Status)
+                    .text_caption()
+                    .text_color(muted)
+                    .child(self.tr("No saved layouts yet", "Ingen lagrede oppsett ennå")),
+            );
+        }
+        for (ix, name) in names.into_iter().enumerate() {
+            let load = self.tr("Load", "Last inn");
+            let rename = self.tr("Rename…", "Gi nytt navn…");
+            let delete = self.tr("Delete", "Slett");
+            page = page.child(
+                h_flex()
+                    .w_full()
+                    .min_h(ui.target)
+                    .gap_1()
+                    .items_center()
+                    .child(
+                        Icon::new(assets::IconName::AppWindow)
+                            .size_3p5()
+                            .text_color(muted),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_label()
+                            .child(name.clone()),
+                    )
+                    .child(
+                        Button::new(("layout-load", ix))
+                            .small()
+                            .ghost()
+                            .label(load)
+                            .accessibility_label(format!("{load} {name}"))
+                            .on_click(cx.listener({
+                                let name = name.clone();
+                                move |this, _, window, cx| {
+                                    // The layout replaces what is open, so show it.
+                                    this.close_settings(window, cx);
+                                    this.load_workspace(&name, window, cx);
+                                }
+                            })),
+                    )
+                    .child(
+                        Button::new(("layout-rename", ix))
+                            .small()
+                            .ghost()
+                            .label(rename)
+                            .accessibility_label(format!("{rename} {name}"))
+                            .on_click(cx.listener({
+                                let name = name.clone();
+                                move |this, _, window, cx| {
+                                    this.show_workspace_name(Some(name.clone()), window, cx)
+                                }
+                            })),
+                    )
+                    .child(
+                        ui.tool(
+                            ("layout-delete", ix),
+                            assets::IconName::Trash,
+                            format!("{delete} {name}"),
+                        )
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.confirm_delete_workspace(name.clone(), window, cx)
+                            },
+                        )),
+                    ),
+            );
+        }
+        page
     }
 
     fn confirm_delete_workspace(
@@ -313,6 +290,9 @@ impl Workspace {
             Language::Norwegian => format!("Slett «{name}»?"),
         }
         .into();
+        // Closing a prompt returns focus to what opened it, and this row is
+        // about to go. Open it from a control that stays.
+        self.focus_settings(window, cx);
         let view = cx.entity();
         window.open_alert_dialog(cx, move |dialog, _, cx| {
             dialog

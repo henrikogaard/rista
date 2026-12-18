@@ -1,4 +1,4 @@
-//! One set of destinations for the settings sheet and command palette.
+//! One set of destinations for the settings window and command palette.
 use super::{hotkeys, CommandSpec, Kbd, Keystroke, Language, Settings};
 use crate::scoped_preferences::FIELDS;
 
@@ -47,20 +47,22 @@ macro_rules! catalog {
 catalog! {
     General("General", "Generelt") {
         Language("Navigation language", "Navigasjonsspråk", "english norsk bokmål språk interface") [language];
-        Vault("Vault preferences", "Hvelvinnstillinger", "vault settings hvelv innstillinger app defaults note style standardvalg notatstil") [];
+        Transfer("Transfer preferences", "Overfør innstillinger", "export import profile backup move another mac file eksport import sikkerhetskopi flytt fil") [];
+        Config("Open settings folder", "Åpne innstillingsmappen", "settings.json config JSON preferences innstillinger advanced avansert") [];
+        Vault("Vault preferences", "Hvelvinnstillinger", "vault settings hvelv innstillinger app defaults note style standardvalg notatstil overrides egne valg") [];
     }
     Appearance("Appearance", "Utseende") {
         Mode("Appearance", "Utseende", "light dark system lys mørk theme tema") [appearance];
         Dark("Dark palette", "Mørk palett", "theme colours colors natt tema farger") [dark_theme];
         Light("Light palette", "Lys palett", "theme colours colors dag tema farger") [light_theme];
         Gallery("Theme gallery", "Temagalleri", "browse themes tema galleri install themes installer tema") [];
-        Themes("Create theme", "Lag tema", "edit colours colors rediger farger edit colors custom reload themes last inn temaer på nytt palette palett") [];
+        Themes("Your own palette", "Egen palett", "create theme lag tema edit colours colors rediger farger edit colors custom reload themes last inn temaer på nytt") [];
     }
     Typography("Typography", "Typografi") {
-        WritingTypography("Writing typography", "Skrift og sideoppsett", "font layout spacing line height linjeavstand brødtekst") [];
         Font("Source font", "Skrifttype i kildevisning", "editor font typeface tekst skrift") [editor_font_family];
         NoteSize("Note text size", "Tekststørrelse i notater", "editor font size zoom skriftstørrelse tekststørrelse") [editor_font_size];
         UiSize("Interface size", "Størrelse på grensesnitt", "ui size text font size skriftstørrelse") [ui_font_size];
+        WritingTypography("Writing typography", "Skrift og sideoppsett", "font layout spacing line height linjeavstand brødtekst") [];
     }
     Editor("Editor", "Redigering") {
         Wrap("Soft wrap", "Tekstbryting", "word wrap line wrap long lines linjebryting bryt linjer") [soft_wrap];
@@ -74,8 +76,13 @@ catalog! {
     }
     Workspace("Workspace", "Arbeidsområde") {
         Density("Workspace density", "Tetthet i arbeidsområdet", "spacing compact comfortable spacious avstand kompakt behagelig romslig") [density];
-        Colors("Graph colors", "Graffarger", "folder tag mappe tagg farger graf") [graph_colors];
-        Depth("Local depth", "Lokal dybde", "graph graf") [local_graph_depth];
+        Colors("Graph colours", "Graffarger", "colors folder tag mappe tagg farger graf") [graph_colors];
+        Depth("Local graph depth", "Dybde i lokal graf", "graph graf local depth lokal dybde") [local_graph_depth];
+        Presets("Workspace presets", "Forhåndsvalg for arbeidsområdet", "preset layout writer knowledge journal projects developer skriving kunnskap dagbok prosjekter utvikling oppsett") [];
+        Layouts("Saved layouts", "Lagrede oppsett", "save load rename delete workspace layout tabs windows lagre last arbeidsoppsett faner") [];
+    }
+    Panels("Panels", "Paneler") {
+        Panels("Arrange panels", "Ordne paneler", "sidebar inspector navigation pinned notes calendar outline backlinks tags properties folder icons colours colors width density order sidepanel inspektør navigasjon festet kalender disposisjon tilbakelenker mappeikoner mappefarger bredde rekkefølge") [];
     }
     Toolbars("Toolbars and status bar", "Verktøylinjer og statuslinje") {
         Toolbars("Toolbars and status bar", "Verktøylinjer og statuslinje", "developer tools agent terminal toolbar hide pin order buttons shortcuts status bar reading time words characters selection writing goals zen skrivemål øktmål tegn markering backlinks properties modes width utviklerverktøy verktøylinje skjul fest rekkefølge knapper lesetid ord tilbakelenker egenskaper moduser lesebredde") [];
@@ -100,6 +107,8 @@ catalog! {
     }
     Extensions("Extensions", "Utvidelser") {
         Plugins("Open extensions folder", "Åpne utvidelsesmappen", "tools plugins JSON verktøy programtillegg") [];
+        PluginAccess("Plugins", "Programtillegg", "manage plugins review access permissions api administrer utvidelser tilgang tillatelser") [];
+        Directory("Plugin directory", "Utvidelseskatalog", "catalog install browse previous versions katalog installer tidligere versjoner") [];
         Snippets("Style snippets", "Stilutdrag", "cssclasses css styles JSON stiler") [enabled_style_snippets];
     }
     Terminal("Agents and terminal", "Agenter og terminal") {
@@ -108,15 +117,13 @@ catalog! {
         TerminalSize("Terminal font size", "Skriftstørrelse i terminalen", "text size font size tekststørrelse") [terminal_font_size];
         Shell("Shell", "Kommandotolk", "zsh bash shell") [terminal_shell];
     }
-    Advanced("Advanced", "Avansert") {
-        Config("Open settings folder", "Åpne innstillingsmappen", "settings.json config JSON preferences innstillinger") [];
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Scope {
     Selected,
     App,
+    Vault,
     Window,
     Pane,
 }
@@ -127,6 +134,7 @@ impl Scope {
             Self::Selected if editing_vault => language.text("This vault", "Dette hvelvet"),
             Self::Selected => language.text("App defaults", "Standardvalg"),
             Self::App => language.text("All vaults", "Alle hvelv"),
+            Self::Vault => language.text("This vault", "Dette hvelvet"),
             Self::Window => language.text("This window", "Dette vinduet"),
             Self::Pane => language.text("Active pane", "Aktiv rute"),
         }
@@ -139,7 +147,9 @@ impl Setting {
         match self {
             Self::View => Scope::Pane,
             // Properties is part of the live window layout even when remembered for a vault.
-            Self::Properties | Self::Toolbars => Scope::Window,
+            Self::Properties | Self::Toolbars | Self::Panels => Scope::Window,
+            // Kept for the open vault whichever way the selector points.
+            Self::Presets | Self::PluginAccess | Self::Directory => Scope::Vault,
             // These destinations follow the selector but manage their own fields.
             Self::Vault
             | Self::WritingTypography
@@ -159,14 +169,33 @@ pub(crate) enum Target {
     Shortcut(CommandSpec),
 }
 
+impl PartialEq for Target {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Category(a), Self::Category(b)) => a == b,
+            (Self::Setting(a), Self::Setting(b)) => a == b,
+            (Self::Shortcut(a), Self::Shortcut(b)) => a.id == b.id,
+            _ => false,
+        }
+    }
+}
+
 impl Target {
     pub(crate) const TEMPLATES: Self = Self::Setting(Setting::Templates);
+    pub(crate) const TYPOGRAPHY: Self = Self::Category(Category::Typography);
+    pub(crate) const PANELS: Self = Self::Category(Category::Panels);
+    pub(crate) const PRESETS: Self = Self::Setting(Setting::Presets);
+    pub(crate) const LAYOUTS: Self = Self::Setting(Setting::Layouts);
+    pub(crate) const TRANSFER: Self = Self::Setting(Setting::Transfer);
+    pub(crate) const EXTENSIONS: Self = Self::Category(Category::Extensions);
 
     pub(crate) fn available(self, settings: &Settings) -> bool {
         let layout = &settings.toolbar_layout;
         match self {
             Self::Shortcut(spec) => layout.allows_command(spec.id),
-            Self::Setting(Setting::Plugins) => layout.show_developer_tools,
+            Self::Setting(Setting::Plugins | Setting::PluginAccess | Setting::Directory) => {
+                layout.show_developer_tools
+            }
             _ => self.category() != Category::Terminal || layout.show_developer_tools,
         }
     }
@@ -388,6 +417,12 @@ impl Setting {
             | Self::Gallery
             | Self::WritingTypography
             | Self::Plugins
+            | Self::PluginAccess
+            | Self::Directory
+            | Self::Transfer
+            | Self::Presets
+            | Self::Layouts
+            | Self::Panels
             | Self::Themes
             | Self::Config
             | Self::Agents => return None,
@@ -616,5 +651,91 @@ mod tests {
         );
         assert_eq!(settings.daily_format, "DD.MM");
         assert_eq!(settings.language, Language::Norwegian);
+    }
+
+    #[test]
+    fn former_dialogs_are_pages_with_a_place_a_scope_and_bilingual_search() {
+        let settings = Settings::default();
+        for (id, category, scope) in [
+            (Setting::Transfer, Category::General, Scope::App),
+            (Setting::Config, Category::General, Scope::App),
+            (Setting::Presets, Category::Workspace, Scope::Vault),
+            (Setting::Layouts, Category::Workspace, Scope::App),
+            (Setting::Panels, Category::Panels, Scope::Window),
+            (Setting::PluginAccess, Category::Extensions, Scope::Vault),
+            (Setting::Directory, Category::Extensions, Scope::Vault),
+        ] {
+            assert_eq!(id.category(), category, "{id:?}");
+            assert_eq!(id.scope(), scope, "{id:?}");
+            assert!(id.fields().is_empty(), "{id:?}");
+            assert!(Target::Setting(id).available(&settings), "{id:?}");
+            assert!(!Target::Setting(id).has_scope_selector(&settings), "{id:?}");
+            for language in [Language::English, Language::Norwegian] {
+                assert!(id.default_label(&settings, language).is_none(), "{id:?}");
+            }
+        }
+        let index = entries(Language::English, |_| None);
+        for (query, expected) in [
+            ("arrange panels", Setting::Panels),
+            ("ordne paneler", Setting::Panels),
+            ("transfer preferences", Setting::Transfer),
+            ("overfør innstillinger", Setting::Transfer),
+            ("workspace presets", Setting::Presets),
+            ("forhåndsvalg", Setting::Presets),
+            ("saved layouts", Setting::Layouts),
+            ("lagrede oppsett", Setting::Layouts),
+            ("plugin directory", Setting::Directory),
+            ("utvidelseskatalog", Setting::Directory),
+            ("manage plugins", Setting::PluginAccess),
+            ("administrer utvidelser", Setting::PluginAccess),
+            ("settings.json", Setting::Config),
+        ] {
+            assert!(
+                matches!(search(&index, query).first(), Some(Target::Setting(id)) if *id == expected),
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn commands_open_the_page_that_replaced_their_dialog() {
+        let settings = Settings::default();
+        for (target, shown) in [
+            (Target::PANELS, Setting::Panels),
+            (Target::PRESETS, Setting::Presets),
+            (Target::LAYOUTS, Setting::Layouts),
+            (Target::TRANSFER, Setting::Transfer),
+            (Target::TYPOGRAPHY, Setting::WritingTypography),
+            (Target::EXTENSIONS, Setting::PluginAccess),
+            (Target::TEMPLATES, Setting::Templates),
+        ] {
+            assert!(target.available(&settings));
+            assert!(
+                target.controls(&settings).any(|id| id == shown),
+                "{shown:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn plugin_pages_need_developer_tools_and_advanced_is_gone() {
+        let extensions = Target::Category(Category::Extensions);
+        assert!(extensions.controls(&Settings::default()).eq([
+            Setting::Plugins,
+            Setting::PluginAccess,
+            Setting::Directory,
+            Setting::Snippets,
+        ]));
+        let writing = Settings {
+            toolbar_layout: crate::toolbar_layout::ToolbarLayout::writing(),
+            ..Settings::default()
+        };
+        assert!(extensions.controls(&writing).eq([Setting::Snippets]));
+        for language in [Language::English, Language::Norwegian] {
+            assert!(Category::ALL
+                .iter()
+                .all(|category| { !matches!(category.label(language), "Advanced" | "Avansert") }));
+        }
+        assert_eq!(Setting::Config.category(), Category::General);
     }
 }

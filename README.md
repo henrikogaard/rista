@@ -314,7 +314,7 @@ An optional `<folder>/<folder>.md` introduction (or `README.md` fallback) suppor
 Markdown and local images, including frontmatter covers. **Customize page**
 opens the ordinary Markdown file; no separate dashboard format is created.
 
-Use **Arrange panels** in the command palette (⌘K) to hide the sidebar calendar,
+Use **Arrange panels** in the command palette (⌘K), or **Settings → Panels**, to hide the sidebar calendar,
 move Pinned below Notes or put Outline and Links in one tab group. Each vault
 remembers its layout. F6 brings back a hidden file tree.
 New navigation labels support English and Norwegian through **Navigation language**

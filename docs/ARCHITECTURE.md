@@ -41,7 +41,7 @@ helper and Share extension. The [release history](../CHANGELOG.md) records the i
 | `src/slash.rs` | Slash-command completions. |
 | `src/emoji.rs` | Emoji support. |
 | `src/decorations.rs` | Editor decorations. |
-| `src/settings.rs`, `src/settings_panel.rs`, `src/scoped_preferences.rs` | App defaults, vault overrides, saved window state and the Settings sheet. |
+| `src/settings.rs`, `src/settings_panel.rs`, `src/scoped_preferences.rs` | App defaults, vault overrides, saved window state and the Settings window. `settings_panel/catalog.rs` lists every page and search entry, `settings_panel/navigation.rs` draws the categories, search and scope selector. Typography, vault preferences, transfer, presets, saved layouts, panels and plugins are pages of that window instead of dialogs. |
 | `src/vault_check.rs`, `src/vault_settings_import.rs` | [Compatibility checks and import](vault-settings-import.md) for existing vaults. |
 | `src/theme.rs`, `src/style_snippets.rs` | Built-in and custom palettes, global snippets and per-note style resolution. |
 

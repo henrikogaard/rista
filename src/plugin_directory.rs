@@ -13,6 +13,8 @@ struct Directory {
     query: Entity<InputState>,
     _search: Subscription,
     source: Option<String>,
+    /// The catalog file behind `entries`. `None` lists previous versions.
+    catalog: Option<PathBuf>,
     entries: Entries,
     busy: bool,
     error: Option<Problem>,
@@ -20,22 +22,18 @@ struct Directory {
 }
 
 impl Workspace {
-    pub(super) fn open_plugin_directory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The catalog browser sits on the Extensions page. `None` in safe mode
+    /// and without a vault, where there is nothing to install into.
+    pub(crate) fn directory_page(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyView> {
         let l = self.settings.language;
         if v2::safe_mode() {
-            self.note_status(Problem::SafeMode.text(l), cx);
-            return;
+            return None;
         }
-        let Some(root) = self.vault.read(cx).root.clone() else {
-            self.note_status(
-                l.text(
-                    "Open a vault to browse plugins.",
-                    "Åpne et hvelv for å finne utvidelser.",
-                ),
-                cx,
-            );
-            return;
-        };
+        let root = self.vault.read(cx).root.clone()?;
         let workspace = cx.weak_entity();
         let query = cx.new(|cx| InputState::new(window, cx).placeholder(search_label(l)));
         let directory = cx.new(|cx: &mut Context<Directory>| {
@@ -52,23 +50,14 @@ impl Workspace {
                 query,
                 _search: search,
                 source: None,
+                catalog: None,
                 entries: vec![],
                 busy: false,
                 error: None,
                 scroll: ScrollHandle::new(),
             }
         });
-        window.open_dialog(cx, move |dialog, _, cx| {
-            dialog
-                .named_dialog(
-                    l.text("Plugin directory", "Utvidelseskatalog"),
-                    DialogSize::Large,
-                    l,
-                    cx,
-                )
-                .on_ok(|_, _, _| false)
-                .child(directory.clone())
-        });
+        Some(directory.into())
     }
 }
 
@@ -161,6 +150,7 @@ impl Directory {
         self.error = None;
         self.entries.clear();
         self.scroll = ScrollHandle::new();
+        self.catalog.clone_from(&path);
         let l = self.language;
         self.source = Some(path.as_ref().map_or_else(
             || {
@@ -217,11 +207,14 @@ impl Directory {
         };
         match result {
             Ok(()) => {
-                window.close_dialog(cx);
                 workspace.update(cx, |ws, cx| {
                     ws.palette_sections.clear();
-                    ws.open_plugins(window, cx);
+                    // The Plugins list above reads the new files.
+                    ws.plugin_listing = None;
+                    cx.notify();
                 });
+                let catalog = self.catalog.clone();
+                self.load(catalog, window, cx);
             }
             Err(problem) => {
                 self.error = Some(problem);
@@ -418,13 +411,13 @@ impl Directory {
 }
 
 impl Render for Directory {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l = self.language;
         let open = l.text("Open catalog…", "Åpne katalog…");
         let previous = l.text("Previous versions", "Tidligere versjoner");
         let mut content = v_flex().w_full().gap_2().text_label()
-            .child(l.text("Open a local JSON catalog to compare plugins offline. Browsing runs nothing. Check the author and source before installing.",
-                "Åpne en lokal JSON-katalog for å sammenligne utvidelser uten nett. Ingenting kjøres. Sjekk forfatter og kilde før installasjon."))
+            .child(div().text_caption().text_color(cx.theme().muted_foreground).child(l.text("Open a local JSON catalog to compare plugins offline. Browsing runs nothing. Check the author and source before installing.",
+                "Åpne en lokal JSON-katalog for å sammenligne utvidelser uten nett. Ingenting kjøres. Sjekk forfatter og kilde før installasjon.")))
             .child(h_flex().w_full().gap_2().flex_wrap()
                 .child(Button::new("open-catalog").small().label(open).accessibility_label(open)
                     .disabled(self.busy).on_click(cx.listener(Self::choose)))
@@ -455,7 +448,7 @@ impl Render for Directory {
             .w_full()
             .id("directory-results")
             .track_scroll(&self.scroll)
-            .max_h((window.viewport_size().height - px(315.)).clamp(px(90.), px(420.)))
+            .max_h(px(360.))
             .overflow_y_scroll();
         let mut count = 0;
         for (i, item) in self.entries.iter().enumerate() {

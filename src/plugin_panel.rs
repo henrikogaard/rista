@@ -15,6 +15,14 @@ pub(super) fn describe_command(command: &v2::Command, lang: Language) -> String 
     format!("{} · {description}", command.name.text(lang))
 }
 
+/// What the Plugins list was read from disk as. Read once, then on Reload.
+pub(super) struct Listing {
+    root: PathBuf,
+    targets: Vec<Rc<Target>>,
+    errors: Vec<crate::extensions::RegistryError>,
+    access: Option<Access>,
+}
+
 struct Target {
     root: PathBuf,
     item: Installed,
@@ -176,92 +184,170 @@ impl Workspace {
         }
     }
 
-    pub(super) fn open_plugins(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The plugins of this vault and what each may do, on the Extensions page.
+    pub(crate) fn plugins_page(&mut self, cx: &mut Context<Self>) -> Div {
         let lang = self.settings.language;
-        if v2::safe_mode() {
-            self.note_status(
-                lang.text(
-                    "Safe mode skips all third-party plugins.",
-                    "Sikker modus hopper over alle tredjepartsutvidelser.",
-                ),
-                cx,
-            );
-            return;
-        }
-        let Some(root) = self.vault.read(cx).root.clone() else {
-            self.note_status(
-                lang.text(
-                    "Open a vault to manage plugins.",
-                    "Åpne et hvelv for å administrere utvidelser.",
-                ),
-                cx,
-            );
-            return;
+        let muted = cx.theme().muted_foreground;
+        let ui = Metrics::get(cx);
+        let heading = lang.text("Plugins", "Programtillegg");
+        let mut list = v_flex().w_full().gap_2().text_label();
+        let note = |text: &'static str| div().text_color(muted).child(text);
+        let root = self.vault.read(cx).root.clone();
+        let blocked = if v2::safe_mode() {
+            Some(lang.text(
+                "Safe mode skips all third-party plugins.",
+                "Sikker modus hopper over alle tredjepartsutvidelser.",
+            ))
+        } else if root.is_none() {
+            Some(lang.text(
+                "Open a vault to manage plugins.",
+                "Åpne et hvelv for å administrere utvidelser.",
+            ))
+        } else {
+            None
         };
-        let registry = self.extension_registry(cx);
-        let access = Access::load();
+        let title = ui
+            .section(heading, cx)
+            .id("plugins-heading")
+            .role(Role::Heading)
+            .aria_label(heading)
+            .font_semibold()
+            .text_color(cx.theme().foreground);
+        let (Some(root), None) = (root, blocked) else {
+            return list.child(title).children(blocked.map(note));
+        };
+        if self
+            .plugin_listing
+            .as_ref()
+            .is_none_or(|listing| listing.root != root)
+        {
+            let registry = self.extension_registry(cx);
+            self.plugin_listing = Some(Listing {
+                targets: registry
+                    .native
+                    .into_iter()
+                    .map(|item| {
+                        Rc::new(Target {
+                            root: root.clone(),
+                            item,
+                        })
+                    })
+                    .collect(),
+                errors: registry.errors,
+                access: Access::load().ok(),
+                root: root.clone(),
+            });
+        }
+        let listing = self.plugin_listing.as_ref().unwrap();
+        list = list.child(
+            h_flex()
+                .w_full()
+                .gap_3()
+                .items_center()
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_0p5()
+                        .child(title)
+                        .child(div().text_caption().text_color(muted).child(lang.text(
+                            "Review what each plugin may do in this vault. Run enabled commands from the command palette.",
+                            "Se gjennom hva hver utvidelse får gjøre i dette hvelvet. Kjør aktiverte kommandoer fra kommandopaletten.",
+                        ))),
+                )
+                .child(
+                    Button::new("reload-plugins")
+                        .small()
+                        .ghost()
+                        .flex_none()
+                        .icon(assets::IconName::RefreshCw)
+                        .label(lang.text("Reload", "Last på nytt"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.plugin_listing = None;
+                            cx.notify();
+                        })),
+                ),
+        );
+        if listing.targets.is_empty() {
+            list = list.child(note(lang.text(
+                "No API v2 plugins found.",
+                "Fant ingen utvidelser for API v2.",
+            )));
+        }
+        for (i, error) in listing.errors.iter().enumerate() {
+            let text = error.text(lang);
+            list = list.child(
+                div()
+                    .id(("plugin-error", i))
+                    .role(Role::Alert)
+                    .aria_label(text.clone())
+                    .text_color(cx.theme().danger)
+                    .child(text),
+            );
+        }
+        let Some(access) = &listing.access else {
+            let error = lang.text(
+                "Could not read plugin-access.json. Plugins are disabled.",
+                "Kunne ikke lese plugin-access.json. Utvidelsene er deaktivert.",
+            );
+            return list.child(
+                div()
+                    .id("access-error")
+                    .role(Role::Alert)
+                    .aria_label(error)
+                    .text_color(cx.theme().danger)
+                    .child(error),
+            );
+        };
         let workspace = cx.weak_entity();
-        let targets: Vec<_> = registry
-            .native
-            .into_iter()
-            .map(|item| {
-                Rc::new(Target {
-                    root: root.clone(),
-                    item,
-                })
-            })
-            .collect();
-        window.open_dialog(cx, move |dialog, window, cx| {
-            let mut list = v_flex().w_full().gap_3().text_label()
-                .child(div().text_caption().text_color(cx.theme().muted_foreground).child(root.display().to_string()))
-                .child(lang.text("Review access for this vault. Run enabled commands from the command palette.", "Vurder tilgang for dette hvelvet. Kjør aktiverte kommandoer fra kommandopaletten."))
-                .child(h_flex().child(Button::new("reload-plugins").small().label(lang.text("Reload", "Last på nytt"))
-                    .on_click({
-                        let workspace = workspace.clone();
-                        move |_, window, cx| {
-                            window.close_dialog(cx);
-                            let _ = workspace.update(cx, |ws, cx| ws.open_plugins(window, cx));
-                        }
-                    })));
-            if targets.is_empty() {
-                list = list.child(lang.text("No API v2 plugins found.", "Fant ingen utvidelser for API v2."));
-            }
-            for (i, error) in registry.errors.iter().enumerate() {
-                let text = error.text(lang);
-                list = list.child(div().id(("plugin-error", i)).role(Role::Alert).aria_label(text.clone()).text_color(cx.theme().danger).child(text));
-            }
-            if let Ok(access) = &access {
-                for (i, target) in targets.iter().enumerate() {
-                    let choices = access.choices(&root, &target.item);
-                    let status = if access.changed(&root, &target.item) {
-                        lang.text("Changed · review update", "Endret · se gjennom oppdateringen")
-                    } else if choices.enabled() {
-                        lang.text("Enabled", "Aktivert")
-                    } else {
-                        lang.text("Disabled", "Deaktivert")
-                    };
-                    let label = target.label(lang);
-                    let review = lang.text("Review…", "Se gjennom…");
-                    let target = target.clone();
-                    let workspace = workspace.clone();
-                    list = list.child(h_flex().w_full().gap_2()
-                        .child(v_flex().flex_1().min_w_0()
-                            .child(div().font_semibold().child(label.clone()))
-                            .child(div().text_caption().text_color(cx.theme().muted_foreground).child(status)))
-                        .child(Button::new(("review-plugin", i)).small().label(review)
+        for (i, target) in listing.targets.iter().enumerate() {
+            let choices = access.choices(&root, &target.item);
+            let status = if access.changed(&root, &target.item) {
+                lang.text(
+                    "Changed · review update",
+                    "Endret · se gjennom oppdateringen",
+                )
+            } else if choices.enabled() {
+                lang.text("Enabled", "Aktivert")
+            } else {
+                lang.text("Disabled", "Deaktivert")
+            };
+            let label = target.label(lang);
+            let review = lang.text("Review…", "Se gjennom…");
+            let target = target.clone();
+            let workspace = workspace.clone();
+            list = list.child(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().font_medium().child(label.clone()))
+                            .child(div().text_caption().text_color(muted).child(status)),
+                    )
+                    .child(
+                        Button::new(("review-plugin", i))
+                            .small()
+                            .label(review)
                             .accessibility_label(format!("{review} {label} · {status}"))
                             .on_click(move |_, window, cx| {
-                                window.close_dialog(cx);
-                                PluginForm::open(workspace.clone(), target.clone(), choices.clone(), None, lang, window, cx);
-                            })));
-                }
-            } else {
-                let error = lang.text("Could not read plugin-access.json. Plugins are disabled.", "Kunne ikke lese plugin-access.json. Utvidelsene er deaktivert.");
-                list = list.child(div().id("access-error").role(Role::Alert).aria_label(error).text_color(cx.theme().danger).child(error));
-            }
-            dialog.named_dialog(lang.text("Manage plugins", "Administrer utvidelser"), DialogSize::Medium, lang, cx)
-                .child(list.max_h(px(450.).min(window.viewport_size().height - px(170.))).overflow_y_scrollbar())
-        });
+                                PluginForm::open(
+                                    workspace.clone(),
+                                    target.clone(),
+                                    choices.clone(),
+                                    None,
+                                    lang,
+                                    window,
+                                    cx,
+                                );
+                            }),
+                    ),
+            );
+        }
+        list
     }
 }
 
@@ -348,11 +434,10 @@ impl PluginForm {
         window.close_dialog(cx);
         workspace.update(cx, |ws, cx| {
             ws.palette_sections.clear();
-            if self.view.is_none() {
-                ws.open_plugins(window, cx);
-            } else {
-                ws.refocus(window, cx);
-            }
+            // The list on the Extensions page reads the new grants.
+            ws.plugin_listing = None;
+            ws.refocus(window, cx);
+            cx.notify();
         });
     }
 }

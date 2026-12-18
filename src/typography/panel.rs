@@ -1,53 +1,35 @@
 use super::{Choices, Session};
 use crate::workspace_design::TypeScale as _;
-use crate::{
-    app::Workspace,
-    preview,
-    settings::{Language, Settings},
-};
+use crate::{app::Workspace, preview, settings::Settings};
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Disableable, IndexPath, Sizable};
 use gpui_kit::*;
 
-fn title(lang: Language) -> &'static str {
-    lang.text("Writing typography…", "Skrift og sideoppsett…")
-}
-
-pub(crate) fn entry(workspace: WeakEntity<Workspace>, language: Language) -> Button {
-    Button::new("writing-typography")
-        .small()
-        .label(title(language))
-        .on_click(move |_, window, cx| open(workspace.clone(), window, cx))
-}
-
-pub(crate) fn open(workspace: WeakEntity<Workspace>, window: &mut Window, cx: &mut App) {
-    window.defer(cx, move |window, cx| {
-        let Some(ws) = workspace.upgrade() else {
-            return;
-        };
-        let language = ws.read(cx).preference_settings(cx).language;
-        let panel = cx.new(|cx| {
+/// Fonts, levels, page and fallbacks with a live sample, as a page of the
+/// settings window.
+pub(crate) fn panel(
+    workspace: WeakEntity<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyView> {
+    workspace.upgrade()?;
+    Some(
+        cx.new(|cx| {
             let mut panel = Panel {
                 workspace,
                 session: Session::default(),
                 section: 0,
                 rows: Vec::new(),
+                shown: None,
                 notice: String::new(),
             };
             panel.controls(window, cx);
             panel
-        });
-        ws.update(cx, |ws, cx| {
-            ws.open_settings_detail(
-                title(language).trim_end_matches('…'),
-                panel.into(),
-                window,
-                cx,
-            )
-        });
-    });
+        })
+        .into(),
+    )
 }
 
 // A select also confirms its existing value. Preserve implicit defaults so
@@ -86,6 +68,9 @@ struct Panel {
     session: Session,
     section: usize,
     rows: Vec<(&'static str, Vec<Field>)>,
+    /// The choices the selectors were made from. Other controls on the
+    /// same settings page change some of them too.
+    shown: Option<Choices>,
     notice: String,
 }
 
@@ -95,6 +80,7 @@ impl Panel {
             return;
         };
         let s = ws.read(cx).preference_settings(cx).clone();
+        self.shown = Some(Choices::from(&s));
         let t = &s.typography;
         let l = s.language;
         let auto = l.text("Auto", "Auto");
@@ -379,6 +365,8 @@ impl Panel {
             patch(&mut settings);
             let next = Choices::from(&settings);
             if next != before {
+                // The selector that was used already shows the new value.
+                self.shown = Some(next.clone());
                 self.session.record(before, next);
                 ws.apply_preference_settings(settings, window, cx);
             }
@@ -440,10 +428,17 @@ impl Panel {
 }
 
 impl Render for Panel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Beside each other when the settings window has the room.
+        let wide = window.viewport_size().width >= px(900.);
         let Some(ws) = self.workspace.upgrade() else {
             return div();
         };
+        // A size or a font chosen elsewhere on the page must show here too.
+        let current = Choices::from(ws.read(cx).preference_settings(cx));
+        if self.shown.as_ref() != Some(&current) {
+            self.controls(window, cx);
+        }
         let ws = ws.read(cx);
         let s = ws.preference_settings(cx);
         let l = s.language;
@@ -525,12 +520,8 @@ impl Render for Panel {
             }
             controls = controls.child(row);
         }
-        let mut view = v_flex()
-            .w_full()
-            .flex_none()
+        let choices = v_flex()
             .gap_3()
-            .pt_1()
-            .pb_4()
             .child(
                 h_flex()
                     .w_full()
@@ -579,60 +570,74 @@ impl Render for Panel {
                             }
                         }))
                 }),
-            ))
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .pt_3()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_label()
-                            .font_semibold()
-                            .child(l.text("Preview", "Forhåndsvisning")),
-                    )
-                    .child(
-                        Button::new("save-type")
-                            .small()
-                            .label(l.text("Save as snippet", "Lagre som utdrag"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(ws) = this.workspace.upgrade() {
-                                    this.notice = match super::save_snippet(
-                                        ws.read(cx).preference_settings(cx),
-                                        &crate::style_snippets::snippets_dir(),
-                                    ) {
-                                        Ok(name) => {
-                                            ws.update(cx, |ws, cx| ws.reload_style_snippets(cx));
-                                            format!("{} {name}", l.text("Saved", "Lagret"))
-                                        }
-                                        Err(_) => l
-                                            .text(
-                                                "Could not save snippet.",
-                                                "Kunne ikke lagre utdraget.",
-                                            )
-                                            .to_string(),
-                                    };
-                                    cx.notify();
-                                }
-                            })),
-                    ),
-            );
+            ));
+        let mut sample = v_flex().gap_2().child(
+            h_flex()
+                .flex_wrap()
+                .gap_1()
+                .justify_between()
+                .child(
+                    div()
+                        .text_label()
+                        .font_semibold()
+                        .child(l.text("Preview", "Forhåndsvisning")),
+                )
+                .child(
+                    Button::new("save-type")
+                        .small()
+                        .label(l.text("Save as snippet", "Lagre som utdrag"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(ws) = this.workspace.upgrade() {
+                                this.notice = match super::save_snippet(
+                                    ws.read(cx).preference_settings(cx),
+                                    &crate::style_snippets::snippets_dir(),
+                                ) {
+                                    Ok(name) => {
+                                        ws.update(cx, |ws, cx| ws.reload_style_snippets(cx));
+                                        format!("{} {name}", l.text("Saved", "Lagret"))
+                                    }
+                                    Err(_) => l
+                                        .text(
+                                            "Could not save snippet.",
+                                            "Kunne ikke lagre utdraget.",
+                                        )
+                                        .to_string(),
+                                };
+                                cx.notify();
+                            }
+                        })),
+                ),
+        );
         if !self.notice.is_empty() {
-            view = view.child(
+            sample = sample.child(
                 div()
                     .text_label()
                     .text_color(cx.theme().link)
                     .child(self.notice.clone()),
             );
         }
-        view.child(div().text_caption().text_color(muted).child(l.text(
-            "Style snippets can override these choices.",
-            "Stilutdrag kan overstyre disse valgene.",
-        )))
-        .child(self.sample(ws, cx))
+        let sample = sample
+            .child(div().text_caption().text_color(muted).child(l.text(
+                "Style snippets can override these choices.",
+                "Stilutdrag kan overstyre disse valgene.",
+            )))
+            .child(self.sample(ws, cx));
+        if wide {
+            h_flex()
+                .w_full()
+                .flex_none()
+                .items_start()
+                .gap_5()
+                .child(choices.w(px(330.)).flex_none())
+                .child(sample.flex_1().min_w_0())
+        } else {
+            v_flex()
+                .w_full()
+                .flex_none()
+                .gap_3()
+                .child(choices)
+                .child(sample.border_t_1().border_color(cx.theme().border).pt_3())
+        }
     }
 }
 

@@ -4,8 +4,10 @@
 
 ## Compare and install
 
-1. Open a vault. Press **⌘K → Open tools → Plugin directory…**. If Tools
-   is hidden, turn on **Show developer tools** in Settings.
+1. Open a vault. Open **Settings → Extensions** and find **Plugin
+   directory**. **Manage extensions…** in Tools opens the same page. If the
+   row is missing, turn on **Show developer tools** under **Toolbars and
+   status bar**.
 2. Choose **Open catalog…** and select a local JSON file. Search in English
    or Norwegian by name, author, purpose, platform, access or release.
    The [sample](fixtures/plugin-directory.json) is a synthetic test catalog.
@@ -14,9 +16,9 @@
    does not authenticate the source. Choose a file you trust.
 4. Choose **Review installation…** to see the destination and actual
    commands. **Cancel** or Escape leaves files and permissions alone.
-   **Install** copies the reviewed manifest to this vault and opens
-   **Manage plugins** with the plugin disabled.
-5. Choose **Review…**, grant only the permissions you want and choose
+   **Install** copies the reviewed manifest to this vault. The plugin
+   appears under **Plugins** on the same page, disabled.
+5. Choose **Review…** there, grant only the permissions you want and choose
    **Enable**. Select a command from **⌘K** to run it. **Deny** leaves
    it inactive. **Disable** removes commands and keeps saved options.
 
@@ -32,10 +34,10 @@ API v2 packages. [V1 tools](extensions.md) keep their own launch workflow.
   which requests were added or removed. These compare the two manifests.
   **Update** clears previous grants. Matching settings survive. Review
   permissions again before enabling.
-- Choose **Plugin directory… → Previous versions** without a catalog to
+- Choose **Plugin directory → Previous versions** without a catalog to
   review a saved version of an installed plugin. **Restore** also requires
   fresh approval. A restored release can be updated again.
-- **Manage plugins → Review… → Remove… → Confirm removal** moves the
+- **Plugins → Review… → Remove… → Confirm removal** moves the
   manifest into a `removed-*` folder and clears its approvals and options.
   Saved versions stay inactive. Notes, frontmatter and any text you
   previously inserted remain in place.
@@ -49,7 +51,7 @@ in `.rista/plugins/previous/<id>-<version>.json`. Each folder has a
 An unreadable file, a conflicting backup or a changed installation can
 block an update. Check the files, reopen the directory and review again.
 If the active manifest itself is damaged, preserve it outside the plugins
-folder and copy back a known good backup, then review in Manage plugins.
+folder and copy back a known good backup, then review it under **Plugins**.
 The directory never replaces a user-wide plugin or a v1 tool.
 
 ## Submit and maintain entries
@@ -108,14 +110,15 @@ language, keyboard and accessibility observations alongside the results.
   plugin. Compare the sample notes and YAML against the untouched copy.
 - [ ] Try safe mode. Repeat in Graphite Night with English and Graphite Day
   with Norwegian. Check Tab, Shift-Tab, Space, Escape, focus returning to
-  the prior dialog and accessible names for search, versioned review
+  Settings and accessible names for search, versioned review
   buttons, permission changes and errors. Compare launch and palette
   opening before and after installation. Measure catalog opening separately.
 
 # Lokal utvidelseskatalog
 
-Åpne et hvelv og velg **⌘K → Åpne verktøy → Utvidelseskatalog… → Åpne
-katalog…**. Hvis valget mangler, slår du på utviklerverktøy i innstillingene.
+Åpne et hvelv og velg **Innstillinger → Utvidelser → Utvidelseskatalog →
+Åpne katalog…**. Hvis raden mangler, slår du på utviklerverktøy under
+**Verktøylinjer og statuslinje**.
 Velg en lokal JSON-fil du stoler på. [Eksempelkatalogen](fixtures/plugin-directory.json)
 inneholder fem fiktive oppføringer. Søk etter `havneoppgave` for å sammenligne
 to versjoner. Katalogen fungerer uten nett. Rísta bekrefter ikke hvem som
@@ -123,7 +126,7 @@ har laget utvidelsen.
 
 **Se gjennom installasjonen…** viser målfil, handlinger og tilganger.
 **Avbryt** eller Escape lar alt være uendret. **Installer** legger filen
-i hvelvet. Velg **Administrer utvidelser → Se gjennom…**, merk ønskede
+i hvelvet. Velg **Se gjennom…** under **Programtillegg** på samme side, merk ønskede
 tilganger og velg **Aktiver**. Kjør kommandoer fra **⌘K**.
 **Deaktiver** beholder lagrede valg. **Fjern… → Bekreft fjerning** flytter
 filen til en undermappe og fjerner tilganger og valg. Notatene beholdes.

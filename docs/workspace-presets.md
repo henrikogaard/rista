@@ -1,6 +1,6 @@
 # Workspace presets
 
-Open a vault, then choose **Workspace presets** from the command palette (⌘K) or the **Workspace layouts** menu. Each vault has its own presets. Use **Load workspace layout** instead when you want to reopen a saved set of tabs.
+Open a vault, then choose **Workspace presets** from the command palette (⌘K), or open **Settings → Workspace → Workspace presets → Choose…**. The presets are a page of [Settings](settings.md). Each vault has its own presets. Use **Saved layouts** on the Workspace page instead when you want to reopen a saved set of tabs. The layouts button in the toolbar and **Load workspace layout** in the command palette open that list.
 
 | Preset | Starting point |
 |---|---|
@@ -12,11 +12,11 @@ Open a vault, then choose **Workspace presets** from the command palette (⌘K) 
 
 Select a name to preview the arrangement at the current window width. The miniature shows the sidebar sections, the focused pane’s view and the inspector’s groups and active tabs. Heights of panels that grow with note content are approximate. The preview lists which controls will appear or disappear. At smaller sizes, some controls move into overflow menus and the sidebar may fold away.
 
-**Apply** switches to a preset. Adjust the view, controls or sidebar style and choose **Save and apply** to update it. To keep both versions, open **Manage**, enter a new name and choose **Save and use copy**. **Cancel** or Escape leaves the workspace unchanged.
+**Apply** switches to a preset and the page stays open, with **Applied to this window** beside the button. Adjust the view, controls or sidebar style and choose **Save and apply** to update it. To keep both versions, open **Manage**, enter a new name and choose **Save and use copy**. Leaving the page or closing Settings with Escape before applying leaves the workspace unchanged.
 
-For a more detailed arrangement, use **Arrange panels** and the toolbar settings first. In the picker, select a preset and choose **Use current layout** to capture panel order, tabs, sizes, toolbar pins and their order, visibility, the current note view and sidebar styling. Save a copy to keep your original preset.
+For a more detailed arrangement, use the **Panels** and **Toolbars and status bar** pages first. Back on the presets page, select a preset and choose **Use current layout** to capture panel order, tabs, sizes, toolbar pins and their order, visibility, the current note view and sidebar styling. Save a copy to keep your original preset.
 
-**Reset preset** puts the starting arrangement back in the preview. You can still cancel. **Undo last apply** restores both the previous arrangement and the changed preset, including after a restart. Undoing creation of a copy removes that copy. There is one undo step per vault.
+**Reset preset** puts the starting arrangement back in the preview. Nothing changes until you apply it. **Undo last apply** restores both the previous arrangement and the changed preset, including after a restart. Undoing creation of a copy removes that copy. There is one undo step per vault.
 
 ## Share a setup
 
@@ -32,7 +32,7 @@ Choose **Manage → Import setup…** in the destination vault. Review the minia
 
 If both named themes and their required fonts are installed, select **Use themes in this vault** to apply the pair. Otherwise the current themes stay in place. The app's default themes and the light or dark appearance selection stay unchanged.
 
-The suggested name avoids built-ins, existing presets and saved layouts. Repeated imports get separate names. **Cancel** or Escape leaves the vault alone. To reverse an import after applying it, reopen **Workspace presets** and choose **Undo last apply**. This removes only the new copy and restores the previous arrangement and any themes the import changed.
+The suggested name avoids built-ins, existing presets and saved layouts. Repeated imports get separate names. **Back** returns to the presets and leaves the vault alone, and so does closing Settings with Escape. To reverse an import after applying it, reopen **Workspace presets** and choose **Undo last apply**. This removes only the new copy and restores the previous arrangement and any themes the import changed.
 
 ### Compatibility and local checks
 
@@ -44,4 +44,4 @@ For a repeatable check, use a scratch copy of [Private Archive](fixtures/workspa
 
 A preset affects the current window and changes the view only in the focused pane. Other splits and tabs stay in place. Each view keeps its own scroll position. Your choice of expanded, collapsed or hidden note properties stays in effect. Switching leaves note contents, editor history and the ordinary autosave schedule alone. Open Home, Quick capture, the terminal or another tool explicitly when needed.
 
-Presets are stored under `workspace_presets` in the local settings file, keyed by vault path. The catalog does not contain note contents or tab paths. The existing `workspace_layouts` catalog is separate. If another window changes the same vault’s presets while the picker is open, reopen it before applying changes.
+Presets are stored under `workspace_presets` in the local settings file, keyed by vault path. The catalog does not contain note contents or tab paths. The existing `workspace_layouts` catalog is separate. If another window changes the same vault’s presets while the page is open, open it again before applying changes.
