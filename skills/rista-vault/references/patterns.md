@@ -75,6 +75,6 @@ original block. Offer a separate declarative report only if the author can
 compare its results. When no equivalent exists, name the lost behavior and
 leave that workflow in place. Never run scripts to discover their output.
 
-For detailed syntax see the [compatibility guide](https://github.com/henrikogaard/rista/blob/v0.5.0/docs/vault-settings-import.md),
-[reports](https://github.com/henrikogaard/rista/blob/v0.5.0/docs/structured-reports.md)
-and [Coast Journal](https://github.com/henrikogaard/rista/tree/v0.5.0/docs/fixtures/Coast%20Journal).
+For detailed syntax see the [compatibility guide](https://github.com/henrikogaard/rista/blob/v0.6.0/docs/vault-settings-import.md),
+[reports](https://github.com/henrikogaard/rista/blob/v0.6.0/docs/structured-reports.md)
+and [Coast Journal](https://github.com/henrikogaard/rista/tree/v0.6.0/docs/fixtures/Coast%20Journal).

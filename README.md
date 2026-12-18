@@ -291,7 +291,7 @@ sharing a note.
 
 [Download the latest release](https://github.com/henrikogaard/rista/releases/latest)
 for **Apple Silicon Macs**. The bundle declares macOS 13 as its minimum.
-Development builds for 0.5.0 were tested on macOS 27.
+Development builds for 0.6.0 were tested on macOS 27.
 See the [Linux and Windows guide](docs/native-desktop.md) for experimental builds and remaining desktop checks.
 
 Native [iPhone](docs/iphone.md), [iPad](docs/ipad.md) and
