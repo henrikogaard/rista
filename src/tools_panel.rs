@@ -84,14 +84,18 @@ impl Workspace {
         let tools = self.tool_launchers(registry.plugins);
         let language = self.settings.language;
         let failed = registry.errors.len();
+        let root = self.vault.read(cx).root.clone();
         // Why each one failed, so a broken manifest can be mended from here.
+        // The file is told from the vault, with every folder kept.
         let errors: Vec<SharedString> = registry
             .errors
             .iter()
             .take(8)
-            .map(|error| error.text(language).into())
+            .map(|error| {
+                let file = crate::dialogs::whole_path(&error.path, root.as_deref());
+                error.text_naming(&file, language).into()
+            })
             .collect();
-        let root = self.vault.read(cx).root.clone();
         let place = context.as_deref().map(|path| {
             root.as_deref()
                 .and_then(|root| path.strip_prefix(root).ok())

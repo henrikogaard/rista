@@ -87,6 +87,17 @@ fn held(before: Option<Toast>, held: Option<Toast>, new_problem: bool) -> Option
     before.filter(Toast::stays).or(held)
 }
 
+/// The card shown and the card held once an offer among them is answered.
+/// A card the offer covered comes back, as when the offer is closed.
+fn without_offer(shown: Option<Toast>, held: Option<Toast>) -> (Option<Toast>, Option<Toast>) {
+    let offer = |toast: &Toast| toast.tone == Tone::Offer;
+    let held = held.filter(|toast| !offer(toast));
+    match shown {
+        Some(toast) if offer(&toast) => (held, None),
+        shown => (shown, held),
+    }
+}
+
 impl Workspace {
     /// Say what just happened. Long messages stay longer.
     pub(crate) fn note_status(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -115,8 +126,8 @@ impl Workspace {
         self.show_toast(toast, cx);
     }
 
-    /// Offer something the app found by itself. The card waits to be answered,
-    /// and writing on puts it away.
+    /// Offer something the app found by itself. The card waits to be answered
+    /// or closed, also while the person writes.
     pub(crate) fn note_offer(
         &mut self,
         message: impl Into<SharedString>,
@@ -170,6 +181,22 @@ impl Workspace {
         {
             self.put_note_away();
         }
+    }
+
+    /// What an offer pointed to has been opened another way, so the offer is
+    /// answered: it leaves, also from under a note that covers it.
+    pub(super) fn offer_answered(&mut self) {
+        // The card that returns must not meet an older timer. A note that
+        // covers the offer keeps its own.
+        if self
+            .status_note
+            .as_ref()
+            .is_some_and(|toast| toast.tone == Tone::Offer)
+        {
+            self.status_epoch += 1;
+        }
+        (self.status_note, self.status_held) =
+            without_offer(self.status_note.take(), self.status_held.take());
     }
 
     /// Nothing said so far concerns what is open now.
@@ -277,7 +304,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{held, Toast, Tone, ACTION_TIME};
+    use super::{held, without_offer, Toast, Tone, ACTION_TIME};
     use std::rc::Rc;
 
     #[test]
@@ -315,6 +342,26 @@ mod tests {
             kept.map(|toast| toast.message.to_string()).as_deref(),
             Some("Could not save")
         );
+    }
+
+    #[test]
+    fn an_answered_offer_leaves_from_on_top_and_from_under_a_note() {
+        let offer = || Some(Toast::new("Settings found", Tone::Offer));
+        let note = || Some(Toast::new("Saved", Tone::Note));
+        let problem = || Some(Toast::new("Could not save", Tone::Problem));
+        let said = |toast: &Option<Toast>| toast.as_ref().map(|toast| toast.message.to_string());
+        // On top of a problem: the problem comes back.
+        let (shown, held) = without_offer(offer(), problem());
+        assert_eq!(said(&shown).as_deref(), Some("Could not save"));
+        assert!(held.is_none());
+        // Under a note: the note stays, and nothing returns after it.
+        let (shown, held) = without_offer(note(), offer());
+        assert_eq!(said(&shown).as_deref(), Some("Saved"));
+        assert!(held.is_none());
+        // With no offer, both cards are as they were.
+        let (shown, held) = without_offer(note(), problem());
+        assert_eq!(said(&shown).as_deref(), Some("Saved"));
+        assert_eq!(said(&held).as_deref(), Some("Could not save"));
     }
 
     #[test]
