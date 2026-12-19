@@ -1841,6 +1841,12 @@ impl Render for AgentPanel {
                                     .manifest_id
                                     .as_deref()
                                     .unwrap_or(self.tr(cx, "Built-in", "Innebygd"));
+                                // Found on this computer. Whether it is signed
+                                // in is known only once it has started.
+                                let state = format!(
+                                    "{source} · {}",
+                                    self.tr(cx, "Installed", "Installert")
+                                );
                                 let name = choice.agent.name.text(language).to_string();
                                 let is_selected = current_choice
                                     .is_some_and(|selected| selected.same_agent(choice));
@@ -1849,7 +1855,7 @@ impl Render for AgentPanel {
                                     .xsmall()
                                     .w_full()
                                     .min_h(px(28.))
-                                    .accessibility_label(name.clone())
+                                    .accessibility_label(format!("{name} · {state}"))
                                     .child(
                                         h_flex()
                                             .flex_1()
@@ -1870,7 +1876,7 @@ impl Render for AgentPanel {
                                                     .text_caption()
                                                     .text_color(theme.muted_foreground)
                                                     .truncate()
-                                                    .child(source.to_owned()),
+                                                    .child(state),
                                             )
                                             .when(is_selected, |row| {
                                                 row.child(
@@ -1905,25 +1911,58 @@ impl Render for AgentPanel {
                             })),
                     )
                 })
+                // An agent that is not on this computer is listed too, and
+                // its row opens how to install it.
                 .when(has_missing, |content| {
-                    content.child(
-                        Button::new("agent-other-setup")
-                            .ghost()
-                            .small()
-                            .self_start()
-                            .label(if installed.is_empty() {
-                                language
-                                    .text("View setup instructions", "Vis installasjonsveiledning")
-                            } else {
-                                language.text(
-                                    "Show setup for other agents",
-                                    "Vis oppsett for andre agenter",
+                    let missing = discovery.map_or(&[][..], |discovery| &discovery.missing);
+                    let state = language.text("Not installed", "Ikke installert");
+                    content.child(v_flex().gap_0p5().children(missing.iter().enumerate().map(
+                        |(index, choice)| {
+                            let name = choice.agent.name.text(language).to_string();
+                            Button::new(("agent-missing", index))
+                                .ghost()
+                                .xsmall()
+                                .w_full()
+                                .min_h(px(28.))
+                                .accessibility_label(format!("{name} · {state}"))
+                                .child(
+                                    h_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .justify_between()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_label()
+                                                .text_color(theme.muted_foreground)
+                                                .child(name),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_caption()
+                                                .text_color(theme.muted_foreground)
+                                                .truncate()
+                                                .child(state),
+                                        ),
                                 )
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.show_missing_setup(window, cx)
-                            })),
-                    )
+                                .tooltip(
+                                    language.text(
+                                        "View setup instructions",
+                                        "Vis installasjonsveiledning",
+                                    ),
+                                )
+                                .on_click(cx.listener({
+                                    let choice = choice.clone();
+                                    move |this, _, window, cx| {
+                                        this.show_setup(std::slice::from_ref(&choice), window, cx)
+                                    }
+                                }))
+                        },
+                    )))
                 });
             for error in errors.iter().take(6) {
                 content = content.child(
@@ -2235,8 +2274,9 @@ impl Render for AgentPanel {
                                             .into_any_element(),
                                         TranscriptItem::Message(text) => {
                                             let copy_text = text.clone();
-                                            let md_style = markdown_style(cx)
-                                                .with_foreground(theme.foreground.opacity(0.92));
+                                            // The answer is what is read. The steps
+                                            // and tools around it stay small and quiet.
+                                            let md_style = markdown_style(cx);
                                             v_flex()
                                                 .w_full()
                                                 .gap_1()
@@ -2247,7 +2287,7 @@ impl Render for AgentPanel {
                                                             text.clone(),
                                                         )
                                                         .style(md_style)
-                                                        .text_label()
+                                                        .text_prose()
                                                         .line_height(relative(1.5))
                                                         .selectable(true),
                                                     ),
@@ -2917,6 +2957,7 @@ impl AgentPanel {
                             })
                             .accessibility_label(format!("{} · {status_label}", tool.title))
                             .tooltip(tool.title.clone())
+                            .text_color(theme.muted_foreground)
                             .child(div().flex_1().min_w_0().truncate().child(tool.title))
                             .on_click(cx.listener({
                                 let id = id.to_string();
@@ -2972,6 +3013,12 @@ impl AgentPanel {
             .bg(cx.theme().group_box)
             .rounded(cx.theme().radius)
             .children(plan.into_iter().map(|entry| {
+                // Only the step in hand reads at full strength.
+                let ink = if entry.status == "in_progress" {
+                    cx.theme().foreground
+                } else {
+                    cx.theme().muted_foreground
+                };
                 h_flex()
                     .gap_2()
                     .items_start()
@@ -2984,7 +3031,7 @@ impl AgentPanel {
                         .size_3p5()
                         .text_color(cx.theme().muted_foreground),
                     )
-                    .child(div().text_caption().child(entry.content))
+                    .child(div().text_caption().text_color(ink).child(entry.content))
             }))
     }
 }

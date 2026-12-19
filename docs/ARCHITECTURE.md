@@ -22,7 +22,7 @@ helper and Share extension. The [release history](../CHANGELOG.md) records the i
 | `src/live_editor.rs` | Markdown blocks, focused block editor, folds and the floating selection toolbar. A fold is the line number of a heading or of a list item: a heading hides its section, an item hides the items nested under it (`fold_end`). |
 | `src/search.rs`, `src/search_query.rs`, `src/search_service.rs` | Vault search UI, query parsing, matching and replacement plans. |
 | `src/canvas.rs`, `src/canvas_view.rs`, `src/canvas_history.rs` | Loss-preserving JSON Canvas model, native board interaction, and per-document Canvas history. |
-| `src/vault.rs` | Vault indexing and the 250 ms filesystem watcher; note and image indexes include cached wikilink aliases. |
+| `src/vault.rs` | Vault indexing and the filesystem watcher; note and image indexes include cached wikilink aliases. |
 | `src/folder.rs`, `src/folder_dashboard.rs`, `src/folder_personal.rs` | Direct-child filesystem snapshots, folder introductions, dashboard rendering and breadcrumbs. `folder_dashboard.rs` also holds the page a tool is shown on. |
 | `src/agenda.rs`, `src/vault_care.rs`, `src/inbox_panel.rs` | The Tasks page, the Maintenance page with its four parts, and the Inbox page. |
 | `src/panel_layout.rs`, `src/panel_navigation.rs` | Stable panel identities, sidebar order, inspector groups, resizing and keyboard controls. `panel_layout.rs` owns the moves the Panels page offers: joining a section as a tab, taking a section of its own, and the single step an arrow takes between them. A move never switches a hidden panel on. |
@@ -88,7 +88,7 @@ views. Selecting an agent tab does not launch a process.
 
 Users can open a vault with **⌘⇧O** or a standalone Markdown file with **⌘O**. The app registers `.md` and `.markdown` documents for native opening. A `.ristaclip` document opens a review dialog. Application-level URL handling accepts file-open events, and Finder/Dock reopen events recreate a workspace after the final window has closed; no recovery click is required.
 
-A vault watcher observes filesystem changes with a 250 ms debounce. Watcher bursts route by path: content edits refresh only the touched notes through a per-note stamp cache (mtime + size) that also feeds the tag, task, alias, and backlink indexes, while new, removed, or renamed files trigger a full tree and index rebuild. The standalone-document poll runs every 500 ms but invalidates only when the observed file metadata changes; it does not force an unconditional full content read or render each interval.
+A vault watcher observes filesystem changes and waits before it reads: 100 ms when the events so far are one indexed file written in place, and 250 ms when a file was added, removed or renamed or several files changed at once. Watcher bursts route by path: content edits refresh only the touched notes through a per-note stamp cache (mtime + size) that also feeds the tag, task, alias, and backlink indexes, while new, removed, or renamed files trigger a full tree and index rebuild. The standalone-document poll runs every 500 ms but invalidates only when the observed file metadata changes; it does not force an unconditional full content read or render each interval.
 
 The [task agenda](task-agenda.md) reads the same open-task index.
 `src/task_plan.rs` parses the Markdown suffix and computes the next date. It

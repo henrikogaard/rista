@@ -1105,8 +1105,8 @@ impl ColumnMenu {
                                     field: lang.text("Expression", "Uttrykk"),
                                     start: source.clone(),
                                     hint: Some(lang.text(
-                                        "Leave it empty to delete the formula.",
-                                        "La feltet stå tomt for å slette formelen.",
+                                        "Leave it empty to delete the formula. Functions: if(test, then, else), round, floor, ceil, abs, sum, avg, min, max, count, today(), now(), date, dateAdd, format, link. Text has .contains(), .lower(), .upper(), .replace() and .split(). A list has .contains(), .join(), .slice(), .sort() and .unique().",
+                                        "La feltet stå tomt for å slette formelen. Funksjoner: if(test, så, ellers), round, floor, ceil, abs, sum, avg, min, max, count, today(), now(), date, dateAdd, format, link. Tekst har .contains(), .lower(), .upper(), .replace() og .split(). En liste har .contains(), .join(), .slice(), .sort() og .unique().",
                                     )),
                                     action: lang.text("Save", "Lagre"),
                                 },
@@ -1239,8 +1239,8 @@ fn new_formula(this: &Entity<BaseView>, lang: Language, window: &mut Window) {
                 (lang.text("Expression", "Uttrykk"), expression.clone()),
             ],
             hint: Some(lang.text(
-                "An expression uses properties, such as price * 2.",
-                "Et uttrykk bruker egenskaper, for eksempel pris * 2.",
+                "An expression uses properties, such as price * 2. Functions: if(test, then, else), round, floor, ceil, abs, sum, avg, min, max, count, today(), now(), date, dateAdd, format, link. Text has .contains(), .lower(), .upper(), .replace() and .split(). A list has .contains(), .join(), .slice(), .sort() and .unique().",
+                "Et uttrykk bruker egenskaper, for eksempel pris * 2. Funksjoner: if(test, så, ellers), round, floor, ceil, abs, sum, avg, min, max, count, today(), now(), date, dateAdd, format, link. Tekst har .contains(), .lower(), .upper(), .replace() og .split(). En liste har .contains(), .join(), .slice(), .sort() og .unique().",
             )),
             action: lang.text("Add column", "Legg til kolonne"),
             language: lang,

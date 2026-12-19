@@ -29,6 +29,9 @@ struct SiteDialog {
 impl Workspace {
     pub(super) fn open_site_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let l = self.settings.language;
+        let note = self
+            .active_document_path(cx)
+            .filter(|path| crate::folder::home::is_note(path));
         let vault = self.vault.read(cx);
         let Some(root) = vault.root.as_deref().and_then(|p| p.canonicalize().ok()) else {
             self.note_status(l.text("Open a vault first", "Åpne et hvelv først"), cx);
@@ -36,21 +39,27 @@ impl Workspace {
         };
         let filters = vault.ignore_filters.clone();
         let workspace = cx.weak_entity();
-        let view = cx.new(|_| SiteDialog {
-            workspace: workspace.clone(),
-            root,
-            filters,
-            scroll: ScrollHandle::new(),
-            language: l,
-            selection: Selection::default(),
-            dark: false,
-            review: None,
-            preview: None,
-            destination: None,
-            busy: false,
-            writing: false,
-            exported: false,
-            error: None,
+        let view = cx.new(|cx| {
+            let mut dialog = SiteDialog {
+                workspace: workspace.clone(),
+                root,
+                filters,
+                scroll: ScrollHandle::new(),
+                language: l,
+                selection: Selection::default(),
+                dark: false,
+                review: None,
+                preview: None,
+                destination: None,
+                busy: false,
+                writing: false,
+                exported: false,
+                error: None,
+            };
+            if let Some(note) = note {
+                dialog.start_with(note, cx);
+            }
+            dialog
         });
         window.open_dialog(cx, move |dialog, _, cx| {
             let workspace = workspace.clone();
@@ -144,6 +153,30 @@ impl SiteDialog {
                     Err(error) => this.error = Some(message(error, this.language)),
                 }
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Begins with the note in front as the only page and the home page,
+    /// when the site can hold it. A note that cannot be a page is left out
+    /// without a message: the reader has not asked for it.
+    fn start_with(&mut self, note: PathBuf, cx: &mut Context<Self>) {
+        let (root, filters) = (self.root.clone(), self.filters.clone());
+        cx.spawn(async move |this, cx| {
+            let started = smol::unblock(move || {
+                let mut selection = Selection::default();
+                selection.include(&root, &[note], &filters).ok()?;
+                selection.home = selection.notes.iter().next().cloned();
+                Some(selection)
+            })
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                // What the reader has chosen meanwhile stands.
+                if let Some(selection) = started.filter(|_| this.selection.notes.is_empty()) {
+                    this.selection = selection;
+                    cx.notify();
+                }
             });
         })
         .detach();

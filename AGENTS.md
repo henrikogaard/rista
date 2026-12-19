@@ -26,7 +26,7 @@ module boundaries and [the documentation index](docs/README.md) for features.
 | UI framework | GPUI via `gpui-kit` (`gpui-component` + `gpui-base`) |
 | Editor | `gpui_kit::component::input::Editor` (Rope + tree-sitter) |
 | Markdown preview | `gpui_kit::component::text::TextView` + `markdown` crate, custom `MarkdownPlugin`s |
-| File watching | `notify` crate, 250ms debounce |
+| File watching | `notify` crate, 100ms debounce for one note written in place, 250ms for a burst |
 | Settings | `serde`/`serde_json` under `directories` config dir |
 | Async | `smol` timers inside `cx.spawn` / `cx.spawn_in` |
 

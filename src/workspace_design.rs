@@ -66,6 +66,11 @@ pub(crate) trait TypeScale: Styled + Sized {
     fn text_label(self) -> Self {
         self.text_size(rems(12. / 13.))
     }
+
+    /// Text read at length inside a panel, such as an agent's answer.
+    fn text_prose(self) -> Self {
+        self.text_size(rems(14. / 13.))
+    }
 }
 
 impl<T: Styled> TypeScale for T {}

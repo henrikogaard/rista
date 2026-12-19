@@ -6,9 +6,10 @@ installation on the reader’s device is
 required. The resulting HTML works in a browser from disk or under a subfolder
 on a static host.
 
-1. Use **Add notes…** or **Add folder…**. A folder includes its visible Markdown
-   files and subfolders at that moment. Remove individual notes and choose
-   **Set as home** on one remaining note.
+1. The saved note in front is selected and is the home page when the window
+   opens. Use **Add notes…** or **Add folder…** for more. A folder includes its
+   visible Markdown files and subfolders at that moment. Remove individual
+   notes and choose **Set as home** on one remaining note.
 2. Choose a light or dark palette and a page list on the home page or every
    page. Every page has a Home link. Page titles use the first visible heading.
 3. **Review site** reads saved files. Check every source, public filename,

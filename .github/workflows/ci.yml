@@ -45,5 +45,9 @@ jobs:
       - name: Clippy (binary)
         run: cargo clippy -- -D warnings
 
+      # The probe is off in every other build, so nothing else compiles it.
+      - name: Clippy (performance probe)
+        run: cargo clippy --features perf-probe -- -D warnings
+
       - name: Tests
         run: cargo test
