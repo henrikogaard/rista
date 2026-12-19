@@ -192,7 +192,7 @@ impl Workspace {
                                     doc.resolve_comparison(path, local, disk, choice, window, cx)
                                 });
                                 if result.is_err() {
-                                    this.note_status(lang.text(
+                                    this.note_problem(lang.text(
                                         "Could not resolve safely. Compare again or save a copy.",
                                         "Kunne ikke løse konflikten trygt. Sammenlign på nytt eller lagre en kopi.",
                                     ), cx);
@@ -313,9 +313,9 @@ impl Workspace {
                             this.vault.update(cx, |vault, cx| vault.refresh_after_move(&changed, cx));
                             this.note_status(format!("{} · {}", lang.text("Files updated", "Filer oppdatert"), changed.len()), cx);
                         }
-                        Err(crate::note_composer::ComposeError::ExternalChange) => this.note_status(
+                        Err(crate::note_composer::ComposeError::ExternalChange) => this.note_problem(
                             lang.text("Check the move and save or resolve affected edits first.", "Kontroller flyttingen og lagre eller løs berørte endringer først."), cx),
-                        Err(err) => this.note_status(err.message(lang == Language::Norwegian), cx),
+                        Err(err) => this.note_problem(err.message(lang == Language::Norwegian), cx),
                     }
                 })))
             .child(Button::new("dismiss-move").ghost().small()

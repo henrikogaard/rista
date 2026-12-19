@@ -21,6 +21,14 @@ pub(super) fn flow(kind: &BlockKind) -> Flow {
     }
 }
 
+/// Whether the selection toolbar sits below the selected text instead of
+/// above it. Above, it covers the row before: fine over a paragraph, but not
+/// over a heading, and not over the title or the properties that sit above
+/// the first block of a note.
+pub(super) fn toolbar_below(first: bool, above: Option<Flow>) -> bool {
+    first || !matches!(above, Some(Flow::Item | Flow::Text | Flow::Rule))
+}
+
 /// `gap` is the space between the text of this row and the one above.
 pub(super) fn row_spacing<E: Styled>(el: E, gap: Option<f32>) -> E {
     let el = el.py(px(ROW_PAD));
@@ -466,8 +474,21 @@ impl LiveView {
 
 #[cfg(test)]
 mod tests {
-    use super::{anchor_top, BlockFont, BlockKind, Typography};
+    use super::{anchor_top, toolbar_below, BlockFont, BlockKind, Flow, Typography};
     use gpui_kit::{px, FontWeight};
+
+    #[test]
+    fn the_selection_toolbar_never_covers_a_title_or_the_properties() {
+        // The first block has the title or the property chips above it,
+        // whatever they were laid out as.
+        assert!(toolbar_below(true, None));
+        assert!(toolbar_below(true, Some(Flow::Text)));
+        assert!(toolbar_below(true, Some(Flow::Heading(1))));
+        // Further down it may cover a paragraph, never a heading.
+        assert!(!toolbar_below(false, Some(Flow::Text)));
+        assert!(!toolbar_below(false, Some(Flow::Item)));
+        assert!(toolbar_below(false, Some(Flow::Heading(2))));
+    }
 
     #[test]
     fn note_zoom_keeps_the_visible_text_within_a_rewrapped_paragraph() {

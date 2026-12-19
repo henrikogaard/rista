@@ -441,7 +441,7 @@ impl Workspace {
                     )
                 });
             if result.is_err() {
-                self.note_status(
+                self.note_problem(
                     self.tr(
                         "Could not create the introduction",
                         "Kunne ikke opprette introduksjonen",
@@ -589,7 +589,7 @@ impl Workspace {
                                             this.vault.update(cx, |v, cx| v.refresh(cx));
                                             this.open_folder_page(target, window, cx);
                                         }
-                                        Err(_) => this.note_status(
+                                        Err(_) => this.note_problem(
                                             this.tr(
                                                 "Could not create the folder",
                                                 "Kunne ikke opprette mappen",
@@ -1450,7 +1450,7 @@ impl Workspace {
             Ok(())
         })();
         if result.is_err() {
-            self.note_status(self.tr("Could not save this view. Check the introduction's YAML and any external-edit conflict.", "Kunne ikke lagre visningen. Kontroller YAML i introduksjonen og eventuelle konflikter med eksterne endringer."), cx);
+            self.note_problem(self.tr("Could not save this view. Check the introduction's YAML and any external-edit conflict.", "Kunne ikke lagre visningen. Kontroller YAML i introduksjonen og eventuelle konflikter med eksterne endringer."), cx);
             return;
         }
         self.folder = Some(self.load_folder_page(path, scroll, cx));

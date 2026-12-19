@@ -39,7 +39,8 @@ helper and Share extension. The [release history](../CHANGELOG.md) records the i
 | `src/properties.rs` | Frontmatter properties. |
 | `src/history.rs` | Vault-local history under `.rista/history` and trash. |
 | `src/graph.rs` | Note and link graph. |
-| `src/slash.rs` | Slash-command completions. |
+| `src/slash.rs`, `src/completion_menu.rs` | What to suggest after `/`, `[[`, `#` and `:`, and the menu that shows it. The editor's completion provider hands its rows to Rísta's own menu and answers the editor with none, so the library's menu never opens. The workspace root gives Return, Tab, the arrows and Escape to an open menu first. |
+| `src/toast.rs` | The message card above the status bar: a note that leaves by itself, a problem that stays, and one optional action. |
 | `src/emoji.rs` | Emoji support. |
 | `src/decorations.rs` | Editor decorations. |
 | `src/settings.rs`, `src/settings_panel.rs`, `src/scoped_preferences.rs` | App defaults, vault overrides, saved window state and the Settings window. `settings_panel/catalog.rs` lists every page and search entry, `settings_panel/navigation.rs` draws the categories, search and scope selector. Typography, vault preferences, transfer, presets, saved layouts, panels and plugins are pages of that window instead of dialogs. |

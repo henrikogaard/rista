@@ -57,7 +57,7 @@ impl Workspace {
                 })
             });
             if !matches!(result, Ok(Ok(()))) {
-                self.note_status(
+                self.note_problem(
                     self.tr(
                         "Could not check another window.",
                         "Kunne ikke kontrollere et annet vindu.",
@@ -79,19 +79,19 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if let Some(plan) = self.commit_move(&source, &destination, None, window, cx) {
+            let moved = plan.clone();
             self.move_undo.push(plan);
             let message = if source.file_name() == destination.file_name() {
-                self.tr(
-                    "Moved · Undo available in explorer",
-                    "Flyttet · Angre er tilgjengelig i filutforskeren",
-                )
+                self.tr("Moved", "Flyttet")
             } else {
-                self.tr(
-                    "Renamed · Undo available in explorer",
-                    "Navnet er endret · Angre er tilgjengelig i filutforskeren",
-                )
+                self.tr("Renamed", "Navnet er endret")
             };
-            self.note_status(message, cx);
+            self.note_action(
+                message,
+                self.tr("Undo", "Angre"),
+                move |this, window, cx| this.undo_this_move(&moved, window, cx),
+                cx,
+            );
         }
     }
 
@@ -119,7 +119,7 @@ impl Workspace {
             return None;
         }
         if crate::canvas::rejects_canvas_kind_change(source, destination, source.is_dir()) {
-            self.note_status(
+            self.note_problem(
                 self.tr(
                     "Renaming cannot convert between Canvas and text documents.",
                     "Et nytt filnavn kan ikke konvertere mellom Canvas- og tekstdokumenter.",
@@ -149,7 +149,7 @@ impl Workspace {
                     return None;
                 }
             }
-            self.note_status(
+            self.note_problem(
                 self.tr("Cannot rename this file.", "Kan ikke endre filnavnet."),
                 cx,
             );
@@ -188,7 +188,7 @@ impl Workspace {
                     ),
                     _ => error.message(self.settings.language == Language::Norwegian),
                 };
-                self.note_status(message, cx);
+                self.note_problem(message, cx);
                 return None;
             }
         };
@@ -413,6 +413,23 @@ impl Workspace {
             self.folder = Some(self.load_folder_page(path, page.scroll.clone(), cx));
         }
         self.persist_tabs(cx);
+    }
+
+    /// Undo `moved` if it is still the last move. A later move may have
+    /// touched the same files, so an older one is left to the explorer.
+    pub(super) fn undo_this_move(
+        &mut self,
+        moved: &Rc<crate::vault_move::MovePlan>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .move_undo
+            .last()
+            .is_some_and(|last| Rc::ptr_eq(last, moved))
+        {
+            self.undo_file_move(window, cx);
+        }
     }
 
     fn undo_file_move(&mut self, window: &mut Window, cx: &mut Context<Self>) {

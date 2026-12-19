@@ -18,9 +18,12 @@ pub(crate) fn folder_label(label: &'static str, path: &Path, editable: bool, cx:
     }
     let full = path.display().to_string();
     let visible = if editable {
-        path.file_name().unwrap_or(path.as_os_str())
+        path.file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy()
+            .into_owned()
     } else {
-        path.as_os_str()
+        crate::dialogs::shown_path(path, None)
     };
     row.child(
         div()
@@ -32,7 +35,7 @@ pub(crate) fn folder_label(label: &'static str, path: &Path, editable: bool, cx:
             .text_color(cx.theme().muted_foreground)
             .truncate()
             .text_ellipsis_start()
-            .child(visible.to_string_lossy().into_owned())
+            .child(visible)
             .tooltip(move |window, cx| {
                 // Constrain the text itself so even an unbroken path wraps.
                 let full = full.clone();

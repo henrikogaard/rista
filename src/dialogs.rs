@@ -623,6 +623,56 @@ pub(crate) fn home_path(path: &std::path::Path) -> String {
     tilde(path, home.as_deref())
 }
 
+/// A path to read, not to type: from the vault's own folder when it is
+/// inside the vault, else with `~`. A long one keeps both ends, because the
+/// start says which disk or account and the end says which file.
+///
+/// Not for a place where someone agrees to a path: use [`whole_path`] there.
+pub(crate) fn shown_path(path: &std::path::Path, vault: Option<&std::path::Path>) -> String {
+    shortened(&whole_path(path, vault))
+}
+
+/// As [`shown_path`], with every folder kept.
+pub(crate) fn whole_path(path: &std::path::Path, vault: Option<&std::path::Path>) -> String {
+    let inside = vault
+        .and_then(|root| path.strip_prefix(root).ok())
+        .filter(|rest| !rest.as_os_str().is_empty());
+    match inside {
+        Some(rest) => rest.display().to_string(),
+        None => home_path(path),
+    }
+}
+
+/// The longest path shown whole. Longer ones lose folders from the middle.
+const PATH_LENGTH: usize = 48;
+
+fn shortened(path: &str) -> String {
+    if path.chars().count() <= PATH_LENGTH {
+        return path.to_owned();
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    // `/Volumes/…` keeps its first folder, `~/…` its tilde.
+    let lead = if parts[0].is_empty() { 2 } else { 1 };
+    if parts.len() <= lead + 1 {
+        return path.to_owned();
+    }
+    let head = parts[..lead].join("/");
+    let mut used = head.chars().count() + 2;
+    let mut kept = 0;
+    for part in parts[lead..].iter().rev() {
+        let cost = part.chars().count() + 1;
+        if kept > 0 && used + cost > PATH_LENGTH {
+            break;
+        }
+        used += cost;
+        kept += 1;
+    }
+    if kept == parts.len() - lead {
+        return path.to_owned();
+    }
+    format!("{head}/…/{}", parts[parts.len() - kept..].join("/"))
+}
+
 /// The path someone wrote, with `~` read as their own folder.
 pub(crate) fn from_home_path(text: &str) -> std::path::PathBuf {
     let text = text.trim();
@@ -644,7 +694,7 @@ fn tilde(path: &std::path::Path, home: Option<&std::path::Path>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{command_line, tilde, DialogSize};
+    use super::{command_line, shortened, shown_path, tilde, whole_path, DialogSize};
     use std::path::Path;
 
     #[test]
@@ -666,6 +716,53 @@ mod tests {
             "/Users/someone-else"
         );
         assert_eq!(tilde(Path::new("/tmp/a"), None), "/tmp/a");
+    }
+
+    #[test]
+    fn a_path_in_the_vault_is_told_from_the_vault() {
+        let vault = Path::new("/Volumes/Data/Coast Journal");
+        assert_eq!(
+            shown_path(&vault.join("Logbook/Sound map.md"), Some(vault)),
+            "Logbook/Sound map.md"
+        );
+        // The vault itself, and anything outside it, keep their own place.
+        assert_eq!(
+            shown_path(vault, Some(vault)),
+            "/Volumes/Data/Coast Journal"
+        );
+        assert_eq!(shown_path(Path::new("/tmp/a.md"), Some(vault)), "/tmp/a.md");
+        // Where a path is agreed to, no folder is left out.
+        let deep = vault.join("Archive/2024/Field recordings/Outer islands/Herføl.md");
+        assert_eq!(
+            whole_path(&deep, Some(vault)),
+            "Archive/2024/Field recordings/Outer islands/Herføl.md"
+        );
+        assert_ne!(
+            shown_path(&deep, Some(vault)),
+            whole_path(&deep, Some(vault))
+        );
+    }
+
+    #[test]
+    fn a_long_path_keeps_both_ends() {
+        assert_eq!(shortened("~/Notes/Sound map.md"), "~/Notes/Sound map.md");
+        assert_eq!(
+            shortened("~/Library/Mobile Documents/iCloud~md~obsidian/Documents/Coast Journal"),
+            "~/…/iCloud~md~obsidian/Documents/Coast Journal"
+        );
+        assert_eq!(
+            shortened("/Volumes/Data/Archive/2024/Field recordings/Outer islands/Herføl.md"),
+            "/Volumes/…/Outer islands/Herføl.md"
+        );
+        // The last name stays whole however long it is.
+        let name = "a".repeat(60);
+        assert_eq!(
+            shortened(&format!("~/one/two/{name}")),
+            format!("~/…/{name}")
+        );
+        // Nothing to drop between the two ends.
+        let flat = format!("~/{name}");
+        assert_eq!(shortened(&flat), flat);
     }
 
     #[test]

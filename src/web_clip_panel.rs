@@ -20,7 +20,7 @@ impl Workspace {
                 view.update(cx, |this, cx| match result {
                     Ok(clip) => this.review_web_clip(clip, window, cx),
                     Err(error) => {
-                        this.note_status(error.message(this.settings.language).to_owned(), cx)
+                        this.note_problem(error.message(this.settings.language).to_owned(), cx)
                     }
                 })
             });
@@ -151,12 +151,13 @@ impl ClipForm {
                 window.close_dialog(cx);
                 let _ = self.workspace.update(cx, |workspace, cx| {
                     workspace.cli_refresh_vault(&root, cx);
-                    workspace.note_status(
-                        format!(
-                            "{} {}",
-                            self.language.text("Saved", "Lagret"),
-                            home_path(&path)
-                        ),
+                    let shown = crate::dialogs::shown_path(&path, Some(&root));
+                    workspace.note_action(
+                        format!("{} {shown}", self.language.text("Saved", "Lagret")),
+                        self.language.text("Open", "Åpne"),
+                        move |workspace, window, cx| {
+                            workspace.open_document(path.clone(), window, cx)
+                        },
                         cx,
                     );
                 });

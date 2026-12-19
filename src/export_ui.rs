@@ -170,7 +170,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if format == Format::Pdf && !cfg!(target_os = "macos") {
-            self.note_status(ExportError::Unsupported.message(self.settings.language), cx);
+            self.note_problem(ExportError::Unsupported.message(self.settings.language), cx);
             return;
         }
         let Some(doc) = self
@@ -554,6 +554,7 @@ impl Workspace {
                     }
                 }
             };
+            let exported = destination.clone();
             let result = match result {
                 Ok(bytes) => {
                     window
@@ -563,14 +564,14 @@ impl Workspace {
                 }
                 Err(error) => Err(error),
             };
-            let _ = view.update(window, |this, cx| {
-                this.note_status(
-                    match result {
-                        Ok(()) => language.text("Note exported", "Notatet er eksportert"),
-                        Err(error) => error.message(language),
-                    },
+            let _ = view.update(window, |this, cx| match result {
+                Ok(()) => this.note_action(
+                    language.text("Note exported", "Notatet er eksportert"),
+                    language.text("Show", "Vis"),
+                    move |_, _, cx| cx.reveal_path(crate::native_path::desktop(&exported)),
                     cx,
-                )
+                ),
+                Err(error) => this.note_problem(error.message(language), cx),
             });
         })
         .detach();

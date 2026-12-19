@@ -5,6 +5,7 @@ use crate::accessibility::{ActionExt, IconButtonExt};
 use crate::actions::*;
 use crate::bases;
 use crate::bookmarks::{BookmarkKind, DropTarget};
+use crate::completion_menu::{self, Key as MenuKey};
 use crate::daily_carryover::{self, CarryoverView};
 use crate::date_field::{DateField, DayPicked};
 use crate::dialogs::{
@@ -106,6 +107,8 @@ mod publish_ui;
 mod replace;
 #[path = "saved_workspaces.rs"]
 mod saved_workspaces;
+#[path = "toast.rs"]
+mod toast;
 #[path = "toolbars.rs"]
 mod toolbars;
 use toolbars::shortcut_tip;
@@ -350,7 +353,9 @@ pub struct Workspace {
     /// Keeps the date-picker dialog's Change subscription alive
     /// while it is open.
     date_sub: Option<Subscription>,
-    status_note: Option<SharedString>,
+    status_note: Option<toast::Toast>,
+    /// A problem that a later note covers. It returns when the note leaves.
+    status_held: Option<toast::Toast>,
     /// Bumped on every status update so an old expiry timer can't
     /// clear a newer note.
     status_epoch: u64,
@@ -589,7 +594,7 @@ fn table_divider(line: &str) -> bool {
 }
 
 /// Share the first readable lines between the picker and hover card.
-fn preview_lines(raw: &str, note_stem: Option<&str>, limit: usize) -> Vec<String> {
+pub(crate) fn preview_lines(raw: &str, note_stem: Option<&str>, limit: usize) -> Vec<String> {
     let mut lines = crate::folder::body(raw).lines().peekable();
     let mut fences = crate::properties::FenceTracker::default();
     let mut heading = None;
@@ -2158,6 +2163,7 @@ impl Workspace {
             prop_name_input,
             date_sub: None,
             status_note: None,
+            status_held: None,
             status_epoch: 0,
             recent: Vec::new(),
             closed_tabs: Vec::new(),
@@ -2352,7 +2358,7 @@ impl Workspace {
         this.focus_active_pane_after_mount(window, cx);
         this.queue_vault_settings_offer(window, cx);
         if missing_saved_path {
-            this.note_status(
+            this.note_problem(
                 this.tr(
                     "A saved editor tab could not be restored because its file is missing.",
                     "En lagret redigeringsfane kunne ikke gjenopprettes fordi filen mangler.",
@@ -2401,7 +2407,7 @@ impl Workspace {
                     "Could not save before closing. Your changes are still open.",
                     "Kunne ikke lagre før lukking. Endringene dine er fortsatt åpne.",
                 );
-                self.note_status(message, cx);
+                self.note_problem(message, cx);
                 false
             }
         }
@@ -2442,14 +2448,14 @@ impl Workspace {
         let root = match root.canonicalize() {
             Ok(root) if root.is_dir() => root,
             Ok(_) => {
-                self.note_status(
+                self.note_problem(
                     self.tr("That path is not a folder.", "Stien er ikke en mappe."),
                     cx,
                 );
                 return false;
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                self.note_status(
+                self.note_problem(
                     self.tr(
                         "Folder missing. Choose Open vault to locate it.",
                         "Finner ikke mappen. Velg Åpne hvelv for å finne den.",
@@ -2459,7 +2465,7 @@ impl Workspace {
                 return false;
             }
             Err(_) => {
-                self.note_status(
+                self.note_problem(
                     self.tr("Cannot access this folder.", "Får ikke tilgang til mappen."),
                     cx,
                 );
@@ -2467,7 +2473,7 @@ impl Workspace {
             }
         };
         if self.save_all(cx).is_err() {
-            self.note_status(
+            self.note_problem(
                 self.tr(
                     "Save your changes before switching vaults.",
                     "Lagre endringene før du bytter hvelv.",
@@ -2485,7 +2491,7 @@ impl Workspace {
                 .starts_with(&root)
         }) {
             if let Err(error) = crate::note_composer::recover_pending_transactions(&root) {
-                self.note_status(
+                self.note_problem(
                     error.message(self.settings.language == crate::settings::Language::Norwegian),
                     cx,
                 );
@@ -2543,7 +2549,7 @@ impl Workspace {
         self.settings.last_vault = Some(root.clone());
         self.remember_vault(&root);
         self.persist_settings(cx);
-        self.status_note = None;
+        self.clear_notes();
         self.open_folder_page(root, window, cx);
         if !self.restoring_session {
             self.queue_vault_settings_offer(window, cx);
@@ -2554,7 +2560,7 @@ impl Workspace {
 
     fn close_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Err(err) = self.save_all(cx) {
-            self.note_status(
+            self.note_problem(
                 self.settings.language.pick(
                     format!("Could not close the folder: {err}"),
                     format!("Kunne ikke lukke mappen: {err}"),
@@ -2593,61 +2599,9 @@ impl Workspace {
         self.file_menu_sub = None;
     }
 
-    /// Say what just happened in a small card above the status bar. Long
-    /// messages stay longer. A bumped epoch keeps an older timer from
-    /// clearing a newer message.
-    pub(crate) fn note_status(&mut self, msg: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.status_epoch += 1;
-        let epoch = self.status_epoch;
-        let msg = msg.into();
-        let shown = reading_time(&msg);
-        self.status_note = Some(msg);
-        cx.spawn(async move |this: WeakEntity<Self>, cx| {
-            smol::Timer::after(shown).await;
-            let _ = this.update(&mut *cx, |this, cx| {
-                if this.status_epoch == epoch {
-                    this.status_note = None;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
-    /// The message card. It never takes the keyboard; a click puts it away.
-    fn render_message(&self, message: SharedString, cx: &Context<Self>) -> impl IntoElement {
-        let ui = Metrics::get(cx);
-        let theme = cx.theme();
-        h_flex()
-            .absolute()
-            .bottom(ui.row + ui.inset)
-            .left_0()
-            .right_0()
-            .justify_center()
-            .child(
-                div()
-                    .id("status-message")
-                    .role(Role::Status)
-                    .aria_label(message.clone())
-                    .occlude()
-                    .max_w(px(460.))
-                    .px(ui.inset)
-                    .py(px(8.))
-                    .rounded(theme.radius_lg)
-                    .bg(theme.popover)
-                    .border_1()
-                    .border_color(theme.border)
-                    .shadow_md()
-                    .text_label()
-                    .text_color(theme.popover_foreground)
-                    .cursor_pointer()
-                    .child(message)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.status_note = None;
-                        cx.notify();
-                    })),
-            )
+    /// A path for a message: from the vault when inside it, else with `~`.
+    pub(crate) fn shown_path(&self, path: &Path, cx: &App) -> String {
+        crate::dialogs::shown_path(path, self.vault.read(cx).root.as_deref())
     }
 
     pub(crate) fn show_cli_results(
@@ -2818,7 +2772,7 @@ impl Workspace {
                                                 };
                                                 workspace.note_status(message, cx)
                                             }
-                                            Err(error) => workspace.note_status(
+                                            Err(error) => workspace.note_problem(
                                                 error.message(language).to_owned(),
                                                 cx,
                                             ),
@@ -3143,7 +3097,7 @@ impl Workspace {
         let index = self.doc_index_for_token(token)?;
         let doc = self.docs[index].entity.clone();
         if doc.update(cx, |doc, cx| doc.flush_and_save(cx)).is_err() {
-            self.note_status(
+            self.note_problem(
                 self.tr("Save failed; tab kept.", "Lagring feilet; fane beholdt."),
                 cx,
             );
@@ -3156,7 +3110,7 @@ impl Workspace {
             .ok()
             .filter(|path| path.is_file())
         else {
-            self.note_status(
+            self.note_problem(
                 self.tr(
                     "File unavailable; tab kept.",
                     "Fil utilgjengelig; fane beholdt.",
@@ -3428,13 +3382,10 @@ impl Workspace {
         let path = match path.canonicalize() {
             Ok(path) => path,
             Err(err) => {
-                self.note_status(
+                self.note_problem(
                     self.settings.language.pick(
-                        format!("Could not open {}: {err}", crate::dialogs::home_path(&path)),
-                        format!(
-                            "Kunne ikke åpne {}: {err}",
-                            crate::dialogs::home_path(&path)
-                        ),
+                        format!("Could not open {}: {err}", self.shown_path(&path, cx)),
+                        format!("Kunne ikke åpne {}: {err}", self.shown_path(&path, cx)),
                     ),
                     cx,
                 );
@@ -3448,10 +3399,10 @@ impl Workspace {
         } else if path.is_file() {
             self.open_document(path.clone(), window, cx);
         } else {
-            self.note_status(
+            self.note_problem(
                 self.settings.language.pick(
-                    format!("Could not open {}", crate::dialogs::home_path(&path)),
-                    format!("Kunne ikke åpne {}", crate::dialogs::home_path(&path)),
+                    format!("Could not open {}", self.shown_path(&path, cx)),
+                    format!("Kunne ikke åpne {}", self.shown_path(&path, cx)),
                 ),
                 cx,
             );
@@ -3574,14 +3525,14 @@ impl Workspace {
         let path = match path.canonicalize() {
             Ok(path) => path,
             Err(_) => {
-                self.note_status(
+                self.note_problem(
                     format!(
                         "{}: {}",
                         self.tr(
                             "Could not open this file or folder",
                             "Kunne ikke åpne denne filen eller mappen",
                         ),
-                        path.display()
+                        self.shown_path(&path, cx)
                     ),
                     cx,
                 );
@@ -3624,14 +3575,14 @@ impl Workspace {
         let initial = match Document::load_initial(&path) {
             Ok(initial) => initial,
             Err(_) => {
-                self.note_status(
+                self.note_problem(
                     format!(
                         "{}: {}",
                         self.tr(
                             "Could not open this file or folder",
                             "Kunne ikke åpne denne filen eller mappen",
                         ),
-                        path.display()
+                        self.shown_path(&path, cx)
                     ),
                     cx,
                 );
@@ -3714,13 +3665,13 @@ impl Workspace {
                             tab.preview = false;
                         }
                     }
-                    this.status_note = None;
+                    this.settle_note();
                     cx.notify();
                 }
                 DocumentEvent::Selection => this.source_position(changed_doc, false, cx),
                 DocumentEvent::Statistics => cx.notify(),
                 DocumentEvent::ComposerHistoryConflict => {
-                    this.note_status(
+                    this.note_problem(
                         this.tr(
                             "Composer Undo/Redo could not complete safely; the editor was restored.",
                             "Composer-angring eller gjentaking kunne ikke fullføres trygt; redigeringsvinduet ble gjenopprettet.",
@@ -4933,7 +4884,7 @@ impl Workspace {
                     if std::io::Write::write_all(&mut file, br#"{"nodes":[],"edges":[]}"#).is_err()
                     {
                         let _ = std::fs::remove_file(&path);
-                        self.note_status(
+                        self.note_problem(
                             self.settings
                                 .language
                                 .text("Could not create Canvas.", "Kunne ikke opprette Canvas."),
@@ -4949,7 +4900,7 @@ impl Workspace {
                     index += 1;
                 }
                 Err(_) => {
-                    self.note_status(
+                    self.note_problem(
                         self.settings
                             .language
                             .text("Could not create Canvas.", "Kunne ikke opprette Canvas."),
@@ -5081,7 +5032,7 @@ impl Workspace {
             self.vault.update(cx, |vault, cx| vault.refresh(cx));
             self.open_document(path, window, cx);
         } else {
-            self.note_status(
+            self.note_problem(
                 self.tr("Could not create the note.", "Kunne ikke opprette notatet."),
                 cx,
             );
@@ -5355,7 +5306,7 @@ impl Workspace {
         {
             Ok(template) => template,
             Err(problem) => {
-                self.note_status(problem.message(self.settings.language), cx);
+                self.note_problem(problem.message(self.settings.language), cx);
                 return;
             }
         };
@@ -5643,7 +5594,7 @@ impl Workspace {
             .collect::<Vec<_>>();
         for doc in &open_docs {
             if doc.update(cx, |doc, cx| doc.flush_and_save(cx)).is_err() {
-                self.note_status(cancelled, cx);
+                self.note_problem(cancelled, cx);
                 return;
             }
         }
@@ -5660,7 +5611,7 @@ impl Workspace {
                 .and_then(|bytes| String::from_utf8(bytes).ok())
         };
         let Some(today_before) = read(&today_path) else {
-            self.note_status(cancelled, cx);
+            self.note_problem(cancelled, cx);
             return;
         };
         // Sources in date order, each with its picked `(line, text)` pairs.
@@ -5674,7 +5625,7 @@ impl Workspace {
                 Some(index) => index,
                 None => {
                     let Some(before) = read(&path) else {
-                        self.note_status(cancelled, cx);
+                        self.note_problem(cancelled, cx);
                         return;
                     };
                     sources.push((path.clone(), Vec::new(), before));
@@ -5691,7 +5642,7 @@ impl Workspace {
             ) {
                 Ok(prepared) => prepared,
                 Err(error) => {
-                    self.note_status(error.message(norwegian), cx);
+                    self.note_problem(error.message(norwegian), cx);
                     return;
                 }
             };
@@ -5701,7 +5652,7 @@ impl Workspace {
         }
         let Some(lines) = daily_carryover::with_definitions(lines, definitions, &today_before)
         else {
-            self.note_status(cancelled, cx);
+            self.note_problem(cancelled, cx);
             return;
         };
         let today_after = if scheduled {
@@ -5720,7 +5671,7 @@ impl Workspace {
         let moved = self.vault_wikilink_target(&today_link_path, cx);
         for (path, tasks, before) in sources {
             let Some(after) = daily_carryover::mark_migrated(&before, &tasks, &moved) else {
-                self.note_status(cancelled, cx);
+                self.note_problem(cancelled, cx);
                 return;
             };
             changes.push((path, before.into_bytes(), after.into_bytes()));
@@ -5738,7 +5689,7 @@ impl Workspace {
                 !matches!(conflict, Ok(Ok(false)))
             });
         if peer_conflict || self.composer_change_conflicts(&changes, cx) {
-            self.note_status(cancelled, cx);
+            self.note_problem(cancelled, cx);
             return;
         }
         let history_changes = changes
@@ -5746,7 +5697,7 @@ impl Workspace {
             .map(|(path, before, after)| (path.clone(), Some(before.clone()), Some(after.clone())))
             .collect::<Vec<_>>();
         if let Err(error) = crate::note_composer::edit_transaction(&root, &history_changes) {
-            self.note_status(error.message(norwegian), cx);
+            self.note_problem(error.message(norwegian), cx);
             return;
         }
         let Some((_, owner_before, owner_after)) =
@@ -5932,7 +5883,7 @@ impl Workspace {
         ) {
             Ok(seed) => seed,
             Err(problem) => {
-                self.note_status(problem.message(self.settings.language), cx);
+                self.note_problem(problem.message(self.settings.language), cx);
                 return false;
             }
         };
@@ -5940,7 +5891,7 @@ impl Workspace {
             return false;
         };
         if let Err(problem) = template_workflows::write(root, path, &seed) {
-            self.note_status(problem.message(self.settings.language), cx);
+            self.note_problem(problem.message(self.settings.language), cx);
             return false;
         }
         true
@@ -5974,7 +5925,7 @@ impl Workspace {
             body.push_str(&line);
             body.push('\n');
             if std::fs::write(path, body).is_err() {
-                self.note_status(
+                self.note_problem(
                     self.tr("Could not append", "Kunne ikke legge til teksten"),
                     cx,
                 );
@@ -5999,7 +5950,7 @@ impl Workspace {
                 return;
             }
             if doc.read(cx).is_read_only() {
-                self.note_status(
+                self.note_problem(
                     self.tr(
                         "This document is read-only and cannot be saved as text",
                         "Dette dokumentet er skrivebeskyttet og kan ikke lagres som tekst",
@@ -6018,7 +5969,7 @@ impl Workspace {
                 } else {
                     format!("{}: {err}", self.tr("Could not save", "Kunne ikke lagre"))
                 };
-                self.note_status(message, cx);
+                self.note_problem(message, cx);
             }
         }
     }
@@ -6032,7 +5983,7 @@ impl Workspace {
 
     fn save_as_for(&mut self, doc: Entity<Document>, window: &mut Window, cx: &mut Context<Self>) {
         if doc.read(cx).is_read_only() {
-            self.note_status(
+            self.note_problem(
                 self.tr(
                     "This document is read-only and cannot be saved as text",
                     "Dette dokumentet er skrivebeskyttet og kan ikke lagres som tekst",
@@ -6063,7 +6014,7 @@ impl Workspace {
                             &path,
                             false,
                         ) {
-                            this.note_status(
+                            this.note_problem(
                                 this.tr(
                                     "Save As cannot convert between Canvas and text documents.",
                                     "Lagre som kan ikke konvertere mellom Canvas- og tekstdokumenter.",
@@ -6079,10 +6030,10 @@ impl Workspace {
                                     std::io::ErrorKind::InvalidInput => this.tr("Choose a new .md or .markdown file.", "Velg en ny .md- eller .markdown-fil."),
                                     _ => this.tr("Could not save. Try another folder.", "Kunne ikke lagre. Prøv en annen mappe."),
                                 };
-                                this.note_status(message, cx);
+                                this.note_problem(message, cx);
                             }
                             Err(err) => {
-                                this.note_status(format!("{}: {err}", this.tr("Could not save", "Kunne ikke lagre")), cx);
+                                this.note_problem(format!("{}: {err}", this.tr("Could not save", "Kunne ikke lagre")), cx);
                             }
                             Ok(()) => {
                                 let saved_path = doc.read(cx).path.clone();
@@ -6127,7 +6078,13 @@ impl Workspace {
                                 {
                                     this.vault.update(cx, |vault, cx| vault.refresh(cx));
                                 }
-                                this.note_status(format!("{} {}", this.tr("Saved", "Lagret"), saved_path.display()), cx);
+                                let shown = this.shown_path(&saved_path, cx);
+                                this.note_action(
+                                    format!("{} {shown}", this.tr("Saved", "Lagret")),
+                                    this.tr("Show", "Vis"),
+                                    move |_, _, cx| cx.reveal_path(crate::native_path::desktop(&saved_path)),
+                                    cx,
+                                );
                             }
                         }
                     })
@@ -6660,7 +6617,7 @@ impl Workspace {
             return;
         };
         let Ok(root) = root.canonicalize() else {
-            self.note_status(
+            self.note_problem(
                 self.tr(
                     "The vault path is unavailable.",
                     "Hvelvstien er utilgjengelig.",
@@ -6727,7 +6684,7 @@ impl Workspace {
             return;
         }
         if source_path == target_path {
-            self.note_status(
+            self.note_problem(
                 self.tr(
                     "A note cannot be merged into itself.",
                     "Et notat kan ikke slås sammen med seg selv.",
@@ -6737,7 +6694,7 @@ impl Workspace {
             return;
         }
         if source.update(cx, |doc, cx| doc.flush_and_save(cx)).is_err() {
-            self.note_status(
+            self.note_problem(
                 self.tr(
                     "The source note could not be flushed safely; the merge was cancelled.",
                     "Kildenotatet kunne ikke lagres trygt; sammenslåingen ble avbrutt.",
@@ -6753,7 +6710,7 @@ impl Workspace {
             || source.read(cx).composer_disk_baseline().as_deref() != Some(source_bytes.as_slice())
             || std::fs::read(&source_path).ok().as_deref() != Some(source_bytes.as_slice())
         {
-            self.note_status(
+            self.note_problem(
                 self.tr(
                     "The source note changed on disk; the merge was cancelled.",
                     "Kildenotatet ble endret på disken; sammenslåingen ble avbrutt.",
@@ -6782,7 +6739,7 @@ impl Workspace {
                 || doc.composer_source(cx).as_bytes() != source_bytes
                 || doc.composer_disk_baseline().as_deref() != Some(source_bytes.as_slice())
         }) {
-            self.note_status(
+            self.note_problem(
                 self.tr(
                     "A duplicate source tab has conflicting or unsaved content.",
                     "En duplisert kildefane har motstridende eller ulagret innhold.",
@@ -6805,7 +6762,7 @@ impl Workspace {
             })
             .count();
         if local_targets > 1 {
-            self.note_status(
+            self.note_problem(
                 self.tr(
                     "The target is open in duplicate tabs; close duplicates before merging.",
                     "Målet er åpent i dupliserte faner; lukk duplikatene før sammenslåing.",
@@ -6824,7 +6781,7 @@ impl Workspace {
                 })
             });
             if !matches!(target_open, Ok(Ok(false))) {
-                self.note_status(
+                self.note_problem(
                     self.tr(
                         "The target is open in another window; close it there before merging.",
                         "Målet er åpent i et annet vindu; lukk det der før sammenslåing.",
@@ -6848,7 +6805,7 @@ impl Workspace {
             })
             .map(|open| open.entity.clone())
         else {
-            self.note_status(
+            self.note_problem(
                 self.tr(
                     "The target note could not be opened safely.",
                     "Målnotatet kunne ikke åpnes trygt.",
@@ -6861,7 +6818,7 @@ impl Workspace {
             .update(cx, |doc, cx| doc.flush_and_save(cx))
             .is_err()
         {
-            self.note_status(
+            self.note_problem(
                 self.tr(
                     "The target note could not be flushed safely; the merge was cancelled.",
                     "Målnotatet kunne ikke lagres trygt; sammenslåingen ble avbrutt.",
@@ -6878,7 +6835,7 @@ impl Workspace {
                 != Some(target_bytes.as_slice())
             || std::fs::read(&target_path).ok().as_deref() != Some(target_bytes.as_slice())
         {
-            self.note_status(
+            self.note_problem(
                 self.tr(
                     "The target note changed on disk; the merge was cancelled.",
                     "Målnotatet ble endret på disken; sammenslåingen ble avbrutt.",
@@ -6891,7 +6848,7 @@ impl Workspace {
         let snapshot = match crate::note_composer::LinkSnapshot::new(&root, &note_paths) {
             Ok(snapshot) => snapshot,
             Err(error) => {
-                self.note_status(
+                self.note_problem(
                     error.message(self.settings.language == crate::settings::Language::Norwegian),
                     cx,
                 );
@@ -6901,7 +6858,7 @@ impl Workspace {
         if snapshot.text(&source_path) != Some(source_text.as_str())
             || snapshot.text(&target_path) != Some(target_text.as_str())
         {
-            self.note_status(
+            self.note_problem(
                 self.tr(
                     "A source or target note changed while preparing the merge.",
                     "Et kilde- eller målnotat ble endret under klargjøring av sammenslåingen.",
@@ -6911,7 +6868,7 @@ impl Workspace {
             return;
         }
         let Some(target_text) = snapshot.text(&target_path).map(str::to_string) else {
-            self.note_status(
+            self.note_problem(
                 self.tr(
                     "The target note could not be read safely.",
                     "Målnotatet kunne ikke leses trygt.",
@@ -6928,7 +6885,7 @@ impl Workspace {
         ) {
             Ok(text) => text,
             Err(error) => {
-                self.note_status(
+                self.note_problem(
                     error.message(self.settings.language == crate::settings::Language::Norwegian),
                     cx,
                 );
@@ -6947,7 +6904,7 @@ impl Workspace {
             }) {
             Ok(text) => text,
             Err(error) => {
-                self.note_status(
+                self.note_problem(
                     error.message(self.settings.language == crate::settings::Language::Norwegian),
                     cx,
                 );
@@ -6958,7 +6915,7 @@ impl Workspace {
         {
             Ok(merged) => merged,
             Err(error) => {
-                self.note_status(
+                self.note_problem(
                     error.message(self.settings.language == crate::settings::Language::Norwegian),
                     cx,
                 );
@@ -6990,7 +6947,7 @@ impl Workspace {
             let after = match snapshot.rewrite_inbound(before, note, &source_path, &target_path) {
                 Ok(after) => after,
                 Err(error) => {
-                    self.note_status(
+                    self.note_problem(
                         error.message(
                             self.settings.language == crate::settings::Language::Norwegian,
                         ),
@@ -7012,7 +6969,7 @@ impl Workspace {
                 })
             });
             if !matches!(conflict, Ok(Ok(false))) {
-                self.note_status(
+                self.note_problem(
                     self.tr(
                         "A related note is open in another window and cannot be synchronized safely.",
                         "Et beslektet notat er åpent i et annet vindu og kan ikke synkroniseres trygt.",
@@ -7023,7 +6980,7 @@ impl Workspace {
             }
         }
         if self.composer_change_conflicts(&buffer_changes, cx) {
-            self.note_status(
+            self.note_problem(
                 self.tr(
                     "A related note changed while preparing the merge.",
                     "Et beslektet notat ble endret under klargjøring av sammenslåingen.",
@@ -7036,7 +6993,7 @@ impl Workspace {
             || source.read(cx).composer_disk_baseline().as_deref() != Some(source_bytes.as_slice())
             || std::fs::read(&source_path).ok().as_deref() != Some(source_bytes.as_slice())
         {
-            self.note_status(
+            self.note_problem(
                 self.tr(
                     "The source note changed before the merge could commit.",
                     "Kildenotatet ble endret før sammenslåingen kunne fullføres.",
@@ -7049,7 +7006,7 @@ impl Workspace {
             match crate::history::prepare_trash_transaction(&root, &source_path, &source_bytes) {
                 Ok(plan) => plan,
                 Err(_) => {
-                    self.note_status(
+                    self.note_problem(
                         self.tr(
                             "The source note could not be prepared for safe trashing.",
                             "Kildenotatet kunne ikke klargjøres for trygg sletting.",
@@ -7061,7 +7018,7 @@ impl Workspace {
             };
         for (path, _, after) in &changes {
             if crate::history::snapshot_composer_before_write_checked(&root, path, after).is_err() {
-                self.note_status(
+                self.note_problem(
                     self.tr(
                         "Could not create a history snapshot; the merge was cancelled.",
                         "Kunne ikke opprette et historikkøyeblikksbilde; sammenslåingen ble avbrutt.",
@@ -7073,7 +7030,7 @@ impl Workspace {
         }
         if crate::history::snapshot_composer_before_write_checked(&root, &source_path, b"").is_err()
         {
-            self.note_status(
+            self.note_problem(
                 self.tr(
                     "Could not create a history snapshot; the merge was cancelled.",
                     "Kunne ikke opprette et historikkøyeblikksbilde; sammenslåingen ble avbrutt.",
@@ -7090,7 +7047,7 @@ impl Workspace {
         if let Err(error) =
             crate::note_composer::merge_transaction_changes(&root, &transaction_changes)
         {
-            self.note_status(
+            self.note_problem(
                 error.message(self.settings.language == crate::settings::Language::Norwegian),
                 cx,
             );
@@ -7194,14 +7151,14 @@ impl Workspace {
                 .chars()
                 .any(|c| matches!(c, ':' | '<' | '>' | '"' | '|' | '?' | '*'));
         if bad_name {
-            self.note_status(self.tr("Invalid note name.", "Ugyldig notatnavn."), cx);
+            self.note_problem(self.tr("Invalid note name.", "Ugyldig notatnavn."), cx);
             return false;
         }
         let Some(root) = self.vault.read(cx).root.clone() else {
             return false;
         };
         if doc.update(cx, |doc, cx| doc.flush_and_save(cx)).is_err() {
-            self.note_status(
+            self.note_problem(
                 self.tr(
                     "The source note could not be flushed safely; extraction was cancelled.",
                     "Kildenotatet kunne ikke lagres trygt; uttrekket ble avbrutt.",
@@ -7222,7 +7179,7 @@ impl Workspace {
             || doc.read(cx).composer_disk_baseline().as_deref() != Some(source_bytes.as_slice())
             || std::fs::read(&source_path).ok().as_deref() != Some(source_bytes.as_slice())
         {
-            self.note_status(
+            self.note_problem(
                 self.tr(
                     "The source note changed on disk; extraction was cancelled.",
                     "Kildenotatet ble endret på disken; uttrekket ble avbrutt.",
@@ -7232,7 +7189,7 @@ impl Workspace {
             return false;
         }
         if source != source_before || source.get(range.clone()) != Some(body.as_str()) {
-            self.note_status(
+            self.note_problem(
                 self.tr(
                     "The source note changed; extraction was cancelled.",
                     "Kildenotatet ble endret; uttrekket ble avbrutt.",
@@ -7261,7 +7218,7 @@ impl Workspace {
                 || open.composer_source(cx).as_bytes() != source_bytes
                 || open.composer_disk_baseline().as_deref() != Some(source_bytes.as_slice())
         }) {
-            self.note_status(
+            self.note_problem(
                 self.tr(
                     "A duplicate source tab has conflicting or unsaved content.",
                     "En duplisert kildefane har motstridende eller ulagret innhold.",
@@ -7271,7 +7228,7 @@ impl Workspace {
             return false;
         }
         if source_views.len() > 1 {
-            self.note_status(
+            self.note_problem(
                 self.tr(
                     "The source is open in duplicate tabs; close duplicates before extracting.",
                     "Kilden er åpen i dupliserte faner; lukk duplikatene før uttrekk.",
@@ -7295,7 +7252,7 @@ impl Workspace {
                 })
             });
             if !matches!(open, Ok(Ok(false))) {
-                self.note_status(
+                self.note_problem(
                     self.tr(
                         "The source note is open in another window; close it before extracting.",
                         "Kildenotatet er åpent i et annet vindu; lukk det før uttrekk.",
@@ -7322,7 +7279,7 @@ impl Workspace {
                 _ => Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
             }
         }) else {
-            self.note_status(
+            self.note_problem(
                 self.tr("Invalid extraction path.", "Ugyldig uttrekkssti."),
                 cx,
             );
@@ -7332,7 +7289,7 @@ impl Workspace {
         let snapshot = match crate::note_composer::LinkSnapshot::new(&root, &note_paths) {
             Ok(snapshot) => snapshot,
             Err(error) => {
-                self.note_status(
+                self.note_problem(
                     error.message(self.settings.language == crate::settings::Language::Norwegian),
                     cx,
                 );
@@ -7340,7 +7297,7 @@ impl Workspace {
             }
         };
         if snapshot.text(&source_path) != Some(source.as_str()) {
-            self.note_status(
+            self.note_problem(
                 self.tr(
                     "A source or linked note changed while preparing the extraction.",
                     "Kilde- eller lenkenotatet ble endret under klargjøring av uttrekket.",
@@ -7352,7 +7309,7 @@ impl Workspace {
         let anchors = match crate::note_composer::ExtractionAnchors::new(&source, range.clone()) {
             Ok(anchors) => anchors,
             Err(error) => {
-                self.note_status(
+                self.note_problem(
                     error.message(self.settings.language == crate::settings::Language::Norwegian),
                     cx,
                 );
@@ -7366,7 +7323,7 @@ impl Workspace {
         ) {
             Ok(result) => result,
             Err(error) => {
-                self.note_status(
+                self.note_problem(
                     error.message(self.settings.language == crate::settings::Language::Norwegian),
                     cx,
                 );
@@ -7387,7 +7344,7 @@ impl Workspace {
                 }) {
                 Ok(body) => body,
                 Err(error) => {
-                    self.note_status(
+                    self.note_problem(
                         error.message(
                             self.settings.language == crate::settings::Language::Norwegian,
                         ),
@@ -7425,7 +7382,7 @@ impl Workspace {
         ) {
             Ok(source_after) => source_after,
             Err(error) => {
-                self.note_status(
+                self.note_problem(
                     error.message(self.settings.language == crate::settings::Language::Norwegian),
                     cx,
                 );
@@ -7438,7 +7395,7 @@ impl Workspace {
                 continue;
             }
             let Some(before) = snapshot.text(note) else {
-                self.note_status(
+                self.note_problem(
                     self.tr(
                         "A linked note could not be read safely.",
                         "Et lenket notat kunne ikke leses trygt.",
@@ -7457,7 +7414,7 @@ impl Workspace {
             ) {
                 Ok(after) => after,
                 Err(error) => {
-                    self.note_status(
+                    self.note_problem(
                         error.message(
                             self.settings.language == crate::settings::Language::Norwegian,
                         ),
@@ -7481,7 +7438,7 @@ impl Workspace {
             })
             .collect::<Vec<_>>();
         if self.composer_change_conflicts(&buffer_changes, cx) {
-            self.note_status(
+            self.note_problem(
                 self.tr(
                     "A related note changed while preparing the extraction.",
                     "Et beslektet notat ble endret under klargjøring av uttrekket.",
@@ -7497,7 +7454,7 @@ impl Workspace {
                 })
             });
             if !matches!(conflict, Ok(Ok(false))) {
-                self.note_status(
+                self.note_problem(
                     self.tr(
                         "A related note is open in another window and cannot be synchronized safely.",
                         "Et beslektet notat er åpent i et annet vindu og kan ikke synkroniseres trygt.",
@@ -7511,7 +7468,7 @@ impl Workspace {
             || doc.read(cx).composer_disk_baseline().as_deref() != Some(source_bytes.as_slice())
             || std::fs::read(&source_path).ok().as_deref() != Some(source_bytes.as_slice())
         {
-            self.note_status(
+            self.note_problem(
                 self.tr(
                     "The source note changed before extraction could commit.",
                     "Kildenotatet ble endret før uttrekket kunne fullføres.",
@@ -7529,7 +7486,7 @@ impl Workspace {
             body.as_bytes(),
             &additional_changes,
         ) {
-            self.note_status(
+            self.note_problem(
                 error.message(self.settings.language == crate::settings::Language::Norwegian),
                 cx,
             );
@@ -8304,7 +8261,7 @@ impl Workspace {
                             cx,
                         ),
                         Err(error) => {
-                            workspace.note_status(error.message(language).to_owned(), cx)
+                            workspace.note_problem(error.message(language).to_owned(), cx)
                         }
                     });
                     true
@@ -9667,7 +9624,7 @@ impl Workspace {
         proposed.vault_settings_import_dismissed.push(key);
         match crate::windows::save_preferences(proposed, cx) {
             Ok(()) => {}
-            Err(error) => self.note_status(
+            Err(error) => self.note_problem(
                 format!(
                     "{}: {error}",
                     self.tr(
@@ -9753,7 +9710,7 @@ impl Workspace {
         if crate::windows::save_preferences(settings, cx).is_ok() {
             return true;
         }
-        self.note_status(
+        self.note_problem(
             self.tr(
                 "Could not save preferences.",
                 "Kunne ikke lagre innstillingene.",
@@ -9994,7 +9951,7 @@ impl Workspace {
                 .chars()
                 .any(|c| matches!(c, ':' | '<' | '>' | '"' | '|' | '?' | '*'));
         if bad_name {
-            self.note_status(self.tr("Invalid note title", "Ugyldig notattittel"), cx);
+            self.note_problem(self.tr("Invalid note title", "Ugyldig notattittel"), cx);
             return;
         }
         let Some(dir) = path.parent().map(|p| p.to_path_buf()) else {
@@ -10745,7 +10702,7 @@ impl Workspace {
                 let mut text = text;
                 text.replace_range(start..start + stem.len(), &format!("[[{target}]]"));
                 if std::fs::write(&note, text).is_err() {
-                    self.note_status(
+                    self.note_problem(
                         self.tr(
                             "Couldn't update the mention",
                             "Kunne ikke oppdatere omtalen",
@@ -10877,7 +10834,7 @@ impl Workspace {
         let template = match template_workflows::read_template(root, file) {
             Ok(text) => text,
             Err(problem) => {
-                self.note_status(problem.message(self.settings.language), cx);
+                self.note_problem(problem.message(self.settings.language), cx);
                 return;
             }
         };
@@ -10929,7 +10886,7 @@ impl Workspace {
         let job = match TemplateJob::for_note(root, path.clone(), template.as_deref(), now, true) {
             Ok(job) => job,
             Err(problem) => {
-                self.note_status(problem.message(self.settings.language), cx);
+                self.note_problem(problem.message(self.settings.language), cx);
                 return;
             }
         };
@@ -10952,7 +10909,7 @@ impl Workspace {
             return;
         };
         if let Err(problem) = template_workflows::write(root, &path, &expanded.text) {
-            self.note_status(problem.message(self.settings.language), cx);
+            self.note_problem(problem.message(self.settings.language), cx);
             return;
         }
         self.open_template_result(path, &expanded, window, cx);
@@ -11022,7 +10979,7 @@ impl Workspace {
                     .flatten();
                 match job.expand(&root, &answers, clipboard.as_deref()) {
                     Ok(expanded) => then(this, expanded, window, cx),
-                    Err(problem) => this.note_status(problem.message(this.settings.language), cx),
+                    Err(problem) => this.note_problem(problem.message(this.settings.language), cx),
                 }
             },
         ))));
@@ -11134,7 +11091,7 @@ impl Workspace {
         if unsaved.iter().any(|doc| doc.path.starts_with(&path))
             || crate::history::move_to_trash(&root, &path).is_err()
         {
-            self.note_status(self.tr("Could not move to trash. Check the file and save your edits first.", "Kunne ikke flytte til papirkurven. Kontroller filen og lagre endringene først."), cx);
+            self.note_problem(self.tr("Could not move to trash. Check the file and save your edits first.", "Kunne ikke flytte til papirkurven. Kontroller filen og lagre endringene først."), cx);
             return;
         }
         for ix in (0..self.docs.len()).rev() {
@@ -11221,7 +11178,7 @@ impl Workspace {
                     pdf.update(cx, |pdf, cx| pdf.jump(target.page, cx));
                 }
             } else {
-                self.note_status(
+                self.note_problem(
                     format!(
                         "{}: {}",
                         self.tr("PDF not found", "Fant ikke PDF-filen"),
@@ -11467,7 +11424,7 @@ impl Workspace {
             .unwrap_or(false)
             && create_note_file(&path, b"").is_ok();
         if !ok {
-            self.note_status(
+            self.note_problem(
                 self.settings.language.pick(
                     format!("Could not create “{target}”"),
                     format!("Kunne ikke opprette «{target}»"),
@@ -15029,7 +14986,7 @@ impl Workspace {
                     crate::document::ComposerHistoryDirection::Undo,
                     cx,
                 ) {
-                    this.note_status(
+                    this.note_problem(
                         this.tr(
                             "Composer undo stopped because a related note has unsaved changes.",
                             "Angring av sammensetningen ble stoppet fordi et tilknyttet notat har ulagrede endringer.",
@@ -15047,7 +15004,7 @@ impl Workspace {
                     )
                 });
                 if !prepared {
-                    this.note_status(
+                    this.note_problem(
                         this.tr(
                             "Composer undo stopped because a related file changed.",
                             "Angring av sammensetningen ble stoppet fordi en tilknyttet fil ble endret.",
@@ -15073,7 +15030,7 @@ impl Workspace {
                     crate::document::ComposerHistoryDirection::Redo,
                     cx,
                 ) {
-                    this.note_status(
+                    this.note_problem(
                         this.tr(
                             "Composer redo stopped because a related note has unsaved changes.",
                             "Gjentaking av sammensetningen ble stoppet fordi et tilknyttet notat har ulagrede endringer.",
@@ -15091,7 +15048,7 @@ impl Workspace {
                     )
                 });
                 if !prepared {
-                    this.note_status(
+                    this.note_problem(
                         this.tr(
                             "Composer redo stopped because a related file changed.",
                             "Gjentaking av sammensetningen ble stoppet fordi en tilknyttet fil ble endret.",
@@ -15164,6 +15121,14 @@ impl Workspace {
             .on_drop::<PathBuf>(cx.listener(|this, path: &PathBuf, window, cx| {
                 this.insert_tree_link(path, window, cx);
             }))
+            // Out of the flow: the menu anchors itself to the caret.
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .child(doc.read(cx).completion_menu.clone()),
+            )
             .child({
                 // Right-click menu — clipboard row plus the markdown actions
                 // the palette already exposes (the edit context menu).
@@ -15525,7 +15490,7 @@ impl Workspace {
             .filter_map(|src| copy_into(&dir, src))
             .collect();
         if copied.is_empty() {
-            self.note_status(
+            self.note_problem(
                 if paths.iter().any(|p| p.is_dir()) {
                     self.tr(
                         "Folders can't be dropped in yet. Drop the files inside instead.",
@@ -15842,6 +15807,36 @@ impl Render for Workspace {
             .bg(background)
             .key_context("Rista")
             .track_focus(&self.focus_handle)
+            // An open suggestion menu takes these keys before a list
+            // continues, a block splits or the caret moves.
+            .capture_action::<input::Enter>(cx.listener(|_, enter: &input::Enter, window, cx| {
+                if !enter.secondary
+                    && !enter.shift
+                    && completion_menu::key(MenuKey::Confirm, window, cx)
+                {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action::<input::IndentInline>(cx.listener(|_, _, window, cx| {
+                if completion_menu::key(MenuKey::Confirm, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action::<input::MoveUp>(cx.listener(|_, _, window, cx| {
+                if completion_menu::key(MenuKey::Up, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action::<input::MoveDown>(cx.listener(|_, _, window, cx| {
+                if completion_menu::key(MenuKey::Down, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action::<input::Escape>(cx.listener(|_, _, window, cx| {
+                if completion_menu::key(MenuKey::Dismiss, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .on_action(cx.listener(Self::on_focus_files))
             .on_action(cx.listener(Self::on_open_tree_entry))
             .on_action(cx.listener(|this, _: &FocusEditor, window, cx| this.refocus(window, cx)))

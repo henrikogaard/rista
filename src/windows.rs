@@ -98,7 +98,7 @@ pub(crate) fn move_tab_to_new_window(id: u64, token: Option<TabToken>, cx: &mut 
             {
                 return;
             }
-            workspace.note_status(
+            workspace.note_problem(
                 workspace.tr("Move failed; tab kept.", "Flytting feilet; fane beholdt."),
                 cx,
             );
@@ -398,7 +398,7 @@ pub(crate) fn show_cli_error(error: &crate::cli::CliError, cx: &mut App) {
         let _ = record.window.update(cx, |_, _window, cx| {
             let _ = record
                 .workspace
-                .update(cx, |workspace, cx| workspace.note_status(message, cx));
+                .update(cx, |workspace, cx| workspace.note_problem(message, cx));
         });
     } else {
         eprintln!("{}", error.message(language));
@@ -638,7 +638,7 @@ fn open_new_window_from_source(
                 let _ = record.window.update(cx, |_, window, cx| {
                     window.activate_window();
                     let _ = record.workspace.update(cx, |workspace, cx| {
-                        workspace.note_status(
+                        workspace.note_problem(
                             workspace.tr(
                                 "Could not save this note before opening another window.",
                                 "Kunne ikke lagre dette notatet før et nytt vindu åpnes.",
@@ -879,7 +879,7 @@ fn create_workspace(
             .and_then(|manager| manager.active().or_else(|| manager.records.last().cloned()))
         {
             let _ = record.workspace.update(cx, |workspace, cx| {
-                workspace.note_status(
+                workspace.note_problem(
                     workspace.tr(
                         "Could not create a new window.",
                         "Kunne ikke opprette et nytt vindu.",
@@ -1034,7 +1034,7 @@ pub(crate) fn quit(cx: &mut App) {
             record.workspace.update(cx, |workspace, cx| {
                 let saved = workspace.save_all(cx).is_ok();
                 if !saved {
-                    workspace.note_status(
+                    workspace.note_problem(
                         workspace.tr(
                             "Could not save before quitting.",
                             "Kunne ikke lagre før avslutning.",

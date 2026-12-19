@@ -163,7 +163,7 @@ impl ResizeImage {
             );
             let _ = self
                 .workspace
-                .update(cx, |workspace, cx| workspace.note_status(message, cx));
+                .update(cx, |workspace, cx| workspace.note_problem(message, cx));
         }
         self.focus_preview(window, cx);
         cx.notify();
