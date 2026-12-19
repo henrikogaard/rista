@@ -5,6 +5,9 @@ use crate::attachments::{self, Attachment, Inventory, Usage};
 use crate::note_composer::ComposeError;
 use crate::vault_move::MovePlan;
 
+/// The side of the picture shown beside the selected file's name.
+const THUMBNAIL: f32 = 40.;
+
 pub(super) struct Browser {
     workspace: WeakEntity<Workspace>,
     vault: Entity<Vault>,
@@ -599,11 +602,20 @@ impl Render for Browser {
                 file.references.len()
             )
         };
+        // A picture shows beside its name, so the row says what is selected.
+        let thumbnail = crate::vault::is_image_file(&file.path).then(|| {
+            img(ImageSource::from(file.path.clone()))
+                .flex_none()
+                .size(px(THUMBNAIL))
+                .rounded(cx.theme().radius)
+                .object_fit(ObjectFit::Contain)
+        });
         let actions = h_flex()
             .gap_2()
             .border_t_1()
             .border_color(cx.theme().border)
             .pt_2()
+            .children(thumbnail)
             .child(
                 div()
                     .font_medium()
