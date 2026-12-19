@@ -47,6 +47,7 @@ mod inbox;
 mod link_health;
 mod live_editor;
 mod math;
+mod media;
 mod menus;
 mod mermaid;
 mod native_path;
