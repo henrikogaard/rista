@@ -21,7 +21,8 @@ pub(super) struct Shown {
     /// `None` shows the whole picture; otherwise a multiple of its size.
     zoom: Option<f32>,
     /// The room this picture has in its pane, measured when it is laid
-    /// out. Each picture has its own: two can be open side by side.
+    /// out. Each tab has its own: two can be open side by side, and both
+    /// can show the same picture.
     room: Rc<std::cell::Cell<Size<Pixels>>>,
 }
 
@@ -132,11 +133,14 @@ impl Workspace {
         }
     }
 
-    fn shown_picture(&self, path: &Path) -> Shown {
+    /// How the picture in this tab is shown. It is kept for the tab and
+    /// not for the file, so the same picture open in two panes is measured
+    /// and zoomed in each.
+    fn shown_picture(&self, doc: &Entity<Document>, cx: &App) -> Shown {
         self.image_views
             .borrow_mut()
-            .entry(path.to_path_buf())
-            .or_insert_with(|| Shown::read(path))
+            .entry(doc.entity_id())
+            .or_insert_with(|| Shown::read(&doc.read(cx).path))
             .clone()
     }
 
@@ -157,35 +161,38 @@ impl Workspace {
     /// was rewritten gets its size read again, and closed ones are let go.
     pub(super) fn pictures_changed(&mut self, changed: Option<&[PathBuf]>, cx: &App) {
         self.image_strip.borrow_mut().take();
-        let open: Vec<PathBuf> = self
+        let open: HashMap<EntityId, PathBuf> = self
             .docs
             .iter()
-            .map(|open| open.entity.read(cx).path.clone())
+            .map(|open| (open.entity.entity_id(), open.entity.read(cx).path.clone()))
             .collect();
-        self.image_views.borrow_mut().retain(|path, view| {
+        self.image_views.borrow_mut().retain(|tab, view| {
+            let Some(path) = open.get(tab) else {
+                return false;
+            };
             if changed.is_none_or(|changed| changed.contains(path)) {
                 view.size = natural_size(path, view.vector);
             }
-            open.contains(path)
+            true
         });
     }
 
-    /// The picture in view, when the pane shows one.
-    fn picture_in_view(&self, cx: &App) -> Option<PathBuf> {
+    /// The tab in view, when it shows a picture.
+    fn picture_in_view(&self, cx: &App) -> Option<Entity<Document>> {
         if self.folder.is_some() || self.graph.is_some() {
             return None;
         }
-        let doc = self.active_doc()?.read(cx);
-        doc.is_image.then(|| doc.path.clone())
+        let doc = self.active_doc()?;
+        doc.read(cx).is_image.then(|| doc.clone())
     }
 
     /// Zoom the picture in view. `None` shows it whole again. Says whether
     /// there was a picture to zoom.
     pub(super) fn zoom_picture(&mut self, to: PictureZoom, cx: &mut Context<Self>) -> bool {
-        let Some(path) = self.picture_in_view(cx) else {
+        let Some(doc) = self.picture_in_view(cx) else {
             return false;
         };
-        let shown = self.shown_picture(&path);
+        let shown = self.shown_picture(&doc, cx);
         let zoom = match to {
             PictureZoom::Fit => None,
             PictureZoom::Actual => shown.size.map(|_| 1.),
@@ -198,7 +205,7 @@ impl Workspace {
                 None => None,
             },
         };
-        if let Some(view) = self.image_views.borrow_mut().get_mut(&path) {
+        if let Some(view) = self.image_views.borrow_mut().get_mut(&doc.entity_id()) {
             view.zoom = zoom;
         }
         cx.notify();
@@ -208,9 +215,10 @@ impl Workspace {
     /// Show the picture before or after this one in its folder, in the
     /// same tab.
     fn step_picture(&mut self, steps: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(path), Some(ix)) = (self.picture_in_view(cx), self.active) else {
+        let (Some(doc), Some(ix)) = (self.picture_in_view(cx), self.active) else {
             return;
         };
+        let path = doc.read(cx).path.clone();
         // The folder is read again here: the list on screen may be stale.
         self.image_strip.borrow_mut().take();
         let Some(next) = neighbour(&self.picture_strip(&path), &path, steps) else {
@@ -220,7 +228,11 @@ impl Workspace {
         // A pinned tab keeps its picture; the next one opens beside it.
         let preview = self.docs[ix].preview;
         self.replace_tab = (!self.is_pinned(&path)).then_some(ix);
-        self.open_document_impl(next, false, preview, window, cx);
+        // The next picture may be open in another tab already. The step
+        // still shows it here: going to that tab would leave this one as it
+        // is and move the reader somewhere else.
+        let here = self.replace_tab.is_some();
+        self.open_document_impl(next, here, preview, window, cx);
         self.replace_tab = None;
     }
 
@@ -232,7 +244,7 @@ impl Workspace {
         let muted = cx.theme().muted_foreground;
         let ui = Metrics::get(cx);
         let path = doc.read(cx).path.clone();
-        let shown = self.shown_picture(&path);
+        let shown = self.shown_picture(doc, cx);
         let fit = Self::picture_fit(&shown);
         let scale = shown.zoom.or(fit);
         let pictures = self.picture_strip(&path);
