@@ -632,6 +632,28 @@ mod navigation_tests {
         assert_eq!(tags[7].text(), "sailed 14. jun 2025 07:40");
         // Thirteen is no month, so the value stays as written.
         assert_eq!(super::prop_date("2026-13-01", today, english), None);
+        // What follows the day is a time, or the value is not only a date.
+        let tomorrow = Some("tomorrow 07:40".to_owned());
+        assert_eq!(
+            super::prop_date("2026-12-03T07:40:12Z", today, english),
+            tomorrow
+        );
+        assert_eq!(
+            super::prop_date("2026-12-03 07:40+01:00", today, english),
+            tomorrow
+        );
+        assert_eq!(
+            super::prop_date("2026-12-03 to 2026-12-10", today, english),
+            None
+        );
+        assert_eq!(
+            super::prop_date("2026-12-03 (tentative)", today, english),
+            None
+        );
+        assert_eq!(
+            super::prop_date("2026-12-03 07:40 or later", today, english),
+            None
+        );
     }
 
     #[test]
@@ -2275,14 +2297,19 @@ fn prop_date(
     let value = value.trim();
     let day = chrono::NaiveDate::parse_from_str(value.get(..10)?, "%Y-%m-%d").ok()?;
     let label = crate::workspace_design::day_in_phrase(day, today, language);
-    let time = value[10..]
-        .trim_start_matches(['T', 't', ' '])
+    let rest = value[10..].trim_start_matches(['T', 't', ' ']);
+    if rest.is_empty() {
+        return Some(label);
+    }
+    // After the day comes a time of day, with seconds and a zone or without.
+    // Words there, as in a range of days, are part of the value.
+    let time = rest
         .get(..5)
-        .filter(|time| chrono::NaiveTime::parse_from_str(time, "%H:%M").is_ok());
-    Some(match time {
-        Some(time) => format!("{label} {time}"),
-        None => label,
-    })
+        .filter(|time| chrono::NaiveTime::parse_from_str(time, "%H:%M").is_ok())?;
+    rest[5..]
+        .chars()
+        .all(|c| c.is_ascii_digit() || matches!(c, ':' | '.' | '+' | '-' | 'Z' | 'z'))
+        .then(|| format!("{label} {time}"))
 }
 
 fn property_tags(
