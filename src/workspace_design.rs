@@ -70,8 +70,12 @@ pub(crate) trait TypeScale: Styled + Sized {
 
 impl<T: Styled> TypeScale for T {}
 
-/// The widest a page's column gets: a folder, the Inbox, the agenda.
+/// The widest a page's column gets: a folder, the Inbox, Maintenance.
 pub(crate) const PAGE_WIDTH: f32 = 1060.;
+
+/// The widest a list of rows gets. A row is read across like a line of a
+/// note, so it is as wide as a note's column.
+pub(crate) const READING_WIDTH: f32 = 720.;
 
 /// A day as a reader says it: today, yesterday, or `3 Dec` / `3. des`,
 /// with the year when it is another one.
@@ -242,6 +246,13 @@ impl Metrics {
             .py((self.header - self.target) / 2.)
             .gap_x(self.gap)
             .gap_y(px(6.))
+    }
+
+    /// The column of a page that is one list, such as Tasks. Its rows end
+    /// where a line of a note would.
+    pub fn list_column(self) -> Div {
+        self.page_column()
+            .max_w(px(READING_WIDTH) + self.margin * 2.)
     }
 
     /// The column a page's content sits in. The page centres it.

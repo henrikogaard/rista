@@ -1513,12 +1513,28 @@ impl LiveView {
         let Some(range) = self.active_range.clone() else {
             return;
         };
-        if !checked && self.block_editor.read(cx).value().contains("@due(") {
+        // A plan is read by the note itself: a repeating task moves on, and
+        // a line in Tasks notation records the day it was done.
+        let planned = {
+            let value = self.block_editor.read(cx).value();
+            let row = value.lines().next().unwrap_or_default();
+            (!checked && value.contains("@due(")) || crate::task_plan::tasks_format(row)
+        };
+        if planned {
             if let Some(line) = self.active_task_line(cx) {
                 // The canonical editor records one change. Its subscription
                 // also adds the discrete Live undo snapshot.
-                self.doc
+                let toggled = self
+                    .doc
                     .update(cx, |doc, cx| doc.toggle_task(line, window, cx));
+                if !toggled {
+                    let (workspace, doc) = (self.workspace.clone(), self.doc.clone());
+                    window.defer(cx, move |_, cx| {
+                        let _ = workspace.update(cx, |ws, cx| {
+                            ws.explain_stuck_task(&doc, line, cx);
+                        });
+                    });
+                }
                 return;
             }
         }

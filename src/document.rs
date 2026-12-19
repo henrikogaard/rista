@@ -2514,12 +2514,10 @@ impl Document {
                 if !bullet {
                     return false;
                 }
-                if next == "x" && seg.contains("@due(") {
-                    match crate::task_plan::recurrence_edit(
-                        &text,
-                        line,
-                        chrono::Local::now().date_naive(),
-                    ) {
+                let today = chrono::Local::now().date_naive();
+                if next == "x" {
+                    // A repeating task moves to its next day and stays open.
+                    match crate::task_plan::recurrence_edit(&text, line, today) {
                         Ok(Some((range, date))) => {
                             editor.set_selected_range(range, cx);
                             editor.replace(date, window, cx);
@@ -2529,23 +2527,17 @@ impl Document {
                         Ok(None) => {}
                     }
                 }
-                editor.set_selected_range(at + 1..at + 2, cx);
-                editor.replace(next.to_string(), window, cx);
+                // One change, so one undo also takes back the day a line
+                // in Tasks notation was done.
+                let row = seg.trim_end_matches(['\n', '\r']);
+                let done = (next == "x").then_some(today);
+                let (range, mark) = crate::task_plan::tick_edit(row, rel + 1, done);
+                editor.set_selected_range(start + range.start..start + range.end, cx);
+                editor.replace(mark, window, cx);
                 return true;
             }
             false
         })
-    }
-
-    /// `toggle_task` for the caret's line — the ⌘⏎ / palette entry point
-    /// used while editing source.
-    pub fn toggle_task_at_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let line = self.editor.update(cx, |editor, _cx| {
-            let text = editor.value();
-            let cursor = editor.cursor().min(text.len());
-            text[..cursor].bytes().filter(|b| *b == b'\n').count() + 1
-        });
-        self.toggle_task(line, window, cx)
     }
 
     /// The raw text of the `col`-th pipe cell on `line` (1-based) —
