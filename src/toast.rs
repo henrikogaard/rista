@@ -127,8 +127,10 @@ impl Workspace {
     }
 
     /// Take the card down. A problem a note had covered comes back: it was
-    /// never closed.
+    /// never closed. The card's own timer is done with: left running, it
+    /// would take down the problem that has just come back.
     pub(super) fn put_note_away(&mut self) {
+        self.status_epoch += 1;
         self.status_note = self.status_held.take();
     }
 
