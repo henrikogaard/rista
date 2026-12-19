@@ -233,12 +233,14 @@ impl Publication {
         const PAGE: usize = 5;
         let l = self.lang;
         let page = &snapshot.page;
+        // What goes out in one line, then the list that itemises it.
         let mut body = v_flex().w_full().gap_1().text_label()
             .child(div().font_semibold().child(format!("{} · {}", l.text("Page title", "Sidetittel"), page.title)))
-            .child(format!("index.html · {} B · {} PNG · {} {}",
-                page.html.len(), page.assets.len(), page.external_links.len(),
+            .child(format!("index.html · {} · {} PNG · {} {}",
+                crate::attachments::human_size(page.html.len() as u64),
+                page.assets.len(), page.external_links.len(),
                 l.text("external links", "eksterne lenker")))
-            .child(div().text_color(cx.theme().muted_foreground).child(l.text(
+            .child(div().text_caption().text_color(cx.theme().muted_foreground).child(l.text(
                 "Only this snapshot, including unsaved edits. No properties, history or linked notes. Images are embedded without original metadata.",
                 "Bare dette øyeblikksbildet, også ulagrede endringer. Ingen egenskaper, historikk eller lenkede notater. Bilder bygges inn uten opprinnelige metadata.",
             )));

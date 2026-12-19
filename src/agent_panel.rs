@@ -2235,8 +2235,9 @@ impl Render for AgentPanel {
                                             .into_any_element(),
                                         TranscriptItem::Message(text) => {
                                             let copy_text = text.clone();
-                                            let md_style = markdown_style(cx)
-                                                .with_foreground(theme.foreground.opacity(0.92));
+                                            // The answer is what is read. The steps
+                                            // and tools around it stay small and quiet.
+                                            let md_style = markdown_style(cx);
                                             v_flex()
                                                 .w_full()
                                                 .gap_1()
@@ -2247,7 +2248,7 @@ impl Render for AgentPanel {
                                                             text.clone(),
                                                         )
                                                         .style(md_style)
-                                                        .text_label()
+                                                        .text_prose()
                                                         .line_height(relative(1.5))
                                                         .selectable(true),
                                                     ),
@@ -2917,6 +2918,7 @@ impl AgentPanel {
                             })
                             .accessibility_label(format!("{} · {status_label}", tool.title))
                             .tooltip(tool.title.clone())
+                            .text_color(theme.muted_foreground)
                             .child(div().flex_1().min_w_0().truncate().child(tool.title))
                             .on_click(cx.listener({
                                 let id = id.to_string();
@@ -2972,6 +2974,12 @@ impl AgentPanel {
             .bg(cx.theme().group_box)
             .rounded(cx.theme().radius)
             .children(plan.into_iter().map(|entry| {
+                // Only the step in hand reads at full strength.
+                let ink = if entry.status == "in_progress" {
+                    cx.theme().foreground
+                } else {
+                    cx.theme().muted_foreground
+                };
                 h_flex()
                     .gap_2()
                     .items_start()
@@ -2984,7 +2992,7 @@ impl AgentPanel {
                         .size_3p5()
                         .text_color(cx.theme().muted_foreground),
                     )
-                    .child(div().text_caption().child(entry.content))
+                    .child(div().text_caption().text_color(ink).child(entry.content))
             }))
     }
 }
