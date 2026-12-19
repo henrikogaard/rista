@@ -979,6 +979,11 @@ mod tests {
             assert_eq!(exports["rista"]["themes"][mode], exported_theme(theme));
         }
         let css = include_str!("../design/tokens.css");
+        // A page sets a palette with the attribute on its root element. `:root`
+        // weighs the same as that selector, so it must be the first rule: after
+        // a palette it would replace it.
+        let default_rule = css.find(":root").unwrap();
+        assert!(!css[..default_rule].contains("[data-rista-theme="));
         for (selector, mode, name) in [
             (":root", "dark", "Graphite Night"),
             (r#"[data-rista-theme="dark"]"#, "dark", "Graphite Night"),

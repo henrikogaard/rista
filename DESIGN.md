@@ -11,7 +11,8 @@ light/dark palettes; Graphite is the default),
 exported framework-agnostically:
 
 - `design/tokens.json` — generated values
-- `design/tokens.css` — CSS custom properties (`--rista-*`), usable by any web surface
+- `design/tokens.css` — CSS custom properties (`--rista-*`), usable by any web surface.
+  Set `data-rista-theme` on the root element to choose a palette, such as `nord-day`
 - `design/tokens.ts` — typed constants for TypeScript consumers
 
 Regenerate after editing `src/theme.rs` (see "Generating token exports").
