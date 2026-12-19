@@ -3351,7 +3351,7 @@ impl Render for LiveView {
 #[cfg(test)]
 mod tests {
     use super::{
-        block_editable_body, build_render_slots, detect_live_block_transform,
+        block_editable_body, build_render_slots, detect_live_block_transform, fold_end,
         inline_title_duplicated, merge_block_with_previous, parse_live_document,
         serialize_block_markdown, toggle_wrap_selection, visible_blocks, BlockKind, RenderSlot,
     };

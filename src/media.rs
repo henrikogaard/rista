@@ -326,7 +326,8 @@ impl Render for Player {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    // Named, not `*`: the GPUI glob brings a `test` macro of its own.
+    use super::{clock, kind, Kind};
 
     #[test]
     fn a_file_name_says_whether_it_is_sound_or_film() {
@@ -352,6 +353,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn the_system_player_reads_a_sound_and_tells_its_length() {
+        use super::sound;
         // One second of silence: 8 kHz, one channel, eight bits.
         let mut wav = Vec::new();
         wav.extend_from_slice(b"RIFF");

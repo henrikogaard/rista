@@ -744,6 +744,8 @@ mod navigation_tests {
 
     #[test]
     fn boards_sounds_and_films_embed_through_views_of_their_own() {
+        use super::{render_embed, FileEmbed};
+        use std::path::{Path, PathBuf};
         let none = |_: &str| -> Option<PathBuf> { None };
         let dir = Path::new("/vault");
         let read = |inner: &str, scheme: &str| {
