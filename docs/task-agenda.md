@@ -60,6 +60,60 @@ current due date. Missed occurrences are skipped. A monthly date uses the
 current due day, clamped to the last day of a shorter month. Completing
 January 31 in 2027 advances to February 28, then March 28.
 
+## Tasks written for Obsidian
+
+Rísta reads the fields the Tasks plugin keeps at the end of a task line, in
+its emoji notation and as Dataview fields, and needs no conversion.
+
+```markdown
+- [ ] Prepare the invoice 📅 2027-01-04
+- [ ] Review drawings 🔁 every week ⏫ 🛫 2027-01-04 📅 2027-01-08
+- [ ] Order paper  [priority:: low]  [due:: 2027-01-11]
+```
+
+| Read as | Emoji | Dataview field |
+| --- | --- | --- |
+| Date of the plan | `📅` due, else `⏳` scheduled, else `🛫` start | `due`, else `scheduled`, else `start` |
+| High priority | `🔺`, `⏫`, `🔼` | `priority:: highest`, `high`, `medium` |
+| Low priority | `🔽`, `⏬` | `priority:: low`, `lowest` |
+| Repeat | `🔁 every day`, `every week`, `every month` | `repeat::` with the same words |
+| Reminder | `⏰ 2027-01-08 09:00` on the plan's day | `reminder:: 09:00` |
+| Kept as written | `➕`, `✅`, `❌`, `🆔`, `⛔`, `🏁`, tags | `created`, `completion`, `cancelled`, `id`, `dependsOn`, `onCompletion` |
+
+Fields are read from the end of the line, as the plugin reads them. A word
+that is not a field ends the run, so an emoji in the middle of a title stays
+part of the title. Dataview fields may stand in `[…]` or `(…)`. A line that
+also has `@due(…)` follows `@due(…)`.
+
+Rísta has three priorities, so everything above normal is high and
+everything below is low. A priority it did not change is left as written.
+
+A change is written in the notation the line has:
+
+- A new date replaces the date the plan follows and leaves the others.
+- A priority, a repeat rule or a reminder is changed in place, or added
+  after the fields: `⏫`, `🔁 every week`, `[priority:: high]`,
+  `[repeat:: every week]`. A reminder is written before the other fields,
+  where the Reminder plugin expects it.
+- **Remove due date** takes away the dates, the priority, the repeat rule and
+  the reminder, and keeps ids, tags, the created date and the done date.
+- A task with no plan takes the notation of the first planned task in its
+  note, and `@due(…)` when there is none.
+
+Ticking a line in either notation writes the day, `✅ 2027-01-04` or
+`[completion:: 2027-01-04]`. Unticking takes the day away. A repeating line
+moves to its next occurrence and stays open: every date on it moves by the
+same number of days, and a reminder follows. Unlike the Tasks plugin, Rísta
+keeps one line and adds no completed copy above it.
+
+`every day`, `every week` and `every month` are the rules Rísta can move.
+Any other rule, such as `every 2 weeks` or `every month on the 1st`, is kept
+as written and shown on the task. Ticking such a task leaves it open and a
+message names the rule. Change the rule, or write `[x]` in the source to end
+the series.
+
+## Reminders
+
 Choose **Reminders** in the status bar or agenda to see open tasks whose
 reminder time has arrived, including ones missed before reopening the vault.
 The count follows the computer's local clock, checked each minute and on
