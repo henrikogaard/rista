@@ -474,6 +474,10 @@ impl Render for Migration {
         let l = self.language;
         let ui = Metrics::get(cx);
         let busy = self.report.is_none();
+        // Settings to bring in are what the reader came for when the vault
+        // offered them, so they stand above the findings. With none, the
+        // line that says so goes last.
+        let offered = !self.plan.preview.is_empty();
         v_flex()
             .w_full()
             .gap(ui.inset)
@@ -505,8 +509,9 @@ impl Render for Migration {
                             .on_click(cx.listener(|this, _, _, cx| this.check_again(cx))),
                     ),
             )
+            .when(offered, |page| page.child(self.import_section(cx)))
             .child(self.summary(cx))
-            .child(self.import_section(cx))
+            .when(!offered, |page| page.child(self.import_section(cx)))
     }
 }
 

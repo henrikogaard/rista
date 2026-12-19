@@ -139,6 +139,11 @@ impl Workspace {
             _ => {}
         }
         care.update(cx, |care, cx| care.show(part, cx));
+        // The offer to review this vault's settings is taken up, whichever
+        // way the page was opened.
+        if part == Part::Compatibility {
+            self.offer_answered();
+        }
         if self.tool_page() == Some(ToolKind::Care) {
             cx.notify();
         } else {

@@ -18,7 +18,7 @@ The inventory skips hidden folders except for Obsidian snippets. It reports symb
 
 ## Choose what to import
 
-**Settings from this vault** sits below the check on the same page. Clear any checkbox to keep the current value. Each compatible shortcut, folder rule and setting has its own row. Bookmarks are one group. If multiple rules target the same folder, only the final effective mapping appears. **Import** shows how many rows are selected. It is disabled when no rows are selected. Review the result for applied changes, skipped entries and warnings. The list then shows what is still left to bring in. Source plugins and markup stay in place.
+**Settings from this vault** is on the same page: above the findings while it has something to bring in, and as one line below them when it has not. Clear any checkbox to keep the current value. Each compatible shortcut, folder rule and setting has its own row. Bookmarks are one group. If multiple rules target the same folder, only the final effective mapping appears. **Import** shows how many rows are selected. It is disabled when no rows are selected. Review the result for applied changes, skipped entries and warnings. The list then shows what is still left to bring in. Source plugins and markup stay in place.
 
 ## Scope
 
