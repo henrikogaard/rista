@@ -49,6 +49,18 @@
 - `![[tide.mp3]]` plays in the note on macOS, with play, pause and the time. A video such as `![[crossing.mov]]` is shown by name with a button that opens it in its own app.
 - The **Tasks** page keeps its rows at reading width in a wide window.
 
+### Speed and final pass
+
+- A note that another app changes shows the change after a tenth of a second instead of a quarter. A burst of files, such as a sync or a switch of branch, still waits a quarter of a second and is read once.
+- **Inbox** and the lists in **Maintenance** end at reading width in a wide window. **Attachments** keeps the whole width, and a selected picture shows small beside its name.
+- The tooltips on the sidebar's icon row name their shortcuts, and follow a shortcut you have changed.
+- **Website** in Export starts with the open note chosen and set as the home page.
+- A daily note's folded properties leave out a `date`, `day` or `created` that only repeats the day in the note's name.
+- An agent's answer reads at the size of a note, and its plan and tool calls are quieter. The agent picker lists every agent Rísta knows, says which are installed, and opens the setup instructions for one that is not.
+- **Publish** gives a page's size as `12.4 KB` instead of a count of bytes.
+- The windows for a new formula and for editing one list the functions and methods an expression may use.
+- For development: the performance probe times the handling of a key or a scroll step and the work of drawing the frame apart from the wait for the display, reports the phases of startup, and fails on a missed budget with `--budget`. The checks on a pull request now compile the probe.
+
 ## v0.6.0 — 2026-12-18
 
 ### Look and reading
