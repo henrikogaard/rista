@@ -207,7 +207,23 @@ fn open_paths(paths: Vec<std::path::PathBuf>, cx: &mut App) {
     windows::open_paths(paths, cx);
 }
 
+/// Under the performance probe, says how long the process had run when a
+/// phase of the start ended. The first call starts the clock.
+#[cfg(feature = "perf-probe")]
+pub(crate) fn startup_phase(name: &str) {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let start = *START.get_or_init(std::time::Instant::now);
+    if std::env::var_os("RISTA_PERF_NOTES").is_some() {
+        println!(
+            "PERF startup_{name} {:.3}",
+            start.elapsed().as_secs_f64() * 1000.
+        );
+    }
+}
+
 fn main() {
+    #[cfg(feature = "perf-probe")]
+    startup_phase("main");
     let mut args = std::env::args_os().skip(1).collect::<Vec<_>>();
     let json = args.first().is_some_and(|arg| arg == "--json");
     let startup = if json {
@@ -351,11 +367,17 @@ fn main() {
     let failed = std::rc::Rc::new(std::cell::Cell::new(false));
     #[cfg(any(target_os = "linux", windows))]
     let startup_failed = failed.clone();
+    #[cfg(feature = "perf-probe")]
+    startup_phase("app");
     app.run(move |cx| {
+        #[cfg(feature = "perf-probe")]
+        startup_phase("loop");
         theme::register_window_theme(cx);
         gpui_kit::init(cx);
         pdf::init(cx);
         theme::install_themes(cx);
+        #[cfg(feature = "perf-probe")]
+        startup_phase("kit");
 
         let settings = settings::Settings::load();
         install_style_snippet_runtime(cx);
@@ -385,6 +407,8 @@ fn main() {
         apply_ui_settings(&settings, cx);
 
         hotkeys::initialize(cx, internal_keymap());
+        #[cfg(feature = "perf-probe")]
+        startup_phase("settings");
         #[cfg(target_os = "macos")]
         cx.on_action(|_: &About, _cx| {
             about::show();
@@ -427,6 +451,8 @@ fn main() {
         updater::start();
 
         dispatch_cli_requests(startup, cx);
+        #[cfg(feature = "perf-probe")]
+        startup_phase("window");
         #[cfg(any(target_os = "linux", windows))]
         if cx.global::<windows::WindowManager>().records.is_empty() {
             startup_failed.set(true);

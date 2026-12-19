@@ -5,9 +5,17 @@ use gpui_kit::*;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-pub(super) fn metric(name: &str, start: Instant) {
-    println!("PERF {name} {:.3}", start.elapsed().as_secs_f64() * 1000.);
+fn ms(time: Duration) -> f64 {
+    time.as_secs_f64() * 1000.
 }
+
+pub(super) fn metric(name: &str, start: Instant) {
+    println!("PERF {name} {:.3}", ms(start.elapsed()));
+}
+
+/// How many keys are typed and how many times the wheel turns. Enough for
+/// a 95th percentile that one slow frame does not decide.
+const REPEATS: usize = 40;
 
 pub(super) fn start(ws: &Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let Ok(count) = std::env::var("RISTA_PERF_NOTES") else {
@@ -41,24 +49,57 @@ async fn frame(cx: &mut AsyncWindowContext) {
     rx.recv().await.unwrap();
 }
 
-async fn open(ws: &Entity<Workspace>, path: &Path, label: &str, cx: &mut AsyncWindowContext) {
+/// Waits for the next frame and returns what its layout and paint took.
+/// GPUI runs these callbacks where it is about to draw, and does not draw a
+/// window again that is already clean, so the draw here is that frame's own
+/// and has no wait for the display in it.
+async fn drawn(cx: &mut AsyncWindowContext) -> Duration {
+    let (tx, rx) = smol::channel::bounded(1);
+    cx.on_next_frame(move |window, cx| {
+        let start = Instant::now();
+        window.draw(cx).clear(cx);
+        tx.try_send(start.elapsed()).unwrap();
+    });
+    rx.recv().await.unwrap()
+}
+
+/// One interaction, timed three ways. `<label>_handle` is the dispatch and
+/// all it runs before it returns. `<label>_frame` is the layout and paint of
+/// the frame that follows. `<label>` runs until that frame has been shown:
+/// it waits for the display twice, so it follows the refresh rate and says
+/// little about the work.
+async fn act<R>(
+    label: &str,
+    cx: &mut AsyncWindowContext,
+    step: impl FnOnce(&mut Window, &mut App) -> R,
+) -> R {
     let start = Instant::now();
-    cx.update(|window, cx| {
+    let result = cx.update(step).unwrap();
+    let handled = start.elapsed();
+    let painted = drawn(cx).await;
+    let (tx, rx) = smol::channel::bounded(1);
+    cx.on_next_frame(move |_, _| tx.try_send(()).unwrap());
+    rx.recv().await.unwrap();
+    metric(label, start);
+    println!("PERF {label}_handle {:.3}", ms(handled));
+    println!("PERF {label}_frame {:.3}", ms(painted));
+    result
+}
+
+async fn open(ws: &Entity<Workspace>, path: &Path, label: &str, cx: &mut AsyncWindowContext) {
+    act(label, cx, |window, cx| {
         ws.update(cx, |ws, cx| ws.open_document(path.to_owned(), window, cx));
     })
-    .unwrap();
-    frame(cx).await;
-    metric(label, start);
+    .await;
     cx.update(|_, cx| assert_eq!(ws.read(cx).active_document_path(cx).as_deref(), Some(path)))
         .unwrap();
 }
 
 async fn key(key: &str, label: &str, cx: &mut AsyncWindowContext) {
-    let start = Instant::now();
-    cx.update(|window, cx| assert!(window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx)))
-        .unwrap();
-    frame(cx).await;
-    metric(label, start);
+    act(label, cx, |window, cx| {
+        assert!(window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx))
+    })
+    .await;
 }
 
 fn note(root: &Path, i: usize) -> PathBuf {
@@ -67,6 +108,7 @@ fn note(root: &Path, i: usize) -> PathBuf {
 
 async fn run(ws: Entity<Workspace>, root: PathBuf, count: usize, cx: &mut AsyncWindowContext) {
     frame(cx).await;
+    crate::startup_phase("frame");
     println!("PERF ready");
     let hub = root.join("Hub.md");
     let long = root.join("Long.md");
@@ -161,10 +203,10 @@ async fn run(ws: Entity<Workspace>, root: PathBuf, count: usize, cx: &mut AsyncW
         })
         .unwrap();
     frame(cx).await;
-    for _ in 0..7 {
+    for _ in 0..REPEATS {
         key("x", "typing", cx).await;
     }
-    let edited = format!("xxxxxxx{original}");
+    let edited = format!("{}{original}", "x".repeat(REPEATS));
     cx.update(|_, cx| {
         let doc = doc.read(cx);
         assert!(doc.dirty);
@@ -174,24 +216,20 @@ async fn run(ws: Entity<Workspace>, root: PathBuf, count: usize, cx: &mut AsyncW
     key("cmd-s", "save", cx).await;
     assert_eq!(std::fs::read_to_string(&long).unwrap(), edited);
 
-    for _ in 0..7 {
-        let start = Instant::now();
-        let before = cx
-            .update(|window, cx| {
-                let before = live.read(cx).scroll_y();
-                window.dispatch_event(
-                    PlatformInput::ScrollWheel(ScrollWheelEvent {
-                        position: window.viewport_size().center(),
-                        delta: ScrollDelta::Pixels(point(px(0.), px(-160.))),
-                        ..Default::default()
-                    }),
-                    cx,
-                );
-                before
-            })
-            .unwrap();
-        frame(cx).await;
-        metric("scroll", start);
+    for _ in 0..REPEATS {
+        let before = act("scroll", cx, |window, cx| {
+            let before = live.read(cx).scroll_y();
+            window.dispatch_event(
+                PlatformInput::ScrollWheel(ScrollWheelEvent {
+                    position: window.viewport_size().center(),
+                    delta: ScrollDelta::Pixels(point(px(0.), px(-160.))),
+                    ..Default::default()
+                }),
+                cx,
+            );
+            before
+        })
+        .await;
         cx.update(|_, cx| assert!(live.read(cx).scroll_y() < before))
             .unwrap();
     }
@@ -247,11 +285,10 @@ async fn run(ws: Entity<Workspace>, root: PathBuf, count: usize, cx: &mut AsyncW
         .unwrap();
     for (name, first) in [("Latest", count - 1), ("First", 0)] {
         if name == "First" {
-            let start = Instant::now();
-            cx.update(|_, cx| base.update(cx, |base, cx| base.select_view_by_name(name, cx)))
-                .unwrap();
-            frame(cx).await;
-            metric("base_warm", start);
+            act("base_warm", cx, |_, cx| {
+                base.update(cx, |base, cx| base.select_view_by_name(name, cx))
+            })
+            .await;
         }
         cx.update(|_, cx| {
             let rows = base.read(cx).rendered_paths();

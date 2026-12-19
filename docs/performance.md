@@ -13,21 +13,55 @@ Use Python 3.9 or newer. The feature is off in normal builds. For a light appear
 
 Each repetition starts two fresh processes with one executable copy, small vault first. The first launch of a copied executable can take longer, so compare each size only to itself. The small vault has 100 station notes in 20 directories and the large vault has 5,000. Each has a short hub note, a 40,744-byte Markdown note with 128 sections and 257 Live blocks, and one two-view Base. Total input sizes are 53,547 and 704,587 bytes. The station notes have aliases, tags, open tasks, a numeric rank, status and a deterministic distribution of links and search terms.
 
-- **Startup** runs from just before process creation through the first vault frame. Initial indexing, measured inside that interval, includes the file tree, content indexes and watcher setup. These are cold app starts with a fresh profile. Fixture generation and copying the binary precede the timer and may warm filesystem caches.
-- **Editor** measures opening each note, three round trips between open tabs, seven single-character Live keystrokes, Command-S and seven 160-pixel wheel events. The probe checks the active path, exact UTF-8 buffer and saved bytes, and movement after each scroll. It times three separate parses of the same long note and checks block count and final line number.
-- **Frame timing** starts at GPUI dispatch or workspace action and waits for two successive next-frame callbacks. GPUI invokes these callbacks before drawing, so this brackets a draw/present opportunity and includes display scheduling. It measures isolated interactions and excludes physical input delivery, display scanout and sustained throughput.
+- **Startup** runs from just before process creation through the first vault frame. Initial indexing, measured inside that interval, includes the file tree, content indexes and watcher setup. These are cold app starts with a fresh profile. Fixture generation and copying the binary precede the timer and may warm filesystem caches. The [phases](#startup-phases) say where the time goes.
+- **Editor** measures opening each note, three round trips between open tabs, 40 single-character Live keystrokes, Command-S and 40 wheel events of 160 pixels. The probe checks the active path, exact UTF-8 buffer and saved bytes, and movement after each scroll. It times three separate parses of the same long note and checks block count and final line number.
+- **Interactions** are timed three ways, described under [work and waiting](#work-and-waiting): the handling, the frame's layout and paint, and the time until the frame has been shown.
 - **Search** runs the project's background search service for `tag:field northernneedle` with an empty cache, again warm and again after 20 external changes. It checks every result path (5 or 250 initially, one fewer after the burst). Timings exclude the dialog's debounce and snippet drawing. Backlinks to the hub are checked against every expected source before and after the burst.
-- **Watcher** starts when the app requests a burst from the Python process. It switches tabs while the writes arrive, waits for all 20 new tags, and verifies that two backlinks disappeared. A separate external edit changes the active hub. The timer ends after its exact text reaches a clean, conflict-free buffer. Both intervals include filesystem delivery and the 250 ms debounce.
+- **Watcher** starts when the app requests a burst from the Python process. It switches tabs while the writes arrive, waits for all 20 new tags, and verifies that two backlinks disappeared. A separate external edit changes the active hub. The timer ends after its exact text reaches a clean, conflict-free buffer. Both intervals include filesystem delivery and the watcher's wait: 250 ms for the burst, and 100 ms for the one note written in place.
 - **Bases** opens the table of the ten highest odd ranks, then switches to the ten lowest even ranks using the same row cache. Timings include rendering. The probe verifies each row path in order.
 - **Memory** is resident set size in MiB. The runner samples steady RSS via `ps` after one second idle on the second Base view. Peak is the process lifetime high-water mark reported by macOS `wait4`. This excludes other processes and does not separately measure GPU memory.
 
 A failed assertion, missed watcher notification, timeout or abnormal exit fails the run. Each JSON line represents one process. Repeated actions report their within-process median. The full per-action samples are in that process's `app.log`.
+
+## Work and waiting
+
+Opening, switching, typing, saving, scrolling and changing a Base view each report three numbers.
+
+| Name | What it times |
+| --- | --- |
+| `typing_handle` | The dispatch of the key and everything it runs before it returns: the edit, the listeners and the effects they start. |
+| `typing_frame` | The layout and paint of the frame that follows. The probe draws that frame itself at the point where GPUI would, so no wait for the display is in the number. Sending the finished frame to the GPU is not in it either. |
+| `typing` | From the dispatch until that frame has been shown. This waits for the display twice, so it is a multiple of the refresh interval and says little about the work. |
+
+The first two are the app's own work. Use them to judge a change to the editor. The third is what the tables below hold for the interaction rows, and on a display that refreshes slowly it is the same number whatever the app does: on the reference Mac mini two frames with nothing to draw take 67 to 102 ms. Keep it as a check that the frame arrives at all.
+
+Typing and scrolling repeat 40 times, so each JSON line also has `typing_handle_p95`, `typing_frame_p95`, `scroll_handle_p95` and `scroll_frame_p95`. The other interactions report the median of their few repeats.
+
+`--budget` fails the run when the median across runs of one of those four is over its budget: 2 ms to handle a key or a wheel step, and 8 ms for the frame, which leaves a 120 Hz display its interval. The budgets are targets for a release build (`cargo build --release --locked --features perf-probe`). They are not measured ceilings: no run with the three-way timing has been recorded yet, so the first one decides whether a budget is met or is work to do.
+
+## Startup phases
+
+The probe prints how long the process had run when each phase ended, as `startup_main`, `startup_app`, `startup_loop`, `startup_kit`, `startup_settings`, `startup_window` and `startup_frame`.
+
+| Phase ends when | Since the one before, it holds |
+| --- | --- |
+| `main` | Nothing: the clock starts here. |
+| `app` | Reading the arguments, the socket for the command line and creating the application. |
+| `loop` | The system starting the event loop. |
+| `kit` | Components, the PDF view and the built-in themes. |
+| `settings` | Reading the settings, style snippets, the window manager, the theme and the shortcuts. |
+| `window` | Opening the window and the vault, with the first index. |
+| `frame` | The first frame of the vault. |
+
+`startup_premain` is the measured start less `startup_frame`: the time before `main`, when the system loads and checks the executable. The runner copies the executable for each repetition and starts the small vault first, and that first start has been the slower one whatever the vault holds. If `startup_premain` carries the difference, the cost is the system's first look at a new file and not work the app can move.
 
 ## Reference comparison
 
 Measured 13 December 2026 on an Apple M6 Mac mini with 16 GiB RAM and internal SSD, macOS 27.0 (26A425), Rust 1.100.1 and Python 3.9.6. Both executables used Cargo dev with dependencies at opt-level 2, two build jobs, the locked dependencies and `perf-probe`. The dark window measured 1280 × 801 at 1×. The baseline was `b449f3c` (the probe on `c9c762a`) and the candidate was `5c3d2b2`.
 
 The candidate counts source newlines once in document order, including nested list items. It also parses each note's YAML once for the vault indexes and once for a cold Base row. Before this change, tags, aliases and property extraction each parsed the same frontmatter independently.
+
+The interaction rows below, from **Open hub** to **Scroll**, **Switch during burst** and the two Base rows, were recorded as the time until a frame had been shown, and so hold the display's wait. **Watcher burst** and **External edit** were recorded with one 250 ms wait for every change. With the shorter wait for one note, expect **External edit** about 150 ms lower. The limits are unchanged until a new reference is recorded.
 
 Run the same command with `--check` on comparable hardware to compare medians across at least three dark runs. A regression exits nonzero and names the metric and vault. If one is reported, repeat the same pair of builds with other work paused and compare individual samples before diagnosing it. These limits flag regressions in this workload. They do not predict release performance, physical Canvas interaction (#274), mobile hardware, or behavior in a personal vault.
 
