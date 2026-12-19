@@ -24,7 +24,7 @@ gpui-kit = { version = "0.7.1", features = [
 markdown = { version = "1.0.0", features = ["serde"] }
 notify = "7"
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["arbitrary_precision"] }
+serde_json = { version = "1.0.157", features = ["arbitrary_precision"] }
 serde_yaml = "0.9"
 regex = "1"
 unicode-segmentation = "1.13.3"
@@ -45,7 +45,7 @@ sha2 = "0.10"
 tempfile = "3"
 ureq = "3.4.2"
 lsp-types = { version = "0.97.0", features = ["proposed"] }
-url = "2"
+url = "2.5.9"
 portable-pty = "0.8.1"
 vt100 = "0.15.2"
 # LaTeX math (KaTeX-compatible, pure Rust, fonts embedded — offline).
