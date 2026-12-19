@@ -618,7 +618,7 @@ mod navigation_tests {
             .collect();
         let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
         let english = crate::settings::Language::English;
-        let tags = super::property_tags(&entries, today, english);
+        let tags = super::property_tags(&entries, today, english, None);
         // A value says whose it is. A tag, a link and a ticked box do not need to.
         assert_eq!(
             tags.iter().map(|t| t.text()).collect::<Vec<_>>(),
@@ -643,9 +643,35 @@ mod navigation_tests {
         assert_eq!(tags[0].written, None);
 
         let norwegian = crate::settings::Language::Norwegian;
-        let tags = super::property_tags(&entries, today, norwegian);
+        let tags = super::property_tags(&entries, today, norwegian, None);
         assert_eq!(tags[6].text(), "due i morgen");
         assert_eq!(tags[7].text(), "sailed 14. jun 2025 07:40");
+        // A daily note leaves out the day its name already says, and no other.
+        let own = super::note_day(std::path::Path::new("Journal/2026-12-03.md"));
+        assert_eq!(own, chrono::NaiveDate::from_ymd_opt(2026, 12, 3));
+        let dated = |key: &str, day: &str| {
+            (
+                key.to_owned(),
+                day.to_owned(),
+                day.to_owned(),
+                None::<Vec<String>>,
+                super::assets::IconName::Calendar,
+            )
+        };
+        let daily = [
+            dated("date", "2026-12-03"),
+            dated("due", "2026-12-03"),
+            dated("Created", "2026-12-01"),
+        ];
+        let read = |own| {
+            super::property_tags(&daily, today, english, own)
+                .iter()
+                .map(|tag| tag.text())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(read(own), ["due tomorrow", "Created yesterday"]);
+        assert_eq!(read(None).len(), 3);
+        assert_eq!(super::note_day(std::path::Path::new("Plan.md")), None);
         // Thirteen is no month, so the value stays as written.
         assert_eq!(super::prop_date("2026-13-01", today, english), None);
     }
@@ -2330,6 +2356,9 @@ const QUIET_PROPERTIES: &[&str] = &[
     "icon",
 ];
 
+/// Keys a daily note keeps its own day under.
+const OWN_DAY_PROPERTIES: &[&str] = &["date", "day", "created"];
+
 /// A date as the reader's language writes it, keeping a time of day.
 /// `None` when the value only looked like a date.
 fn prop_date(
@@ -2350,15 +2379,31 @@ fn prop_date(
     })
 }
 
+/// The day a daily note is named for, as `2026-12-18.md`.
+fn note_day(path: &Path) -> Option<chrono::NaiveDate> {
+    chrono::NaiveDate::parse_from_str(path.file_stem()?.to_str()?, "%Y-%m-%d").ok()
+}
+
 fn property_tags(
     entries: &[PropEntry],
     today: chrono::NaiveDate,
     language: crate::settings::Language,
+    own_day: Option<chrono::NaiveDate>,
 ) -> Vec<PropTag> {
     use assets::IconName as Kind;
     let mut tags = Vec::new();
     for (key, edit, value, links, kind) in entries {
         if QUIET_PROPERTIES.contains(&key.to_lowercase().as_str()) {
+            continue;
+        }
+        // A daily note says its day in its name, in its tab and in its path.
+        // What is due or done that day is still worth a tag.
+        if *kind == Kind::Calendar
+            && OWN_DAY_PROPERTIES.contains(&key.to_lowercase().as_str())
+            && own_day.is_some_and(|day| {
+                chrono::NaiveDate::parse_from_str(value.trim(), "%Y-%m-%d").ok() == Some(day)
+            })
+        {
             continue;
         }
         let mut push = |label: String, link: Option<String>, named: bool| {
@@ -2417,7 +2462,12 @@ impl PropertiesPlugin {
             .map(|ctx| ctx.language)
             .unwrap_or_default();
         let today = chrono::Local::now().date_naive();
-        let tags = property_tags(entries, today, language);
+        let own_day = self
+            .ctx
+            .as_ref()
+            .and_then(|ctx| ctx.doc_path.as_deref())
+            .and_then(note_day);
+        let tags = property_tags(entries, today, language, own_day);
         let hidden = tags.len().saturating_sub(SHOWN);
         // A theme or snippet can give tags their own colour.
         let own_tag_color = self

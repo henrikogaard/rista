@@ -13228,7 +13228,8 @@ impl Workspace {
             .unwrap_or_else(|| "Rísta".to_string());
         let inbox_count = self.inbox_count(cx);
         // Six fixed actions share the rail, even at the minimum sidebar width.
-        let rail_tool = |id: &'static str, icon, label: &'static str| {
+        // The icons carry no words, so each tooltip names its shortcut too.
+        let rail_tool = |id: &'static str, icon, label: String| {
             ui.tool(id, icon, label).min_w(px(24.)).flex_1()
         };
         let home_active = self
@@ -13323,7 +13324,7 @@ impl Workspace {
                             rail_tool(
                                 "vault-home",
                                 assets::IconName::House,
-                                self.tr("Home dashboard", "Hjem-oversikt"),
+                                self.tr("Home dashboard", "Hjem-oversikt").to_string(),
                             ),
                             home_active,
                             cx,
@@ -13338,7 +13339,11 @@ impl Workspace {
                         rail_tool(
                             "workspace-daily-note",
                             assets::IconName::CalendarDays,
-                            self.tr("Today's daily note", "Dagens notat"),
+                            hotkeys::hint(
+                                cx,
+                                "open_daily_note",
+                                self.tr("Today's daily note", "Dagens notat"),
+                            ),
                         )
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.on_open_daily(&OpenDailyNote, window, cx);
@@ -13349,7 +13354,7 @@ impl Workspace {
                             rail_tool(
                                 "workspace-inbox",
                                 assets::IconName::Inbox,
-                                self.tr("Inbox", "Innboks"),
+                                hotkeys::hint(cx, "open_inbox", self.tr("Inbox", "Innboks")),
                             ),
                             inbox_active,
                             cx,
@@ -13371,7 +13376,7 @@ impl Workspace {
                             rail_tool(
                                 "workspace-tasks",
                                 assets::IconName::ListTodo,
-                                self.tr("Tasks", "Oppgaver"),
+                                hotkeys::hint(cx, "task_agenda", self.tr("Tasks", "Oppgaver")),
                             ),
                             agenda_active,
                             cx,
@@ -13385,7 +13390,11 @@ impl Workspace {
                             rail_tool(
                                 "workspace-graph",
                                 assets::IconName::Waypoints,
-                                self.tr("Graph view", "Grafvisning"),
+                                hotkeys::hint(
+                                    cx,
+                                    "open_graph",
+                                    self.tr("Graph view", "Grafvisning"),
+                                ),
                             ),
                             self.graph.is_some(),
                             cx,
@@ -13398,7 +13407,11 @@ impl Workspace {
                         rail_tool(
                             "workspace-capture",
                             assets::IconName::SquarePen,
-                            self.tr("Quick capture", "Hurtignotat"),
+                            hotkeys::hint(
+                                cx,
+                                "quick_capture",
+                                self.tr("Quick capture", "Hurtignotat"),
+                            ),
                         )
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.on_quick_capture(&QuickCapture, window, cx);
