@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.7.0 — 2026-12-19
 
 ### Menus and messages
 
@@ -60,6 +60,12 @@
 - **Publish** gives a page's size as `12.4 KB` instead of a count of bytes.
 - The windows for a new formula and for editing one list the functions and methods an expression may use.
 - For development: the performance probe times the handling of a key or a scroll step and the work of drawing the frame apart from the wait for the display, reports the phases of startup, and fails on a missed budget with `--budget`. The checks on a pull request now compile the probe.
+
+### Security
+
+- Nine of the libraries Rísta is built with, among them `rustls`, `tokio`, `serde_json` and `pulldown-cmark`, are updated to versions without known security advisories.
+
+The downloadable ZIP and DMG are for Apple Silicon Macs. The [platform guides](docs/README.md) cover the separate mobile projects and experimental Linux and Windows builds.
 
 ## v0.6.0 — 2026-12-18
 
