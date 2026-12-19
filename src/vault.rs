@@ -1383,6 +1383,10 @@ fn wiki_targets(text: &str) -> Vec<String> {
 const QUICK_SETTLE: std::time::Duration = std::time::Duration::from_millis(100);
 const BURST_SETTLE: std::time::Duration = std::time::Duration::from_millis(250);
 
+/// One save may name the note, a temporary file and the app's own files.
+/// More names than this is a burst whatever they are.
+const QUICK_PATHS: usize = 8;
+
 /// Whether the events so far touch at most one indexed file and leave the
 /// set of files as it was.
 fn settles_quickly(
@@ -1391,6 +1395,15 @@ fn settles_quickly(
     filters: &IgnoreFilters,
     known: &std::collections::HashSet<PathBuf>,
 ) -> bool {
+    // A sync or a switch of branch is not looked at file by file twice.
+    let mut named = std::collections::HashSet::new();
+    let many = batch
+        .iter()
+        .flat_map(|event| &event.paths)
+        .any(|path| named.insert(path) && named.len() > QUICK_PATHS);
+    if many {
+        return false;
+    }
     let (paths, structural, _) = watcher_changes(root, batch, filters, known);
     !structural && paths.len() <= 1
 }
@@ -2016,6 +2029,11 @@ mod content_index_tests {
         std::fs::remove_file(&other).unwrap();
         assert!(!quick(&[event(&other)]));
         assert!(!quick(&[event(&note), Event::new(EventKind::Any)]));
+        // Many names are a burst before any of them is looked at.
+        let ignored: Vec<Event> = (0..=super::QUICK_PATHS)
+            .map(|i| event(&root.join(format!(".rista/cache-{i}.json"))))
+            .collect();
+        assert!(!quick(&ignored));
         std::fs::remove_dir_all(&root).unwrap();
     }
 
