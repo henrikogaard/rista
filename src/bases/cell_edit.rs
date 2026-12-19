@@ -287,6 +287,20 @@ fn typing<'a>(text: &'a str, raw: &str) -> (&'a str, &'a str) {
     }
 }
 
+/// Whether choosing `choice` in a field of this kind writes that one value
+/// back. Another note's `"coast, harbour"` would split into two in a list,
+/// and its `"true"` would turn into a tick in an empty cell.
+fn round_trips(kind: CellKind, choice: &str) -> bool {
+    if choice.contains(['\n', '\r']) {
+        return false;
+    }
+    let whole = Value::String(choice.to_string());
+    match typed(kind, choice) {
+        Value::Sequence(values) => values == [whole],
+        value => value == whole,
+    }
+}
+
 /// The values to offer under the field for what it holds now.
 fn offered(kind: CellKind, choices: &[String], text: &str, raw: &str) -> Vec<String> {
     let matches = |choice: &&String, typed: &str| {
@@ -300,6 +314,7 @@ fn offered(kind: CellKind, choices: &[String], text: &str, raw: &str) -> Vec<Str
                 .iter()
                 .filter(|choice| !kept.contains(&choice.as_str()) && choice.as_str() != typed)
                 .filter(|choice| matches(choice, typed))
+                .filter(|choice| round_trips(kind, choice))
                 .take(OFFERED)
                 .cloned()
                 .collect()
@@ -315,6 +330,7 @@ fn offered(kind: CellKind, choices: &[String], text: &str, raw: &str) -> Vec<Str
                 .iter()
                 .filter(|choice| matches(choice, typed))
                 .filter(|choice| choice.as_str() != text.trim())
+                .filter(|choice| round_trips(kind, choice))
                 .take(OFFERED)
                 .cloned()
                 .collect()
@@ -1047,6 +1063,31 @@ mod tests {
         ];
         assert_eq!(column_choices(&rows, 0), ["done", "draft", "sea"]);
         assert!(column_choices(&rows, 1).is_empty());
+    }
+
+    #[test]
+    fn a_choice_is_offered_only_where_it_comes_back_as_itself() {
+        let choices: Vec<String> = ["sea", "coast, harbour", "true", "42", "[draft]"]
+            .map(String::from)
+            .into();
+        // In a list a comma splits, and `true` and `42` stop being text.
+        assert_eq!(
+            offered(CellKind::List, &choices, "", ""),
+            ["sea", "[draft]"]
+        );
+        // A text cell keeps whatever it is given as text.
+        assert_eq!(offered(CellKind::Text, &choices, "", "").len(), 5);
+        // An empty cell reads what is typed, so only plain text is safe.
+        assert_eq!(
+            offered(CellKind::Open, &choices, "", ""),
+            ["sea", "coast, harbour"]
+        );
+        for choice in offered(CellKind::List, &choices, "", "") {
+            let text = with_choice(CellKind::List, "sea", "sea", &choice);
+            if let Value::Sequence(values) = typed(CellKind::List, &text) {
+                assert_eq!(values.last(), Some(&Value::String(choice)));
+            }
+        }
     }
 
     #[test]
