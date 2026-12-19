@@ -32,6 +32,8 @@ struct Browser {
     preview: bool,
     /// The preview strip is up, and the settings window is closed.
     strip: bool,
+    /// The settings window was on the app defaults when the strip took over.
+    app_defaults: bool,
     preview_focus: FocusHandle,
     confirm_remove: bool,
     status: Option<&'static str>,
@@ -84,6 +86,7 @@ pub(crate) fn page(
             scroll: ScrollHandle::new(),
             preview: false,
             strip: false,
+            app_defaults: false,
             preview_focus: cx.focus_handle(),
             confirm_remove: false,
             status: None,
@@ -187,8 +190,12 @@ impl Browser {
 
     /// Leave the settings window, which covers the note, and keep only a
     /// strip along the bottom while the palette is tried on.
-    fn open_strip(&self, ws: &Entity<Workspace>, window: &mut Window, cx: &mut Context<Self>) {
-        ws.update(cx, |ws, cx| ws.close_settings(window, cx));
+    fn open_strip(&mut self, ws: &Entity<Workspace>, window: &mut Window, cx: &mut Context<Self>) {
+        self.app_defaults = ws.update(cx, |ws, cx| {
+            let app_defaults = ws.settings_on_app_defaults(cx);
+            ws.close_settings(window, cx);
+            app_defaults
+        });
         let browser = cx.entity();
         window.open_dialog(cx, move |dialog, window, _| {
             let size = window.viewport_size();
@@ -207,18 +214,23 @@ impl Browser {
         });
     }
 
-    /// Back to the gallery page, with the palette that was tried still chosen.
+    /// Back to the gallery page, with the palette that was tried still chosen
+    /// and the settings still on the app defaults or the vault, as they were.
     fn back_to_gallery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel(cx);
         let back = self
             .current()
             .map(|item| (item.entry.id.clone(), self.side));
+        let app_defaults = self.app_defaults;
         let workspace = self.workspace.clone();
         window.close_dialog(cx);
         window.defer(cx, move |window, cx| {
             let _ = workspace.update(cx, |ws, cx| {
                 ws.gallery_return = back;
                 ws.open_settings_at(Some(crate::settings_panel::Target::GALLERY), window, cx);
+                if app_defaults {
+                    ws.edit_app_defaults(window, cx);
+                }
             });
         });
     }

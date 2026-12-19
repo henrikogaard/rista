@@ -9823,6 +9823,22 @@ impl Workspace {
             || (self.settings_sheet.is_some() && self.settings_view.read(cx).app_defaults)
     }
 
+    /// The settings window is open on the app defaults, not on this vault.
+    pub(crate) fn settings_on_app_defaults(&self, cx: &App) -> bool {
+        self.settings_sheet.is_some() && self.settings_view.read(cx).app_defaults
+    }
+
+    /// Put the open settings window on the app defaults, as it was before
+    /// something closed it for a moment.
+    pub(crate) fn edit_app_defaults(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_sheet.is_none() || self.vault.read(cx).root.is_none() {
+            return;
+        }
+        let settings = self.settings.clone();
+        self.settings_view
+            .update(cx, |view, cx| view.set_scope(true, &settings, window, cx));
+    }
+
     pub(crate) fn preference_settings<'a>(&'a self, cx: &'a App) -> &'a Settings {
         if self.editing_app_defaults(cx) {
             &cx.global::<crate::windows::WindowManager>().settings

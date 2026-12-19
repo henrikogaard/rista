@@ -121,7 +121,14 @@ impl Migration {
             let fresh = workspace
                 .update(cx, |ws, cx| {
                     ws.apply_vault_import_plan(&plan, &plan.root, window, cx);
-                    crate::vault_settings_import::plan_import(&plan.root, &ws.settings)
+                    // The window takes the saved settings in when this update
+                    // ends, so plan from where the import left them.
+                    let saved = cx
+                        .global::<crate::windows::WindowManager>()
+                        .settings
+                        .clone()
+                        .for_vault(Some(plan.root.as_path()));
+                    crate::vault_settings_import::plan_import(&plan.root, &saved)
                         .ok()
                         .map(|mut fresh| {
                             fresh.hotkey_baseline = crate::hotkeys::imported_bindings_snapshot(

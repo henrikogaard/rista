@@ -125,6 +125,31 @@ impl SettingsView {
         }
     }
 
+    /// Edit the app defaults, or this vault's own choices. `effective` is
+    /// what the window uses now.
+    pub(crate) fn set_scope(
+        &mut self,
+        app_defaults: bool,
+        effective: &Settings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.app_defaults == app_defaults {
+            return;
+        }
+        self.app_defaults = app_defaults;
+        // Pages that read their values once start again in the new scope.
+        self.hosted.clear();
+        std::mem::swap(&mut self.preview, &mut self.other_preview);
+        self.recording = None;
+        self.hotkey_notice = None;
+        let values = self.control_values(effective, cx);
+        self.sync_settings(&values, Refresh::Scope, window, cx);
+        if self.nav.page.is_none() {
+            self.refresh_results(cx);
+        }
+    }
+
     /// The window is already open, for example from a toolbar button.
     pub(crate) fn go_to(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_search(window, cx);
@@ -479,17 +504,8 @@ impl SettingsView {
                         let Some(ws) = this.workspace.upgrade() else {
                             return;
                         };
-                        this.app_defaults = ix == 1;
-                        // Pages that read their values once start again in the new scope.
-                        this.hosted.clear();
-                        std::mem::swap(&mut this.preview, &mut this.other_preview);
-                        this.recording = None;
-                        this.hotkey_notice = None;
-                        let values = this.control_values(ws.read(cx).settings(), cx);
-                        this.sync_settings(&values, Refresh::Scope, window, cx);
-                        if this.nav.page.is_none() {
-                            this.refresh_results(cx);
-                        }
+                        let settings = ws.read(cx).settings().clone();
+                        this.set_scope(ix == 1, &settings, window, cx);
                     });
                 },
             )),
