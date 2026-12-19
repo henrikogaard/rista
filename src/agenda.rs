@@ -185,6 +185,12 @@ impl Workspace {
             self.note_problem(stale, cx);
             return;
         }
+        if let (TaskAction::Complete, Some(rule)) =
+            (&action, task_plan::unsupported_rule(&task.text))
+        {
+            self.note_problem(self.stuck_task_message(rule), cx);
+            return;
+        }
         // A change made on the agenda page keeps the reader there. The note
         // still opens, behind the page, so the change can be undone in it.
         let agenda = self
@@ -603,6 +609,10 @@ impl Agenda {
                 details.push(time.format("%H:%M").to_string());
             }
         }
+        // A rule from the Tasks plugin that this app keeps but cannot move.
+        if let Some(rule) = task_plan::unsupported_rule(&task.text) {
+            details.push(rule.into());
+        }
         let details = details.join(" · ");
         let act = |action: Option<TaskAction>| {
             let task = task.clone();
@@ -865,7 +875,7 @@ impl Render for Agenda {
             count => format!("{count} {}", lang.text("open", "åpne")),
         };
         let column = ui
-            .page_column()
+            .list_column()
             .child(ui.page_title(
                 assets::IconName::ListTodo,
                 lang.text("Tasks", "Oppgaver"),

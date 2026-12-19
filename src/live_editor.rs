@@ -87,6 +87,17 @@ impl BlockKind {
         }
     }
 
+    /// The column an item's text starts at, as Preview's parser counts it.
+    /// An item indented at least this far is nested in this one.
+    pub fn content_column(&self) -> Option<usize> {
+        let marker = match self {
+            BlockKind::OrderedItem { number, .. } => number.to_string().len() + 2,
+            kind if kind.is_list_item() => 2,
+            _ => return None,
+        };
+        Some(self.indent() + marker)
+    }
+
     pub fn with_indent(&self, next: usize) -> Self {
         match self {
             BlockKind::BulletItem { marker, .. } => BlockKind::BulletItem {
@@ -547,8 +558,32 @@ pub fn detect_live_block_transform(kind: &BlockKind, body: &str) -> Option<(Bloc
     }
 }
 
-/// Filter blocks through folded heading sections while keeping any section containing
-/// `active_range` open so the user's cursor is never hidden.
+/// The first block after what folds under block `at`. A heading takes its
+/// section, and a list item takes the items nested in it.
+pub(crate) fn fold_end(blocks: &[LiveBlock], at: usize) -> usize {
+    let mut end = at + 1;
+    if let BlockKind::Heading(level) = blocks[at].kind {
+        while end < blocks.len() {
+            if let BlockKind::Heading(next_level) = blocks[end].kind {
+                if next_level <= level {
+                    break;
+                }
+            }
+            end += 1;
+        }
+    } else if let Some(content) = blocks[at].kind.content_column() {
+        while end < blocks.len()
+            && blocks[end].kind.is_list_item()
+            && blocks[end].kind.indent() >= content
+        {
+            end += 1;
+        }
+    }
+    end
+}
+
+/// Filter blocks through folded headings and list items while keeping any fold
+/// containing `active_range` open so the user's cursor is never hidden.
 pub fn visible_blocks(
     blocks: &[LiveBlock],
     folded_lines: &BTreeSet<usize>,
@@ -558,31 +593,21 @@ pub fn visible_blocks(
     let mut i = 0;
     while i < blocks.len() {
         let block = &blocks[i];
-        if let BlockKind::Heading(level) = block.kind {
-            if folded_lines.contains(&block.start_line) {
-                let mut end = i + 1;
-                while end < blocks.len() {
-                    if let BlockKind::Heading(next_level) = blocks[end].kind {
-                        if next_level <= level {
-                            break;
-                        }
-                    }
-                    end += 1;
-                }
-                let active_inside = end > i + 1
-                    && active_range.is_some_and(|act| {
-                        let sec_start = blocks[i].range.end;
-                        let sec_end = blocks[end - 1].range.end;
-                        act.start >= sec_start && act.start <= sec_end
-                    });
-                if !active_inside && end > i + 1 {
-                    out.push(VisibleBlock {
-                        index: i,
-                        collapsed_count: end - (i + 1),
-                    });
-                    i = end;
-                    continue;
-                }
+        if folded_lines.contains(&block.start_line) {
+            let end = fold_end(blocks, i);
+            let active_inside = end > i + 1
+                && active_range.is_some_and(|act| {
+                    let sec_start = blocks[i].range.end;
+                    let sec_end = blocks[end - 1].range.end;
+                    act.start >= sec_start && act.start <= sec_end
+                });
+            if !active_inside && end > i + 1 {
+                out.push(VisibleBlock {
+                    index: i,
+                    collapsed_count: end - (i + 1),
+                });
+                i = end;
+                continue;
             }
         }
         out.push(VisibleBlock {
@@ -1513,12 +1538,28 @@ impl LiveView {
         let Some(range) = self.active_range.clone() else {
             return;
         };
-        if !checked && self.block_editor.read(cx).value().contains("@due(") {
+        // A plan is read by the note itself: a repeating task moves on, and
+        // a line in Tasks notation records the day it was done.
+        let planned = {
+            let value = self.block_editor.read(cx).value();
+            let row = value.lines().next().unwrap_or_default();
+            (!checked && value.contains("@due(")) || crate::task_plan::tasks_format(row)
+        };
+        if planned {
             if let Some(line) = self.active_task_line(cx) {
                 // The canonical editor records one change. Its subscription
                 // also adds the discrete Live undo snapshot.
-                self.doc
+                let toggled = self
+                    .doc
                     .update(cx, |doc, cx| doc.toggle_task(line, window, cx));
+                if !toggled {
+                    let (workspace, doc) = (self.workspace.clone(), self.doc.clone());
+                    window.defer(cx, move |_, cx| {
+                        let _ = workspace.update(cx, |ws, cx| {
+                            ws.explain_stuck_task(&doc, line, cx);
+                        });
+                    });
+                }
                 return;
             }
         }
@@ -2977,7 +3018,11 @@ impl Render for LiveView {
             let is_heading = matches!(block.kind, BlockKind::Heading(_));
             let is_table = matches!(block.kind, BlockKind::Table);
             let heading_line = block.start_line;
-            let is_folded = is_heading && self.folded_headings.contains(&heading_line);
+            // An item that holds other items folds as a heading does.
+            let folds_items =
+                block.kind.is_list_item() && fold_end(&parsed.blocks, block_ix) > block_ix + 1;
+            let is_folded =
+                (is_heading || folds_items) && self.folded_headings.contains(&heading_line);
             let heading_level = match block.kind {
                 BlockKind::Heading(lvl) => Some(lvl),
                 _ => None,
@@ -3057,6 +3102,65 @@ impl Render for LiveView {
                                 this.deactivate_block(window, cx);
                                 this.section.line = heading_line;
                                 App::notify(cx, this.workspace.entity_id());
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
+
+            if folds_items {
+                let group = SharedString::from(format!("live-blk-{block_ix}"));
+                let top = layout::ROW_PAD + (body_font_size * metrics.line_height - 24.) / 2.;
+                row = row.child(
+                    div()
+                        .id(("live-item-fold", heading_line))
+                        .named_action(
+                            format!(
+                                "{} {heading_line}",
+                                settings_language.text("List item on line", "Listepunkt på linje")
+                            ),
+                            theme.ring,
+                        )
+                        .aria_expanded(!is_folded)
+                        .absolute()
+                        // Beside the marker, where the level above has no text.
+                        .left(px(nesting.offset(body_font_size) - 24.))
+                        .top(px(top))
+                        .size(px(24.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .text_color(theme.muted_foreground)
+                        // A folded item keeps its sign. An open one shows it
+                        // with the pointer on the row, and with the keyboard.
+                        .when(!is_folded, |fold| {
+                            fold.opacity(0.)
+                                .group_hover(group, |s| s.opacity(1.))
+                                .focus_visible(|s| {
+                                    s.opacity(1.).border_2().border_color(theme.ring)
+                                })
+                        })
+                        .hover(|s| {
+                            s.opacity(1.)
+                                .bg(theme.muted.opacity(0.5))
+                                .text_color(theme.foreground)
+                        })
+                        .child(
+                            Icon::new(if is_folded {
+                                assets::IconName::ChevronRight
+                            } else {
+                                assets::IconName::ChevronDown
+                            })
+                            .size_3(),
+                        )
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            if !this.folded_headings.remove(&heading_line) {
+                                this.folded_headings.insert(heading_line);
+                                this.deactivate_block(window, cx);
                             }
                             cx.notify();
                         })),
@@ -3247,7 +3351,7 @@ impl Render for LiveView {
 #[cfg(test)]
 mod tests {
     use super::{
-        block_editable_body, build_render_slots, detect_live_block_transform,
+        block_editable_body, build_render_slots, detect_live_block_transform, fold_end,
         inline_title_duplicated, merge_block_with_previous, parse_live_document,
         serialize_block_markdown, toggle_wrap_selection, visible_blocks, BlockKind, RenderSlot,
     };
@@ -3431,6 +3535,36 @@ mod tests {
         let active_range = doc.blocks[4].range.clone();
         let vis_active = visible_blocks(&doc.blocks, &folded, Some(&active_range));
         assert_eq!(vis_active.len(), doc.blocks.len());
+    }
+
+    #[test]
+    fn a_folded_list_item_hides_the_items_nested_in_it() {
+        let raw = "- Boats\n  - Skiff\n    1. Oars\n       - Left\n    2. Sail\n  - Ketch\n- Harbours\n  - [ ] Herføl\n\nAfter\n";
+        let doc = parse_live_document(raw);
+        assert_eq!(doc.blocks.len(), 9);
+        // What an item holds ends at the next item that is not indented
+        // to its text, and a paragraph ends every list.
+        let ends: Vec<_> = (0..doc.blocks.len())
+            .map(|at| fold_end(&doc.blocks, at))
+            .collect();
+        assert_eq!(ends, [6, 5, 4, 4, 5, 6, 8, 8, 9]);
+
+        let line = |at: usize| doc.blocks[at].start_line;
+        let folded = BTreeSet::from([line(1), line(6), line(7)]);
+        let vis = visible_blocks(&doc.blocks, &folded, None);
+        let shown: Vec<_> = vis.iter().map(|v| (v.index, v.collapsed_count)).collect();
+        assert_eq!(shown, [(0, 0), (1, 3), (5, 0), (6, 1), (8, 0)]);
+        for active in [None, Some(&doc.blocks[1].range)] {
+            let slots = build_render_slots(raw, &doc, active, None, &folded);
+            assert_eq!(slots.len(), vis.len());
+        }
+        // The caret in a folded item's list opens that item and no other.
+        let caret = doc.blocks[3].range.clone();
+        let shown: Vec<_> = visible_blocks(&doc.blocks, &folded, Some(&caret))
+            .iter()
+            .map(|v| v.index)
+            .collect();
+        assert_eq!(shown, [0, 1, 2, 3, 4, 5, 6, 8]);
     }
 
     #[test]

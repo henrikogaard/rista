@@ -30,7 +30,22 @@ pub(super) fn unfold_path(blocks: &[LiveBlock], target: usize, folded: &mut BTre
         BlockKind::Heading(level) => level,
         _ => 7,
     };
+    // The items the destination is nested in lie right above it.
+    let mut indent = blocks[target]
+        .kind
+        .is_list_item()
+        .then(|| blocks[target].kind.indent());
     for block in blocks[..target].iter().rev() {
+        if let Some(inner) = indent {
+            match block.kind.content_column() {
+                Some(content) if content <= inner => {
+                    folded.remove(&block.start_line);
+                    indent = Some(block.kind.indent());
+                }
+                Some(_) => {}
+                None => indent = None,
+            }
+        }
         if let BlockKind::Heading(level) = block.kind {
             if level < depth {
                 folded.remove(&block.start_line);
@@ -232,6 +247,18 @@ mod tests {
         assert_eq!(folds, BTreeSet::from([4]));
         super::remap_folds(&mut folds, before, "# Parent\n## Tide\nBody\nMore");
         assert!(folds.is_empty());
+    }
+
+    #[test]
+    fn a_jump_into_a_folded_list_opens_only_the_items_it_is_nested_in() {
+        let raw = "- Boats\n  - Skiff\n    - Oars\n  - Ketch\n    - Mast\n";
+        let doc = parse_live_document(raw);
+        let mut folded = BTreeSet::from([1, 2, 4]);
+        unfold_path(&doc.blocks, 4, &mut folded);
+        assert_eq!(folded, BTreeSet::from([2]));
+        assert!(visible_blocks(&doc.blocks, &folded, None)
+            .iter()
+            .any(|row| row.index == 4));
     }
 
     #[test]

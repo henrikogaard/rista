@@ -19,7 +19,7 @@ helper and Share extension. The [release history](../CHANGELOG.md) records the i
 | `src/writing.rs`, `src/writing_goals.rs` | Source counts, active editor selection, local targets by path and per-tab session baselines. |
 | `src/toolbar_layout.rs`, `src/toolbars.rs`, `src/settings_panel/toolbars.rs` | Ordered pins per window, developer tool visibility, toolbar controls and document status. |
 | `src/document.rs` | Editor state, dirty baseline, save/conflict handling, autosave, and preview synchronization. |
-| `src/live_editor.rs` | Markdown blocks, focused block editor, folds and the floating selection toolbar. |
+| `src/live_editor.rs` | Markdown blocks, focused block editor, folds and the floating selection toolbar. A fold is the line number of a heading or of a list item: a heading hides its section, an item hides the items nested under it (`fold_end`). |
 | `src/search.rs`, `src/search_query.rs`, `src/search_service.rs` | Vault search UI, query parsing, matching and replacement plans. |
 | `src/canvas.rs`, `src/canvas_view.rs`, `src/canvas_history.rs` | Loss-preserving JSON Canvas model, native board interaction, and per-document Canvas history. |
 | `src/vault.rs` | Vault indexing and the 250 ms filesystem watcher; note and image indexes include cached wikilink aliases. |
@@ -43,6 +43,7 @@ helper and Share extension. The [release history](../CHANGELOG.md) records the i
 | `src/image_view.rs` | A picture opened as a file: fit, zoom stops and actual size, and the previous and next picture in its folder. The workspace keeps the size, the zoom and the measured pane for each tab, so one picture can be open in two panes. It reads the folder once and again when files change, and lets a step take over the tab it started in. The zoom actions go to the picture when one is in view. |
 | `src/slash.rs`, `src/completion_menu.rs` | What to suggest after `/`, `[[`, `#` and `:`, and the menu that shows it. The editor's completion provider hands its rows to Rísta's own menu and answers the editor with none, so the library's menu never opens. The workspace root gives Return, Tab, the arrows and Escape to an open menu first. |
 | `src/toast.rs` | The message card above the status bar: a note that leaves by itself, a problem that stays, an offer that waits for an answer, and one optional action. |
+| `src/media.rs` | Sound and video named in an embed: which files they are, and the player a sound gets in a note. |
 | `src/emoji.rs` | Emoji support. |
 | `src/decorations.rs` | Editor decorations. |
 | `src/settings.rs`, `src/settings_panel.rs`, `src/scoped_preferences.rs` | App defaults, vault overrides, saved window state and the Settings window. `settings_panel/catalog.rs` lists every page and search entry, `settings_panel/navigation.rs` draws the categories, search and scope selector. Typography, vault preferences, transfer, presets, saved layouts, panels and plugins are pages of that window instead of dialogs. |
@@ -90,7 +91,11 @@ Users can open a vault with **⌘⇧O** or a standalone Markdown file with **⌘
 A vault watcher observes filesystem changes with a 250 ms debounce. Watcher bursts route by path: content edits refresh only the touched notes through a per-note stamp cache (mtime + size) that also feeds the tag, task, alias, and backlink indexes, while new, removed, or renamed files trigger a full tree and index rebuild. The standalone-document poll runs every 500 ms but invalidates only when the observed file metadata changes; it does not force an unconditional full content read or render each interval.
 
 The [task agenda](task-agenda.md) reads the same open-task index.
-`src/task_plan.rs` parses the Markdown suffix and computes the next date.
+`src/task_plan.rs` parses the Markdown suffix and computes the next date. It
+also reads the run of Tasks plugin fields that ends a line, as emoji or as
+Dataview fields, and writes a changed plan back in the notation the line
+uses. A tick goes through `tick_edit`, which adds or removes the done date in
+the same edit as the mark.
 `src/agenda.rs` derives in-app reminders from local time and validates the
 source line against the active editor before an undoable edit. There is no
 persisted reminder queue or operating-system notification registration.
@@ -144,7 +149,12 @@ and the two-client verification procedure.
 ## Preview and structured notes
 
 The preview pipeline supports headings, local images, covers, callouts,
-wiki-note transclusion, Base embeds and a subset of math notation. Base views
+wiki-note transclusion, Base embeds and a subset of math notation. An
+embedded board is drawn by `BoardSketch` in `src/canvas_view.rs` from the
+level-of-detail plan the board itself uses when zoomed out, kept per file
+until the file or the theme changes. `src/media.rs` plays an embedded sound
+through AppKit's `NSSound` on macOS, one player per file, and shows a video
+as a row that opens the system player. Base views
 can relate or roll up note properties. Preview and the [compatibility
 check](vault-settings-import.md#check-compatibility) share [validation for
 Base views and Dataview queries](structured-reports.md).

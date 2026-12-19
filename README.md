@@ -121,7 +121,12 @@ into a test vault. Open the folder to see two pinned notes. Open
   (`⌘4`). In Split, the preview can follow your place as you write.
 - In Live, click where you want to write. Drag or use Shift and the arrow
   keys to select across paragraphs, headings and lists. Option-click to
-  edit a link.
+  edit a link. Fold a heading or a list item from the arrow beside it.
+- Write in several places at once in Source: Option-click adds a caret,
+  `⌥⌘↑` and `⌥⌘↓` add one on the line above or below, and Escape returns
+  to one.
+- Embed a note, a picture, a PDF, a [canvas](docs/canvas.md#a-board-in-a-note)
+  or a sound with `![[name]]`.
 - Cover images, image embeds, callouts, tables, task lists, and note icons such
   as `:LiInbox:` — all from standard Markdown.
 - Code blocks in colour for Bash, CSS, HTML, JavaScript, JSON, Python, Rust,
@@ -164,6 +169,9 @@ into a test vault. Open the folder to see two pinned notes. Open
   task there to complete it. Use **Edit task due date…** to keep
   a recurring checkbox in its project note, for example
   `- [ ] Review drawings @due(2027-01-08 high weekly 09:00)`.
+  Tasks written for Obsidian's Tasks plugin, such as
+  `- [ ] Review drawings 🔁 every week 📅 2027-01-08`, are read and changed
+  in their own notation.
 - **Daily notes** carry yesterday's loose ends forward: **Carry over unfinished
   tasks** lists the open `- [ ]` tasks from the last seven daily notes, copies
   the ones you keep under `## Carried over` in today's note with a link back,

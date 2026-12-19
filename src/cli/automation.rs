@@ -317,8 +317,8 @@ fn change_task(
     let (range, replacement) = if action == "complete" {
         match task_plan::recurrence_edit(note, line, now.date()).map_err(|()| {
             CliError::new(
-                "The repeat date is out of range. Change the plan first.",
-                "Neste dato er utenfor gyldig område. Endre planen først.",
+                "The next date is out of range, or the task repeats on a rule Rísta cannot move. Change the plan first.",
+                "Neste dato er utenfor gyldig område, eller oppgaven gjentas etter en regel Rísta ikke kan flytte. Endre planen først.",
             )
         })? {
             Some(edit) => edit,
@@ -328,8 +328,10 @@ fn change_task(
                     .take(line - 1)
                     .map(str::len)
                     .sum::<usize>();
-                let at = start + note[start..].find("[ ]").ok_or_else(stale)? + 1;
-                (at..at + 1, "x".into())
+                let row = note[start..].lines().next().unwrap_or_default();
+                let mark = row.find("[ ]").ok_or_else(stale)? + 1;
+                let (range, text) = task_plan::tick_edit(row, mark, Some(now.date()));
+                (start + range.start..start + range.end, text)
             }
         }
     } else {

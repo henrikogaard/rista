@@ -242,6 +242,22 @@ pub fn extensions(
                 ctx: ctx.clone(),
                 block: false,
             })
+            .plugin(CanvasEmbedPlugin {
+                ctx: ctx.clone(),
+                block: true,
+            })
+            .plugin(CanvasEmbedPlugin {
+                ctx: ctx.clone(),
+                block: false,
+            })
+            .plugin(MediaEmbedPlugin {
+                ctx: ctx.clone(),
+                block: true,
+            })
+            .plugin(MediaEmbedPlugin {
+                ctx: ctx.clone(),
+                block: false,
+            })
             .plugin(ColumnBlockPlugin {
                 ctx: ctx.clone(),
                 folds: folds.clone(),
@@ -749,6 +765,70 @@ mod navigation_tests {
     }
 
     #[test]
+    fn boards_sounds_and_films_embed_through_views_of_their_own() {
+        use super::{render_embed, FileEmbed};
+        use std::path::{Path, PathBuf};
+        let none = |_: &str| -> Option<PathBuf> { None };
+        let dir = Path::new("/vault");
+        let read = |inner: &str, scheme: &str| {
+            let rendered = render_embed(inner, dir, &none);
+            let tree = markdown::to_mdast(&rendered, &markdown::ParseOptions::default()).unwrap();
+            let paragraph = tree.children().unwrap().first().unwrap();
+            FileEmbed::parse(paragraph, scheme, true).map(|embed| (embed.target, embed.height))
+        };
+        assert_eq!(
+            read("Boards/Sea plan.canvas|320", "rista-canvas"),
+            Some(("Boards/Sea plan.canvas".to_string(), Some(320.)))
+        );
+        assert_eq!(
+            read("tide.MP3", "rista-media"),
+            Some(("tide.MP3".to_string(), None))
+        );
+        assert_eq!(
+            read("crossing.mov|640x360", "rista-media"),
+            Some(("crossing.mov".to_string(), Some(360.)))
+        );
+        assert_eq!(read("tide.mp3", "rista-canvas"), None);
+        // A picture and a note are embedded as they were.
+        assert_eq!(
+            render_embed("chart.png", dir, &none),
+            "[chart](missing:chart.png)"
+        );
+        assert_eq!(render_embed("Plan", dir, &none), "![](<transclude:Plan>)");
+    }
+
+    #[test]
+    fn a_sound_beside_a_note_is_found_only_inside_the_vault() {
+        use super::beside_in_vault;
+        let top = std::env::temp_dir().join(format!("rista-beside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let vault = top.join("vault");
+        std::fs::create_dir_all(vault.join("Notes")).unwrap();
+        let note = vault.join("Notes/Log.md");
+        for file in [
+            note.clone(),
+            vault.join("Notes/tide.mp3"),
+            top.join("outside.mp3"),
+        ] {
+            std::fs::write(file, "x").unwrap();
+        }
+        let found = |target: &str| beside_in_vault(&vault, &note, target);
+        assert_eq!(
+            found("tide.mp3"),
+            Some(vault.join("Notes/tide.mp3").canonicalize().unwrap())
+        );
+        assert_eq!(found("../Notes/tide.mp3"), found("tide.mp3"));
+        // Neither `..`, a path from the root of the disk, a folder nor a
+        // missing file names a sound.
+        let outside = top.join("outside.mp3");
+        assert_eq!(found("../../outside.mp3"), None);
+        assert_eq!(found(outside.to_str().unwrap()), None);
+        assert_eq!(found("../Notes"), None);
+        assert_eq!(found("missing.mp3"), None);
+        std::fs::remove_dir_all(&top).unwrap();
+    }
+
+    #[test]
     fn block_embeds_resolve_inline_and_standalone_ids() {
         let text = "intro\n\npara one\npara two ^p1\n\n> quote a\n> quote b\n\n^q1\n\nafter";
         assert_eq!(
@@ -1239,6 +1319,22 @@ fn render_embed(
     // are extensionless note names. The `#anchor`/`#View` suffix is
     // stripped first so `![[db.base#Board]]` still reads as a note.
     let file_part = target.split('#').next().unwrap_or(target);
+    // A board, a sound or a film has a view of its own, which finds the file.
+    let scheme = if file_part.to_ascii_lowercase().ends_with(".canvas") {
+        Some("rista-canvas")
+    } else {
+        crate::media::kind(file_part).map(|_| "rista-media")
+    };
+    if let Some(scheme) = scheme {
+        let mut url = url::Url::parse(&format!("{scheme}:embed")).expect("static embed scheme");
+        url.query_pairs_mut().append_pair("target", file_part);
+        if let Some((width, height)) = parse_size_suffix(suffix) {
+            let height = height.unwrap_or(width) as u32;
+            url.query_pairs_mut()
+                .append_pair("height", &height.to_string());
+        }
+        return format!("![](<{url}>)");
+    }
     let looks_like_note = file_part
         .rsplit('.')
         .next()
@@ -3458,6 +3554,300 @@ impl MarkdownPlugin for PdfEmbedPlugin {
             .border_1()
             .border_color(cx.theme().border)
             .child(view)
+            .into_any_element()
+    }
+}
+
+/// `![[Board.canvas]]` and `![[tide.mp3]]` reach the parser as images with a
+/// scheme of their own.
+struct FileEmbed {
+    target: String,
+    /// `|300` after the name: the height of the frame.
+    height: Option<f32>,
+}
+
+impl FileEmbed {
+    fn parse(node: &mdast::Node, scheme: &str, block: bool) -> Option<Self> {
+        let node = if block {
+            let mdast::Node::Paragraph(paragraph) = node else {
+                return None;
+            };
+            let [image] = paragraph.children.as_slice() else {
+                return None;
+            };
+            image
+        } else {
+            node
+        };
+        let mdast::Node::Image(image) = node else {
+            return None;
+        };
+        let url = url::Url::parse(&image.url).ok()?;
+        if url.scheme() != scheme {
+            return None;
+        }
+        let value = |name: &str| {
+            url.query_pairs()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.into_owned())
+        };
+        Some(Self {
+            target: value("target")?,
+            height: value("height").and_then(|height| height.parse().ok()),
+        })
+    }
+
+    /// One line in place of a file that cannot be shown.
+    fn note(text: String, cx: &App) -> AnyElement {
+        div()
+            .my_2()
+            .text_label()
+            .text_color(cx.theme().muted_foreground)
+            .child(text)
+            .into_any_element()
+    }
+}
+
+/// The board an embed names: by its path in the vault, else by its name.
+fn resolve_canvas(
+    vault: &crate::vault::Vault,
+    target: &str,
+    source: Option<&Path>,
+) -> Option<PathBuf> {
+    source
+        .and_then(|source| vault.resolve_wikilink_from(target, source))
+        .or_else(|| vault.resolve_wikilink(target))
+        .filter(|path| crate::canvas::is_canvas(path))
+        .or_else(|| {
+            let name = Path::new(target).file_name()?.to_str()?.to_lowercase();
+            vault
+                .notes
+                .iter()
+                .find(|path| {
+                    path.file_name()
+                        .and_then(|file| file.to_str())
+                        .is_some_and(|file| file.to_lowercase() == name)
+                })
+                .cloned()
+        })
+}
+
+struct CanvasEmbedPlugin {
+    ctx: PreviewCtx,
+    block: bool,
+}
+
+impl MarkdownPlugin for CanvasEmbedPlugin {
+    fn is_block(&self) -> bool {
+        self.block
+    }
+
+    fn name(&self) -> &str {
+        if self.block {
+            "canvas-embed-block"
+        } else {
+            "canvas-embed"
+        }
+    }
+
+    fn parse(&self, node: &mdast::Node, _cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        Some(MarkdownNode::new(
+            self.name(),
+            FileEmbed::parse(node, "rista-canvas", self.block)?,
+        ))
+    }
+
+    fn render(&self, node: &MarkdownNode, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let embed = node.data::<FileEmbed>().expect("canvas embed target");
+        let language = self.ctx.language;
+        let path = resolve_canvas(
+            self.ctx.vault.read(cx),
+            &embed.target,
+            self.ctx.doc_path.as_deref(),
+        );
+        let Some(path) = path else {
+            return FileEmbed::note(
+                format!(
+                    "{}: {}",
+                    language.text("Canvas not found", "Fant ikke lerretet"),
+                    embed.target
+                ),
+                cx,
+            );
+        };
+        let Some(sketch) = crate::canvas_view::BoardSketch::of(&path, cx) else {
+            return FileEmbed::note(
+                format!(
+                    "{}: {}",
+                    language.text(
+                        "This canvas cannot be drawn here",
+                        "Lerretet kan ikke tegnes her"
+                    ),
+                    embed.target
+                ),
+                cx,
+            );
+        };
+        let name = file_stem(&embed.target);
+        let cards = match (sketch.cards(), language) {
+            (0, _) => language.text("Empty canvas", "Tomt lerret").to_owned(),
+            (1, crate::settings::Language::English) => "1 card".to_owned(),
+            (count, crate::settings::Language::English) => format!("{count} cards"),
+            (count, crate::settings::Language::Norwegian) => format!("{count} kort"),
+        };
+        let label = format!(
+            "{} {name} · {cards}",
+            language.text("Open canvas", "Åpne lerretet")
+        );
+        let theme = cx.theme();
+        let workspace = self.ctx.workspace.clone();
+        div()
+            .id(SharedString::from(format!(
+                "canvas-embed-{}",
+                path.display()
+            )))
+            .named_action(label.clone(), theme.ring)
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(window, cx)
+            })
+            .w_full()
+            .h(px(embed.height.unwrap_or(260.).clamp(120., 2000.)))
+            .my_2()
+            .relative()
+            .overflow_hidden()
+            .border_1()
+            .border_color(theme.border)
+            .rounded(theme.radius)
+            .bg(theme.background)
+            .cursor_pointer()
+            .child(sketch.element(cx))
+            .child(
+                h_flex()
+                    .absolute()
+                    .left(px(8.))
+                    .bottom(px(6.))
+                    .gap_1p5()
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded(px(4.))
+                    .bg(theme.background.opacity(0.86))
+                    .text_caption()
+                    .child(div().font_semibold().child(name))
+                    .child(div().text_color(theme.muted_foreground).child(cards)),
+            )
+            .on_click(move |_, window, cx| {
+                // In Live the row would take the click to edit the line.
+                cx.stop_propagation();
+                let path = path.clone();
+                let _ = workspace.update(cx, |ws, cx| ws.open_document(path, window, cx));
+            })
+            .into_any_element()
+    }
+}
+
+struct MediaEmbedPlugin {
+    ctx: PreviewCtx,
+    block: bool,
+}
+
+/// The file at `target` as a path from the note's folder, as an image may
+/// be written. A target that leaves the vault, by `..`, from the root of the
+/// disk or through a link, names nothing.
+fn beside_in_vault(root: &Path, note: &Path, target: &str) -> Option<PathBuf> {
+    let root = root.canonicalize().ok()?;
+    let file = note.parent()?.join(target).canonicalize().ok()?;
+    (file.starts_with(&root) && file.is_file()).then_some(file)
+}
+
+impl MarkdownPlugin for MediaEmbedPlugin {
+    fn is_block(&self) -> bool {
+        self.block
+    }
+
+    fn name(&self) -> &str {
+        if self.block {
+            "media-embed-block"
+        } else {
+            "media-embed"
+        }
+    }
+
+    fn parse(&self, node: &mdast::Node, _cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        Some(MarkdownNode::new(
+            self.name(),
+            FileEmbed::parse(node, "rista-media", self.block)?,
+        ))
+    }
+
+    fn render(&self, node: &MarkdownNode, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let embed = node.data::<FileEmbed>().expect("media embed target");
+        let language = self.ctx.language;
+        let path = self
+            .ctx
+            .vault
+            .read(cx)
+            .resolve_link_target(&embed.target)
+            .or_else(|| {
+                let root = self.ctx.vault.read(cx).root.clone()?;
+                beside_in_vault(&root, self.ctx.doc_path.as_deref()?, &embed.target)
+            });
+        let Some(path) = path else {
+            return FileEmbed::note(
+                format!(
+                    "{}: {}",
+                    language.text("File not found", "Fant ikke filen"),
+                    embed.target
+                ),
+                cx,
+            );
+        };
+        if crate::media::kind(&embed.target) == Some(crate::media::Kind::Audio) {
+            return crate::media::player(&path, language, cx).into_any_element();
+        }
+        // A film is not played inside the note. It opens in the system's player.
+        let theme = cx.theme();
+        let name = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy()
+            .into_owned();
+        let open = language.text("Open in default app", "Åpne i standardappen");
+        h_flex()
+            .w_full()
+            .max_w(px(520.))
+            .my_2()
+            .px_2()
+            .py_1p5()
+            .gap_2()
+            .items_center()
+            .border_1()
+            .border_color(theme.border)
+            .rounded(theme.radius)
+            .bg(theme.group_box)
+            .child(
+                Icon::new(assets::IconName::Film)
+                    .size_4()
+                    .text_color(theme.muted_foreground),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_label()
+                    .child(name.clone()),
+            )
+            .child(
+                Button::new(SharedString::from(format!("open-film-{}", path.display())))
+                    .xsmall()
+                    .label(open)
+                    .accessibility_label(format!("{open} · {name}"))
+                    .on_click(move |_, _, cx| {
+                        // In Live the row would take the click to edit the line.
+                        cx.stop_propagation();
+                        cx.open_with_system(crate::native_path::desktop(&path));
+                    }),
+            )
             .into_any_element()
     }
 }

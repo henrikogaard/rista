@@ -77,9 +77,23 @@ snapshot history so it cannot restore pre-transaction references.
 **New File** (`⌘N`) creates a note. **New canvas** makes a board from the
 File menu, the Notes **…** menu, the palette and the vault tree.
 
+## A board in a note
+
+`![[Board.canvas]]` on a line of its own shows the board in the note: every
+card as a flat shape with its first words, groups behind them and connections
+as lines, fitted to a frame 260 px high. `![[Board.canvas|400]]` sets the
+height, from 120 to 2000 px. The caption names the board and counts its
+cards. Click the drawing to open the board in a tab.
+
+The drawing is read from the saved file and made again when the file or the
+theme changes. It is not editable in the note, card text is not rendered as
+Markdown, and pictures on cards are not drawn. A board over 8 MB, or one that
+cannot be read as JSON Canvas, shows one line that says so. A name that
+matches no board shows **Canvas not found**.
+
 ## Deferred scope
 
-Read-only `![[Board.canvas]]` embedding remains deferred. Multi-file reference
+Multi-file reference
 updates are guarded per file, not an atomic filesystem transaction; a later
 race may leave some references updated and others unchanged, and is reported
 as such.

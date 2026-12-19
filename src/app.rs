@@ -3345,8 +3345,48 @@ impl Workspace {
     /// Preview checkbox click → flip the `- [ ]` marker on `line`
     /// (1-based) in the active document.
     pub fn toggle_task_pub(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(doc) = self.active_doc() {
-            doc.update(cx, |doc, cx| doc.toggle_task(line, window, cx));
+        if let Some(doc) = self.active_doc().cloned() {
+            if !doc.update(cx, |doc, cx| doc.toggle_task(line, window, cx)) {
+                self.explain_stuck_task(&doc, line, cx);
+            }
+        }
+    }
+
+    /// A task that repeats on a rule this app cannot move to its next day
+    /// stays open. Say so, or a tick that did nothing is a puzzle.
+    pub(crate) fn explain_stuck_task(
+        &mut self,
+        doc: &Entity<Document>,
+        line: usize,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let rule = {
+            let doc = doc.read(cx);
+            if doc.is_canvas || doc.is_read_only() || doc.conflict {
+                return false;
+            }
+            let text = doc.editor.read(cx).value();
+            crate::properties::open_task_lines(&text)
+                .iter()
+                .find(|(n, _)| *n == line)
+                .and_then(|(_, task)| crate::task_plan::unsupported_rule(task))
+                .map(str::to_owned)
+        };
+        let Some(rule) = rule else {
+            return false;
+        };
+        self.note_problem(self.stuck_task_message(&rule), cx);
+        true
+    }
+
+    pub(crate) fn stuck_task_message(&self, rule: &str) -> String {
+        match self.settings.language {
+            Language::English => format!(
+                "This task repeats “{rule}”, which Rísta cannot move to the next date. It stays open. Change the rule, or tick the box in the source."
+            ),
+            Language::Norwegian => format!(
+                "Oppgaven gjentas «{rule}», og det kan ikke Rísta flytte til neste dato. Den står åpen. Endre regelen, eller kryss av i kildeteksten."
+            ),
         }
     }
 
@@ -6207,13 +6247,14 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if let Some(doc) = self.active_doc().cloned() {
-            let toggled = if self.settings.view_mode == ViewMode::Live {
+            let line = if self.settings.view_mode == ViewMode::Live {
                 self.live_task_line(cx)
-                    .is_some_and(|line| doc.update(cx, |doc, cx| doc.toggle_task(line, window, cx)))
             } else {
-                doc.update(cx, |doc, cx| doc.toggle_task_at_cursor(window, cx))
+                Some(doc.read(cx).editor.read(cx).cursor_position().line as usize + 1)
             };
-            if !toggled {
+            let toggled = line
+                .is_some_and(|line| doc.update(cx, |doc, cx| doc.toggle_task(line, window, cx)));
+            if !toggled && !line.is_some_and(|line| self.explain_stuck_task(&doc, line, cx)) {
                 self.note_status(
                     self.tr(
                         "No editable task on this line",

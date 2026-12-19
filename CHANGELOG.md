@@ -39,6 +39,16 @@
 - Folded properties name what each value belongs to, such as `status draft` and `due 3 Dec`. Tags, links to notes and ticked boxes stand on their own. Dates follow the language of the app, with today, tomorrow and yesterday in words and the written date in the tooltip.
 - **Vault preferences** are listed under the settings page that changes them, and each heading opens that page. What a menu or a command sets is listed last.
 
+### Obsidian habits
+
+- Tasks written for the Tasks plugin are read as they are: `📅` due, `⏳` scheduled and `🛫` start dates, `⏫` and `🔽` priorities, `🔁 every day`, `every week` and `every month`, and the same as Dataview fields such as `[due:: 2027-01-04]`. They show in **Tasks**, the inspector and reminders with no conversion.
+- A change answers in the notation the line already has. A new date on a `📅` line stays a `📅` date, a Dataview line keeps its brackets, and a line with no plan takes the notation of the other tasks in its note. Ids, tags, created dates and anything else on the line stay where they are.
+- Ticking a Tasks or Dataview line writes the day it was done, `✅ 2027-01-04` or `[completion:: 2027-01-04]`, and unticking takes it away. A repeating line moves all its dates to the next occurrence and stays open. A rule Rísta cannot move, such as `every 2 weeks`, is left alone: the task stays open and a message says why.
+- A list item with items under it folds like a heading. Rest the pointer on the item for the arrow, or reach it with Tab. A folded item shows a count of what it hides, and a jump to a hidden line opens it.
+- `![[Board.canvas]]` shows the board in the note as a small drawing: its cards with their first words, its groups and its connections. Click it to open the board. `![[Board.canvas|400]]` sets the height.
+- `![[tide.mp3]]` plays in the note on macOS, with play, pause and the time. A video such as `![[crossing.mov]]` is shown by name with a button that opens it in its own app.
+- The **Tasks** page keeps its rows at reading width in a wide window.
+
 ## v0.6.0 — 2026-12-18
 
 ### Look and reading

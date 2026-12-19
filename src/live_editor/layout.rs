@@ -65,13 +65,9 @@ pub(super) fn nesting<'a>(
     let mut open: Vec<(usize, bool, usize)> = Vec::new();
     kinds
         .map(|kind| {
-            let width = match kind {
-                BlockKind::OrderedItem { number, .. } => number.to_string().len() + 2,
-                kind if kind.is_list_item() => 2,
-                _ => {
-                    open.clear();
-                    return Nesting::default();
-                }
+            let Some(content) = kind.content_column() else {
+                open.clear();
+                return Nesting::default();
             };
             let indent = kind.indent();
             let depth = open.len();
@@ -85,7 +81,7 @@ pub(super) fn nesting<'a>(
                 _ => 0,
             };
             let own = own_lists || matches!(kind, BlockKind::TaskItem { .. });
-            open.push((indent + width, own, marker));
+            open.push((content, own, marker));
             Nesting {
                 level,
                 marker,

@@ -283,6 +283,187 @@ fn paint_lod_plan(
     paint_cards(window, &plan.cards[groups..]);
 }
 
+/// A board drawn small: its cards as flat shapes with their first words,
+/// and its connections as lines. A note shows this for `![[Board.canvas]]`.
+pub(crate) struct BoardSketch {
+    plan: crate::canvas_lod::LodPlan,
+    /// The first words of each card, in the order of the plan.
+    labels: Vec<SharedString>,
+}
+
+type SketchStamp = (std::time::SystemTime, u64, crate::canvas_lod::LodColors);
+
+/// The boards drawn in notes, each kept until its file or the colours change.
+#[derive(Default)]
+struct BoardSketches(HashMap<PathBuf, (SketchStamp, Option<std::rc::Rc<BoardSketch>>)>);
+
+impl Global for BoardSketches {}
+
+/// A board larger than this is not read on the way to drawing a note.
+const SKETCH_FILE_LIMIT: u64 = 8 * 1024 * 1024;
+
+fn sketch_label(node: &serde_json::Value) -> SharedString {
+    let text = crate::canvas::node_search_text(node).unwrap_or_default();
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
+    let line = match node["type"].as_str() {
+        // A note's name says more than its path.
+        Some("file") => Path::new(line)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or(line),
+        _ => {
+            let line = line.trim_start_matches(['#', '-', '*', '>', ' ']);
+            // A task is told by what it asks, without its box.
+            ["[ ]", "[x]", "[X]"]
+                .iter()
+                .find_map(|tick| line.strip_prefix(tick))
+                .map_or(line, str::trim_start)
+        }
+    };
+    line.chars().take(80).collect::<String>().into()
+}
+
+impl BoardSketch {
+    /// The sketch of the board at `path`. The file is read again only when
+    /// it or the theme has changed.
+    pub(crate) fn of(path: &Path, cx: &mut App) -> Option<std::rc::Rc<Self>> {
+        let file = std::fs::metadata(path).ok()?;
+        if file.len() > SKETCH_FILE_LIMIT {
+            return None;
+        }
+        let theme = cx.theme();
+        let mut palette = crate::preview::highlight_palette(theme);
+        palette[4] = theme.cyan;
+        let colors = crate::canvas_lod::LodColors {
+            palette,
+            border: theme.border,
+            group_box: theme.group_box,
+            edge_default: theme.muted_foreground.opacity(0.62),
+        };
+        let stamp = (file.modified().ok()?, file.len(), colors);
+        let kept = cx.default_global::<BoardSketches>();
+        if let Some((_, sketch)) = kept.0.get(path).filter(|(made, _)| *made == stamp) {
+            return sketch.clone();
+        }
+        // A file that is no board is remembered as well, so a note that
+        // embeds one does not read it again for every frame.
+        let sketch = std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| CanvasDocument::parse(&text).ok())
+            .map(|model| {
+                let plan = crate::canvas_lod::build_plan(&model, &colors, |_, geometry| geometry);
+                // The same cards, in the same order, as the plan holds.
+                let labels = model
+                    .nodes_in_paint_order()
+                    .filter(|node| {
+                        node["id"].as_str().is_some() && model.node_geometry(node).is_some()
+                    })
+                    .map(sketch_label)
+                    .collect();
+                std::rc::Rc::new(Self { plan, labels })
+            });
+        if kept.0.len() >= 32 {
+            kept.0.clear();
+        }
+        kept.0.insert(path.to_owned(), (stamp, sketch.clone()));
+        sketch
+    }
+
+    pub(crate) fn cards(&self) -> usize {
+        self.plan.cards.len()
+    }
+
+    /// The zoom and offset that show every card inside `size`.
+    fn fit(&self, size: Size<Pixels>) -> Option<(f64, Point<f64>)> {
+        let mut cards = self.plan.cards.iter();
+        let first = cards.next()?;
+        let (mut left, mut top) = (first.x, first.y);
+        let (mut right, mut bottom) = (first.x + first.width, first.y + first.height);
+        for card in cards {
+            left = left.min(card.x);
+            top = top.min(card.y);
+            right = right.max(card.x + card.width);
+            bottom = bottom.max(card.y + card.height);
+        }
+        let (width, height) = (f64::from(size.width), f64::from(size.height));
+        let zoom = ((width - 24.) / (right - left).max(1.))
+            .min((height - 24.) / (bottom - top).max(1.))
+            .clamp(0.001, 1.);
+        Some((
+            zoom,
+            point(
+                width * 0.5 - (left + right) * 0.5 * zoom,
+                height * 0.5 - (top + bottom) * 0.5 * zoom,
+            ),
+        ))
+    }
+
+    /// The board fitted into the box it is given.
+    pub(crate) fn element(self: std::rc::Rc<Self>, cx: &App) -> impl IntoElement {
+        let theme = cx.theme();
+        let (ink, muted) = (theme.foreground, theme.muted_foreground);
+        let face = font(theme.font_family.clone());
+        gpui::canvas(
+            |_, _, _| (),
+            move |bounds, _, window, cx| {
+                let Some((zoom, offset)) = self.fit(bounds.size) else {
+                    return;
+                };
+                let none = HashSet::new();
+                paint_lod_plan(
+                    window,
+                    bounds,
+                    &self.plan,
+                    (zoom, offset),
+                    &none,
+                    [ink, ink],
+                    px(2.),
+                );
+                // Words only where a card has room for them.
+                let cards = self.plan.cards.iter().zip(&self.labels);
+                for (card, label) in cards.filter(|(_, label)| !label.is_empty()).take(240) {
+                    let (width, height) = ((card.width * zoom) as f32, (card.height * zoom) as f32);
+                    let size = if card.group {
+                        10.
+                    } else {
+                        (height * 0.3).clamp(9., 12.)
+                    };
+                    let room = ((width - 10.) / (size * 0.56)) as usize;
+                    if height < size * 1.6 || room < 4 {
+                        continue;
+                    }
+                    let text: String = if label.chars().count() > room {
+                        label.chars().take(room - 1).chain(['…']).collect()
+                    } else {
+                        label.to_string()
+                    };
+                    let run = TextRun {
+                        len: text.len(),
+                        font: face.clone(),
+                        color: if card.group { muted } else { ink },
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    let line = window
+                        .text_system()
+                        .shape_line(text.into(), px(size), &[run], None);
+                    let origin = point(
+                        bounds.origin.x + px((card.x * zoom + offset.x) as f32 + 5.),
+                        bounds.origin.y + px((card.y * zoom + offset.y) as f32 + 3.),
+                    );
+                    let _ = line.paint(origin, px(size * 1.3), TextAlign::Left, None, window, cx);
+                }
+            },
+        )
+        .size_full()
+    }
+}
+
 fn edge_curve_controls(from: Point<Pixels>, to: Point<Pixels>) -> (Point<Pixels>, Point<Pixels>) {
     let dx = f32::from(to.x - from.x);
     let sign = if dx < 0. { -1. } else { 1. };
@@ -3923,10 +4104,33 @@ impl Drop for CanvasView {
 mod tests {
     use super::{
         canvas_file_reference, canvas_markdown_excerpt, canvas_node_matches_search,
-        card_is_element, edge_hit, edge_label_center, take_finished_drag, BoardFit, CanvasDocument,
-        Drag, FinishedDrag,
+        card_is_element, edge_hit, edge_label_center, sketch_label, take_finished_drag, BoardFit,
+        CanvasDocument, Drag, FinishedDrag,
     };
     use gpui_kit::{point, px, size};
+
+    #[test]
+    fn a_card_in_a_drawing_is_told_by_its_first_words() {
+        let told = |node: serde_json::Value| sketch_label(&node).to_string();
+        let text = |text: &str| serde_json::json!({"type": "text", "text": text});
+        assert_eq!(told(text("# Plan\n\nLeave early.")), "Plan");
+        assert_eq!(
+            told(text("\n> The sea is never the same.")),
+            "The sea is never the same."
+        );
+        // A task is told without its marker and its box, ticked or not.
+        assert_eq!(
+            told(text("- [ ] Charge the recorder")),
+            "Charge the recorder"
+        );
+        assert_eq!(told(text("* [x] Pack the bag")), "Pack the bag");
+        // Brackets that are no box stay.
+        assert_eq!(told(text("[[Sound map]] first")), "[[Sound map]] first");
+        assert_eq!(
+            told(serde_json::json!({"type": "file", "file": "Logbook/The last ferry.md"})),
+            "The last ferry"
+        );
+    }
 
     #[test]
     fn canvas_resize_refits_the_board_only_until_manual_navigation() {
