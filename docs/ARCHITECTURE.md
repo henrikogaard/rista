@@ -25,10 +25,10 @@ helper and Share extension. The [release history](../CHANGELOG.md) records the i
 | `src/vault.rs` | Vault indexing and the 250 ms filesystem watcher; note and image indexes include cached wikilink aliases. |
 | `src/folder.rs`, `src/folder_dashboard.rs`, `src/folder_personal.rs` | Direct-child filesystem snapshots, folder introductions, dashboard rendering and breadcrumbs. `folder_dashboard.rs` also holds the page a tool is shown on. |
 | `src/agenda.rs`, `src/vault_care.rs`, `src/inbox_panel.rs` | The Tasks page, the Maintenance page with its four parts, and the Inbox page. |
-| `src/panel_layout.rs`, `src/panel_navigation.rs` | Stable panel identities, sidebar order, inspector groups, resizing and keyboard controls. |
+| `src/panel_layout.rs`, `src/panel_navigation.rs` | Stable panel identities, sidebar order, inspector groups, resizing and keyboard controls. `panel_layout.rs` owns the moves the Panels page offers: joining a section as a tab, taking a section of its own, and the single step an arrow takes between them. A move never switches a hidden panel on. |
 | `src/attachments.rs`, `src/attachment_browser.rs` | Background inventory of saved files, filters, preview and reference navigation. The browser is a part of the Maintenance page. It coalesces watcher refreshes and renders visible file rows. |
 | `src/vault_move.rs` | Shared reference resolution and move planning. Reviewed attachment moves recheck the plan, source stamp and open editors before applying the explorer transaction and recording undo. |
-| `src/extensions.rs`, `src/tools_panel.rs` | Bounded declarative JSON manifests, command registration, and per-launch process confirmation. |
+| `src/extensions.rs`, `src/tools_panel.rs` | Bounded declarative JSON manifests, command registration, and per-launch process confirmation. Tools have no window of their own: `tools_panel.rs` lists them in the command palette's picker and in a menu of the terminal panel, and both end in the same confirmation. |
 | `src/terminal_session.rs`, `src/terminal.rs` | Portable PTY lifecycle, bounded VT screen/scrollback, and native terminal input/rendering. |
 | `src/preview.rs` | Markdown preview and its `MarkdownPlugin` processing pipeline. |
 | `src/export_ui.rs`, `src/export.rs`, `src/export/`, `src/pdf_export_macos.rs` | [Document export](document-export.md) from a single editor snapshot, local image handling, WordprocessingML packaging and macOS printing. `export_ui.rs` owns the row of kinds that the note, web page and website dialogs share, so they read as one Export window. |
@@ -42,11 +42,11 @@ helper and Share extension. The [release history](../CHANGELOG.md) records the i
 | `src/graph.rs` | Note and link graph. Its options popover writes the colour mode, the local depth and what the map leaves out (`graph_hidden`) through the workspace, so they are preferences like the ones in Settings and follow the vault's scope. The view observes the settings and settles again when a filter changes. |
 | `src/image_view.rs` | A picture opened as a file: fit, zoom stops and actual size, and the previous and next picture in its folder. The workspace keeps each open picture's size and zoom by path, reads the folder once and again when files change, and lets a step take over the tab it started in. The zoom actions go to the picture when one is in view. |
 | `src/slash.rs`, `src/completion_menu.rs` | What to suggest after `/`, `[[`, `#` and `:`, and the menu that shows it. The editor's completion provider hands its rows to Rísta's own menu and answers the editor with none, so the library's menu never opens. The workspace root gives Return, Tab, the arrows and Escape to an open menu first. |
-| `src/toast.rs` | The message card above the status bar: a note that leaves by itself, a problem that stays, and one optional action. |
+| `src/toast.rs` | The message card above the status bar: a note that leaves by itself, a problem that stays, an offer that waits for an answer, and one optional action. |
 | `src/emoji.rs` | Emoji support. |
 | `src/decorations.rs` | Editor decorations. |
 | `src/settings.rs`, `src/settings_panel.rs`, `src/scoped_preferences.rs` | App defaults, vault overrides, saved window state and the Settings window. `settings_panel/catalog.rs` lists every page and search entry, `settings_panel/navigation.rs` draws the categories, search and scope selector. Typography, vault preferences, transfer, presets, saved layouts, panels and plugins are pages of that window instead of dialogs. |
-| `src/vault_check.rs`, `src/vault_settings_import.rs` | [Compatibility checks and import](vault-settings-import.md) for existing vaults. |
+| `src/vault_check.rs`, `src/vault_settings_import.rs`, `src/migration_panel.rs` | [Compatibility checks and import](vault-settings-import.md) for existing vaults. `migration_panel.rs` is the Compatibility part of the Maintenance page: the check, and below it the settings a vault brought along, chosen and imported in place. |
 | `src/theme.rs`, `src/style_snippets.rs` | Built-in and custom palettes, global snippets and per-note style resolution. |
 
 ## From a shortcut to a saved note

@@ -27,6 +27,18 @@
 - **Workspace presets** are cards with a picture of the layout: sidebar, page or two views, and inspector. The card you have chosen follows the changes you make below it.
 - A picture opens whole in its pane, with its size in pixels and its place in the folder under it. Zoom in and out, show it at its actual size or fit it again from the buttons there, or with ⌘+, ⌘− and ⌘0. The arrows show the previous and next picture in the folder, in the same tab. A photo smaller than the pane keeps its own size.
 
+### Move and merge
+
+- The **Theme gallery** is a page of Settings, under **Appearance**. **Preview on note** puts Settings away and leaves a small bar under the note, and **Back to gallery** returns to the same theme. Nothing opens on top of Settings any more.
+- **Run a tool…** picks a command-line tool the way the command palette picks a command: type part of its name and press Return. Tools are also in the command palette, and under the wrench in the terminal panel. The separate Tools window is gone. Extensions that could not be loaded are listed under the tools, each with its reason.
+- Right-click a file or folder and choose **Run tool here…** to start a tool from that place. The file menu keeps what goes to the clipboard in a group of its own.
+- **Tasks** in the inspector lists the open tasks of the note in front, in the order they are written. **All tasks** opens the Tasks page for the whole vault.
+- **Extensions** in Settings has a tab for each kind: **Plugins**, **Directory** and **Snippets**.
+- Settings that a vault brought from Obsidian are reviewed under **Maintenance → Compatibility**, below the check, and imported from there. The first time such a vault opens, a message offers the review and waits until you answer or close it. The separate import window is gone.
+- **Panels** in Settings: drag a panel by its name to another place. In the inspector each box is one section, a panel dropped on another joins it as a tab, and a panel dropped between two boxes gets a section of its own. The arrows on a row do the same from the keyboard, and say what the next step is. A height is set with **−** and **+** on the row.
+- Folded properties name what each value belongs to, such as `status draft` and `due 3 Dec`. Tags, links to notes and ticked boxes stand on their own. Dates follow the language of the app, with today, tomorrow and yesterday in words and the written date in the tooltip.
+- **Vault preferences** are listed under the settings page that changes them, and each heading opens that page. What a menu or a command sets is listed last.
+
 ## v0.6.0 — 2026-12-18
 
 ### Look and reading

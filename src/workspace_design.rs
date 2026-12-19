@@ -105,6 +105,20 @@ pub(crate) fn day_label(
     }
 }
 
+/// [`day_label`] for the middle of a phrase: "due today", but "due 3 Dec".
+pub(crate) fn day_in_phrase(
+    day: chrono::NaiveDate,
+    today: chrono::NaiveDate,
+    language: crate::settings::Language,
+) -> String {
+    let label = day_label(day, today, language);
+    if (day - today).num_days().abs() <= 1 {
+        label.to_lowercase()
+    } else {
+        label
+    }
+}
+
 /// How strongly the accent tints a fill that carries ordinary text.
 pub(crate) const TINT: f32 = 0.14;
 

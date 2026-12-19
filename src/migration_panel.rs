@@ -1,4 +1,5 @@
-//! Optional compatibility check and explicit, vault-scoped preference mapping.
+//! The Compatibility part of Maintenance: a read-only check of the vault, and
+//! an explicit, vault-scoped import of the settings it brought along.
 use super::*;
 use crate::vault_check::{self, Kind, Report};
 use crate::vault_settings_import::{ImportCategory, ImportPlan, PreviewChange};
@@ -11,13 +12,8 @@ pub(super) struct Migration {
     language: Language,
     plan: ImportPlan,
     selected: Vec<bool>,
-    first_offer: bool,
-    /// On the Maintenance page it shows the check alone, without a footer.
-    page: bool,
-    checking: bool,
     report: Option<Report>,
     cancel: Arc<AtomicBool>,
-    scroll: ScrollHandle,
 }
 
 impl Drop for Migration {
@@ -27,12 +23,10 @@ impl Drop for Migration {
 }
 
 impl Workspace {
+    /// The Compatibility part of Maintenance. It checks the vault as it is made.
     pub(super) fn new_migration(
         &self,
         plan: ImportPlan,
-        first_offer: bool,
-        scan: bool,
-        page: bool,
         cx: &mut Context<Self>,
     ) -> Entity<Migration> {
         let language = self.settings.language;
@@ -43,48 +37,26 @@ impl Workspace {
                 language,
                 selected: vec![true; plan.preview.len()],
                 plan,
-                first_offer,
-                page,
-                checking: false,
                 report: None,
                 cancel: Arc::new(AtomicBool::new(false)),
-                scroll: ScrollHandle::new(),
             };
-            if scan {
-                view.start(cx)
-            }
+            view.start(cx);
             view
         })
     }
+}
 
-    pub(super) fn show_vault_import_preview(
-        &self,
-        plan: ImportPlan,
-        first_offer: bool,
-        scan: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let language = self.settings.language;
-        let panel = self.new_migration(plan, first_offer, scan, false, cx);
-        window.open_dialog(cx, move |dialog, _, cx| {
-            let view = panel.clone();
-            dialog
-                .named_dialog(
-                    language.text(
-                        "Vault compatibility and import",
-                        "Hvelvkompatibilitet og import",
-                    ),
-                    DialogSize::Medium,
-                    language,
-                    cx,
-                )
-                .child(panel.clone())
-                .on_close(move |_, window, cx| {
-                    view.update(cx, |panel, cx| panel.dismiss(window, cx));
-                })
-        });
-    }
+/// Which rows of a new plan are ticked: a row the reader already saw keeps
+/// its answer, and a new one starts ticked.
+fn carried_choices<T: PartialEq>(old: &[T], chosen: &[bool], new: &[T]) -> Vec<bool> {
+    new.iter()
+        .map(|row| {
+            old.iter()
+                .position(|seen| seen == row)
+                .and_then(|at| chosen.get(at).copied())
+                .unwrap_or(true)
+        })
+        .collect()
 }
 
 impl Migration {
@@ -92,18 +64,12 @@ impl Migration {
         self.language = language;
     }
 
-    fn dismiss(&self, window: &mut Window, cx: &mut App) {
-        let workspace = self.workspace.clone();
-        let root = self.plan.root.clone();
-        let first = self.first_offer;
-        window.defer(cx, move |window, cx| {
-            let _ = workspace.update(cx, |ws, cx| {
-                if first {
-                    ws.persist_vault_import_dismissal(&root, cx);
-                }
-                ws.refocus(window, cx);
-            });
-        });
+    /// The settings may have changed since the page was made. Show what an
+    /// import would change now.
+    pub(super) fn set_plan(&mut self, plan: ImportPlan, cx: &mut Context<Self>) {
+        self.selected = carried_choices(&self.plan.preview, &self.selected, &plan.preview);
+        self.plan = plan;
+        cx.notify();
     }
 
     /// Check again. The enabled plugins are read from the vault again first:
@@ -121,11 +87,12 @@ impl Migration {
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {
-        self.checking = true;
-        self.scroll = ScrollHandle::new();
         self.report = None;
         let root = self.plan.root.clone();
         let enabled = self.plan.unsupported_plugins.clone();
+        // A check still running answers to the token it was started with.
+        self.cancel.store(true, Ordering::Relaxed);
+        self.cancel = Arc::new(AtomicBool::new(false));
         let cancel = self.cancel.clone();
         let token = cancel.clone();
         cx.spawn(async move |this: WeakEntity<Self>, cx| {
@@ -140,6 +107,37 @@ impl Migration {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Bring the ticked settings in, then show what is left to import.
+    fn import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.selected.contains(&true) {
+            return;
+        }
+        let plan = self.plan.selected(&self.selected);
+        let workspace = self.workspace.clone();
+        let panel = cx.weak_entity();
+        window.defer(cx, move |window, cx| {
+            let fresh = workspace
+                .update(cx, |ws, cx| {
+                    ws.apply_vault_import_plan(&plan, &plan.root, window, cx);
+                    crate::vault_settings_import::plan_import(&plan.root, &ws.settings)
+                        .ok()
+                        .map(|mut fresh| {
+                            fresh.hotkey_baseline = crate::hotkeys::imported_bindings_snapshot(
+                                cx,
+                                &fresh.root,
+                                &fresh.hotkeys,
+                            );
+                            fresh
+                        })
+                })
+                .ok()
+                .flatten();
+            if let Some(fresh) = fresh {
+                let _ = panel.update(cx, |panel, cx| panel.set_plan(fresh, cx));
+            }
+        });
     }
 
     fn mapping(&self, change: &PreviewChange) -> String {
@@ -185,15 +183,10 @@ impl Migration {
         }
     }
 
-    fn choices(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// One tick per setting, then what the vault has that cannot come along.
+    fn choices(&self, cx: &Context<Self>) -> Div {
         let l = self.language;
         let mut list = v_flex().w_full().gap_2();
-        if self.plan.preview.is_empty() {
-            list = list.child(l.text(
-                "No compatible changes to import.",
-                "Ingen kompatible endringer å importere.",
-            ));
-        }
         for (i, row) in self.plan.preview.iter().enumerate() {
             list = list.child(
                 div().flex_none().child(
@@ -231,11 +224,16 @@ impl Migration {
             list = list
                 .child(
                     div()
-                        .mt_2()
-                        .font_semibold()
-                        .child(l.text("Excluded from import", "Utelatt fra importen")),
+                        .when(!self.plan.preview.is_empty(), |heading| heading.mt_2())
+                        .font_medium()
+                        .child(l.text("Left out of the import", "Utelatt fra importen")),
                 )
-                .children(details.into_iter().map(|s| div().flex_none().child(s)));
+                .children(details.into_iter().map(|s| {
+                    div()
+                        .flex_none()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(s)
+                }));
         }
         list
     }
@@ -384,8 +382,88 @@ impl Migration {
         list
     }
 
-    /// The check as a part of the Maintenance page: no tabs, no footer.
-    fn render_page(&self, cx: &mut Context<Self>) -> Div {
+    /// What the vault's own settings would change here, chosen row by row.
+    fn import_section(&self, cx: &Context<Self>) -> Div {
+        let l = self.language;
+        let ui = Metrics::get(cx);
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let chosen = self.selected.iter().filter(|&&v| v).count();
+        let title = l.text(
+            "Settings from this vault",
+            "Innstillinger fra dette hvelvet",
+        );
+        let nothing = self.plan.preview.is_empty();
+        let scope = if nothing {
+            l.text(
+                "No settings to bring in from this vault.",
+                "Ingen innstillinger å hente fra dette hvelvet.",
+            )
+        } else if self.plan.bookmarks.is_empty() {
+            l.text(
+                "Only this vault’s preferences and shortcuts change. Your files and app defaults stay untouched.",
+                "Kun innstillinger og snarveier i dette hvelvet endres. Filer og appens standardvalg beholdes.",
+            )
+        } else {
+            l.text(
+                "Preferences and shortcuts affect only this vault. Selected bookmarks join the shared app list.",
+                "Innstillinger og snarveier gjelder kun dette hvelvet. Valgte bokmerker legges til i appens felles liste.",
+            )
+        };
+        let choices = self.choices(cx);
+        let listed = !nothing
+            || !self.plan.warnings.is_empty()
+            || self.plan.bookmarks_skipped > 0
+            || !self.plan.unsupported_plugins.is_empty();
+        v_flex()
+            .w_full()
+            .gap_2()
+            .p_3()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.border)
+            .text_label()
+            .child(
+                h_flex()
+                    .w_full()
+                    .flex_wrap()
+                    .gap(ui.gap)
+                    .items_center()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(240.))
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .id("import-heading")
+                                    .role(Role::Heading)
+                                    .aria_label(title)
+                                    .font_medium()
+                                    .child(title),
+                            )
+                            .child(div().text_color(muted).child(scope)),
+                    )
+                    .when(!nothing, |row| {
+                        row.child(
+                            Button::new("import")
+                                .small()
+                                .primary()
+                                .min_h(ui.target)
+                                .label(format!("{} ({chosen})", l.text("Import", "Importer")))
+                                .disabled(chosen == 0)
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.import(window, cx)),
+                                ),
+                        )
+                    }),
+            )
+            .when(listed, |section| section.child(choices))
+    }
+}
+
+impl Render for Migration {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l = self.language;
         let ui = Metrics::get(cx);
         let busy = self.report.is_none();
@@ -418,195 +496,10 @@ impl Migration {
                             .label(l.text("Check again", "Sjekk på nytt"))
                             .disabled(busy)
                             .on_click(cx.listener(|this, _, _, cx| this.check_again(cx))),
-                    )
-                    .child(
-                        Button::new("import-vault-settings")
-                            .small()
-                            .ghost()
-                            .min_h(ui.target)
-                            .icon(assets::IconName::Download)
-                            .label(l.text("Import vault settings…", "Importer hvelvinnstillinger…"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let workspace = this.workspace.clone();
-                                window.defer(cx, move |window, cx| {
-                                    let _ = workspace.update(cx, |ws, cx| {
-                                        ws.show_vault_settings_import(false, false, window, cx)
-                                    });
-                                });
-                            })),
                     ),
             )
             .child(self.summary(cx))
-    }
-}
-
-impl Render for Migration {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.page {
-            return self.render_page(cx);
-        }
-        let l = self.language;
-        let busy = self.checking && self.report.is_none();
-        let name = self
-            .plan
-            .root
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy();
-        let selected = self.selected.iter().filter(|&&v| v).count();
-        let content = if self.checking {
-            self.summary(cx).into_any_element()
-        } else {
-            self.choices(cx).into_any_element()
-        };
-        let scope = if self.checking {
-            l.text("Read-only check of files on disk. Counts show findings with up to five examples each.",
-                "Leser filer på disken uten å endre dem. Viser opptil fem eksempler per funn.")
-        } else if self.plan.bookmarks.is_empty() {
-            l.text("Only this vault’s preferences and shortcuts change. Your files and app defaults stay untouched.",
-                "Kun innstillinger og snarveier i dette hvelvet endres. Filer og appens standardvalg beholdes.")
-        } else {
-            l.text("Preferences and shortcuts affect only this vault. Selected bookmarks join the shared app list.",
-                "Innstillinger og snarveier gjelder kun dette hvelvet. Valgte bokmerker legges til i appens felles liste.")
-        };
-        let height = (window.viewport_size().height - px(325.)).clamp(px(90.), px(345.));
-        let theme = cx.theme();
-        v_flex()
-            .gap_3()
-            .w_full()
-            .text_label()
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(div().font_semibold().child(name.into_owned()))
-                    .child({
-                        let whole = self.plan.root.display().to_string();
-                        div()
-                            .id("import-root")
-                            .role(Role::Label)
-                            .aria_label(whole.clone())
-                            .text_caption()
-                            .text_color(theme.muted_foreground)
-                            .child(crate::dialogs::shown_path(&self.plan.root, None))
-                            .tooltip(move |window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(whole.clone())
-                                    .build(window, cx)
-                            })
-                    })
-                    .child(scope),
-            )
-            .child(
-                h_flex()
-                    .w_full()
-                    .justify_between()
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .child(
-                                Button::new("migration-settings")
-                                    .small()
-                                    .label(l.text("Settings", "Innstillinger"))
-                                    .selected(!self.checking)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.checking = false;
-                                        this.scroll = ScrollHandle::new();
-                                        if this.report.is_none() {
-                                            this.cancel.store(true, Ordering::Relaxed);
-                                            this.cancel = Arc::new(AtomicBool::new(false));
-                                        }
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                Button::new("migration-check")
-                                    .small()
-                                    .label(l.text("Check compatibility", "Sjekk kompatibilitet"))
-                                    .selected(self.checking)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if this.report.is_some() {
-                                            this.checking = true;
-                                            this.scroll = ScrollHandle::new();
-                                            cx.notify();
-                                        } else if !this.checking {
-                                            this.start(cx)
-                                        }
-                                    })),
-                            ),
-                    )
-                    .when(self.checking && !busy, |el| {
-                        el.child(
-                            Button::new("repeat-scan")
-                                .small()
-                                .ghost()
-                                .label(l.text("Check again", "Sjekk på nytt"))
-                                .on_click(cx.listener(|this, _, _, cx| this.check_again(cx))),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .id("vault-settings-import-preview")
-                    .h(height)
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .pr_3()
-                    .child(content)
-                    .vertical_scrollbar(&self.scroll),
-            )
-            .child(
-                h_flex()
-                    .w_full()
-                    .pt_2()
-                    .gap_2()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .justify_end()
-                    .child(
-                        Button::new("cancel")
-                            .label(l.text("Cancel", "Avbryt"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                window.close_dialog(cx);
-                                this.dismiss(window, cx);
-                            })),
-                    )
-                    .when(self.checking, |el| {
-                        el.child(
-                            Button::new("review-settings")
-                                .primary()
-                                .label(l.text("Review settings", "Se innstillinger"))
-                                .disabled(busy)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.checking = false;
-                                    this.scroll = ScrollHandle::new();
-                                    cx.notify();
-                                })),
-                        )
-                    })
-                    .when(!self.checking, |el| {
-                        el.child(
-                            Button::new("import")
-                                .primary()
-                                .label(format!("{} ({selected})", l.text("Import", "Importer")))
-                                .disabled(selected == 0)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    if !this.selected.contains(&true) {
-                                        return;
-                                    }
-                                    let plan = this.plan.selected(&this.selected);
-                                    let workspace = this.workspace.clone();
-                                    window.close_dialog(cx);
-                                    window.defer(cx, move |window, cx| {
-                                        let _ = workspace.update(cx, |ws, cx| {
-                                            ws.apply_vault_import_plan(
-                                                &plan, &plan.root, window, cx,
-                                            )
-                                        });
-                                    });
-                                })),
-                        )
-                    }),
-            )
+            .child(self.import_section(cx))
     }
 }
 
@@ -710,5 +603,25 @@ fn info(kind: Kind, l: Language) -> (Level, &'static str, &'static str) {
                 "Bruk en spørringsblokk eller en Base-visning.",
             ),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::carried_choices;
+
+    #[test]
+    fn a_new_plan_keeps_the_answers_already_given() {
+        let old = ["daily folder", "daily format", "templates"];
+        let chosen = [false, true, false];
+        // A row seen before keeps its answer wherever it now sits, and a row
+        // never seen starts ticked.
+        assert_eq!(
+            carried_choices(&old, &chosen, &["templates", "links", "daily folder"]),
+            [false, true, false]
+        );
+        assert_eq!(carried_choices(&old, &chosen, &old), chosen);
+        assert_eq!(carried_choices(&[], &[], &old), [true, true, true]);
+        assert!(carried_choices(&old, &chosen, &[]).is_empty());
     }
 }

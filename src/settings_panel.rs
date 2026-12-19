@@ -5,8 +5,8 @@ mod navigation;
 mod preview;
 mod toolbars;
 
-pub(crate) use catalog::{entries, key_label, Target};
-use catalog::{Category, Scope, Setting};
+pub(crate) use catalog::{entries, field_page, key_label, Category, Target};
+use catalog::{Scope, Setting};
 use navigation::{search_prompt, Navigation};
 use preview::{Preview, Refresh};
 
@@ -62,6 +62,8 @@ pub struct SettingsView {
     theme_write_failed: bool,
     snippets_folder_failed: bool,
     folder_failed: Option<Setting>,
+    /// The tab of the Extensions page in front.
+    extensions_tab: Setting,
     attachments_input: Entity<InputState>,
     templates_input: Entity<InputState>,
     daily_dir_input: Entity<InputState>,
@@ -495,6 +497,7 @@ impl SettingsView {
             hotkey_notice: None,
             theme_write_failed: false,
             snippets_folder_failed: false,
+            extensions_tab: Setting::PluginAccess,
             folder_failed: None,
             font_select,
             font_size_select,
@@ -1687,6 +1690,9 @@ impl SettingsView {
             let page = match id {
                 Setting::WritingTypography => crate::typography::panel(workspace, window, cx),
                 Setting::Vault => Some(crate::scoped_preferences::panel(workspace, cx)),
+                Setting::Gallery => workspace
+                    .update(cx, |ws, cx| theme::gallery::page(ws, window, cx))
+                    .ok(),
                 Setting::Transfer => workspace.update(cx, |ws, cx| ws.transfer_page(cx)).ok(),
                 Setting::Presets => workspace
                     .update(cx, |ws, cx| ws.presets_page(window, cx))
@@ -1947,11 +1953,46 @@ impl SettingsView {
         let vault_open = settings.last_vault.is_some();
         // On pages where every control follows the selector, the selector
         // itself names the scope. Mixed pages also need a boundary at each change.
-        let show_headings = page
+        // Extensions come in three kinds. Each has a tab of its own.
+        let tabs = if page == Target::Category(Category::Extensions) {
+            catalog::extension_tabs(settings)
+        } else {
+            Vec::new()
+        };
+        let tab = (tabs.len() > 1).then(|| {
+            tabs.iter()
+                .map(|tab| tab.0)
+                .find(|id| *id == self.extensions_tab)
+                .unwrap_or(tabs[0].0)
+        });
+        if let Some(tab) = tab {
+            let ids: Vec<Setting> = tabs.iter().map(|tab| tab.0).collect();
+            rows = rows.child(
+                h_flex().flex_shrink_0().child(
+                    TabBar::new("extensions-tabs")
+                        .segmented()
+                        .selected_index(ids.iter().position(|id| *id == tab).unwrap_or(0))
+                        .children(
+                            tabs.iter()
+                                .map(|&(_, en, nb)| choice(language.text(en, nb))),
+                        )
+                        .on_click(cx.listener(move |this, &ix: &usize, _, cx| {
+                            if let Some(&id) = ids.get(ix) {
+                                this.extensions_tab = id;
+                                this.nav.scroll.set_offset(Point::default());
+                                cx.notify();
+                            }
+                        })),
+                ),
+            );
+        }
+        let shown: Vec<Setting> = page
             .controls(settings)
-            .any(|id| id.scope() != Scope::Selected);
+            .filter(|&id| tab.is_none_or(|tab| catalog::extension_tab(id) == tab))
+            .collect();
+        let show_headings = shown.iter().any(|id| id.scope() != Scope::Selected);
         let mut previous_scope = None;
-        for id in page.controls(settings).collect::<Vec<_>>() {
+        for id in shown {
             let label = id.label(language);
             let scope = id.scope();
             let inheritable = editing_vault && scope == Scope::Selected && !id.fields().is_empty();
@@ -2026,20 +2067,17 @@ impl SettingsView {
                     .child(self.density_row(settings, cx)),
                 Setting::Dark => self.palettes(true, &settings.dark_theme, label, cx),
                 Setting::Light => self.palettes(false, &settings.light_theme, label, cx),
-                Setting::Gallery => v_flex().child(Self::described(
-                    cx,
+                Setting::Gallery if whole => v_flex().child(self.page_link(
+                    id,
                     label,
                     language.text(
                         "Browse more palettes, try them on this note and install the ones you like.",
                         "Se flere paletter, prøv dem på dette notatet og installer dem du liker.",
                     ),
-                    Button::new("settings-theme-gallery").small()
-                        .label(language.text("Browse…", "Bla gjennom…"))
-                        .accessibility_label(format!("{label}…"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            let _ = this.workspace.update(cx, |ws, cx| theme::gallery::open(ws, window, cx));
-                        })),
+                    language.text("Browse…", "Bla gjennom…"),
+                    cx,
                 )),
+                Setting::Gallery => v_flex().children(self.hosted(id, window, cx).flatten()),
                 Setting::Themes => v_flex().gap_2()
                     .child(Self::described(
                         cx,
@@ -2778,8 +2816,8 @@ impl SettingsView {
                         (
                             language.text("Extensions folder", "Utvidelsesmappe"),
                             language.text(
-                                "JSON tools and agent presets live here. Tools reads the folder each time it opens.",
-                                "JSON-verktøy og agentoppsett ligger her. Verktøy leser mappen hver gang det åpnes.",
+                                "JSON tools and agent presets live here. The tool list reads the folder each time it opens.",
+                                "JSON-verktøy og agentoppsett ligger her. Verktøylisten leser mappen hver gang den åpnes.",
                             ),
                         )
                     } else {

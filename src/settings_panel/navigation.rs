@@ -192,15 +192,7 @@ impl SettingsView {
             self.spell_language_search
                 .update(cx, |input, cx| input.set_value("", window, cx));
         }
-        let mut page = page.or_else(|| (!self.searching()).then(|| self.home()));
-        if let Some(Target::Setting(Setting::Gallery)) = page {
-            // The gallery is a browser of its own. Show it over Appearance.
-            page = Some(Target::Category(Category::Appearance));
-            let workspace = self.workspace.clone();
-            window.defer(cx, move |window, cx| {
-                let _ = workspace.update(cx, |ws, cx| theme::gallery::open(ws, window, cx));
-            });
-        }
+        let page = page.or_else(|| (!self.searching()).then(|| self.home()));
         if let Some(page) = page {
             self.nav.last = page.category();
         }

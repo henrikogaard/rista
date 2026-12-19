@@ -4,10 +4,10 @@
 
 ## Compare and install
 
-1. Open a vault. Open **Settings → Extensions** and find **Plugin
-   directory**. **Manage extensions…** in Tools opens the same page. If the
-   row is missing, turn on **Show developer tools** under **Toolbars and
-   status bar**.
+1. Open a vault. Open **Settings → Extensions** and choose the **Directory**
+   tab. **Manage extensions…** under **Run a tool…** opens Extensions too.
+   If the tab is missing, turn on **Show developer tools** under **Toolbars
+   and status bar**.
 2. Choose **Open catalog…** and select a local JSON file. Search in English
    or Norwegian by name, author, purpose, platform, access or release.
    The [sample](fixtures/plugin-directory.json) is a synthetic test catalog.

@@ -72,6 +72,8 @@ impl Workspace {
         self.open_tools_for(None, window, cx);
     }
 
+    /// Tools are picked like commands. `context` is the file or folder a
+    /// tool starts from, in place of the note in front.
     pub(super) fn open_tools_for(
         &mut self,
         context: Option<PathBuf>,
@@ -80,49 +82,191 @@ impl Workspace {
     ) {
         let registry = self.extension_registry(cx);
         let tools = self.tool_launchers(registry.plugins);
-        let errors = registry.errors;
-        let view = cx.entity();
         let language = self.settings.language;
-        window.open_dialog(cx, move |dialog, _, cx| {
-            let manage = language.text("Manage extensions…", "Administrer utvidelser…");
-            let mut content = v_flex().gap_3()
-                .child(div().text_label().text_color(cx.theme().muted_foreground).child(language.text(
-                    "Run an installed command-line tool in a terminal inside Rísta. Nothing runs until you confirm.",
-                    "Kjør et installert kommandolinjeverktøy i en terminal i Rísta. Ingenting kjører før du bekrefter.")));
-            if let Some(context) = &context {
-                content = content.child(div().text_caption().text_color(cx.theme().muted_foreground).child(context.display().to_string()));
-            }
-            for (ix, tool) in tools.iter().enumerate() {
-                content = content.child(h_flex().w_full().gap_3().items_center()
-                    .child(Icon::new(assets::IconName::Terminal).size_4().text_color(cx.theme().muted_foreground))
-                    .child(v_flex().flex_1().min_w_0().child(div().text_label().child(tool.name.text(language).to_string()))
-                        .child(div().text_caption().truncate().text_color(cx.theme().muted_foreground).child(tool.program.clone())))
-                    .child(Button::new(("launch-tool", ix)).ghost().small().label(language.text("Launch…", "Start…"))
-                        .on_click({ let view = view.clone(); let tool = tool.clone(); let context = context.clone(); move |_, window, cx| {
-                            window.close_dialog(cx); view.update(cx, |this, cx| this.confirm_tool_in(tool.clone(), context.clone(), window, cx));
-                        }})));
-            }
-            if !errors.is_empty() {
-                content = content.child(div().text_label().text_color(cx.theme().warning).child(format!("{} ({})",
-                    language.text("Some extensions could not be loaded", "Noen utvidelser kunne ikke lastes"), errors.len())));
-                for error in errors.iter().take(8) {
-                    content = content.child(div().text_caption().child(error.text(language)));
-                }
-            }
-            // Plugins, the catalog and the extensions folder are settings.
-            content = content.child(h_flex().child(Button::new("tools-manage").ghost().small()
-                .icon(assets::IconName::Blocks).label(manage).accessibility_label(manage)
-                .on_click({ let view = view.clone(); move |_, window, cx| {
-                    window.close_dialog(cx);
-                    let view = view.clone();
-                    window.defer(cx, move |window, cx| {
-                        view.update(cx, |this, cx| this.open_settings_at(
-                            Some(crate::settings_panel::Target::EXTENSIONS), window, cx));
-                    });
-                }})));
-            dialog.named_dialog(language.text("Tools", "Verktøy"), DialogSize::Medium, language, cx)
-                .child(div().id("tools-scroll").max_h(px(470.)).overflow_y_scroll().child(content))
+        let failed = registry.errors.len();
+        // Why each one failed, so a broken manifest can be mended from here.
+        let errors: Vec<SharedString> = registry
+            .errors
+            .iter()
+            .take(8)
+            .map(|error| error.text(language).into())
+            .collect();
+        let root = self.vault.read(cx).root.clone();
+        let place = context.as_deref().map(|path| {
+            root.as_deref()
+                .and_then(|root| path.strip_prefix(root).ok())
+                .filter(|rel| !rel.as_os_str().is_empty())
+                .unwrap_or(path)
+                .to_string_lossy()
+                .into_owned()
         });
+        let tool_items: Vec<CommandItem> = tools
+            .iter()
+            .map(|tool| {
+                let name = tool.name.text(language).to_string();
+                let program = tool.program.clone();
+                CommandItem::new()
+                    .icon(assets::IconName::Terminal)
+                    .label(name.clone())
+                    .keywords([name.clone(), program.clone()])
+                    .child(move |_, cx| {
+                        h_flex()
+                            .id("tool-result")
+                            .role(Role::Label)
+                            .aria_value(format!("{name} · {program}"))
+                            .w_full()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Icon::new(assets::IconName::Terminal)
+                                    .size_4()
+                                    .flex_shrink_0(),
+                            )
+                            .child(div().flex_none().child(name.clone()))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_caption()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(program.clone()),
+                            )
+                    })
+            })
+            .collect();
+        let manage = language.text("Manage extensions…", "Administrer utvidelser…");
+        let manage_items = vec![CommandItem::new()
+            .icon(assets::IconName::Blocks)
+            .label(manage)
+            .keywords([manage.to_string(), "plugins".into(), "json".into()])];
+        self.palette_sections = vec![
+            tools
+                .into_iter()
+                .map(|tool| PaletteEntry::Tool(tool, context.clone()))
+                .collect(),
+            vec![PaletteEntry::Setting(
+                crate::settings_panel::Target::EXTENSIONS,
+            )],
+        ];
+        let tools_label = match &place {
+            Some(place) => format!("{} · {place}", language.text("Run in", "Kjør i")),
+            None => language.text("Tools", "Verktøy").to_string(),
+        };
+        let placeholder =
+            language.text("Run a command-line tool…", "Kjør et kommandolinjeverktøy…");
+        let state = self.palette_state.clone();
+        let view = cx.entity();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let picker = Command::new(&state)
+                .placeholder(placeholder)
+                .group(
+                    CommandGroup::new()
+                        .label(tools_label.clone())
+                        .items(tool_items.clone()),
+                )
+                .group(
+                    CommandGroup::new()
+                        .label(language.text("Settings", "Innstillinger"))
+                        .items(manage_items.clone()),
+                )
+                .empty(move |_, _, cx| {
+                    div()
+                        .w_full()
+                        .px_3()
+                        .py_4()
+                        .text_label()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(
+                            language.text("No tool by that name.", "Ingen verktøy med det navnet."),
+                        )
+                })
+                .footer({
+                    let errors = errors.clone();
+                    move |_, _, cx| {
+                        let line = v_flex().w_full().px_3().py_1p5().gap_0p5().text_caption();
+                        if errors.is_empty() {
+                            return line
+                                .text_color(cx.theme().muted_foreground)
+                                .child(language.text(
+                                    "Opens in a terminal here. Nothing runs until you confirm.",
+                                    "Åpnes i en terminal her. Ingenting kjører før du bekrefter.",
+                                ))
+                                .into_any_element();
+                        }
+                        line.id("tools-warning")
+                            .role(Role::Status)
+                            .child(div().text_color(cx.theme().warning).child(format!(
+                                "{} ({failed})",
+                                language.text(
+                                    "Some extensions could not be loaded",
+                                    "Noen utvidelser kunne ikke lastes"
+                                ),
+                            )))
+                            .children(errors.iter().cloned())
+                            .into_any_element()
+                    }
+                })
+                .max_h(px(420.))
+                .on_confirm({
+                    let view = view.clone();
+                    move |index, window, cx| {
+                        window.close_dialog(cx);
+                        view.update(cx, |this, cx| {
+                            this.refocus(window, cx);
+                            this.on_palette_pick(index, window, cx);
+                        });
+                    }
+                })
+                .on_cancel({
+                    let view = view.clone();
+                    move |window, cx| {
+                        view.update(cx, |this, cx| {
+                            this.palette_sections.clear();
+                            this.refocus(window, cx);
+                        });
+                    }
+                });
+            discovery::picker_dialog(dialog)
+                .overlay_closable(true)
+                .child(div().w_full().child(picker))
+        });
+        let state = self.palette_state.clone();
+        window.defer(cx, move |window, cx| {
+            state.update(cx, |state, cx| {
+                state.set_query(SharedString::default(), window, cx);
+                state.focus(window, cx);
+            });
+        });
+    }
+
+    /// The same tools as rows of a menu, for the terminal panel.
+    fn tools_menu(view: &Entity<Self>, menu: PopupMenu, cx: &App) -> PopupMenu {
+        let (tools, language) = {
+            let this = view.read(cx);
+            (
+                this.tool_launchers(this.extension_registry(cx).plugins),
+                this.settings.language,
+            )
+        };
+        let mut menu = menu;
+        for tool in tools {
+            let name = tool.name.text(language).to_string();
+            menu = menu.item(menu_row(
+                view,
+                assets::IconName::Terminal,
+                name,
+                move |this, window, cx| this.confirm_tool(tool.clone(), window, cx),
+            ));
+        }
+        menu.separator().item(menu_row(
+            view,
+            assets::IconName::Blocks,
+            language.text("Manage extensions…", "Administrer utvidelser…"),
+            |this, window, cx| {
+                this.open_settings_at(Some(crate::settings_panel::Target::EXTENSIONS), window, cx)
+            },
+        ))
     }
 
     pub(super) fn confirm_tool(
@@ -143,7 +287,7 @@ impl Workspace {
         self.confirm_tool_in(self.shell_launcher(), Some(folder), window, cx);
     }
 
-    fn confirm_tool_in(
+    pub(super) fn confirm_tool_in(
         &mut self,
         tool: Launcher,
         context: Option<PathBuf>,
@@ -385,13 +529,15 @@ impl Workspace {
                                 ui.tool(
                                     "terminal-tools",
                                     assets::IconName::Wrench,
-                                    self.tr("Command-line tools…", "Kommandolinjeverktøy…"),
+                                    self.tr("Start a tool", "Start et verktøy"),
                                 )
-                                .on_click(cx.listener(
-                                    |this, _, window, cx| {
-                                        this.on_open_tools(&OpenTools, window, cx)
+                                .dropdown_menu_with_anchor(
+                                    gpui_kit::Anchor::TopRight,
+                                    {
+                                        let view = cx.entity();
+                                        move |menu, _, cx| Self::tools_menu(&view, menu, cx)
                                     },
-                                )),
+                                ),
                             )
                             .child(
                                 ui.tool(

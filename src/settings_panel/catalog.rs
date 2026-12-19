@@ -12,7 +12,7 @@ macro_rules! catalog {
         pub(crate) enum Category { $($group,)+ }
         impl Category {
             pub(super) const ALL: &'static [Self] = &[$(Self::$group,)+];
-            pub(super) fn label(self, language: Language) -> &'static str {
+            pub(crate) fn label(self, language: Language) -> &'static str {
                 match self { $(Self::$group => language.text($en, $nb),)+ }
             }
         }
@@ -107,8 +107,8 @@ catalog! {
         Hotkeys("Keyboard shortcuts", "Tastatursnarveier", "hotkeys keymap bindings snarveier hurtigtaster spill inn record") [];
     }
     Extensions("Extensions", "Utvidelser") {
-        Plugins("Open extensions folder", "Åpne utvidelsesmappen", "tools plugins JSON verktøy programtillegg") [];
         PluginAccess("Plugins", "Programtillegg", "manage plugins review access permissions api administrer utvidelser tilgang tillatelser") [];
+        Plugins("Open extensions folder", "Åpne utvidelsesmappen", "tools plugins JSON verktøy programtillegg") [];
         Directory("Plugin directory", "Utvidelseskatalog", "catalog install browse previous versions katalog installer tidligere versjoner") [];
         Snippets("Style snippets", "Stilutdrag", "cssclasses css styles JSON stiler") [enabled_style_snippets];
     }
@@ -117,6 +117,53 @@ catalog! {
         TerminalFont("Terminal font", "Skrifttype i terminalen", "monospace skrifttype") [terminal_font];
         TerminalSize("Terminal font size", "Skriftstørrelse i terminalen", "text size font size tekststørrelse") [terminal_font_size];
         Shell("Shell", "Kommandotolk", "zsh bash shell") [terminal_shell];
+    }
+}
+
+/// The Extensions page keeps one kind of extension on each tab.
+const EXTENSION_TABS: [(Setting, &str, &str); 3] = [
+    (Setting::PluginAccess, "Plugins", "Programtillegg"),
+    (Setting::Directory, "Directory", "Katalog"),
+    (Setting::Snippets, "Snippets", "Stilutdrag"),
+];
+
+/// The tabs this profile has. One tab alone needs no tab bar.
+pub(super) fn extension_tabs(settings: &Settings) -> Vec<(Setting, &'static str, &'static str)> {
+    EXTENSION_TABS
+        .into_iter()
+        .filter(|(id, ..)| Target::Setting(*id).available(settings))
+        .collect()
+}
+
+/// The tab a setting of the Extensions page sits on.
+pub(super) fn extension_tab(id: Setting) -> Setting {
+    match id {
+        Setting::Plugins => Setting::PluginAccess,
+        other => other,
+    }
+}
+
+impl Category {
+    /// Where a link to this page lands. Extensions opens on its first tab,
+    /// so the one preference a vault keeps there is named instead.
+    pub(crate) fn link(self) -> Target {
+        match self {
+            Self::Extensions => Target::Setting(Setting::Snippets),
+            page => Target::Category(page),
+        }
+    }
+}
+
+/// The page a vault preference is changed on. `None` when a menu, a
+/// command or a folder sets it, so there is no page to send anyone to.
+pub(crate) fn field_page(key: &str) -> Option<Category> {
+    match key {
+        // The writing page keeps these. The catalog lists that page as one row.
+        "typography" | "column_width" | "readable_width" => Some(Category::Typography),
+        _ => Setting::ALL
+            .iter()
+            .find(|setting| setting.fields().contains(&key))
+            .map(|setting| setting.category()),
     }
 }
 
@@ -189,6 +236,7 @@ impl Target {
     pub(crate) const LAYOUTS: Self = Self::Setting(Setting::Layouts);
     pub(crate) const TRANSFER: Self = Self::Setting(Setting::Transfer);
     pub(crate) const EXTENSIONS: Self = Self::Category(Category::Extensions);
+    pub(crate) const GALLERY: Self = Self::Setting(Setting::Gallery);
 
     pub(crate) fn available(self, settings: &Settings) -> bool {
         let layout = &settings.toolbar_layout;
@@ -435,6 +483,38 @@ impl Setting {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_vault_preference_names_the_page_that_changes_it() {
+        let without: Vec<&str> = FIELDS
+            .iter()
+            .map(|field| field.0)
+            .filter(|key| field_page(key).is_none())
+            .collect();
+        // Menus, commands and folders set these. No page is promised for them.
+        assert_eq!(
+            without,
+            [
+                "focus_dimming",
+                "focus_mode",
+                "typewriter_mode",
+                "preview_follows_source",
+                "tree_sort",
+                "folder_file_list",
+                "link_format",
+                "user_ignore_filters",
+                "folder_templates",
+                "period_templates",
+            ]
+        );
+        assert_eq!(field_page("dark_theme"), Some(Category::Appearance));
+        assert_eq!(field_page("readable_width"), Some(Category::Typography));
+        assert_eq!(field_page("weekly_format"), Some(Category::Notes));
+        assert_eq!(field_page("no_such_field"), None);
+        // Snippets sit on the last tab of Extensions, so the link names them.
+        assert!(Category::Extensions.link() == Target::Setting(Setting::Snippets));
+        assert!(Category::Editor.link() == Target::Category(Category::Editor));
+    }
 
     #[test]
     fn editor_groups_follow_the_scope_of_each_setting_and_direct_result() {
@@ -723,8 +803,8 @@ mod tests {
     fn plugin_pages_need_developer_tools_and_advanced_is_gone() {
         let extensions = Target::Category(Category::Extensions);
         assert!(extensions.controls(&Settings::default()).eq([
-            Setting::Plugins,
             Setting::PluginAccess,
+            Setting::Plugins,
             Setting::Directory,
             Setting::Snippets,
         ]));
@@ -733,6 +813,22 @@ mod tests {
             ..Settings::default()
         };
         assert!(extensions.controls(&writing).eq([Setting::Snippets]));
+        // Each kind of extension has a tab, and the folder sits with the plugins.
+        let tabs = |settings: &Settings| -> Vec<Setting> {
+            extension_tabs(settings).iter().map(|tab| tab.0).collect()
+        };
+        assert_eq!(
+            tabs(&Settings::default()),
+            [Setting::PluginAccess, Setting::Directory, Setting::Snippets]
+        );
+        assert_eq!(tabs(&writing), [Setting::Snippets]);
+        for id in extensions.controls(&Settings::default()) {
+            assert!(
+                tabs(&Settings::default()).contains(&extension_tab(id)),
+                "{id:?}"
+            );
+        }
+        assert_eq!(extension_tab(Setting::Plugins), Setting::PluginAccess);
         for language in [Language::English, Language::Norwegian] {
             assert!(Category::ALL
                 .iter()

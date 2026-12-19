@@ -34,7 +34,7 @@ needs its own approval.
 ```
 
 1. Open the vault. Open **Settings → Extensions** and choose **Review…**
-   beside the plugin. **Manage extensions…** in Tools opens the same page.
+   beside the plugin. **Manage extensions…** under **Run a tool…** opens the same page.
    If the plugin rows are missing, turn on **Show developer tools** under
    **Toolbars and status bar**.
 2. Choose **Deny** to leave the command unavailable. Reopen the review,
@@ -47,7 +47,7 @@ needs its own approval.
 ## Manifest reference
 
 Use the exact fields below. Unknown fields, versions, duplicate IDs and
-unresolved references produce errors in Tools. Each file is limited to
+unresolved references produce errors under **Run a tool…**. Each file is limited to
 64 KiB. Discovery considers up to 128 direct `*.json` files per folder,
 skips symlinks and checks user files before vault files. IDs are shared
 between v1 and v2. Within a plugin each list has its own ID namespace.

@@ -584,7 +584,7 @@ mod navigation_tests {
 
     #[test]
     fn folded_properties_show_values_and_skip_the_ones_seen_elsewhere() {
-        let yaml = "title: The last ferry\ncover: coast.svg\nstatus: draft\ntags: [fieldwork, '#islands']\nrelated: ['[[Places/Herføl]]']\npinned: true\ndone: false\nrating: 4\nempty: ''\n";
+        let yaml = "title: The last ferry\ncover: coast.svg\nstatus: draft\ntags: [fieldwork, '#islands']\nrelated: ['[[Places/Herføl]]']\npinned: true\ndone: false\nrating: 4\nempty: ''\ndue: 2026-12-03\nsailed: 2025-06-14T07:40:00\nversion: 2026-12\n";
         let map: serde_yaml::Mapping = serde_yaml::from_str(yaml).unwrap();
         let entries: Vec<_> = map
             .iter()
@@ -600,20 +600,38 @@ mod navigation_tests {
                 )
             })
             .collect();
-        let tags = super::property_tags(&entries);
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
+        let english = crate::settings::Language::English;
+        let tags = super::property_tags(&entries, today, english);
+        // A value says whose it is. A tag, a link and a ticked box do not need to.
         assert_eq!(
-            tags.iter().map(|t| t.label.as_str()).collect::<Vec<_>>(),
+            tags.iter().map(|t| t.text()).collect::<Vec<_>>(),
             [
-                "draft",
+                "status draft",
                 "fieldwork",
                 "islands",
                 "Herføl",
                 "pinned",
-                "rating 4"
+                "rating 4",
+                "due tomorrow",
+                "sailed 14 Jun 2025 07:40",
+                "version 2026-12",
             ]
         );
         assert_eq!(tags[3].link.as_deref(), Some("Places/Herføl"));
         assert_eq!(tags[0].edit, "draft");
+        // The date is written for the reader. The box still edits what the note holds.
+        assert_eq!(tags[6].label, "tomorrow");
+        assert_eq!(tags[6].edit, "2026-12-03");
+        assert_eq!(tags[6].written.as_deref(), Some("2026-12-03"));
+        assert_eq!(tags[0].written, None);
+
+        let norwegian = crate::settings::Language::Norwegian;
+        let tags = super::property_tags(&entries, today, norwegian);
+        assert_eq!(tags[6].text(), "due i morgen");
+        assert_eq!(tags[7].text(), "sailed 14. jun 2025 07:40");
+        // Thirteen is no month, so the value stays as written.
+        assert_eq!(super::prop_date("2026-13-01", today, english), None);
     }
 
     #[test]
@@ -2214,6 +2232,22 @@ struct PropTag {
     edit: String,
     label: String,
     link: Option<String>,
+    /// The tag says the property's name before its value. A tag, a link
+    /// and a ticked box already say what they are.
+    named: bool,
+    /// The value as the note holds it, when the tag words it differently.
+    written: Option<String>,
+}
+
+impl PropTag {
+    /// The tag as it reads on the page.
+    fn text(&self) -> String {
+        if self.named {
+            format!("{} {}", self.key, self.label)
+        } else {
+            self.label.clone()
+        }
+    }
 }
 
 /// Keys that already show elsewhere on the page, or only style it.
@@ -2230,40 +2264,68 @@ const QUIET_PROPERTIES: &[&str] = &[
     "icon",
 ];
 
-fn property_tags(entries: &[PropEntry]) -> Vec<PropTag> {
+/// A date as the reader's language writes it, keeping a time of day.
+/// `None` when the value only looked like a date.
+fn prop_date(
+    value: &str,
+    today: chrono::NaiveDate,
+    language: crate::settings::Language,
+) -> Option<String> {
+    let value = value.trim();
+    let day = chrono::NaiveDate::parse_from_str(value.get(..10)?, "%Y-%m-%d").ok()?;
+    let label = crate::workspace_design::day_in_phrase(day, today, language);
+    let time = value[10..]
+        .trim_start_matches(['T', 't', ' '])
+        .get(..5)
+        .filter(|time| chrono::NaiveTime::parse_from_str(time, "%H:%M").is_ok());
+    Some(match time {
+        Some(time) => format!("{label} {time}"),
+        None => label,
+    })
+}
+
+fn property_tags(
+    entries: &[PropEntry],
+    today: chrono::NaiveDate,
+    language: crate::settings::Language,
+) -> Vec<PropTag> {
+    use assets::IconName as Kind;
     let mut tags = Vec::new();
     for (key, edit, value, links, kind) in entries {
         if QUIET_PROPERTIES.contains(&key.to_lowercase().as_str()) {
             continue;
         }
-        let mut push = |label: String, link: Option<String>| {
+        let mut push = |label: String, link: Option<String>, named: bool| {
             if !label.is_empty() {
                 tags.push(PropTag {
                     key: key.clone(),
                     edit: edit.clone(),
+                    written: (named && label != *value).then(|| value.clone()),
                     label,
                     link,
+                    named,
                 });
             }
         };
         if let Some(links) = links {
             for target in links {
                 let label = target.rsplit('/').next().unwrap_or(target);
-                push(label.to_owned(), Some(target.clone()));
+                push(label.to_owned(), Some(target.clone()), false);
             }
         } else if key == "tags" {
             for tag in value.split(',') {
-                push(tag.trim().trim_start_matches('#').to_owned(), None);
+                push(tag.trim().trim_start_matches('#').to_owned(), None, false);
             }
-        } else if *kind == assets::IconName::SquareCheck {
+        } else if *kind == Kind::SquareCheck {
             // A bare "true" says nothing without its name.
             if value == "true" {
-                push(key.clone(), None);
+                push(key.clone(), None, false);
             }
-        } else if matches!(kind, assets::IconName::Hash) {
-            push(format!("{key} {value}"), None);
+        } else if matches!(kind, Kind::Calendar | Kind::Clock) {
+            let date = prop_date(value, today, language);
+            push(date.unwrap_or_else(|| value.clone()), None, true);
         } else {
-            push(value.clone(), None);
+            push(value.clone(), None, true);
         }
     }
     tags
@@ -2288,7 +2350,8 @@ impl PropertiesPlugin {
             .as_ref()
             .map(|ctx| ctx.language)
             .unwrap_or_default();
-        let tags = property_tags(entries);
+        let today = chrono::Local::now().date_naive();
+        let tags = property_tags(entries, today, language);
         let hidden = tags.len().saturating_sub(SHOWN);
         // A theme or snippet can give tags their own colour.
         let own_tag_color = self
@@ -2323,7 +2386,18 @@ impl PropertiesPlugin {
                     .rounded(px(6.))
                     .bg(fill)
                     .text_color(text)
-                    .child(div().truncate().child(tag.label.clone()));
+                    .gap(px(5.))
+                    .when(tag.named, |chip| {
+                        chip.child(
+                            div()
+                                .flex_none()
+                                .max_w(px(96.))
+                                .truncate()
+                                .text_color(theme.muted_foreground)
+                                .child(tag.key.clone()),
+                        )
+                    })
+                    .child(div().min_w_0().truncate().child(tag.label.clone()));
                 let Some(workspace) = workspace.clone() else {
                     return chip;
                 };
@@ -2332,7 +2406,9 @@ impl PropertiesPlugin {
                 } else {
                     tag.key.clone()
                 };
-                let tip: SharedString = format!("{}: {}", tag.key, tag.label).into();
+                // "due tomorrow" keeps its date one hover away.
+                let written = tag.written.as_deref().unwrap_or(&tag.label);
+                let tip: SharedString = format!("{}: {written}", tag.key).into();
                 chip.named_action(action, theme.ring)
                     .aria_value(tag.label.clone())
                     .when(is_tag || tag.link.is_some(), |chip| chip.role(Role::Link))

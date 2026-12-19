@@ -284,22 +284,139 @@ impl PanelLayout {
                 self.sections.remove(i);
                 self.sections.insert(j, a);
             }
-            (Row::Inspector(a), Row::Inspector(b)) => {
-                let group = |p| self.groups.iter().position(|g| g.tabs.contains(&p));
-                let (Some(i), Some(j)) = (group(a), group(b)) else {
-                    return;
-                };
-                if i == j {
-                    let tabs = &mut self.groups[i].tabs;
-                    let target = tabs.iter().position(|p| *p == b).unwrap();
-                    tabs.retain(|p| *p != a);
-                    tabs.insert(target, a);
-                } else {
-                    self.stack(a, b, i < j);
-                }
-            }
+            (Row::Inspector(a), Row::Inspector(b)) => self.join(a, b),
             _ => {}
         }
+    }
+}
+
+/// What one press of an arrow does to an inspector panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// Trade places with the tab beside it.
+    Swap,
+    /// Leave the shared section for one of its own.
+    Split,
+    /// Join the section beside it as a tab.
+    Join,
+}
+
+// A section of the inspector is a group. Its panels are tabs. A panel that is
+// switched off keeps its place, so moving one never switches it on.
+impl PanelLayout {
+    /// The section a panel is in, and where among its tabs.
+    fn place(&self, panel: Panel) -> Option<(usize, usize)> {
+        self.groups.iter().enumerate().find_map(|(at, group)| {
+            let tab = group.tabs.iter().position(|p| *p == panel)?;
+            Some((at, tab))
+        })
+    }
+
+    /// Put `panel` in `target`'s section, on the side of it the panel came from.
+    pub fn join(&mut self, panel: Panel, target: Panel) {
+        if panel == target {
+            return;
+        }
+        let (Some(from), Some(to)) = (self.place(panel), self.place(target)) else {
+            return;
+        };
+        let shown = self.shown(panel);
+        self.detach(panel);
+        let Some((at, tab)) = self.place(target) else {
+            return;
+        };
+        let group = &mut self.groups[at];
+        group.tabs.insert(tab + usize::from(from < to), panel);
+        if shown {
+            group.active = panel;
+        }
+    }
+
+    /// Give `panel` a section of its own, as the section at `at`. `at` counts
+    /// the sections as they are before the move.
+    pub fn own_section(&mut self, panel: Panel, at: usize) {
+        let Some((from, _)) = self.place(panel) else {
+            return;
+        };
+        let alone = self.groups[from].tabs.len() == 1;
+        self.detach(panel);
+        // Its old section is gone, so every later one has moved up by one.
+        let at = if alone && from < at { at - 1 } else { at };
+        self.groups
+            .insert(at.min(self.groups.len()), Group::single(panel));
+    }
+
+    /// What a step up or down would do to `panel`. Panels that are not
+    /// `listed` are passed over, as if they were not there.
+    pub fn step_kind(
+        &self,
+        panel: Panel,
+        up: bool,
+        listed: impl Fn(Panel) -> bool,
+    ) -> Option<Step> {
+        let (at, tab) = self.place(panel)?;
+        let tabs = &self.groups[at].tabs;
+        let beside = if up { &tabs[..tab] } else { &tabs[tab + 1..] };
+        if beside.iter().any(|p| listed(*p)) {
+            return Some(Step::Swap);
+        }
+        if tabs.iter().any(|p| *p != panel && listed(*p)) {
+            return Some(Step::Split);
+        }
+        let sections = if up {
+            &self.groups[..at]
+        } else {
+            &self.groups[at + 1..]
+        };
+        sections
+            .iter()
+            .any(|group| group.tabs.iter().any(|p| listed(*p)))
+            .then_some(Step::Join)
+    }
+
+    /// Step `panel` up or down. Repeated steps visit every arrangement: past
+    /// the tab beside it, out to a section of its own, into the next section.
+    pub fn step(&mut self, panel: Panel, up: bool, listed: impl Fn(Panel) -> bool) -> Option<Step> {
+        let kind = self.step_kind(panel, up, &listed)?;
+        let (at, tab) = self.place(panel)?;
+        match kind {
+            Step::Swap => {
+                let tabs = &mut self.groups[at].tabs;
+                let to = if up {
+                    tabs[..tab].iter().rposition(|p| listed(*p))?
+                } else {
+                    tab + 1 + tabs[tab + 1..].iter().position(|p| listed(*p))?
+                };
+                tabs.remove(tab);
+                tabs.insert(to, panel);
+            }
+            Step::Split => {
+                self.groups[at].retain(|p| *p != panel);
+                self.groups
+                    .insert(at + usize::from(!up), Group::single(panel));
+            }
+            Step::Join => {
+                let has = |group: &Group| group.tabs.iter().any(|p| listed(*p));
+                let to = if up {
+                    self.groups[..at].iter().rposition(has)?
+                } else {
+                    at + 1 + self.groups[at + 1..].iter().position(has)?
+                };
+                let shown = self.shown(panel);
+                let section = &mut self.groups[to];
+                if up {
+                    section.tabs.push(panel);
+                } else {
+                    section.tabs.insert(0, panel);
+                }
+                if shown {
+                    section.active = panel;
+                }
+                self.groups[at].retain(|p| *p != panel);
+                self.groups.retain(|group| !group.tabs.is_empty());
+            }
+        }
+        Some(kind)
     }
 }
 
@@ -365,6 +482,111 @@ mod tests {
         assert_eq!(restored.displayed(true, true)[2].tabs, [Links]);
         restored.move_row(Row::Inspector(Links), Row::Inspector(Properties));
         assert_eq!(restored.displayed(true, true)[0].active, Links);
+    }
+
+    fn sections(layout: &PanelLayout) -> Vec<Vec<Panel>> {
+        layout.groups.iter().map(|g| g.tabs.clone()).collect()
+    }
+
+    #[test]
+    fn the_arrows_walk_a_panel_through_every_arrangement() {
+        let mut layout = PanelLayout {
+            groups: vec![
+                Group::single(Properties),
+                Group {
+                    tabs: vec![Outline, Links],
+                    active: Outline,
+                },
+            ],
+            hidden: vec![],
+            ..PanelLayout::default()
+        };
+        let all = |_: Panel| true;
+        let mut seen = vec![sections(&layout)];
+        let mut kinds = Vec::new();
+        while let Some(kind) = layout.step(Links, true, all) {
+            kinds.push(kind);
+            seen.push(sections(&layout));
+        }
+        assert_eq!(
+            kinds,
+            [Step::Swap, Step::Split, Step::Join, Step::Swap, Step::Split]
+        );
+        assert_eq!(
+            seen,
+            [
+                vec![vec![Properties], vec![Outline, Links]],
+                vec![vec![Properties], vec![Links, Outline]],
+                vec![vec![Properties], vec![Links], vec![Outline]],
+                vec![vec![Properties, Links], vec![Outline]],
+                vec![vec![Links, Properties], vec![Outline]],
+                vec![vec![Links], vec![Properties], vec![Outline]],
+            ]
+        );
+        // The same steps down lead back, one arrangement at a time, and then
+        // one further: out of the shared section, below it.
+        let mut back = Vec::new();
+        while layout.step(Links, false, all).is_some() {
+            back.push(sections(&layout));
+        }
+        seen.pop();
+        seen.reverse();
+        seen.push(vec![vec![Properties], vec![Outline], vec![Links]]);
+        assert_eq!(back, seen);
+        assert_eq!(layout.step_kind(Links, false, all), None);
+    }
+
+    #[test]
+    fn a_step_passes_what_is_not_listed_and_never_switches_a_panel_on() {
+        let mut layout = PanelLayout::default();
+        layout.tab(Agent, Tags);
+        layout.hide(Agent);
+        layout.hide(Tasks);
+        let writing = |panel: Panel| panel != Agent && panel != Graph;
+        // Tags shares its section with the agent, which this profile lacks:
+        // to the reader it stands alone, so a step joins the section above.
+        assert_eq!(layout.step_kind(Tags, false, writing), None);
+        assert_eq!(layout.step(Tags, true, writing), Some(Step::Join));
+        assert_eq!(
+            layout.place(Tags),
+            layout.place(Tasks).map(|(at, _)| (at, 1))
+        );
+        assert!(layout.groups.iter().any(|g| g.tabs == [Agent]));
+        // A hidden panel moves like any other and stays hidden.
+        assert_eq!(layout.step(Tasks, false, writing), Some(Step::Swap));
+        assert!(!layout.shown(Tasks));
+        assert!(layout.shown(Tags));
+    }
+
+    #[test]
+    fn dropping_a_panel_joins_a_section_or_makes_one_between_two() {
+        let mut layout = PanelLayout::default();
+        // Onto a row: it becomes a tab there, on the side it came from.
+        layout.join(Tags, Outline);
+        assert_eq!(sections(&layout)[1], [Tags, Outline]);
+        layout.join(Properties, Outline);
+        assert_eq!(sections(&layout)[0], [Tags, Outline, Properties]);
+        assert_eq!(layout.groups[0].active, Properties);
+        // Between two sections: a section of its own. The count is of the
+        // sections before the move, whichever way the panel travels.
+        layout.own_section(Outline, 0);
+        assert_eq!(
+            sections(&layout)[..2],
+            [vec![Outline], vec![Tags, Properties]]
+        );
+        layout.own_section(Outline, 2);
+        assert_eq!(
+            sections(&layout)[..2],
+            [vec![Tags, Properties], vec![Outline]]
+        );
+        layout.own_section(Outline, 2);
+        assert_eq!(sections(&layout)[1], [Outline]);
+        // A hidden panel can be dropped without coming into view.
+        layout.hide(Links);
+        layout.join(Links, Tags);
+        assert_eq!(sections(&layout)[0], [Links, Tags, Properties]);
+        assert!(!layout.shown(Links));
+        assert_eq!(layout.groups[0].active, Properties);
     }
 
     #[test]

@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 pub(super) use store::register;
 use store::{browse, change, Change, Item};
-pub(crate) use view::open;
+pub(crate) use view::page;
 
 const EXAMPLES: [&str; 3] = [
     include_str!("../../docs/fixtures/theme-gallery/tidepool.json"),

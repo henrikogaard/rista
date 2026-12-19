@@ -1,14 +1,12 @@
 # Vault settings import
 
-The importer reads compatible preferences from the selected vault's `.obsidian` directory and shows a preview before applying them. It never writes to source configuration, notes, or templates, and does not run plugins, scripts, or network requests.
+The importer reads compatible preferences from the selected vault's `.obsidian` directory and lists them for review before applying them. It never writes to source configuration, notes, or templates, and does not run plugins, scripts, or network requests.
 
-On first opening a vault with an `.obsidian` folder, Rísta offers a preview once for that canonical path. **Cancel** dismisses the offer. Reopen **Import vault settings…** from the command palette whenever you want to retry.
+On first opening a vault with an `.obsidian` folder, a message above the status bar says how many settings Rísta can use and offers **Review**. It is shown once for that canonical path and waits until you choose **Review** or close it. Nothing is imported by the message. Run **Import vault settings…** from the command palette whenever you want to return.
 
 ## Check compatibility
 
-Run **Check vault compatibility** in the command palette. It opens **Compatibility** on the [Maintenance page](folder-pages.md#maintenance), where the result stays beside your notes. The optional check runs in the background against the files on disk. Save pending edits before checking them. **Check again** rereads the notes and the list of enabled plugins, and **Import vault settings…** opens the preview.
-
-The preview offers the same check. Choose **Check compatibility** there, return to **Settings** to stop a running check or close the dialog to cancel. Reopen the preview to refresh preferences and enabled plugin IDs.
+Run **Check vault compatibility** or **Import vault settings…** in the command palette. Both open **Compatibility** on the [Maintenance page](folder-pages.md#maintenance), where the result stays beside your notes. The check runs in the background against the files on disk. Save pending edits before checking them. **Check again** rereads the notes, the preferences and the list of enabled plugins. Choices you have already made are kept for the settings that are still there.
 
 The three totals count findings. One note can contribute to several groups. **Unsupported** and **Needs review** list up to five examples each, with relative paths.
 
@@ -20,11 +18,11 @@ The inventory skips hidden folders except for Obsidian snippets. It reports symb
 
 ## Choose what to import
 
-Use **Review settings** to return to the same choices. Clear any checkbox to keep the current value. Each compatible shortcut, folder rule and setting has its own row. Bookmarks are one group. If multiple rules target the same folder, only the final effective mapping appears. **Import** shows how many rows are selected. It is disabled when no rows are selected. Review the result for applied changes, skipped entries and warnings. Source plugins and markup stay in place.
+**Settings from this vault** sits below the check on the same page. Clear any checkbox to keep the current value. Each compatible shortcut, folder rule and setting has its own row. Bookmarks are one group. If multiple rules target the same folder, only the final effective mapping appears. **Import** shows how many rows are selected. It is disabled when no rows are selected. Review the result for applied changes, skipped entries and warnings. The list then shows what is still left to bring in. Source plugins and markup stay in place.
 
 ## Scope
 
-The preview names the target vault. Import saves preferences and shortcuts as local overrides for that canonical folder. Windows on other vaults keep their own settings. When bookmarks are present the preview also explains the shared effect. Bookmarks join the app-wide list as absolute paths inside the selected vault. Repeating an import does not duplicate them.
+The section says what an import changes. Import saves preferences and shortcuts as local overrides for that canonical folder. Windows on other vaults keep their own settings. When bookmarks are present the section also explains the shared effect. Bookmarks join the app-wide list as absolute paths inside the selected vault. Repeating an import does not duplicate them.
 
 ## Inheritance and reset
 
@@ -69,4 +67,4 @@ Use **Undo last move** in the explorer for a drag or rename, or **Undo** in Inbo
 
 ## Applying settings
 
-The importer checks the vault, target paths, imported fields and shortcuts again before applying the preview. A shortcut conflict or stale preview stops the import. Preferences, vault shortcuts, bookmarks and first-offer state are saved together before changes appear in the windows. The app keymap file stays untouched.
+The importer checks the vault, target paths, imported fields and shortcuts again before applying your choices. A shortcut conflict or a list that has gone stale stops the import. Preferences, vault shortcuts, bookmarks and first-offer state are saved together before changes appear in the windows. The app keymap file stays untouched.

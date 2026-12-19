@@ -1,6 +1,6 @@
 //! Panel navigation never reconstructs an editor session or starts a tool.
 use super::*;
-use crate::panel_layout::{Group, Row};
+use crate::panel_layout::{Group, Row, Step};
 use crate::workspace_design::Density;
 use gpui_kit::base::{resize_handle, HandleEdge};
 use gpui_kit::component::switch::Switch;
@@ -502,8 +502,8 @@ impl Workspace {
                             .min_w_0()
                             .text_color(cx.theme().muted_foreground)
                             .child(self.tr(
-                                "Drag a name or hover over a row to reorder. Tab reaches the arrows.",
-                                "Dra et navn eller pek på en rad for å endre rekkefølgen. Tab går til pilene.",
+                                "Drag a name to reorder, or point at a row for its arrows. Tab reaches them too.",
+                                "Dra et navn for å endre rekkefølgen, eller pek på en rad for å få frem pilene. Tab går også til dem.",
                             )),
                     )
                     .child(
@@ -536,10 +536,6 @@ impl Workspace {
     fn panel_section(&self, inspector: bool, window: &Window, cx: &mut Context<Self>) -> Div {
         let ui = Metrics::get(cx);
         let layout = &self.settings.panel_layout;
-        let mut rows = layout.rows(inspector);
-        if !self.settings.toolbar_layout.show_developer_tools {
-            rows.retain(|row| *row != Row::Inspector(Panel::Agent));
-        }
         let width = if inspector {
             self.settings.dock_width.unwrap_or(320.)
         } else {
@@ -650,12 +646,25 @@ impl Workspace {
                     }))
                     .into_any_element(),
             ));
-        for (index, &row) in rows.iter().enumerate() {
-            body = body.child(self.panel_row(row, &rows, index, cx));
-        }
         if inspector {
-            return body;
+            return body.child(self.inspector_sections(cx));
         }
+        // The sidebar is one column: its parts only change places.
+        let rows = layout.rows(false);
+        let mut card = Self::panel_card(cx);
+        for (index, &row) in rows.iter().enumerate() {
+            let nudge = |to: Option<usize>| {
+                to.and_then(|to| rows.get(to))
+                    .map(|&to| (Nudge::To(to), Step::Swap))
+            };
+            card = card.child(self.panel_row(
+                row,
+                nudge(index.checked_sub(1)),
+                nudge(Some(index + 1)),
+                cx,
+            ));
+        }
+        body = body.child(card);
         for (ix, (name, enabled)) in [
             (self.tr("Folder icons", "Mappeikoner"), layout.folder_icons),
             (
@@ -719,16 +728,99 @@ impl Workspace {
         ))
     }
 
+    /// One flat box of rows that belong together.
+    fn panel_card(cx: &App) -> Div {
+        v_flex()
+            .w_full()
+            .px_2()
+            .py_0p5()
+            .rounded(cx.theme().radius)
+            .bg(cx.theme().muted.opacity(0.35))
+    }
+
+    /// The inspector, section by section. Panels in one box share a section
+    /// as tabs. A row dropped on a row joins its box. A row dropped between
+    /// two boxes gets a section of its own there.
+    fn inspector_sections(&self, cx: &mut Context<Self>) -> Div {
+        let layout = &self.settings.panel_layout;
+        let developer = self.settings.toolbar_layout.show_developer_tools;
+        let listed = move |panel: Panel| developer || panel != Panel::Agent;
+        let muted = cx.theme().muted_foreground;
+        let gap = |at: usize, cx: &mut Context<Self>| {
+            div()
+                .id(("arrange-gap", at))
+                .w_full()
+                .h(px(8.))
+                .rounded(px(4.))
+                .drag_over::<Row>(|style, row, _, cx| {
+                    if matches!(row, Row::Inspector(_)) {
+                        style.bg(cx.theme().muted_foreground.opacity(0.35))
+                    } else {
+                        style
+                    }
+                })
+                .on_drop::<Row>(cx.listener(move |this, from: &Row, _, cx| {
+                    if let Row::Inspector(panel) = *from {
+                        this.change_panels(cx, |layout| layout.own_section(panel, at));
+                    }
+                }))
+        };
+        let mut list = v_flex().w_full().child(
+            div()
+                .pb_1()
+                .text_caption()
+                .text_color(muted)
+                .child(self.tr(
+                    "Each box is a section of the inspector. Panels in the same box share it as tabs. Drop a panel in a box or between two.",
+                    "Hver boks er en seksjon i inspektøren. Paneler i samme boks deler den som faner. Slipp et panel i en boks eller mellom to.",
+                )),
+        );
+        let mut end = 0;
+        for (at, group) in layout.groups.iter().enumerate() {
+            let tabs: Vec<Panel> = group.tabs.iter().copied().filter(|p| listed(*p)).collect();
+            if tabs.is_empty() {
+                continue;
+            }
+            let mut card = Self::panel_card(cx);
+            if tabs.len() > 1 {
+                card = card.child(
+                    div()
+                        .pt_1()
+                        .text_caption()
+                        .text_color(muted)
+                        .child(self.tr("Tabs in one section", "Faner i samme seksjon")),
+                );
+            }
+            for panel in tabs {
+                let nudge = |up: bool| {
+                    layout
+                        .step_kind(panel, up, listed)
+                        .map(|step| (Nudge::Step, step))
+                };
+                card = card.child(self.panel_row(
+                    Row::Inspector(panel),
+                    nudge(true),
+                    nudge(false),
+                    cx,
+                ));
+            }
+            list = list.child(gap(at, cx)).child(card);
+            end = at + 1;
+        }
+        list.child(gap(end, cx))
+    }
+
     fn panel_row(
         &self,
         row: Row,
-        rows: &[Row],
-        index: usize,
+        up: Option<(Nudge, Step)>,
+        down: Option<(Nudge, Step)>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let layout = &self.settings.panel_layout;
         let lang = self.settings.language;
         let ui = Metrics::get(cx);
+        let muted = cx.theme().muted_foreground;
         let (id, name, visible) = match row {
             Row::Sidebar(s) => (s.id(), s.label(lang), layout.visible(s)),
             Row::Inspector(p) => (p.id(), p.label(lang), layout.shown(p)),
@@ -746,18 +838,40 @@ impl Workspace {
             .min_h(ui.target)
             .items_center()
             .gap_1()
-            .drag_over::<Row>(|style, _, _, cx| style.bg(cx.theme().muted))
+            .rounded(cx.theme().radius)
+            .drag_over::<Row>(move |style, from, _, cx| {
+                // A sidebar part and an inspector panel never trade places.
+                if std::mem::discriminant(from) == std::mem::discriminant(&row) {
+                    style.bg(cx.theme().muted)
+                } else {
+                    style
+                }
+            })
             .on_drop::<Row>(cx.listener(move |this, from, _, cx| {
                 this.change_panels(cx, |layout| layout.move_row(*from, row));
             }))
             .child(
-                div()
+                h_flex()
                     .id(key("drag"))
                     .flex_1()
                     .min_w_0()
-                    .truncate()
+                    .gap_1p5()
+                    .items_center()
                     .cursor_grab()
-                    .child(name)
+                    .child(
+                        Icon::new(assets::IconName::GripVertical)
+                            .size_3p5()
+                            .flex_none()
+                            .text_color(muted.opacity(0.7)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .when(!visible, |name| name.text_color(muted))
+                            .child(name),
+                    )
                     .on_drag(row, move |_, _, _, cx| {
                         cx.new(|_| TreeDragPreview { label: name.into() })
                     }),
@@ -776,122 +890,152 @@ impl Workspace {
                 Row::Inspector(p) => this.show_panel(p, cx),
             }));
         if let Row::Inspector(panel) = row {
-            let peer = layout
-                .groups
-                .iter()
-                .find(|g| g.tabs.contains(&panel))
-                .and_then(|g| {
-                    g.tabs
-                        .iter()
-                        .find(|&&p| p != panel && rows.contains(&Row::Inspector(p)))
-                })
-                .copied();
-            let above = rows[..index].iter().rev().find_map(|row| match row {
-                Row::Inspector(p) if layout.shown(*p) => Some(*p),
-                _ => None,
-            });
-            let target = peer.or(above);
-            let action = if peer.is_some() {
-                self.tr("Stack", "Stable")
-            } else {
-                self.tr("Tab above", "Fane over")
+            // A section is as tall as its content until a height is set here
+            // or its edge is dragged in the inspector.
+            let height = self.panel_height(panel);
+            let quiet = |el: Button| {
+                el.opacity(0.)
+                    .group_hover("panel-item", |s| s.opacity(1.))
+                    .focus(|s| s.opacity(1.))
             };
-            let hint = target
-                .map(|p| format!("{name} · {action} · {}", p.label(lang)))
-                .unwrap_or_else(|| format!("{name} · {action}"));
-            line = line.child(
-                Button::new(key("group"))
-                    .ghost()
-                    .small()
-                    .min_w(px(84.))
-                    .label(action)
-                    .accessibility_label(hint.clone())
-                    .tooltip(hint)
-                    .disabled(target.is_none() || !visible)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(target) = target {
-                            this.settings.inspector_open = true;
-                            this.change_panels(cx, |layout| {
-                                if peer.is_some() {
-                                    layout.stack(panel, target, true);
-                                } else {
-                                    layout.tab(panel, target)
-                                }
-                            });
-                        }
-                    })),
-            );
-            for (icon, step, action) in [
-                (assets::IconName::Minus, -32., self.tr("Shorter", "Lavere")),
+            let tall = self.tr("Height", "Høyde");
+            for (index, (icon, step, action)) in [
+                (assets::IconName::Minus, -32., self.tr("Lower", "Lavere")),
                 (assets::IconName::Plus, 32., self.tr("Taller", "Høyere")),
-            ] {
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if index == 1 {
+                    line = line.child(
+                        h_flex()
+                            .w(px(52.))
+                            .flex_none()
+                            .justify_center()
+                            .text_caption()
+                            .text_color(muted)
+                            .when(height.is_none(), |value| {
+                                value
+                                    .opacity(0.)
+                                    .group_hover("panel-item", |s| s.opacity(1.))
+                            })
+                            .child(match height {
+                                Some(height) => format!("{height:.0} px"),
+                                None => self.tr("Auto", "Auto").to_string(),
+                            }),
+                    );
+                }
                 line = line.child(
-                    ui.tool(key(action), icon, format!("{name} · {action}"))
-                        .disabled(!visible)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let height = this
-                                .panel_height(panel)
-                                .or_else(|| {
-                                    let index = this
-                                        .settings
-                                        .panel_layout
-                                        .displayed(
-                                            this.settings.inspector_open,
-                                            this.settings.toolbar_layout.show_developer_tools,
-                                        )
-                                        .iter()
-                                        .position(|g| g.active == panel)?;
-                                    this.sidebar_details_scroll
-                                        .bounds_for_item(index)
-                                        .map(|b| f32::from(b.size.height))
-                                })
-                                .unwrap_or(160.);
-                            this.settings
-                                .dock_heights
-                                .insert(panel.id().into(), panel.clamp_height(height + step));
-                            this.show_panel(panel, cx);
-                        })),
+                    quiet(ui.tool(
+                        key(if index == 0 { "lower" } else { "taller" }),
+                        icon,
+                        format!("{name} · {tall} · {action}"),
+                    ))
+                    .disabled(!visible)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let height = this
+                            .panel_height(panel)
+                            .or_else(|| {
+                                let index = this
+                                    .settings
+                                    .panel_layout
+                                    .displayed(
+                                        this.settings.inspector_open,
+                                        this.settings.toolbar_layout.show_developer_tools,
+                                    )
+                                    .iter()
+                                    .position(|g| g.active == panel)?;
+                                this.sidebar_details_scroll
+                                    .bounds_for_item(index)
+                                    .map(|b| f32::from(b.size.height))
+                            })
+                            .unwrap_or(160.);
+                        this.settings
+                            .dock_heights
+                            .insert(panel.id().into(), panel.clamp_height(height + step));
+                        this.show_panel(panel, cx);
+                    })),
                 );
             }
         }
-        for (icon, target, action) in [
-            (
-                assets::IconName::ArrowUp,
-                index.checked_sub(1),
-                self.tr("Move up", "Flytt opp"),
-            ),
-            (
-                assets::IconName::ArrowDown,
-                Some(index + 1),
-                self.tr("Move down", "Flytt ned"),
-            ),
-        ] {
-            let Some(ix) = target.filter(|&ix| ix < rows.len()) else {
-                line = line.child(div().size(ui.target));
+        for (is_up, nudge) in [(true, up), (false, down)] {
+            let Some((nudge, step)) = nudge else {
+                line = line.child(div().size(ui.target).flex_none());
                 continue;
             };
-            let to = rows[ix];
-            let last = rows.len() - 1;
+            let action = match (step, is_up) {
+                (Step::Swap, true) => self.tr("Move up", "Flytt opp"),
+                (Step::Swap, false) => self.tr("Move down", "Flytt ned"),
+                (Step::Split, true) => self.tr(
+                    "Move to a section of its own, above",
+                    "Flytt til en egen seksjon over",
+                ),
+                (Step::Split, false) => self.tr(
+                    "Move to a section of its own, below",
+                    "Flytt til en egen seksjon under",
+                ),
+                (Step::Join, true) => self.tr(
+                    "Add as a tab in the section above",
+                    "Legg til som fane i seksjonen over",
+                ),
+                (Step::Join, false) => self.tr(
+                    "Add as a tab in the section below",
+                    "Legg til som fane i seksjonen under",
+                ),
+            };
             line = line.child(
-                ui.tool(key(action), icon, format!("{name} · {action}"))
-                    .opacity(0.)
-                    .group_hover("panel-item", |s| s.opacity(1.))
-                    .focus(|s| s.opacity(1.))
-                    .on_click(cx.listener(move |this, event, window, cx| {
-                        // The arrow at the new edge will no longer be a tab stop.
-                        if matches!(event, ClickEvent::Keyboard(_)) {
-                            if ix == 0 {
-                                window.focus_next(cx);
-                            } else if ix == last {
-                                window.focus_prev(cx);
-                            }
+                ui.tool(
+                    key(if is_up { "up" } else { "down" }),
+                    if is_up {
+                        assets::IconName::ArrowUp
+                    } else {
+                        assets::IconName::ArrowDown
+                    },
+                    format!("{name} · {action}"),
+                )
+                .opacity(0.)
+                .group_hover("panel-item", |s| s.opacity(1.))
+                .focus(|s| s.opacity(1.))
+                .on_click(cx.listener(move |this, event, window, cx| {
+                    let mut layout = this.settings.panel_layout.clone();
+                    let more = match (nudge, row) {
+                        (Nudge::To(to), _) => {
+                            layout.move_row(row, to);
+                            let rows = layout.rows(false);
+                            let at = rows.iter().position(|r| *r == row);
+                            at.is_some_and(|at| if is_up { at > 0 } else { at + 1 < rows.len() })
                         }
-                        this.change_panels(cx, |layout| layout.move_row(row, to));
-                    })),
+                        (Nudge::Step, Row::Inspector(panel)) => {
+                            let developer = this.settings.toolbar_layout.show_developer_tools;
+                            let listed = move |p: Panel| developer || p != Panel::Agent;
+                            layout.step(panel, is_up, listed);
+                            layout.step_kind(panel, is_up, listed).is_some()
+                        }
+                        (Nudge::Step, Row::Sidebar(_)) => return,
+                    };
+                    // The arrow at the new edge will no longer be a tab stop.
+                    if !more && matches!(event, ClickEvent::Keyboard(_)) {
+                        if is_up {
+                            window.focus_next(cx);
+                        } else {
+                            window.focus_prev(cx);
+                        }
+                    }
+                    this.apply_panel_layout(layout, cx);
+                })),
             );
         }
         line.child(visibility)
     }
+}
+
+/// What an arrow on a row of the Panels page does.
+#[derive(Clone, Copy)]
+enum Nudge {
+    /// Trade places with a neighbouring part of the sidebar.
+    To(Row),
+    /// Step an inspector panel through the sections.
+    Step,
 }
 
 #[cfg(test)]

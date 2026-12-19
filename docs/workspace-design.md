@@ -36,8 +36,9 @@ Tab and Shift-Tab move between controls. Space activates the focused control.
 Escape closes Settings. Changes take effect immediately.
 
 - **Sidebar** controls Navigation (the workspace shortcuts), Pinned, Notes
-  and Calendar. Drag a name onto a row to reorder it. In either panel list,
-  hover over a row or press Tab to reveal the available move arrows.
+  and Calendar. Drag a row by its name onto another to reorder it. In
+  either panel list, hover over a row or press Tab to reveal the arrows
+  that move it.
   Turn the switch at the end of a row off to hide a section and on to
   restore it. **Show sidebar** and **Show inspector** do the same for a
   whole side. F6 reveals
@@ -46,10 +47,15 @@ Escape closes Settings. Changes take effect immediately.
 - **Inspector** lists Properties, Outline, Links, Tasks, Tags, Local graph
   and, when developer tools are visible, Agent. **Links** includes linked
   mentions and outgoing links.
-  **Tab above** joins a panel to the previous visible group. Choose a tab
-  to change the active panel. **Stack** separates a tab into a panel below
-  its group. Hiding a tab keeps its position.
-- Drag a panel's bottom edge to resize it or use **Shorter** and **Taller**.
+  Each box in the list is one section of the inspector, and the panels in
+  a box are its tabs. Drop a panel on another to make it a tab of that
+  section, or between two boxes to give it a section of its own. The
+  arrows walk the same steps from the keyboard: past the tab beside it,
+  out into a section of its own, then into the next section. Each arrow
+  says which step comes next. Hiding a tab keeps its position.
+- Drag a panel's bottom edge to resize it, or use **−** and **+** on its
+  row in the list. The row shows the height, or **Auto** while the section
+  follows its content.
   The width controls resize an entire side. In a narrow window both sides
   can temporarily shrink to leave room for the page. **Reset layout** restores
   the original sections, panels and sizes. Your open notes and editor splits

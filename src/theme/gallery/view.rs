@@ -1,10 +1,11 @@
-//! The sample is isolated. Trying a palette switches only this window's
-//! snapshot, so an unrelated save cannot accidentally persist the preview.
+//! The gallery is a page of the settings window. The sample is isolated.
+//! Trying a palette switches only this window's snapshot, so an unrelated save
+//! cannot accidentally persist the preview. The settings window covers the
+//! note, so a preview leaves it and keeps a strip at the bottom instead.
 use super::store::{Failure, Gallery};
 use super::{browse, change, pair, theme, Change, Item, Language, Style, BASES, MODES};
 use crate::accessibility::ActionExt;
 use crate::app::Workspace;
-use crate::dialogs::{DialogExt, DialogSize};
 use crate::settings::{config_dir, Appearance};
 use crate::workspace_design::Metrics;
 use crate::workspace_design::TypeScale as _;
@@ -29,6 +30,8 @@ struct Browser {
     side: usize,
     scroll: ScrollHandle,
     preview: bool,
+    /// The preview strip is up, and the settings window is closed.
+    strip: bool,
     preview_focus: FocusHandle,
     confirm_remove: bool,
     status: Option<&'static str>,
@@ -36,7 +39,7 @@ struct Browser {
 
 impl Focusable for Browser {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        if self.preview {
+        if self.strip {
             self.preview_focus.clone()
         } else {
             self.search.read(cx).focus_handle(cx)
@@ -44,16 +47,23 @@ impl Focusable for Browser {
     }
 }
 
-pub(crate) fn open(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+/// The gallery as a page of the settings window.
+pub(crate) fn page(
+    ws: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> AnyView {
     let lang = ws.language();
     let workspace = cx.weak_entity();
+    // Coming back from a preview, the palette that was tried is still chosen.
+    let back = ws.gallery_return.take();
     let search = cx.new(|cx| {
         InputState::new(window, cx).placeholder(lang.text(
             "Search themes, creators or licences…",
             "Søk etter tema, skaper eller lisens…",
         ))
     });
-    let browser = cx.new(|cx: &mut Context<Browser>| {
+    cx.new(|cx: &mut Context<Browser>| {
         cx.subscribe_in(&search, window, |view, _, event, window, cx| match event {
             InputEvent::Change => view.filter(None, cx),
             InputEvent::PressEnter { .. } => view.try_on(window, cx),
@@ -73,42 +83,25 @@ pub(crate) fn open(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Wor
             side: usize::from(!cx.theme().is_dark()),
             scroll: ScrollHandle::new(),
             preview: false,
+            strip: false,
             preview_focus: cx.focus_handle(),
             confirm_remove: false,
             status: None,
         };
-        view.filter(Some("tidepool"), cx);
-        view
-    });
-    window.open_dialog(cx, move |dialog, window, cx| {
-        let size = window.viewport_size();
-        let view = browser.clone();
-        let dialog = dialog
-            .on_ok(|_, _, _| false)
-            .on_close(move |_, _, cx| {
-                view.update(cx, |view, cx| view.cancel(cx));
-            })
-            .child(browser.clone());
-        if browser.read(cx).preview {
-            dialog
-                .overlay(false)
-                .close_button(false)
-                .overlay_closable(false)
-                .margin_top((size.height - px(150.)).max(px(12.)))
-                .w(px(554.))
-        } else {
-            dialog
-                .named_dialog(
-                    lang.text("Theme gallery", "Temagalleri"),
-                    DialogSize::Large,
-                    lang,
-                    cx,
-                )
-                .margin_top(((size.height - px(630.)) / 2.).max(px(12.)))
-                .w(px(836.))
+        let (keep, side) = match &back {
+            Some((id, side)) => (id.as_str(), Some(*side)),
+            None => ("tidepool", None),
+        };
+        view.filter(Some(keep), cx);
+        if let Some(side) = side.filter(|&side| {
+            view.current()
+                .is_some_and(|item| item.entry.variant(MODES[side]).is_some())
+        }) {
+            view.side = side;
         }
-    });
-    window.defer(cx, move |w, cx| search.update(cx, |s, cx| s.focus(w, cx)));
+        view
+    })
+    .into()
 }
 
 impl Browser {
@@ -184,8 +177,50 @@ impl Browser {
         });
         self.confirm_remove = false;
         self.preview = true;
-        self.focus_handle(cx).focus(window, cx);
+        if !std::mem::replace(&mut self.strip, true) {
+            self.open_strip(&ws, window, cx);
+        }
+        let focus = self.preview_focus.clone();
+        window.on_next_frame(move |window, cx| focus.focus(window, cx));
         cx.notify();
+    }
+
+    /// Leave the settings window, which covers the note, and keep only a
+    /// strip along the bottom while the palette is tried on.
+    fn open_strip(&self, ws: &Entity<Workspace>, window: &mut Window, cx: &mut Context<Self>) {
+        ws.update(cx, |ws, cx| ws.close_settings(window, cx));
+        let browser = cx.entity();
+        window.open_dialog(cx, move |dialog, window, _| {
+            let size = window.viewport_size();
+            let view = browser.clone();
+            dialog
+                .on_ok(|_, _, _| false)
+                .on_close(move |_, _, cx| {
+                    view.update(cx, |view, cx| view.cancel(cx));
+                })
+                .child(browser.clone())
+                .overlay(false)
+                .close_button(false)
+                .overlay_closable(false)
+                .margin_top((size.height - px(150.)).max(px(12.)))
+                .w(px(554.))
+        });
+    }
+
+    /// Back to the gallery page, with the palette that was tried still chosen.
+    fn back_to_gallery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel(cx);
+        let back = self
+            .current()
+            .map(|item| (item.entry.id.clone(), self.side));
+        let workspace = self.workspace.clone();
+        window.close_dialog(cx);
+        window.defer(cx, move |window, cx| {
+            let _ = workspace.update(cx, |ws, cx| {
+                ws.gallery_return = back;
+                ws.open_settings_at(Some(crate::settings_panel::Target::GALLERY), window, cx);
+            });
+        });
     }
 
     fn cancel(&mut self, cx: &mut App) {
@@ -226,7 +261,11 @@ impl Browser {
             }
             ws.apply_preference_settings(settings, window, cx);
         });
-        window.close_dialog(cx);
+        self.status = Some(self.lang.text(
+            "In use. Appearance lists it with your other palettes.",
+            "I bruk. Utseende viser den sammen med de andre palettene.",
+        ));
+        cx.notify();
     }
 
     fn commit(&mut self, action: Change, cx: &mut Context<Self>) {
@@ -561,8 +600,11 @@ impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l = self.lang;
         let base = v_flex().w_full().gap_2().text_size(Metrics::get(cx).label);
-        if self.preview {
-            let item = self.current().unwrap();
+        // The strip keeps its shape while it closes, after the preview has ended.
+        if self.strip {
+            let Some(item) = self.current() else {
+                return base;
+            };
             return base
                 .track_focus(&self.preview_focus)
                 .key_context("ThemePreview")
@@ -577,11 +619,9 @@ impl Render for Browser {
                             Button::new("back-gallery")
                                 .small()
                                 .label(l.text("Back to gallery", "Til galleriet"))
-                                .on_click(cx.listener(|view, _, w, cx| {
-                                    view.cancel(cx);
-                                    view.search.update(cx, |s, cx| s.focus(w, cx));
-                                    cx.notify();
-                                })),
+                                .on_click(
+                                    cx.listener(|view, _, w, cx| view.back_to_gallery(w, cx)),
+                                ),
                         )
                         .child(
                             Button::new("cancel-preview")
@@ -603,14 +643,17 @@ impl Render for Browser {
                         )),
                 );
         }
-        let compact = window.viewport_size().width < px(780.);
+        // The page shares the settings window with the categories and a header.
+        let viewport = window.viewport_size();
+        let compact = viewport.width < px(880.);
         // The filters share the search row unless the window is narrow.
-        let chrome = if compact { 280. } else { 250. };
-        let height = (window.viewport_size().height - px(chrome)).clamp(px(230.), px(424.));
+        let chrome = if compact { 270. } else { 240. };
+        let height =
+            ((viewport.height - px(72.)).min(px(660.)) - px(chrome)).clamp(px(230.), px(424.));
         let search = Input::new(&self.search)
             .small()
             .aria_label(l.text("Search themes", "Søk etter tema"));
-        let mut panel = base.pt_1().child(
+        let mut panel = base.child(
             h_flex()
                 .w_full()
                 .flex_wrap()

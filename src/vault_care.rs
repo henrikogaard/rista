@@ -123,8 +123,18 @@ impl Workspace {
                 let Some(plan) = self.vault_import_plan(false, window, cx) else {
                     return;
                 };
-                let check = self.new_migration(plan, false, true, true, cx);
+                let check = self.new_migration(plan, cx);
                 care.update(cx, |care, _| care.compatibility = Some(check));
+            }
+            Part::Compatibility => {
+                // The page outlives a change of settings. Show what an import
+                // would change now.
+                let check = care.read(cx).compatibility.clone();
+                if let (Some(check), Some(plan)) =
+                    (check, self.vault_import_plan(false, window, cx))
+                {
+                    check.update(cx, |check, cx| check.set_plan(plan, cx));
+                }
             }
             _ => {}
         }

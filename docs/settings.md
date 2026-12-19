@@ -24,11 +24,11 @@ Pages that used to be separate dialogs are part of the window:
 | Workspace presets | **Workspace → Workspace presets → Choose…** | **Workspace presets** in the command palette |
 | Saved layouts | **Workspace** | The layouts button in the toolbar and the load, rename and delete layout commands |
 | Arrange panels | **Panels** | **Arrange panels** in the command palette and the **…** menus of the side panels |
-| Plugins and the plugin directory | **Extensions** | **Manage extensions…** in Tools |
+| Theme gallery | **Appearance → Theme gallery → Browse…** | **Theme gallery…** in the command palette |
+| Plugins, the plugin directory and style snippets | **Extensions**, one tab for each | **Manage extensions…** under the tools in **Run a tool…** and in the terminal panel |
 
 A page opened from a row shows its category in front of its name. Choose the
-category on the left to go back. The **Theme gallery** still opens as its
-own browser, from **Appearance → Theme gallery → Browse…**. Results group
+category on the left to go back. Results group
 matching settings first, then keyboard shortcuts. Choosing a shortcut opens
 its binding editor.
 
