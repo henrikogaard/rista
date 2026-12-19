@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- For development: `design/tokens.css` starts with the default palette. A web page that sets `data-rista-theme` on its root element now gets the palette it names. Before, Graphite replaced every palette written before it in the file, and only Mono came after.
+
 ## v0.7.0 — 2026-12-19
 
 ### Menus and messages

@@ -102,7 +102,9 @@ header = "Rísta design tokens — generated from src/theme.rs. Do not edit by h
     + " as const;\n\nexport default rista;\n"
 )
 css = [f"/* {header} */", ""]
-for theme in themes:
+# A page chooses a palette with data-rista-theme on its root element. `:root` and an
+# attribute selector weigh the same, so the default must come first to be replaced.
+for theme in sorted(themes, key=lambda theme: theme not in defaults.values()):
     selectors = [f'[data-rista-theme="{slug(theme)}"]']
     if theme["name"] == "Graphite Night":
         selectors.insert(0, ":root")
