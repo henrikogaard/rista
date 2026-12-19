@@ -37,6 +37,12 @@ pub(super) fn preference(key: &str, v: &Value) -> Option<Value> {
         "graph_colors" => choice(&["off", "folder", "tag"]),
         "link_format" => choice(&["shortest", "relative", "absolute"]),
         "local_graph_depth" => matches!(v.as_u64(), Some(1..=3)),
+        "graph_hidden" => v.as_object().is_some_and(|parts| {
+            parts.iter().all(|(part, hidden)| {
+                matches!(part.as_str(), "orphans" | "unresolved" | "attachments")
+                    && hidden.is_boolean()
+            })
+        }),
         "tab_size" => matches!(v.as_u64(), Some(2 | 4 | 8)),
         "editor_font_size" | "ui_font_size" => {
             let size = v.as_f64()?;

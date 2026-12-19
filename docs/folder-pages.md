@@ -98,7 +98,8 @@ The folder sort control cycles through name, recently edited, and file type.
 The tree sort control also offers file type; folders stay first. Gallery shows
 image thumbnails. Non-note filenames retain their extensions.
 
-Images open in the image viewer. UTF-8 text files up to 256 KB have a read-only
+Images open in the image viewer, which shows the picture whole, zooms it and
+steps through the other pictures in the folder. UTF-8 text files up to 256 KB have a read-only
 plain-text preview with Copy text. Binary, unsupported, and larger files get an
 **Open in default app** action. On macOS, **Quick Look** opens the system preview
 for formats such as PDF, office documents, audio, and video when a system

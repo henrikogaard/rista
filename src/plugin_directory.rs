@@ -435,7 +435,18 @@ impl Render for Directory {
             );
         }
         let Some(source) = &self.source else {
-            return content;
+            if self.error.is_some() || self.busy {
+                return content;
+            }
+            return content.child(crate::dialogs::empty_panel(
+                assets::IconName::BookOpen,
+                l.text("No catalog open", "Ingen katalog åpen"),
+                l.text(
+                    "A catalog is a JSON file on this computer that lists plugins. Rísta keeps no catalog between visits: open the file each time.",
+                    "En katalog er en JSON-fil på denne maskinen med en liste over utvidelser. Rísta husker ingen katalog: åpne filen hver gang.",
+                ),
+                cx,
+            ));
         };
         if self.busy {
             return content.child(l.text("Reading local files…", "Leser lokale filer…"));

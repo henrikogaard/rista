@@ -13,7 +13,8 @@ applies across notes and windows and survives a restart.
 
 On a Norwegian keyboard, press ⌘⇧0 to enter ⌘=. Zoom keeps the current view
 mode. Custom shortcuts take precedence. When a Canvas board has focus, its
-[board zoom controls](canvas.md) still apply.
+[board zoom controls](canvas.md) still apply. With a picture in view, the same
+keys zoom the picture, and Reset Zoom fits it to the pane again.
 
 **Interface size** controls the app interface. **Source font** selects the
 typeface for Markdown source. Choose [Writing typography](typography.md) to change

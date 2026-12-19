@@ -3772,6 +3772,71 @@ impl Render for CanvasView {
             .child(edge_canvas.absolute().size_full())
             .children(cards)
             .children(edge_labels)
+            .when(model.nodes().is_empty(), |board| {
+                // A new board says what goes on it. The board underneath
+                // still takes clicks, drops and its own menu.
+                let add = |id: &'static str,
+                           icon: assets::IconName,
+                           label: &'static str,
+                           run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+                    Button::new(id)
+                        .small()
+                        .icon(icon)
+                        .label(label)
+                        .on_click(cx.listener(move |this, _, window, cx| run(this, window, cx)))
+                };
+                board.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            crate::dialogs::empty_state(
+                                assets::IconName::LayoutDashboard,
+                                language.text("This canvas is empty", "Dette canvaset er tomt"),
+                                if read_only {
+                                    language.text(
+                                        "It is read-only, so nothing can be added here.",
+                                        "Det er skrivebeskyttet, så ingenting kan legges til her.",
+                                    )
+                                } else {
+                                    language.text(
+                                        "Add a card, or drag a note or image here from the sidebar. Right-click the canvas for the same choices.",
+                                        "Legg til et kort, eller dra et notat eller bilde hit fra sidepanelet. Høyreklikk på canvaset for de samme valgene.",
+                                    )
+                                },
+                                cx,
+                            )
+                            .w_auto()
+                            .when(!read_only, |state| {
+                                state.child(
+                                    h_flex()
+                                        .gap_1()
+                                        .child(add(
+                                            "canvas-empty-text",
+                                            assets::IconName::SquarePen,
+                                            language.text("Text card", "Tekstkort"),
+                                            Self::add_text,
+                                        ))
+                                        .child(add(
+                                            "canvas-empty-file",
+                                            assets::IconName::FileText,
+                                            language.text("File card…", "Filkort…"),
+                                            Self::pick_canvas_file,
+                                        ))
+                                        .child(add(
+                                            "canvas-empty-link",
+                                            assets::IconName::Link2,
+                                            language.text("Link card…", "Lenkekort…"),
+                                            Self::add_link,
+                                        )),
+                                )
+                            }),
+                        ),
+                )
+            })
             .when_some(
                 match &self.drag {
                     Some(Drag::Marquee { start, end, .. }) => Some((

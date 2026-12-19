@@ -269,10 +269,22 @@ impl Workspace {
                 ),
         );
         if listing.targets.is_empty() {
-            list = list.child(note(lang.text(
-                "No API v2 plugins found.",
-                "Fant ingen utvidelser for API v2.",
-            )));
+            list = list.child(
+                crate::dialogs::empty_panel(
+                    assets::IconName::Blocks,
+                    lang.text(
+                        "No plugins in this vault",
+                        "Ingen utvidelser i dette hvelvet",
+                    ),
+                    lang.text(
+                        "Install one from a catalog under Plugin directory, or put its JSON file in .rista/plugins and choose Reload.",
+                        "Installer en fra en katalog under Utvidelseskatalog, eller legg JSON-filen i .rista/plugins og velg Last på nytt.",
+                    ),
+                    cx,
+                )
+                .id("plugins-empty")
+                .role(Role::Status),
+            );
         }
         for (i, error) in listing.errors.iter().enumerate() {
             let text = error.text(lang);

@@ -454,6 +454,22 @@ pub(crate) fn empty_state(
         )
 }
 
+/// An empty state that stands in a page where a list will be: the same
+/// words, inside a quiet frame so the gap reads as a place, not a mistake.
+pub(crate) fn empty_panel(
+    icon: IconName,
+    title: impl Into<SharedString>,
+    hint: impl Into<SharedString>,
+    cx: &App,
+) -> Div {
+    empty_state(icon, title, hint, cx)
+        .py_3()
+        .gap_1()
+        .rounded(cx.theme().radius)
+        .border_1()
+        .border_color(cx.theme().border)
+}
+
 /// A control with its name above it.
 pub(crate) fn field(name: impl Into<SharedString>, control: impl IntoElement, cx: &App) -> Div {
     v_flex()

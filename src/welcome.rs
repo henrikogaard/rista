@@ -77,6 +77,19 @@ fn action_button(
         )
 }
 
+/// The day a vault was last opened, as a reader says it.
+fn opened_label(
+    at: i64,
+    today: chrono::NaiveDate,
+    language: crate::settings::Language,
+) -> Option<String> {
+    let day = chrono::DateTime::from_timestamp(at, 0)?
+        .with_timezone(&chrono::Local)
+        .date_naive();
+    // A clock set back leaves a time in the future: say nothing about it.
+    (day <= today).then(|| crate::workspace_design::day_label(day, today, language))
+}
+
 /// The carved R from the app icon, in a theme color.
 fn brand_mark(height: f32, color: Hsla) -> Div {
     // Coordinates from public/logos/rista-mark.svg.
@@ -244,25 +257,20 @@ impl Workspace {
             "Explore links, properties, daily notes and folder pages in a new copy of Coast Journal.",
             "Utforsk lenker, egenskaper, dagsnotater og mappesider i en ny kopi av Coast Journal.",
         );
-        let content = v_flex()
-            .w_full()
-            .max_w(px(408.))
+        let heading = |label: &'static str| {
+            div()
+                .px_3()
+                .pb_1()
+                .text_caption()
+                .font_semibold()
+                .text_color(muted)
+                .child(label)
+        };
+        let start = v_flex()
+            .flex_1()
+            .min_w(px(300.))
             .gap_1()
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap_2()
-                    .child(brand_mark(24., cx.theme().foreground))
-                    .child(div().text_xl().font_semibold().child("Rísta")),
-            )
-            .child(
-                div()
-                    .text_label()
-                    .text_color(muted)
-                    .mt_1()
-                    .mb_3()
-                    .child(introduction),
-            )
+            .child(heading(self.tr("Start", "Start")))
             .child(
                 action_button(
                     "new_file",
@@ -328,59 +336,143 @@ impl Workspace {
             )
             .child(div().px_3().text_caption().text_color(muted).child(example));
 
-        let content = content.when(!self.settings.recent_vaults.is_empty(), |list| {
-            list.child(
+        let language = self.settings.language;
+        let today = chrono::Local::now().date_naive();
+        let has_recent = !self.settings.recent_vaults.is_empty();
+        let vaults =
+            v_flex()
+                .flex_1()
+                .min_w(px(300.))
+                .gap_1()
+                .when(has_recent, |list| {
+                    list.child(heading(self.tr("Recent vaults", "Nylig brukte hvelv")))
+                        .children(self.settings.recent_vaults.iter().enumerate().map(
+                            |(ix, root)| {
+                                let path = root.clone();
+                                let name = path
+                                    .file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                                    .into_owned();
+                                // The row shows where the vault is at a glance; the
+                                // whole path is one hover away.
+                                let whole = path.display().to_string();
+                                let location = crate::dialogs::shown_path(&path, None);
+                                let opened = self
+                                    .settings
+                                    .recent_vault_opened
+                                    .get(root)
+                                    .and_then(|at| opened_label(*at, today, language));
+                                let spoken = match &opened {
+                                    Some(day) => format!(
+                                        "{name}, {whole}, {} {day}",
+                                        self.tr("last opened", "sist åpnet")
+                                    ),
+                                    None => format!("{name}, {whole}"),
+                                };
+                                Button::new(("welcome-recent", ix))
+                                    .ghost()
+                                    .w_full()
+                                    .icon(assets::IconName::FolderOpen)
+                                    .accessibility_label(spoken)
+                                    .label(name)
+                                    .tooltip(whole)
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_caption()
+                                            .text_color(muted)
+                                            .truncate()
+                                            .child(location),
+                                    )
+                                    .when_some(opened, |row, day| {
+                                        row.child(
+                                            div()
+                                                .flex_none()
+                                                .text_caption()
+                                                .text_color(muted)
+                                                .child(day),
+                                        )
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.open_vault_at(path.clone(), window, cx);
+                                    }))
+                            },
+                        ))
+                })
+                .child(
+                    // Where a folder from Finder lands. The whole page takes
+                    // the drop; this says so.
+                    v_flex()
+                        .when(has_recent, |target| target.mt_2())
+                        .when(!has_recent, |target| target.flex_1().min_h(px(148.)))
+                        .mx_3()
+                        .p_3()
+                        .gap_1()
+                        .items_center()
+                        .justify_center()
+                        .rounded(cx.theme().radius)
+                        .border_1()
+                        .border_dashed()
+                        .border_color(cx.theme().border)
+                        .text_center()
+                        .child(
+                            Icon::new(assets::IconName::FolderOpen)
+                                .size(px(16.))
+                                .text_color(muted),
+                        )
+                        .child(
+                            div()
+                                .text_label()
+                                .child(self.tr("Drop a folder here", "Slipp en mappe her")),
+                        )
+                        .child(div().text_caption().text_color(muted).child(self.tr(
+                            "It opens as a vault. Nothing is copied or moved.",
+                            "Den åpnes som et hvelv. Ingenting kopieres eller flyttes.",
+                        ))),
+                );
+
+        let content = v_flex()
+            .w_full()
+            .max_w(px(760.))
+            .gap_1()
+            .child(
+                h_flex()
+                    .px_3()
+                    .items_center()
+                    .gap_2()
+                    .child(brand_mark(24., cx.theme().foreground))
+                    .child(div().text_xl().font_semibold().child("Rísta")),
+            )
+            .child(
                 div()
-                    .pt_3()
-                    .pb_1()
-                    .text_caption()
-                    .font_semibold()
+                    .px_3()
+                    .text_label()
                     .text_color(muted)
-                    .child(self.tr("Recent vaults", "Nylig brukte hvelv")),
+                    .mt_1()
+                    .mb_4()
+                    .child(introduction),
             )
-            .children(
-                self.settings
-                    .recent_vaults
-                    .iter()
-                    .enumerate()
-                    .map(|(ix, root)| {
-                        let path = root.clone();
-                        let name = path
-                            .file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .into_owned();
-                        // The row shows where the vault is at a glance; the
-                        // whole path is one hover away.
-                        let whole = path.display().to_string();
-                        let location = crate::dialogs::shown_path(&path, None);
-                        Button::new(("welcome-recent", ix))
-                            .ghost()
-                            .w_full()
-                            .icon(assets::IconName::FolderOpen)
-                            .accessibility_label(format!("{name}, {whole}"))
-                            .label(name)
-                            .tooltip(whole)
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_caption()
-                                    .text_color(muted)
-                                    .truncate()
-                                    .child(location),
-                            )
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_vault_at(path.clone(), window, cx);
-                            }))
-                    }),
-            )
-        });
+            .child(
+                h_flex()
+                    .w_full()
+                    .flex_wrap()
+                    .items_start()
+                    .gap_x_6()
+                    .gap_y_5()
+                    .child(start)
+                    .child(vaults),
+            );
 
         div()
             .id("welcome")
             .size_full()
             .overflow_y_scroll()
+            .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().accent.opacity(0.08)))
+            .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.open_dropped(paths.paths(), window, cx);
+            }))
             .child(
                 v_flex()
                     .min_h_full()

@@ -32,6 +32,92 @@ struct Review {
     use_themes: bool,
 }
 
+/// Lines of text as a miniature shows them: a heavier one for a title.
+fn text_lines(widths: &[f32], title: bool, numbered: bool, cx: &App) -> Div {
+    let ink = cx.theme().muted_foreground;
+    v_flex()
+        .gap(px(3.))
+        .children(widths.iter().enumerate().map(|(ix, &width)| {
+            let strong = title && ix == 0;
+            h_flex()
+                .gap(px(3.))
+                .when(numbered, |row| {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .size(px(2.))
+                            .rounded(px(1.))
+                            .bg(ink.opacity(0.35)),
+                    )
+                })
+                .child(
+                    div()
+                        .h(px(if strong { 3. } else { 2. }))
+                        .w(relative(width))
+                        .rounded(px(1.))
+                        .bg(ink.opacity(if strong { 0.75 } else { 0.4 })),
+                )
+        }))
+}
+
+/// A preset as a picture: where the sidebar, the page and the inspector
+/// sit, and whether the page is one view or two.
+fn miniature(preset: &Preset, cx: &App) -> Div {
+    let t = cx.theme();
+    let panels = &preset.panels;
+    let dock = panels.inspector_open
+        || !panels
+            .layout
+            .displayed(panels.inspector_open, preset.toolbar.show_developer_tools)
+            .is_empty();
+    let side = |widths: &[f32], title: bool| {
+        div()
+            .w(relative(0.24))
+            .flex_none()
+            .p(px(4.))
+            .bg(t.sidebar)
+            .child(text_lines(widths, title, false, cx))
+    };
+    let page = |source: bool| {
+        div().flex_1().min_w_0().p(px(5.)).child(if source {
+            text_lines(&[0.7, 0.9, 0.5, 0.8], false, true, cx)
+        } else {
+            text_lines(&[0.5, 0.95, 0.85, 0.6], true, false, cx)
+        })
+    };
+    h_flex()
+        .w_full()
+        .h(px(52.))
+        .flex_none()
+        .items_stretch()
+        .overflow_hidden()
+        .rounded(t.radius)
+        .border_1()
+        .border_color(t.border)
+        .bg(t.background)
+        .when(!panels.sidebar_collapsed, |picture| {
+            picture.child(
+                side(&[0.8, 0.6, 0.9, 0.7], false)
+                    .border_r_1()
+                    .border_color(t.border),
+            )
+        })
+        .child(page(matches!(
+            preset.mode,
+            ViewMode::Source | ViewMode::Split
+        )))
+        .when(preset.mode == ViewMode::Split, |picture| {
+            picture.child(page(false).border_l_1().border_color(t.border))
+        })
+        .when(dock, |picture| {
+            picture.child(
+                side(&[0.6, 0.9, 0.7], true)
+                    .border_l_1()
+                    .border_color(t.border),
+            )
+        })
+}
+
 fn missing_themes(themes: &Themes, language: Language, cx: &App) -> Vec<String> {
     themes.missing(
         &cx.global::<theme::ThemeCatalog>().themes,
@@ -270,7 +356,7 @@ impl Picker {
         let mut layout = h_flex()
             .items_stretch()
             .min_h(px(if preview.sidebar == 0. && preview.dock == 0. {
-                72.
+                88.
             } else {
                 112.
             }))
@@ -328,20 +414,33 @@ impl Picker {
                 Tool::Preview => (assets::IconName::Eye, l.text("Preview", "Forhåndsvisning")),
                 _ => (assets::IconName::SquarePen, l.text("Live", "Direkte")),
             };
-            layout = layout.child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .items_center()
-                    .justify_center()
-                    .gap_1()
-                    .when(
-                        view == Tool::Preview && draft.mode == ViewMode::Split,
-                        |pane| pane.border_l_1().border_color(t.border),
-                    )
-                    .child(Icon::new(icon).size_4().text_color(t.muted_foreground))
-                    .child(div().max_w_full().truncate().font_medium().child(label)),
-            );
+            layout =
+                layout.child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .justify_center()
+                        .gap_2()
+                        .when(
+                            view == Tool::Preview && draft.mode == ViewMode::Split,
+                            |pane| pane.border_l_1().border_color(t.border),
+                        )
+                        .child(
+                            h_flex()
+                                .max_w_full()
+                                .gap_1()
+                                .child(Icon::new(icon).size_4().text_color(t.muted_foreground))
+                                .child(div().min_w_0().truncate().font_medium().child(label)),
+                        )
+                        .child(div().w(relative(0.6)).max_w(px(220.)).child(
+                            if view == Tool::Source {
+                                text_lines(&[0.7, 0.9, 0.5, 0.8], false, true, cx)
+                            } else {
+                                text_lines(&[0.5, 0.95, 0.85, 0.6], true, false, cx)
+                            },
+                        )),
+                );
         }
         if preview.dock > 0. {
             let title = if preview.groups.len() == 1 && preview.groups[0].active == Panel::Agent {
@@ -772,32 +871,52 @@ impl Render for Picker {
             .w_full()
             .flex_wrap()
             .gap_1()
-            .max_h(px(85.))
+            .max_h(px(184.))
             .overflow_y_scroll();
+        let (ring, fill) = (cx.theme().ring, cx.theme().muted_foreground);
         for (i, (key, label)) in self.catalog.entries(l).into_iter().enumerate() {
             let selected = key == self.selected;
+            // The chosen card shows the draft, so a change below is seen in it.
+            let shape = if selected {
+                Some(self.draft.clone())
+            } else {
+                self.catalog.get(&key)
+            };
             choices = choices.child(
-                ui.choice(
-                    Button::new(("preset", i))
-                        .small()
-                        .ghost()
-                        .accessibility_label(label.clone())
-                        .label(label)
-                        .max_w(px(230.))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            if let Some(draft) = this.catalog.get(&key) {
-                                this.selected = key.clone();
-                                this.draft = draft;
-                                this.error = None;
-                                this.applied = false;
-                                this.name
-                                    .update(cx, |name, cx| name.set_value("", window, cx));
-                                cx.notify();
-                            }
-                        })),
-                    selected,
-                    cx,
-                ),
+                div()
+                    .id(("preset", i))
+                    .named_action(label.clone(), ring)
+                    .aria_selected(selected)
+                    .v_flex()
+                    .w(px(120.))
+                    .p_1()
+                    .gap_1()
+                    .rounded(cx.theme().radius)
+                    .border_2()
+                    .border_color(gpui::transparent_black())
+                    .cursor_pointer()
+                    .hover(move |card| card.bg(fill.opacity(0.10)))
+                    .when(selected, |card| card.bg(fill.opacity(0.20)))
+                    .when_some(shape, |card, shape| card.child(miniature(&shape, cx)))
+                    .child(
+                        div()
+                            .px_0p5()
+                            .truncate()
+                            .text_label()
+                            .when(selected, |name| name.font_semibold())
+                            .child(label),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if let Some(draft) = this.catalog.get(&key) {
+                            this.selected = key.clone();
+                            this.draft = draft;
+                            this.error = None;
+                            this.applied = false;
+                            this.name
+                                .update(cx, |name, cx| name.set_value("", window, cx));
+                            cx.notify();
+                        }
+                    })),
             );
         }
         let mut modes = h_flex().gap_1().flex_wrap();

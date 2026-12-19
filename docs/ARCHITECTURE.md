@@ -39,7 +39,8 @@ helper and Share extension. The [release history](../CHANGELOG.md) records the i
 | `src/template_dialog.rs`, `src/template_workflows.rs`, `src/templater.rs` | [Template previews](template-workflows.md), per-vault folder and periodic rules, and supported substitutions. |
 | `src/properties.rs` | Frontmatter properties. |
 | `src/history.rs` | Vault-local history under `.rista/history` and trash. |
-| `src/graph.rs` | Note and link graph. |
+| `src/graph.rs` | Note and link graph. Its options popover writes the colour mode, the local depth and what the map leaves out (`graph_hidden`) through the workspace, so they are preferences like the ones in Settings and follow the vault's scope. The view observes the settings and settles again when a filter changes. |
+| `src/image_view.rs` | A picture opened as a file: fit, zoom stops and actual size, and the previous and next picture in its folder. The workspace keeps the size, the zoom and the measured pane for each tab, so one picture can be open in two panes. It reads the folder once and again when files change, and lets a step take over the tab it started in. The zoom actions go to the picture when one is in view. |
 | `src/slash.rs`, `src/completion_menu.rs` | What to suggest after `/`, `[[`, `#` and `:`, and the menu that shows it. The editor's completion provider hands its rows to Rísta's own menu and answers the editor with none, so the library's menu never opens. The workspace root gives Return, Tab, the arrows and Escape to an open menu first. |
 | `src/toast.rs` | The message card above the status bar: a note that leaves by itself, a problem that stays, and one optional action. |
 | `src/emoji.rs` | Emoji support. |
@@ -128,7 +129,9 @@ to a temporary file beside the destination, then use a hard link to create
 the final name without replacing an existing file. Cancellation or failure,
 including on a volume without hard links, leaves the editor intact.
 The [welcome view](../src/welcome.rs) creates blank and example vaults only
-in new directories and routes them through the normal vault opener.
+in new directories and routes them through the normal vault opener. A folder
+dropped on it goes the same way. Settings keep the time each recent vault was
+last opened beside the list, and forget it when the vault leaves the list.
 
 Documents keep a byte baseline for the last observed on-disk content. Before writing, save compares current bytes with that baseline and rejects an external edit or deletion, including a same-length edit. Dirty-document lifecycle flushes abort when a save fails.
 

@@ -147,6 +147,18 @@ pub enum GraphColors {
     Tag,
 }
 
+/// What the graph leaves off the map. Everything shows until it is hidden.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct GraphHidden {
+    /// Notes and images with no link to or from them.
+    pub orphans: bool,
+    /// Links to notes that do not exist yet.
+    pub unresolved: bool,
+    /// Images, linked or not.
+    pub attachments: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum TreeSort {
@@ -203,6 +215,7 @@ pub struct Settings {
     /// Hops from the active note the local graph shows (1–3).
     #[serde(deserialize_with = "deserialize_graph_depth")]
     pub local_graph_depth: usize,
+    pub graph_hidden: GraphHidden,
     /// Source editor font, resolved by name.
     pub editor_font_family: String,
     /// Shared note size. Keep the existing on-disk key for older profiles.
@@ -238,6 +251,9 @@ pub struct Settings {
     /// Recently opened vaults, most recent first — the "Open recent vault" list.
     #[serde(default)]
     pub recent_vaults: Vec<std::path::PathBuf>,
+    /// When each recent vault was last opened, in seconds since 1970. A
+    /// vault from before this was kept has no entry and shows no date.
+    pub recent_vault_opened: std::collections::BTreeMap<PathBuf, i64>,
     /// Vault-relative folder pasted/dropped images are copied into
     /// (the "attachment folder path").
     pub attachments_dir: String,
@@ -538,6 +554,7 @@ impl Default for Settings {
             properties_visibility: PropertiesVisibility::default(),
             graph_colors: GraphColors::default(),
             local_graph_depth: 1,
+            graph_hidden: GraphHidden::default(),
             editor_font_family: "SF Mono".to_string(),
             editor_font_size: DEFAULT_NOTE_SIZE,
             ui_font_size: 13.0,
@@ -561,6 +578,7 @@ impl Default for Settings {
             typewriter_mode: false,
             last_vault: None,
             recent_vaults: Vec::new(),
+            recent_vault_opened: std::collections::BTreeMap::new(),
             attachments_dir: "attachments".to_string(),
             link_format: LinkFormat::Shortest,
             user_ignore_filters: Vec::new(),
@@ -615,6 +633,18 @@ pub(crate) fn push_recent_vault(recent: &mut Vec<PathBuf>, root: &std::path::Pat
     recent.retain(|existing| existing != root);
     recent.insert(0, root.to_path_buf());
     recent.truncate(MAX_RECENT_VAULTS);
+}
+
+/// Note that `root` was opened at `now`, and forget the vaults that have
+/// left the recent list.
+pub(crate) fn stamp_recent_vault(
+    opened: &mut std::collections::BTreeMap<PathBuf, i64>,
+    recent: &[PathBuf],
+    root: &std::path::Path,
+    now: i64,
+) {
+    opened.insert(root.to_path_buf(), now);
+    opened.retain(|vault, _| recent.contains(vault));
 }
 
 pub fn config_dir() -> PathBuf {
@@ -842,17 +872,50 @@ mod tests {
     }
 
     #[test]
+    fn a_recent_vault_keeps_the_time_it_was_last_opened() {
+        let mut recent = Vec::new();
+        let mut opened = std::collections::BTreeMap::new();
+        for (index, at) in [(0, 100), (1, 200), (0, 300)] {
+            let root = PathBuf::from(format!("/v{index}"));
+            push_recent_vault(&mut recent, &root);
+            stamp_recent_vault(&mut opened, &recent, &root, at);
+        }
+        assert_eq!(opened[std::path::Path::new("/v0")], 300);
+        assert_eq!(opened[std::path::Path::new("/v1")], 200);
+        // A vault that drops off the list takes its time with it.
+        for index in 2..12 {
+            let root = PathBuf::from(format!("/v{index}"));
+            push_recent_vault(&mut recent, &root);
+            stamp_recent_vault(&mut opened, &recent, &root, 400);
+        }
+        assert_eq!(opened.len(), recent.len());
+        assert!(!opened.contains_key(std::path::Path::new("/v1")));
+        // A profile from before the times were kept still loads.
+        let old: Settings = serde_json::from_str(r#"{"recent_vaults":["/v0"]}"#).unwrap();
+        assert!(old.recent_vault_opened.is_empty());
+    }
+
+    #[test]
     fn graph_settings_default_roundtrip_and_clamp_depth() {
         let old: Settings = serde_json::from_str(r#"{"appearance":"light"}"#).unwrap();
         assert_eq!(old.graph_colors, GraphColors::Off);
         assert_eq!(old.local_graph_depth, 1);
+        // A profile from before the filters shows everything.
+        assert_eq!(old.graph_hidden, GraphHidden::default());
+        assert!(!old.graph_hidden.orphans);
         let mut settings = old;
         settings.graph_colors = GraphColors::Tag;
         settings.local_graph_depth = 3;
+        settings.graph_hidden.orphans = true;
         let restored: Settings =
             serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
         assert_eq!(restored.graph_colors, GraphColors::Tag);
         assert_eq!(restored.local_graph_depth, 3);
+        assert!(restored.graph_hidden.orphans);
+        assert!(!restored.graph_hidden.unresolved);
+        let partial: Settings =
+            serde_json::from_str(r#"{"graph_hidden":{"attachments":true}}"#).unwrap();
+        assert!(partial.graph_hidden.attachments && !partial.graph_hidden.orphans);
         let high: Settings = serde_json::from_str(r#"{"local_graph_depth":9}"#).unwrap();
         assert_eq!(high.local_graph_depth, 3);
         let low: Settings = serde_json::from_str(r#"{"local_graph_depth":0}"#).unwrap();
