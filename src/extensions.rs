@@ -259,7 +259,12 @@ pub struct RegistryError {
 
 impl RegistryError {
     pub fn text(&self, language: crate::settings::Language) -> String {
-        let mut text = format!("{}: {}", self.path.display(), self.message.text(language));
+        self.text_naming(&self.path.display().to_string(), language)
+    }
+
+    /// The same, with the file named as the caller shows paths.
+    pub fn text_naming(&self, file: &str, language: crate::settings::Language) -> String {
+        let mut text = format!("{file}: {}", self.message.text(language));
         if let Some(detail) = &self.detail {
             text.push_str(": ");
             text.push_str(detail);
