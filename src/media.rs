@@ -290,6 +290,8 @@ impl Render for Player {
                     .icon(icon)
                     .named_icon(format!("{action} · {name}"))
                     .on_click(cx.listener(|this, _, _, cx| {
+                        // In Live the row would take the click to edit the line.
+                        cx.stop_propagation();
                         if this.failed {
                             cx.open_with_system(crate::native_path::desktop(&this.path));
                         } else {

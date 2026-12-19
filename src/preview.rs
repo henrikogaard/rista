@@ -3843,6 +3843,8 @@ impl MarkdownPlugin for MediaEmbedPlugin {
                     .label(open)
                     .accessibility_label(format!("{open} · {name}"))
                     .on_click(move |_, _, cx| {
+                        // In Live the row would take the click to edit the line.
+                        cx.stop_propagation();
                         cx.open_with_system(crate::native_path::desktop(&path));
                     }),
             )

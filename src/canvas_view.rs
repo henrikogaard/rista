@@ -315,7 +315,14 @@ fn sketch_label(node: &serde_json::Value) -> SharedString {
             .file_stem()
             .and_then(|stem| stem.to_str())
             .unwrap_or(line),
-        _ => line.trim_start_matches(['#', '-', '*', '>', ' ']),
+        _ => {
+            let line = line.trim_start_matches(['#', '-', '*', '>', ' ']);
+            // A task is told by what it asks, without its box.
+            ["[ ]", "[x]", "[X]"]
+                .iter()
+                .find_map(|tick| line.strip_prefix(tick))
+                .map_or(line, str::trim_start)
+        }
     };
     line.chars().take(80).collect::<String>().into()
 }
@@ -4097,10 +4104,33 @@ impl Drop for CanvasView {
 mod tests {
     use super::{
         canvas_file_reference, canvas_markdown_excerpt, canvas_node_matches_search,
-        card_is_element, edge_hit, edge_label_center, take_finished_drag, BoardFit, CanvasDocument,
-        Drag, FinishedDrag,
+        card_is_element, edge_hit, edge_label_center, sketch_label, take_finished_drag, BoardFit,
+        CanvasDocument, Drag, FinishedDrag,
     };
     use gpui_kit::{point, px, size};
+
+    #[test]
+    fn a_card_in_a_drawing_is_told_by_its_first_words() {
+        let told = |node: serde_json::Value| sketch_label(&node).to_string();
+        let text = |text: &str| serde_json::json!({"type": "text", "text": text});
+        assert_eq!(told(text("# Plan\n\nLeave early.")), "Plan");
+        assert_eq!(
+            told(text("\n> The sea is never the same.")),
+            "The sea is never the same."
+        );
+        // A task is told without its marker and its box, ticked or not.
+        assert_eq!(
+            told(text("- [ ] Charge the recorder")),
+            "Charge the recorder"
+        );
+        assert_eq!(told(text("* [x] Pack the bag")), "Pack the bag");
+        // Brackets that are no box stay.
+        assert_eq!(told(text("[[Sound map]] first")), "[[Sound map]] first");
+        assert_eq!(
+            told(serde_json::json!({"type": "file", "file": "Logbook/The last ferry.md"})),
+            "The last ferry"
+        );
+    }
 
     #[test]
     fn canvas_resize_refits_the_board_only_until_manual_navigation() {
