@@ -1,0 +1,1202 @@
+//! Editing a table cell where it stands: a field over the cell, the values
+//! the column already holds under it, and the date field for a day.
+//!
+//! The field reads the note itself for the value, since a cell shows a link
+//! by its name and a list as labels. Enter writes and goes one row down, Tab
+//! one column on, Escape leaves the note as it was.
+
+use super::*;
+use crate::date_field::{DateField, DayPicked};
+use crate::properties::PropertyControl;
+use crate::workspace_design::Metrics;
+use gpui_kit::component::input;
+
+/// The most values offered under a field.
+const OFFERED: usize = 8;
+/// A text column with more values than this is free text, not a choice.
+const SELECT_VALUES: usize = 12;
+/// A value longer than this is prose, not a choice.
+const CHOICE_CHARS: usize = 40;
+
+/// How a cell is edited and what its text is written back as.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum CellKind {
+    /// Text that stays text, whatever it looks like.
+    Text,
+    /// A cell with no value yet: what is typed decides the type.
+    Open,
+    Number,
+    /// Values with commas between them.
+    List,
+    /// A day, picked from the calendar or typed.
+    Date,
+}
+
+/// A cell of the table: the note, the column and the property it shows.
+#[derive(Clone, PartialEq, Debug)]
+pub(super) struct CellAt {
+    pub path: PathBuf,
+    pub col: usize,
+    pub prop: String,
+}
+
+pub(super) struct CellEdit {
+    at: CellAt,
+    kind: CellKind,
+    /// The value as the note has it.
+    raw: String,
+    /// Values the column already holds, most used first.
+    choices: Vec<String>,
+    /// The offered value the arrow keys are on.
+    chosen: Option<usize>,
+    /// A day is typed or picked under the cell, the way every dialog asks
+    /// for one.
+    day: Option<Entity<DateField>>,
+    _day: Vec<Subscription>,
+}
+
+impl CellEdit {
+    /// Whether the field stands in this cell. `prop` is the property the
+    /// column shows now: another view can have another one in its place.
+    pub(super) fn is_at(&self, path: &Path, col: usize, prop: Option<&str>) -> bool {
+        self.at.col == col && self.at.path == path && prop == Some(self.at.prop.as_str())
+    }
+}
+
+/// The rows and columns on show while a cell is edited, for the keys that
+/// move on from it.
+#[derive(Default)]
+pub(super) struct Grid {
+    pub rows: Vec<PathBuf>,
+    /// Columns that show a property of the note: `(column, property)`.
+    pub cols: Vec<(usize, String)>,
+}
+
+/// Where a key takes the editing.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Step {
+    Stay,
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+/// What a click on a cell does.
+#[derive(PartialEq, Debug)]
+enum Start {
+    /// A yes-or-no value flips without a field.
+    Flip(Value),
+    Edit(CellKind),
+    /// A value one line of text cannot hold: it is changed in the note.
+    Leave,
+}
+
+/// Whether a value can be shown as one line of text and written back the
+/// same. Line breaks, a mapping, a list in a list, and a list value that
+/// would come back split in two or as another type are left to the note.
+fn fits_a_field(value: &Value) -> bool {
+    let one_line = |text: &str| !text.contains(['\n', '\r']);
+    match value {
+        Value::Null | Value::Bool(_) | Value::Number(_) => true,
+        Value::String(text) => one_line(text),
+        Value::Sequence(values) => values.iter().all(|value| match value {
+            Value::Bool(_) | Value::Number(_) => true,
+            Value::String(text) => {
+                one_line(text)
+                    && items(text) == [text.as_str()]
+                    && matches!(scalar(text), Value::String(_))
+            }
+            _ => false,
+        }),
+        Value::Mapping(_) | Value::Tagged(_) => false,
+    }
+}
+
+fn start(control: PropertyControl, value: &Value) -> Start {
+    if !fits_a_field(value) {
+        return Start::Leave;
+    }
+    match value {
+        Value::Bool(on) => Start::Flip(Value::Bool(!on)),
+        Value::Number(_) => Start::Edit(CellKind::Number),
+        Value::Sequence(_) => Start::Edit(CellKind::List),
+        Value::String(text) if day_of(text).is_some() => Start::Edit(CellKind::Date),
+        Value::String(text) if text.trim().is_empty() && control == PropertyControl::Date => {
+            Start::Edit(CellKind::Date)
+        }
+        Value::String(_) => Start::Edit(CellKind::Text),
+        Value::Null => match control {
+            PropertyControl::Bool => Start::Flip(Value::Bool(true)),
+            PropertyControl::Date => Start::Edit(CellKind::Date),
+            PropertyControl::Select | PropertyControl::Plain => Start::Edit(CellKind::Open),
+        },
+        Value::Mapping(_) | Value::Tagged(_) => Start::Leave,
+    }
+}
+
+/// The day a value starts with: `2026-12-18`, `2026-12-18T09:30` or
+/// `2026-12-18 09:30`.
+fn day_of(text: &str) -> Option<chrono::NaiveDate> {
+    let text = text.trim();
+    let day = text.get(..10)?;
+    let mut rest = text[10..].chars();
+    let timed = match rest.next() {
+        None => true,
+        Some('T') => true,
+        Some(' ') => rest.next().is_some_and(|ch| ch.is_ascii_digit()),
+        Some(_) => false,
+    };
+    if !timed {
+        return None;
+    }
+    chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").ok()
+}
+
+/// A picked day as the cell writes it. A time the value had stays.
+fn day_text(day: chrono::NaiveDate, was: &str) -> String {
+    let time = match day_of(was) {
+        Some(_) => &was.trim()[10..],
+        None => "",
+    };
+    format!("{}{time}", day.format("%Y-%m-%d"))
+}
+
+/// One typed value with the type it reads as: a number, yes or no, or text.
+/// A link keeps its brackets.
+fn scalar(text: &str) -> Value {
+    match text {
+        "true" => return Value::Bool(true),
+        "false" => return Value::Bool(false),
+        _ => {}
+    }
+    if plain_number(text) {
+        if let Ok(number @ Value::Number(_)) = serde_yaml::from_str::<Value>(text) {
+            return number;
+        }
+    }
+    Value::String(text.to_string())
+}
+
+/// Digits as a number is written by hand: `7`, `-3`, `1.5`. A code such as
+/// `007`, and what only YAML reads as a number (`1e3`, `0x10`, `1_000`),
+/// stays the text that was typed.
+fn plain_number(text: &str) -> bool {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, "0"));
+    let all_digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    all_digits(whole) && all_digits(fraction) && (whole == "0" || !whole.starts_with('0'))
+}
+
+/// The value a field's text is written as. An empty field clears the
+/// property.
+fn typed(kind: CellKind, text: &str) -> Value {
+    let text = text.trim();
+    if text.is_empty() {
+        return Value::Null;
+    }
+    match kind {
+        CellKind::Text | CellKind::Date => Value::String(text.to_string()),
+        // `[a, b]` starts a list; `[[a]]` is a link.
+        CellKind::Open if text.starts_with('[') && !text.starts_with("[[") => {
+            match serde_yaml::from_str::<Value>(text) {
+                Ok(list @ Value::Sequence(_)) => list,
+                _ => Value::String(text.to_string()),
+            }
+        }
+        CellKind::Open => scalar(text),
+        CellKind::Number => match scalar(text) {
+            number @ Value::Number(_) => number,
+            _ => Value::String(text.to_string()),
+        },
+        CellKind::List => {
+            let items: Vec<Value> = items(text).into_iter().map(scalar).collect();
+            if items.is_empty() {
+                Value::Null
+            } else {
+                Value::Sequence(items)
+            }
+        }
+    }
+}
+
+/// The values of a list as typed, without the commas. A comma inside a
+/// link's brackets belongs to the link.
+fn items(text: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let (mut depth, mut from) = (0usize, 0usize);
+    for (at, ch) in text.char_indices() {
+        match ch {
+            '[' => depth += 1,
+            ']' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                found.push(&text[from..at]);
+                from = at + 1;
+            }
+            _ => {}
+        }
+    }
+    found.push(&text[from..]);
+    found
+        .into_iter()
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .collect()
+}
+
+/// The values a column holds as text, most used first. A column of links
+/// or numbers offers nothing: its cells do not show what the notes say.
+fn column_choices(rows: &[Row], col: usize) -> Vec<String> {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut count = |value: &str| {
+        let value = value.trim();
+        if !value.is_empty() && value.chars().count() <= CHOICE_CHARS {
+            *counts.entry(value.to_string()).or_default() += 1;
+        }
+    };
+    for cell in rows.iter().filter_map(|row| row.cells.get(col)) {
+        if cell.link.is_some() || cell.text != cell.lit.display() {
+            continue;
+        }
+        match &cell.lit {
+            Lit::Str(text) if day_of(text).is_none() => count(text),
+            Lit::List(values) => {
+                for value in values {
+                    if let Lit::Str(text) = value {
+                        count(text);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut ranked: Vec<(String, usize)> = counts.into_iter().collect();
+    ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    ranked.into_iter().map(|(value, _)| value).collect()
+}
+
+/// What of a list's text is still being typed: the part after the last
+/// comma. A list as the note has it is whole, with nothing being typed.
+fn typing<'a>(text: &'a str, raw: &str) -> (&'a str, &'a str) {
+    if text.trim() == raw.trim() {
+        return (text, "");
+    }
+    match text.rfind(',') {
+        Some(comma) => (&text[..comma], text[comma + 1..].trim()),
+        None => ("", text.trim()),
+    }
+}
+
+/// Whether choosing `choice` in a field of this kind writes that one value
+/// back. Another note's `"coast, harbour"` would split into two in a list,
+/// and its `"true"` would turn into a tick in an empty cell.
+fn round_trips(kind: CellKind, choice: &str) -> bool {
+    if choice.contains(['\n', '\r']) {
+        return false;
+    }
+    let whole = Value::String(choice.to_string());
+    match typed(kind, choice) {
+        Value::Sequence(values) => values == [whole],
+        value => value == whole,
+    }
+}
+
+/// The values to offer under the field for what it holds now.
+fn offered(kind: CellKind, choices: &[String], text: &str, raw: &str) -> Vec<String> {
+    let matches = |choice: &&String, typed: &str| {
+        typed.is_empty() || choice.to_lowercase().contains(&typed.to_lowercase())
+    };
+    match kind {
+        CellKind::List => {
+            let (kept, typed) = typing(text, raw);
+            let kept = items(kept);
+            choices
+                .iter()
+                .filter(|choice| !kept.contains(&choice.as_str()) && choice.as_str() != typed)
+                .filter(|choice| matches(choice, typed))
+                .filter(|choice| round_trips(kind, choice))
+                .take(OFFERED)
+                .cloned()
+                .collect()
+        }
+        CellKind::Text | CellKind::Open if choices.len() <= SELECT_VALUES => {
+            // The value as it stands narrows nothing: every choice shows.
+            let typed = if text.trim() == raw.trim() {
+                ""
+            } else {
+                text.trim()
+            };
+            choices
+                .iter()
+                .filter(|choice| matches(choice, typed))
+                .filter(|choice| choice.as_str() != text.trim())
+                .filter(|choice| round_trips(kind, choice))
+                .take(OFFERED)
+                .cloned()
+                .collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The field's text once a value is taken from the list under it.
+fn with_choice(kind: CellKind, text: &str, raw: &str, choice: &str) -> String {
+    if kind != CellKind::List {
+        return choice.to_string();
+    }
+    let (kept, _) = typing(text, raw);
+    let mut values: Vec<&str> = items(kept);
+    values.push(choice);
+    values.join(", ")
+}
+
+/// The cell a key moves to: a row up or down in the same column, or the
+/// next column that shows a property, on into the row after the last.
+fn step_from(grid: &Grid, at: &CellAt, step: Step) -> Option<CellAt> {
+    let row = grid.rows.iter().position(|path| *path == at.path)?;
+    let col = grid.cols.iter().position(|(col, _)| *col == at.col)?;
+    let (row, col) = match step {
+        Step::Stay => return None,
+        Step::Up => (row.checked_sub(1)?, col),
+        Step::Down => (row + 1, col),
+        Step::Right if col + 1 < grid.cols.len() => (row, col + 1),
+        Step::Right => (row + 1, 0),
+        Step::Left if col > 0 => (row, col - 1),
+        Step::Left => (row.checked_sub(1)?, grid.cols.len() - 1),
+    };
+    let (col, prop) = grid.cols.get(col)?;
+    Some(CellAt {
+        path: grid.rows.get(row)?.clone(),
+        col: *col,
+        prop: prop.clone(),
+    })
+}
+
+impl BaseView {
+    /// The field every cell is edited in.
+    pub(super) fn cell_parts(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<InputState>, Subscription) {
+        let field = cx.new(|cx| InputState::new(window, cx));
+        let field_sub = cx.subscribe_in(
+            &field,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                // Focus that went elsewhere keeps what was typed.
+                InputEvent::Blur => this.cell_blurred(window, cx),
+                InputEvent::Change => {
+                    if let Some(edit) = &mut this.cell_edit {
+                        edit.chosen = None;
+                    }
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } | InputEvent::Focus => {}
+            },
+        );
+        (field, field_sub)
+    }
+
+    /// A click on a cell: a yes-or-no value flips, anything else gets the
+    /// field. A cell left open is written first.
+    pub(super) fn begin_cell(&mut self, at: CellAt, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_cell(at, true, window, cx);
+    }
+
+    /// Gives a cell the field. `false` when it gets none: a yes-or-no value,
+    /// which only a click changes, and a value that is changed in the note.
+    fn open_cell(
+        &mut self,
+        at: CellAt,
+        clicked: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.write_cell(window, cx);
+        let Some(workspace) = self.workspace.upgrade() else {
+            return false;
+        };
+        // The note's preview would lie over the field and what it offers.
+        workspace.update(cx, |ws, cx| {
+            ws.hide_peek(&crate::app::PeekKind::Note(at.path.clone()), cx)
+        });
+        let value = workspace
+            .read(cx)
+            .note_text(&at.path, cx)
+            .and_then(|text| {
+                properties::properties(&text)
+                    .into_iter()
+                    .find(|(key, _)| *key == at.prop)
+            })
+            .map(|(_, value)| value)
+            .unwrap_or(Value::Null);
+        let control = self
+            .vault
+            .read(cx)
+            .property_schema
+            .control_for(&at.prop, &value);
+        let kind = match start(control, &value) {
+            Start::Flip(value) => {
+                if clicked {
+                    self.write(&at, value, window, cx);
+                }
+                return false;
+            }
+            Start::Leave => {
+                if clicked {
+                    self.leave_to_the_note(&at, cx);
+                }
+                return false;
+            }
+            Start::Edit(kind) => kind,
+        };
+        let mut raw = properties::display_value(&value);
+        let choices = match kind {
+            CellKind::Text | CellKind::Open | CellKind::List => {
+                column_choices(&self.computed(cx).rows, at.col)
+            }
+            _ => Vec::new(),
+        };
+        let (mut day, mut day_subs) = (None, Vec::new());
+        if kind == CellKind::Date {
+            let language = workspace.read(cx).language();
+            let today = chrono::Local::now().date_naive();
+            let field = cx.new(|cx| DateField::new(today, language, window, cx));
+            if let Some(was) = day_of(&raw) {
+                field.update(cx, |field, cx| field.set_date(was, window, cx));
+            }
+            day_subs.push(cx.subscribe_in(
+                &field,
+                window,
+                |this, _, picked: &DayPicked, window, cx| this.pick_day(picked.0, window, cx),
+            ));
+            let focus = field.read(cx).focus_handle(cx);
+            day_subs.push(cx.on_blur(&focus, window, Self::cell_blurred));
+            DateField::focus(&field, window, cx);
+            day = Some(field);
+        } else {
+            self.cell_input.update(cx, |field, cx| {
+                field.set_value(raw.clone(), window, cx);
+                field.focus(window, cx);
+            });
+            // What the field holds is what "unchanged" is measured against.
+            raw = self.cell_input.read(cx).value().to_string();
+        }
+        self.cell_edit = Some(CellEdit {
+            at,
+            kind,
+            raw,
+            choices,
+            chosen: None,
+            day,
+            _day: day_subs,
+        });
+        cx.notify();
+        true
+    }
+
+    /// A click on a value a field cannot hold says where to change it.
+    fn leave_to_the_note(&mut self, at: &CellAt, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let path = at.path.clone();
+        workspace.update(cx, |ws, cx| {
+            let language = ws.language();
+            ws.note_action(
+                language.pick(
+                    format!(
+                        "{} has several lines or parts. Change it in the note.",
+                        at.prop
+                    ),
+                    format!(
+                        "{} har flere linjer eller deler. Endre det i notatet.",
+                        at.prop
+                    ),
+                ),
+                language.text("Open", "Åpne"),
+                move |ws, window, cx| ws.open_document_pub(path.clone(), window, cx),
+                cx,
+            );
+        });
+    }
+
+    /// What the open cell would be written as: the field's text, or the day
+    /// the date field reads. `None` when it reads no day from what is typed.
+    fn cell_text(&self, cx: &App) -> Option<String> {
+        let edit = self.cell_edit.as_ref()?;
+        let Some(day) = &edit.day else {
+            return Some(self.cell_input.read(cx).value().to_string());
+        };
+        let day = day.read(cx);
+        if day.text(cx).trim().is_empty() {
+            return Some(String::new());
+        }
+        day.resolve(cx).map(|picked| day_text(picked, &edit.raw))
+    }
+
+    /// Focus left the field: what was typed is kept, unless a newer cell
+    /// has the field by now.
+    fn cell_blurred(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let held = match self.cell_edit.as_ref().map(|edit| &edit.day) {
+            Some(Some(day)) => day.read(cx).focus_handle(cx).is_focused(window),
+            Some(None) => self.cell_input.read(cx).focus_handle(cx).is_focused(window),
+            None => return,
+        };
+        if !held {
+            self.write_cell(window, cx);
+        }
+    }
+
+    /// Writes the open cell if its text changed, and closes it.
+    fn write_cell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.cell_text(cx);
+        let Some(edit) = self.cell_edit.take() else {
+            return;
+        };
+        self.cell_grid = None;
+        cx.notify();
+        // Text that names no day changes nothing.
+        let Some(text) = text else {
+            return;
+        };
+        if text.trim() == edit.raw.trim() {
+            return;
+        }
+        self.write(&edit.at, typed(edit.kind, &text), window, cx);
+    }
+
+    fn write(&mut self, at: &CellAt, value: Value, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let (path, prop) = (at.path.clone(), at.prop.clone());
+        workspace.update(cx, |ws, cx| {
+            if !ws.write_note_property(path.clone(), &prop, value, window, cx) {
+                let note = ws.shown_path(&path, cx);
+                ws.note_problem(
+                    ws.language().pick(
+                        format!("Could not change {prop} in {note}"),
+                        format!("Kunne ikke endre {prop} i {note}"),
+                    ),
+                    cx,
+                );
+            }
+        });
+        // The row shows the new value now, not when the watcher reports it.
+        self.row_cache.remove(&at.path);
+        self.notes_epoch += 1;
+        cx.notify();
+    }
+
+    /// Writes the open cell and moves on, or hands the keys back to the
+    /// workspace when there is nowhere to go.
+    pub(super) fn leave_cell(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
+        let from = self.cell_edit.as_ref().map(|edit| edit.at.clone());
+        let grid = self.cell_grid.take();
+        self.write_cell(window, cx);
+        let next = |at: &CellAt| grid.as_ref().and_then(|grid| step_from(grid, at, step));
+        let mut to = from.as_ref().and_then(next);
+        // Arriving is not a click: the keys pass a tick box by.
+        while let Some(at) = to {
+            if self.open_cell(at.clone(), false, window, cx) {
+                return;
+            }
+            to = next(&at);
+        }
+        self.focus_workspace(window, cx);
+    }
+
+    /// Escape: the note stays as it was.
+    pub(super) fn cancel_cell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cell_edit.take().is_some() {
+            self.cell_grid = None;
+            self.focus_workspace(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn focus_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(workspace) = self.workspace.upgrade() {
+            workspace.update(cx, |ws, cx| ws.refocus(window, cx));
+        }
+    }
+
+    fn offered(&self, cx: &App) -> Vec<String> {
+        let Some(edit) = &self.cell_edit else {
+            return Vec::new();
+        };
+        let text = self.cell_input.read(cx).value().to_string();
+        offered(edit.kind, &edit.choices, &text, &edit.raw)
+    }
+
+    /// Enter takes the offered value the arrow keys are on, or writes and
+    /// goes a row down. Text that names no day keeps the date field open.
+    fn cell_enter(&mut self, shift: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cell_text(cx).is_none() {
+            return;
+        }
+        let chosen = self
+            .cell_edit
+            .as_ref()
+            .and_then(|edit| edit.chosen)
+            .and_then(|ix| self.offered(cx).into_iter().nth(ix));
+        match chosen {
+            Some(choice) => self.take_choice(&choice, window, cx),
+            None => self.leave_cell(if shift { Step::Up } else { Step::Down }, window, cx),
+        }
+    }
+
+    /// A value taken from the list: a list goes on being typed, anything
+    /// else is written.
+    fn take_choice(&mut self, choice: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = &mut self.cell_edit else {
+            return;
+        };
+        edit.chosen = None;
+        let (kind, raw) = (edit.kind, edit.raw.clone());
+        let text = self.cell_input.read(cx).value().to_string();
+        let text = with_choice(kind, &text, &raw, choice);
+        self.cell_input
+            .update(cx, |field, cx| field.set_value(text, window, cx));
+        if kind == CellKind::List {
+            cx.notify();
+        } else {
+            self.leave_cell(Step::Stay, window, cx);
+        }
+    }
+
+    /// Moves along the offered values. `false` when there are none, so the
+    /// key does what it does in a field.
+    fn move_choice(&mut self, down: bool, cx: &mut Context<Self>) -> bool {
+        let count = self.offered(cx).len();
+        let Some(edit) = &mut self.cell_edit else {
+            return false;
+        };
+        if count == 0 {
+            return false;
+        }
+        edit.chosen = match (edit.chosen, down) {
+            (None, true) => Some(0),
+            (None, false) => Some(count - 1),
+            (Some(ix), true) if ix + 1 < count => Some(ix + 1),
+            (Some(ix), false) if ix > 0 => Some(ix - 1),
+            // Past either end the field has the keys again.
+            _ => None,
+        };
+        cx.notify();
+        true
+    }
+
+    /// A day clicked in the month: written at once. The date field already
+    /// reads that day.
+    fn pick_day(&mut self, _day: chrono::NaiveDate, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_cell(Step::Stay, window, cx);
+    }
+
+    /// The cell that is being edited: a field over it, and under the field
+    /// the column's values or a calendar.
+    pub(super) fn cell_field(
+        &self,
+        sizes: &[Option<f32>],
+        col: usize,
+        lang: Language,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let ui = Metrics::get(cx);
+        let Some(edit) = &self.cell_edit else {
+            return div().into_any_element();
+        };
+        let offered = self.offered(cx);
+        let chosen = edit.chosen;
+        let label = lang.pick(
+            format!("Edit {}", edit.at.prop),
+            format!("Rediger {}", edit.at.prop),
+        );
+        let popup = if let Some(day) = &edit.day {
+            Some(
+                div()
+                    .w(px(248.))
+                    .p_1()
+                    .child(day.clone())
+                    .into_any_element(),
+            )
+        } else if offered.is_empty() {
+            None
+        } else {
+            Some(
+                v_flex()
+                    .min_w(px(160.))
+                    .max_w(px(280.))
+                    .children(offered.into_iter().enumerate().map(|(ix, choice)| {
+                        let selected = chosen == Some(ix);
+                        div()
+                            .id(("base-cell-choice", ix))
+                            .role(Role::ListBoxOption)
+                            .aria_label(choice.clone())
+                            .aria_selected(selected)
+                            .h(ui.row)
+                            .px_2()
+                            .flex()
+                            .items_center()
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .text_label()
+                            .truncate()
+                            .when(selected, |row| {
+                                row.bg(theme.accent)
+                                    .text_color(theme.accent_foreground)
+                                    .font_medium()
+                            })
+                            .when(!selected, |row| {
+                                row.hover(|row| row.bg(theme.accent.opacity(0.5)))
+                            })
+                            .on_click(cx.listener({
+                                let choice = choice.clone();
+                                move |this, _, window, cx| this.take_choice(&choice, window, cx)
+                            }))
+                            .child(choice)
+                    }))
+                    .into_any_element(),
+            )
+        };
+        sized_cell(div().id("base-cell-field"), sizes, col)
+            .relative()
+            .text_label()
+            .capture_action::<input::Enter>(cx.listener(
+                |this, enter: &input::Enter, window, cx| {
+                    cx.stop_propagation();
+                    this.cell_enter(enter.shift, window, cx);
+                },
+            ))
+            .capture_action::<input::IndentInline>(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.leave_cell(Step::Right, window, cx);
+            }))
+            .capture_action::<input::OutdentInline>(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.leave_cell(Step::Left, window, cx);
+            }))
+            .capture_action::<input::Escape>(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.cancel_cell(window, cx);
+            }))
+            .capture_action::<input::MoveUp>(cx.listener(|this, _, _, cx| {
+                if this.move_choice(false, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action::<input::MoveDown>(cx.listener(|this, _, _, cx| {
+                if this.move_choice(true, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            // A click in the field is not a click on the row.
+            .on_click(|_, _, cx| cx.stop_propagation())
+            // Holds the row's height while the field lies over the cell.
+            .child(div().invisible().child("\u{a0}"))
+            .child(
+                h_flex()
+                    .absolute()
+                    .top(px(-4.))
+                    .bottom(px(-4.))
+                    .left(px(-9.))
+                    .right(px(3.))
+                    .items_center()
+                    .px_1()
+                    .rounded(px(4.))
+                    .bg(theme.background)
+                    .border_1()
+                    .border_color(theme.ring)
+                    .map(|field| match &edit.day {
+                        // The day is typed under the cell; the cell shows
+                        // what the note has.
+                        Some(_) => field.child(
+                            div()
+                                .px_1()
+                                .truncate()
+                                .text_color(theme.foreground)
+                                .child(edit.raw.clone()),
+                        ),
+                        None => field.child(
+                            Input::new(&self.cell_input)
+                                .aria_label(label)
+                                .xsmall()
+                                .text_size(ui.label)
+                                .appearance(false)
+                                .bordered(false)
+                                .focus_bordered(false)
+                                .flex_1()
+                                .min_w_0(),
+                        ),
+                    }),
+            )
+            .when_some(popup, |cell, popup| {
+                cell.child(
+                    div().absolute().top_full().left(px(-9.)).child(
+                        deferred(
+                            anchored().snap_to_window_with_margin(px(8.)).child(
+                                div()
+                                    .id("base-cell-popup")
+                                    .occlude()
+                                    .mt(px(6.))
+                                    .p_1()
+                                    .bg(theme.popover)
+                                    .text_color(theme.popover_foreground)
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .rounded(theme.radius)
+                                    .shadow_md()
+                                    // The field keeps the keys while the
+                                    // pointer works under it.
+                                    .capture_any_mouse_down(|_, window, _| window.prevent_default())
+                                    .child(popup),
+                            ),
+                        )
+                        .with_priority(1),
+                    ),
+                )
+            })
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: the GPUI glob import there shadows `#[test]`.
+    use super::{
+        column_choices, day_text, offered, scalar, start, step_from, typed, with_choice, Cell,
+        CellAt, CellKind, Grid, Lit, PathBuf, PropertyControl, Row, Start, Step, Value,
+        CHOICE_CHARS, OFFERED, SELECT_VALUES,
+    };
+
+    fn cell(lit: Lit) -> Cell {
+        Cell {
+            text: lit.display(),
+            link: None,
+            lit,
+        }
+    }
+
+    fn row(name: &str, cells: Vec<Cell>) -> Row {
+        Row {
+            line: None,
+            path: PathBuf::from(name),
+            cells,
+            cover: None,
+        }
+    }
+
+    fn text(value: &str) -> Value {
+        Value::String(value.into())
+    }
+
+    #[test]
+    fn a_click_flips_yes_or_no_and_gives_everything_else_a_field() {
+        let plain = PropertyControl::Plain;
+        assert_eq!(
+            start(plain, &Value::Bool(true)),
+            Start::Flip(Value::Bool(false))
+        );
+        assert_eq!(
+            start(PropertyControl::Bool, &Value::Null),
+            Start::Flip(Value::Bool(true))
+        );
+        assert_eq!(start(plain, &text("draft")), Start::Edit(CellKind::Text));
+        assert_eq!(start(plain, &Value::Null), Start::Edit(CellKind::Open));
+        assert_eq!(
+            start(plain, &Value::Number(3.into())),
+            Start::Edit(CellKind::Number)
+        );
+        assert_eq!(
+            start(plain, &Value::Sequence(vec![text("a")])),
+            Start::Edit(CellKind::List)
+        );
+        assert_eq!(
+            start(plain, &text("2026-12-18")),
+            Start::Edit(CellKind::Date)
+        );
+        assert_eq!(
+            start(plain, &text("2026-12-18T09:30")),
+            Start::Edit(CellKind::Date)
+        );
+        // A column of days gives an empty cell the calendar too.
+        assert_eq!(
+            start(PropertyControl::Date, &Value::Null),
+            Start::Edit(CellKind::Date)
+        );
+        assert_eq!(
+            start(plain, &text("2026-12-18 09:30")),
+            Start::Edit(CellKind::Date)
+        );
+        assert_eq!(
+            start(plain, &text("2026-12-18 was cold")),
+            Start::Edit(CellKind::Text)
+        );
+        assert_eq!(
+            start(plain, &text("2026-12-180")),
+            Start::Edit(CellKind::Text)
+        );
+    }
+
+    #[test]
+    fn a_value_one_line_cannot_hold_is_left_to_the_note() {
+        let plain = PropertyControl::Plain;
+        let list = |values: &[Value]| Value::Sequence(values.to_vec());
+        // Line breaks would be lost in a field.
+        assert_eq!(start(plain, &text("first\nsecond")), Start::Leave);
+        assert_eq!(start(plain, &list(&[text("a\nb")])), Start::Leave);
+        let mapping: Value = serde_yaml::from_str("a: 1\nb: 2").unwrap();
+        assert_eq!(start(plain, &mapping), Start::Leave);
+        assert_eq!(start(plain, &list(&[mapping])), Start::Leave);
+        assert_eq!(start(plain, &list(&[list(&[text("a")])])), Start::Leave);
+        // A comma in a value would split it in two on the way back.
+        assert_eq!(start(plain, &list(&[text("Oslo, Norway")])), Start::Leave);
+        // Text that reads as a number or yes-or-no would change its type.
+        assert_eq!(start(plain, &list(&[text("2024")])), Start::Leave);
+        assert_eq!(start(plain, &list(&[text("true")])), Start::Leave);
+        assert_eq!(start(plain, &list(&[text("")])), Start::Leave);
+        // What comes back the same gets the field.
+        assert_eq!(
+            start(
+                plain,
+                &list(&[
+                    text("sea"),
+                    Value::Number(3.into()),
+                    text("[[Ferry, the last]]"),
+                    text("007"),
+                ])
+            ),
+            Start::Edit(CellKind::List)
+        );
+    }
+
+    #[test]
+    fn only_a_number_written_by_hand_is_a_number() {
+        assert_eq!(scalar("7"), Value::Number(7.into()));
+        assert_eq!(scalar("-3"), Value::Number((-3).into()));
+        assert_eq!(scalar("1.50"), Value::Number(1.5.into()));
+        assert_eq!(scalar("0"), Value::Number(0.into()));
+        for kept in [
+            "007", "1e3", "0x10", "1_000", "+4", ".5", "5.", "-", "1.2.3", "True", "~",
+        ] {
+            assert_eq!(scalar(kept), text(kept), "{kept}");
+        }
+        assert_eq!(scalar("true"), Value::Bool(true));
+        assert_eq!(scalar("false"), Value::Bool(false));
+    }
+
+    #[test]
+    fn typed_text_keeps_the_type_the_value_had() {
+        assert_eq!(typed(CellKind::Text, " 12 "), text("12"));
+        assert_eq!(typed(CellKind::Text, "true"), text("true"));
+        assert_eq!(typed(CellKind::Number, "12"), Value::Number(12.into()));
+        assert_eq!(typed(CellKind::Number, "1.5"), Value::Number(1.5.into()));
+        assert_eq!(typed(CellKind::Number, "soon"), text("soon"));
+        assert_eq!(typed(CellKind::Date, "2026-12-18"), text("2026-12-18"));
+        for kind in [
+            CellKind::Text,
+            CellKind::Open,
+            CellKind::Number,
+            CellKind::List,
+            CellKind::Date,
+        ] {
+            assert_eq!(typed(kind, "  "), Value::Null, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn an_empty_cell_takes_the_type_of_what_is_typed() {
+        assert_eq!(typed(CellKind::Open, "7"), Value::Number(7.into()));
+        assert_eq!(typed(CellKind::Open, "false"), Value::Bool(false));
+        assert_eq!(typed(CellKind::Open, "draft"), text("draft"));
+        assert_eq!(typed(CellKind::Open, "key: value"), text("key: value"));
+        // A link is text with its brackets, not a list in a list.
+        assert_eq!(typed(CellKind::Open, "[[Ferry]]"), text("[[Ferry]]"));
+        assert_eq!(typed(CellKind::Open, "- a"), text("- a"));
+        assert_eq!(
+            typed(CellKind::Open, "[sea, 2]"),
+            Value::Sequence(vec![text("sea"), Value::Number(2.into())])
+        );
+    }
+
+    #[test]
+    fn a_list_is_split_at_commas_outside_links() {
+        assert_eq!(
+            typed(CellKind::List, "sea, 3, [[Ferry, the last]] ,"),
+            Value::Sequence(vec![
+                text("sea"),
+                Value::Number(3.into()),
+                text("[[Ferry, the last]]"),
+            ])
+        );
+        assert_eq!(typed(CellKind::List, " , "), Value::Null);
+    }
+
+    #[test]
+    fn a_picked_day_keeps_the_time_the_value_had() {
+        let day = chrono::NaiveDate::from_ymd_opt(2027, 1, 4).unwrap();
+        assert_eq!(day_text(day, "2026-12-18"), "2027-01-04");
+        assert_eq!(day_text(day, "2026-12-18T09:30"), "2027-01-04T09:30");
+        assert_eq!(day_text(day, ""), "2027-01-04");
+        assert_eq!(day_text(day, "soon"), "2027-01-04");
+    }
+
+    #[test]
+    fn a_column_offers_the_values_it_holds_most_used_first() {
+        let rows = vec![
+            row("a", vec![cell(Lit::Str("draft".into()))]),
+            row("b", vec![cell(Lit::Str("done".into()))]),
+            row("c", vec![cell(Lit::Str("done".into()))]),
+            row("d", vec![cell(Lit::Null)]),
+            row(
+                "e",
+                vec![cell(Lit::List(vec![
+                    Lit::Str("sea".into()),
+                    Lit::Str("done".into()),
+                ]))],
+            ),
+            row("f", vec![cell(Lit::Num(4.0))]),
+            row("g", vec![cell(Lit::Str("2026-12-18".into()))]),
+            row("h", vec![cell(Lit::Str("x".repeat(CHOICE_CHARS + 1)))]),
+        ];
+        assert_eq!(column_choices(&rows, 0), ["done", "draft", "sea"]);
+        assert!(column_choices(&rows, 1).is_empty());
+    }
+
+    #[test]
+    fn a_choice_is_offered_only_where_it_comes_back_as_itself() {
+        let choices: Vec<String> = ["sea", "coast, harbour", "true", "42", "[draft]"]
+            .map(String::from)
+            .into();
+        // In a list a comma splits, and `true` and `42` stop being text.
+        assert_eq!(
+            offered(CellKind::List, &choices, "", ""),
+            ["sea", "[draft]"]
+        );
+        // A text cell keeps whatever it is given as text.
+        assert_eq!(offered(CellKind::Text, &choices, "", "").len(), 5);
+        // An empty cell reads what is typed, so only plain text is safe.
+        assert_eq!(
+            offered(CellKind::Open, &choices, "", ""),
+            ["sea", "coast, harbour"]
+        );
+        for choice in offered(CellKind::List, &choices, "", "") {
+            let text = with_choice(CellKind::List, "sea", "sea", &choice);
+            if let Value::Sequence(values) = typed(CellKind::List, &text) {
+                assert_eq!(values.last(), Some(&Value::String(choice)));
+            }
+        }
+    }
+
+    #[test]
+    fn a_column_of_links_offers_nothing() {
+        let linked = Cell {
+            text: "Ferry".into(),
+            link: Some(PathBuf::from("/vault/Ferry.md")),
+            lit: Lit::Str("/vault/Ferry.md".into()),
+        };
+        let named = Cell {
+            text: "Ferry, Pier".into(),
+            link: None,
+            lit: Lit::List(vec![
+                Lit::Str("/vault/Ferry.md".into()),
+                Lit::Str("/vault/Pier.md".into()),
+            ]),
+        };
+        let rows = vec![row("a", vec![linked]), row("b", vec![named])];
+        assert!(column_choices(&rows, 0).is_empty());
+    }
+
+    #[test]
+    fn the_field_offers_what_matches_and_is_not_there_yet() {
+        let choices: Vec<String> = ["done", "draft", "sea"].map(String::from).into();
+        // As the note has it, the value narrows nothing and is not offered.
+        assert_eq!(
+            offered(CellKind::Text, &choices, "draft", "draft"),
+            ["done", "sea"]
+        );
+        assert_eq!(
+            offered(CellKind::Text, &choices, "D", "draft"),
+            ["done", "draft"]
+        );
+        assert!(offered(CellKind::Text, &choices, "zzz", "draft").is_empty());
+        assert!(offered(CellKind::Number, &choices, "", "").is_empty());
+        assert_eq!(
+            offered(CellKind::List, &choices, "sea", "sea"),
+            ["done", "draft"]
+        );
+        assert_eq!(
+            offered(CellKind::List, &choices, "sea, d", "sea"),
+            ["done", "draft"]
+        );
+        assert_eq!(
+            offered(CellKind::List, &choices, "sea, done, dr", "sea"),
+            ["draft"]
+        );
+        // A value typed in full is there already.
+        assert!(offered(CellKind::List, &choices, "sea, done", "sea").is_empty());
+    }
+
+    #[test]
+    fn free_text_is_not_a_choice() {
+        let choices: Vec<String> = (0..=SELECT_VALUES).map(|n| format!("value {n}")).collect();
+        assert!(offered(CellKind::Text, &choices, "", "").is_empty());
+        // A list offers its values however many there are.
+        assert_eq!(offered(CellKind::List, &choices, "", "").len(), OFFERED);
+    }
+
+    #[test]
+    fn a_taken_value_replaces_what_was_being_typed() {
+        assert_eq!(with_choice(CellKind::Text, "dr", "", "draft"), "draft");
+        assert_eq!(
+            with_choice(CellKind::List, "sea", "sea", "done"),
+            "sea, done"
+        );
+        assert_eq!(
+            with_choice(CellKind::List, "sea, d", "sea", "done"),
+            "sea, done"
+        );
+        assert_eq!(with_choice(CellKind::List, "d", "", "done"), "done");
+        assert_eq!(with_choice(CellKind::List, "", "", "done"), "done");
+    }
+
+    #[test]
+    fn keys_move_through_the_cells_that_show_a_property() {
+        let grid = Grid {
+            rows: vec![PathBuf::from("a"), PathBuf::from("b")],
+            cols: vec![(1, "status".into()), (3, "due".into())],
+        };
+        let at = |path: &str, col: usize, prop: &str| CellAt {
+            path: PathBuf::from(path),
+            col,
+            prop: prop.into(),
+        };
+        let from = at("a", 1, "status");
+        assert_eq!(step_from(&grid, &from, Step::Stay), None);
+        assert_eq!(step_from(&grid, &from, Step::Up), None);
+        assert_eq!(step_from(&grid, &from, Step::Left), None);
+        assert_eq!(
+            step_from(&grid, &from, Step::Down),
+            Some(at("b", 1, "status"))
+        );
+        assert_eq!(
+            step_from(&grid, &from, Step::Right),
+            Some(at("a", 3, "due"))
+        );
+        // Past the last column the next row begins.
+        assert_eq!(
+            step_from(&grid, &at("a", 3, "due"), Step::Right),
+            Some(at("b", 1, "status"))
+        );
+        assert_eq!(
+            step_from(&grid, &at("b", 1, "status"), Step::Left),
+            Some(at("a", 3, "due"))
+        );
+        assert_eq!(step_from(&grid, &at("b", 3, "due"), Step::Right), None);
+        assert_eq!(step_from(&grid, &at("b", 3, "due"), Step::Down), None);
+        // A row that is no longer on show has no neighbours.
+        assert_eq!(step_from(&grid, &at("z", 1, "status"), Step::Down), None);
+    }
+}

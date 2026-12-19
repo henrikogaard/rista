@@ -1663,6 +1663,55 @@ impl Document {
         });
     }
 
+    /// Add, move or remove a row or column of the table whose heading row
+    /// is on 1-based `start` and whose last row is on `end`. The whole
+    /// table is replaced in one edit, so one undo takes it back.
+    pub fn change_table(
+        &mut self,
+        start: usize,
+        end: usize,
+        change: crate::table_edit::TableChange,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.is_canvas || start == 0 || end <= start {
+            return false;
+        }
+        // The lines of `start..=end`, the last without its line break.
+        self.editor.update(cx, |editor, cx| {
+            let text = editor.value().to_string();
+            let mut from = None;
+            let mut to = text.len();
+            let mut lines = Vec::new();
+            let mut at = 0usize;
+            // A note with Windows line ends keeps them.
+            let mut end_of_line = "\n";
+            for (ix, line) in text.split_inclusive('\n').enumerate() {
+                let number = ix + 1;
+                if number == start {
+                    from = Some(at);
+                    if line.ends_with("\r\n") {
+                        end_of_line = "\r\n";
+                    }
+                }
+                if (start..=end).contains(&number) {
+                    lines.push(line.trim_end_matches(['\n', '\r']));
+                    to = at + line.trim_end_matches(['\n', '\r']).len();
+                }
+                at += line.len();
+            }
+            let Some(from) = from else {
+                return false;
+            };
+            let Some(changed) = crate::table_edit::changed(&lines, change) else {
+                return false;
+            };
+            editor.set_selected_range(from..to, cx);
+            editor.replace(changed.join(end_of_line), window, cx);
+            true
+        })
+    }
+
     /// Align the markdown table around the caret — pads every cell to
     /// its column's width and normalizes the `|---|` separator
     /// (Advanced Tables style). Returns false when the caret isn't in

@@ -21,10 +21,13 @@
 //!   aggregates across a relation; lists also take `.sum()/.avg()/.min()/
 //!   .max()/.count()/.unique()/.join(sep)` and `sum(list)` friends.
 
+mod cell_edit;
 mod compatibility;
 mod dataview;
+mod filter_builder;
 mod menus;
 mod report_view;
+mod view_tabs;
 pub use compatibility::base_diagnostics;
 use compatibility::Filter;
 pub use dataview::dataview_diagnostic;
@@ -43,7 +46,9 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, Sizable as _, WindowExt as _};
+use gpui_kit::component::{
+    h_flex, v_flex, ActiveTheme, ElementExt as _, Icon, Sizable as _, WindowExt as _,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_yaml::Value;
@@ -4414,6 +4419,21 @@ pub struct BaseView {
     /// In-progress column drag-resize: (column ix, grab x, start
     /// width, live width). Written to `columnSize:` on release.
     col_resize: Option<(usize, f32, f32, f32)>,
+    /// The table cell being edited where it stands.
+    cell_edit: Option<cell_edit::CellEdit>,
+    /// The field that cell is typed in.
+    cell_input: Entity<InputState>,
+    /// The rows and columns on show while a cell is edited.
+    cell_grid: Option<cell_edit::Grid>,
+    /// How wide the toolbar was drawn last, for the tabs that fit in it.
+    strip_width: f32,
+    /// Whether the filter builder is open under its button.
+    filter_open: bool,
+    /// The property and the comparison the builder stands on.
+    filter_prop: Option<String>,
+    filter_op: usize,
+    /// The value the builder compares with.
+    filter_value: Entity<InputState>,
     notes_epoch: u64,
     doc_epoch: u64,
     /// Debounce for spec edits — one recompute per typing pause
@@ -4577,6 +4597,8 @@ impl BaseView {
                 cx.notify();
             }
         });
+        let (cell_input, cell_sub) = Self::cell_parts(window, cx);
+        let (filter_value, filter_sub) = Self::filter_parts(window, cx);
         Self {
             spec_src,
             workspace,
@@ -4591,13 +4613,21 @@ impl BaseView {
             formula_input: cx.new(|cx| InputState::new(window, cx)),
             table_scroll: ScrollHandle::new(),
             col_resize: None,
+            cell_edit: None,
+            cell_input,
+            cell_grid: None,
+            strip_width: 0.,
+            filter_open: false,
+            filter_prop: None,
+            filter_op: 0,
+            filter_value,
             notes_epoch: 0,
             doc_epoch: 0,
             epoch_task: None,
             row_cache: RowCache::new(),
             cache_key: None,
             cached: None,
-            _subscriptions: vec![vault_sub, search_sub],
+            _subscriptions: vec![vault_sub, search_sub, cell_sub, filter_sub],
         }
     }
 
@@ -5360,8 +5390,32 @@ impl Render for BaseView {
         // Toolbar row: view switcher on the left, "new note" on the
         // right. Views only appear when the spec declares >1.
         let mut tabs = h_flex().gap_1();
+        // In a narrow pane the tabs that do not fit go under a menu.
+        let strip = view_tabs::tabs_in_strip(
+            &computed
+                .view_names
+                .iter()
+                .map(|name| view_tabs::tab_width(name))
+                .collect::<Vec<_>>(),
+            self.view_ix,
+            view_tabs::strip_room(
+                self.strip_width,
+                matches!(self.spec_src, SpecSrc::Doc(_)) && !computed.groupable.is_empty(),
+                matches!(self.spec_src, SpecSrc::Doc(_)),
+            ),
+        );
+        let hidden: Vec<(usize, String, Option<String>)> = computed
+            .view_names
+            .iter()
+            .enumerate()
+            .filter(|(ix, _)| !strip.contains(ix))
+            .map(|(ix, name)| (ix, name.clone(), computed.view_kinds.get(ix).cloned()))
+            .collect();
         if computed.view_names.len() > 1 || matches!(self.spec_src, SpecSrc::Doc(_)) {
             for (ix, name) in computed.view_names.iter().enumerate() {
+                if !strip.contains(&ix) {
+                    continue;
+                }
                 let selected = ix == self.view_ix;
                 let icon = menus::view_icon(computed.view_kinds.get(ix).map(String::as_str));
                 tabs = tabs.child(
@@ -5506,6 +5560,22 @@ impl Render for BaseView {
             .pt_2()
             .pb_1()
             .justify_between()
+            // The width decides which tabs fit; it is known once drawn.
+            .on_prepaint({
+                let (this, known) = (this.clone(), self.strip_width);
+                move |bounds, window, _| {
+                    let width = f32::from(bounds.size.width);
+                    if (width - known).abs() > 0.5 {
+                        let this = this.clone();
+                        window.on_next_frame(move |_, cx| {
+                            this.update(cx, |view, cx| {
+                                view.strip_width = width;
+                                cx.notify();
+                            });
+                        });
+                    }
+                }
+            })
             // More views than width? The strip scrolls sideways
             // instead of clipping tabs under the search box.
             .child(
@@ -5518,6 +5588,9 @@ impl Render for BaseView {
                             tabs.w_auto().flex_shrink_1().min_w(px(40.)),
                         ),
                     )
+                    .when(!hidden.is_empty(), |strip| {
+                        strip.child(view_tabs::more_views(&this, hidden, lang))
+                    })
                     .children(add_view),
             )
             .child(
@@ -5534,24 +5607,12 @@ impl Render for BaseView {
                         ),
                     )
                     .when(writable && !computed.groupable.is_empty(), |tools| {
-                        let this = this.clone();
-                        let groupable = computed.groupable.clone();
-                        let view_ix = self.view_ix;
-                        tools.child(
-                            Button::new("filter-chip-add")
-                                .ghost()
-                                .small()
-                                .icon(assets::IconName::Funnel)
-                                .label(lang.text("Filter", "Filtrer"))
-                                .dropdown_menu_with_anchor(
-                                    gpui_kit::Anchor::TopRight,
-                                    move |menu, window, cx| {
-                                        menus::filter_menu(
-                                            menu, &this, view_ix, &groupable, lang, window, cx,
-                                        )
-                                    },
-                                ),
-                        )
+                        tools.child(self.filter_button(
+                            &this,
+                            &filter_builder::filter_columns(&computed.groupable, &computed.columns),
+                            lang,
+                            cx,
+                        ))
                     })
                     .child(
                         Button::new("base-new-note")
@@ -6363,6 +6424,8 @@ impl Render for BaseView {
             }
             let mut last_group: Option<&str> = None;
             let mut group_collapsed = false;
+            // The rows on show, for the keys that move on from a cell.
+            let mut shown: Vec<PathBuf> = Vec::new();
             for (ix, &rix) in order.iter().enumerate() {
                 let row = visible[rix];
                 let path = row.path.clone();
@@ -6437,6 +6500,9 @@ impl Render for BaseView {
                 if group_collapsed {
                     continue;
                 }
+                if self.cell_edit.is_some() {
+                    shown.push(row.path.clone());
+                }
                 rows = rows.child(
                     div()
                         .id(("base-row", ix))
@@ -6454,7 +6520,11 @@ impl Render for BaseView {
                                     // A note is named without its `.md`.
                                     let name = (cix == 0 && name_column && !cell.text.is_empty())
                                         .then(|| note_name(&cell.text).to_string());
-                                    if let Some(target) = &cell.link {
+                                    if self.cell_edit.as_ref().is_some_and(|edit| {
+                                        edit.is_at(&row.path, cix, editable_prop(cix).as_deref())
+                                    }) {
+                                        self.cell_field(&eff_sizes, cix, lang, cx)
+                                    } else if let Some(target) = &cell.link {
                                         let target = target.clone();
                                         let workspace = self.workspace.clone();
                                         sized_cell(
@@ -6480,9 +6550,12 @@ impl Render for BaseView {
                                         .child(name.unwrap_or_else(|| cell.text.clone()))
                                         .into_any_element()
                                     } else if let Some(prop) = editable_prop(cix) {
-                                        let path = row.path.clone();
-                                        let current = cell.text.clone();
-                                        let workspace = self.workspace.clone();
+                                        let at = cell_edit::CellAt {
+                                            path: row.path.clone(),
+                                            col: cix,
+                                            prop,
+                                        };
+                                        let this = this.clone();
                                         sized_cell(
                                             div().id(("base-cell", ix * 4096 + cix)),
                                             &eff_sizes,
@@ -6494,14 +6567,8 @@ impl Render for BaseView {
                                         .cursor_pointer()
                                         .on_click(move |_, window, cx| {
                                             cx.stop_propagation();
-                                            let _ = workspace.update(cx, |ws, cx| {
-                                                ws.edit_note_property(
-                                                    path.clone(),
-                                                    prop.clone(),
-                                                    current.clone(),
-                                                    window,
-                                                    cx,
-                                                );
+                                            this.update(cx, |view, cx| {
+                                                view.begin_cell(at.clone(), window, cx)
                                             });
                                         })
                                         .when(matches!(cell.lit, Lit::Num(_)), |d| d.text_right())
@@ -6534,7 +6601,12 @@ impl Render for BaseView {
                         .on_mouse_move({
                             let workspace = self.workspace.clone();
                             let path = row.path.clone();
+                            // A cell being edited keeps the note's preview away.
+                            let editing = self.cell_edit.is_some();
                             move |ev: &gpui::MouseMoveEvent, _window, cx| {
+                                if editing {
+                                    return;
+                                }
                                 let _ = workspace.update(cx, |ws, cx| {
                                     ws.peek_at(crate::app::PeekKind::Note(path.clone()), ev, cx)
                                 });
@@ -6559,6 +6631,14 @@ impl Render for BaseView {
                             }
                         }),
                 );
+            }
+            if self.cell_edit.is_some() {
+                self.cell_grid = Some(cell_edit::Grid {
+                    rows: shown,
+                    cols: (0..computed.columns.len())
+                        .filter_map(|cix| editable_prop(cix).map(|prop| (cix, prop)))
+                        .collect(),
+                });
             }
         }
         // `summaries:` footer row — aggregate cells under their

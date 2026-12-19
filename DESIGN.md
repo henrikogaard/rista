@@ -227,7 +227,9 @@ fallback such as Menlo.
   right-click a view's tab or a column heading, or use **Filter**, **+ View**
   and the **+** at the end of the headings. A list of properties opens as a
   submenu under Properties, File and Formulas. Only a typed value, such as a
-  name, a number or a formula, asks in a prompt. Name a file field in words
+  name, a number or a formula, asks in a prompt. A value in a row is changed
+  in its cell: the cell becomes a field with a ring on all four sides, and
+  the row keeps its height. Name a file field in words
   (Modified, not `file.mtime`) and write a filter as a sentence. Marks that
   carry meaning (ticks, today, calendar and timeline entries) use the primary
   colour.

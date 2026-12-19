@@ -3629,7 +3629,11 @@ impl MarkdownPlugin for TablePlugin {
         ))
     }
 
-    fn render(&self, node: &MarkdownNode, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        use crate::app::{TableCell, TableEditing};
+        use crate::table_edit::Step;
+        use gpui_kit::component::input::{self, Input};
+
         let table = node.data::<EditableTable>().expect("editable-table data");
         let theme = cx.theme();
         let table_head_background =
@@ -3640,14 +3644,76 @@ impl MarkdownPlugin for TablePlugin {
             theme.table_head_foreground,
         );
         let last = table.rows.len().saturating_sub(1);
-        let em = note_metrics(Some(&self.ctx), cx).size;
+        let metrics = note_metrics(Some(&self.ctx), cx);
+        let em = metrics.size;
+        // A row of empty cells is still a row to click in: one line high.
+        let row_height = px(em * metrics.line_height + 16.);
         let row_border = theme.border.opacity(0.5);
+        let language = self.ctx.language;
+        let (start, end, cols) = (
+            table.start + self.ctx.line_offset,
+            table.end + self.ctx.line_offset,
+            table.cols,
+        );
+        // A table shown from another note is that note's to change.
+        let editable = self.ctx.depth == 0;
+        let cell_at = |row: usize, col: usize| TableCell {
+            path: self.ctx.doc_path.clone(),
+            start,
+            end,
+            cols,
+            row,
+            col,
+            live: self.ctx.live_mode,
+        };
+        // The cell that is a field right now, and the field. The same note
+        // in Preview beside Live shows the cell as it was.
+        let live = self.ctx.live_mode;
+        let edited = TableEditing::in_window(window, self.ctx.doc_path.as_deref(), cx)
+            .filter(|editing| editable && editing.cell.start == start && editing.cell.live == live)
+            .map(|editing| (editing.cell.row, editing.cell.col, editing.field.clone()));
         // Header words are bold, so allow for wide letters.
         let width = |ix: usize| {
             table
                 .columns
                 .get(ix)
                 .map_or(0., |col| col.word * em * 0.62 + 24.)
+        };
+        // A row's handle lies in the first cell's margin and a column's
+        // above its heading, clear of the handle that adds a column; each
+        // shows with the pointer on its own row or heading, and opens the
+        // menu of rows and columns.
+        let grip = |id: ElementId, label: String, icon: assets::IconName, at: TableCell| {
+            let workspace = self.ctx.workspace.clone();
+            div()
+                .id(id)
+                .role(Role::Button)
+                .aria_label(label)
+                // A stop for Tab, so the menu can be had without a pointer:
+                // Return opens it under the handle.
+                .tab_index(0)
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(3.))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .text_color(theme.muted_foreground)
+                .cursor_pointer()
+                .opacity(0.)
+                .hover(|s| s.opacity(1.).text_color(theme.foreground).bg(theme.muted))
+                .focus_visible(|s| {
+                    s.opacity(1.)
+                        .text_color(theme.foreground)
+                        .border_color(theme.ring)
+                })
+                .child(Icon::new(icon).size(px(11.)))
+                .on_click(move |click, window, cx| {
+                    cx.stop_propagation();
+                    let _ = workspace.update(cx, |ws, cx| {
+                        ws.show_table_menu(at.clone(), click.position(), window, cx)
+                    });
+                })
         };
         let mut tbl = v_flex()
             .w_full()
@@ -3657,7 +3723,8 @@ impl MarkdownPlugin for TablePlugin {
             .rounded(theme.radius)
             .overflow_hidden();
         for (rix, row) in table.rows.iter().enumerate() {
-            let mut r = h_flex().w_full().items_stretch();
+            let row_group = SharedString::from(format!("note-table-row-{start}-{rix}"));
+            let mut r = h_flex().w_full().items_stretch().group(row_group.clone());
             if rix == 0 {
                 r = r.bg(table_head_background);
             }
@@ -3665,9 +3732,8 @@ impl MarkdownPlugin for TablePlugin {
                 r = r.border_b_1().border_color(row_border);
             }
             for (cix, cell) in row.iter().enumerate() {
-                let line = cell.line + self.ctx.line_offset;
-                let col = cell.col;
-                let workspace = self.ctx.workspace.clone();
+                let at = cell_at(rix, cell.col);
+                let col_group = SharedString::from(format!("note-table-col-{start}-{cix}"));
                 // Header cells render their raw text bolded through the
                 // nested markdown; `**` only when there is content.
                 let display = if rix == 0 && !cell.display.is_empty() {
@@ -3675,12 +3741,18 @@ impl MarkdownPlugin for TablePlugin {
                 } else {
                     cell.display.clone()
                 };
+                let field = edited
+                    .as_ref()
+                    .filter(|(row, col, _)| *row == rix && *col == cell.col)
+                    .map(|(_, _, field)| field.clone());
                 r = r.child(
                     div()
                         .id(("table-cell", rix * 4096 + cix))
+                        .relative()
                         .flex_basis(px(0.))
                         .flex_grow(table.columns.get(cix).map_or(8., |col| col.share))
                         .min_w(px(width(cix)))
+                        .min_h(row_height)
                         .px_3()
                         .py_2()
                         .map(|cell| match table.align.get(cix) {
@@ -3688,13 +3760,26 @@ impl MarkdownPlugin for TablePlugin {
                             Some(mdast::AlignKind::Center) => cell.text_center(),
                             _ => cell,
                         })
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme.muted.opacity(0.35)))
-                        .on_click(move |_, window, cx| {
-                            cx.stop_propagation();
-                            let _ = workspace.update(cx, |ws, cx| {
-                                ws.show_table_cell_dialog(line, col, window, cx)
-                            });
+                        .when(rix == 0, |cell| cell.group(col_group.clone()))
+                        .when(editable, |cell| {
+                            let workspace = self.ctx.workspace.clone();
+                            let menu_workspace = self.ctx.workspace.clone();
+                            let (begin, menu) = (at.clone(), at.clone());
+                            cell.cursor_pointer()
+                                .hover(|s| s.bg(theme.muted.opacity(0.35)))
+                                .on_click(move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    let _ = workspace.update(cx, |ws, cx| {
+                                        ws.begin_table_cell(begin.clone(), window, cx)
+                                    });
+                                })
+                                .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                                    window.prevent_default();
+                                    cx.stop_propagation();
+                                    let _ = menu_workspace.update(cx, |ws, cx| {
+                                        ws.show_table_menu(menu.clone(), event.position, window, cx)
+                                    });
+                                })
                         })
                         .child({
                             let mut view = styled_text_view(
@@ -3714,17 +3799,113 @@ impl MarkdownPlugin for TablePlugin {
                                 Some(&self.ctx),
                                 false,
                             ))
+                        })
+                        .when(editable && cix == 0 && field.is_none(), |cell| {
+                            cell.child(
+                                grip(
+                                    ("table-row-grip", rix).into(),
+                                    language.pick(
+                                        format!("Row {} actions", rix + 1),
+                                        format!("Handlinger for rad {}", rix + 1),
+                                    ),
+                                    assets::IconName::GripVertical,
+                                    at.clone(),
+                                )
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .left_0()
+                                .w(px(12.))
+                                .group_hover(row_group.clone(), |s| s.opacity(1.)),
+                            )
+                        })
+                        .when(editable && rix == 0 && field.is_none(), |cell| {
+                            cell.child(
+                                h_flex()
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .right_0()
+                                    .justify_center()
+                                    .child(
+                                        grip(
+                                            ("table-col-grip", cix).into(),
+                                            language.pick(
+                                                format!("Column {} actions", cix + 1),
+                                                format!("Handlinger for kolonne {}", cix + 1),
+                                            ),
+                                            assets::IconName::GripHorizontal,
+                                            at.clone(),
+                                        )
+                                        .w(px(28.))
+                                        .h(px(12.))
+                                        .group_hover(col_group.clone(), |s| s.opacity(1.)),
+                                    ),
+                            )
+                        })
+                        // The cell as a field: it lies over the cell, so the
+                        // row keeps its height, and the keys move on from it.
+                        .when_some(field, |cell, field| {
+                            let leave = |step: Step| {
+                                let workspace = self.ctx.workspace.clone();
+                                move |window: &mut Window, cx: &mut App| {
+                                    cx.stop_propagation();
+                                    let _ = workspace
+                                        .update(cx, |ws, cx| ws.leave_table_cell(step, window, cx));
+                                }
+                            };
+                            let (down, up) = (leave(Step::Down), leave(Step::Up));
+                            let (right, left) = (leave(Step::Right), leave(Step::Left));
+                            let workspace = self.ctx.workspace.clone();
+                            cell.child(
+                                h_flex()
+                                    .id("table-cell-field")
+                                    .absolute()
+                                    .inset(px(2.))
+                                    .items_center()
+                                    .px(px(6.))
+                                    .rounded(px(4.))
+                                    .bg(theme.background)
+                                    .border_1()
+                                    .border_color(theme.ring)
+                                    .capture_action::<input::Enter>(move |enter, window, cx| {
+                                        if enter.shift {
+                                            up(window, cx)
+                                        } else {
+                                            down(window, cx)
+                                        }
+                                    })
+                                    .capture_action::<input::IndentInline>(move |_, window, cx| {
+                                        right(window, cx)
+                                    })
+                                    .capture_action::<input::OutdentInline>(move |_, window, cx| {
+                                        left(window, cx)
+                                    })
+                                    .capture_action::<input::Escape>(move |_, window, cx| {
+                                        cx.stop_propagation();
+                                        let _ = workspace
+                                            .update(cx, |ws, cx| ws.cancel_table_cell(window, cx));
+                                    })
+                                    // A click in the field is not a click on
+                                    // the cell under it.
+                                    .on_click(|_, _, cx| cx.stop_propagation())
+                                    .child(
+                                        Input::new(&field)
+                                            .aria_label(language.text("Cell", "Celle"))
+                                            .xsmall()
+                                            .text_size(px(em))
+                                            .appearance(false)
+                                            .bordered(false)
+                                            .focus_bordered(false)
+                                            .flex_1()
+                                            .min_w_0(),
+                                    ),
+                            )
                         }),
                 );
             }
             tbl = tbl.child(r);
         }
-        let (start, end, cols) = (
-            table.start + self.ctx.line_offset,
-            table.end + self.ctx.line_offset,
-            table.cols,
-        );
-        let language = self.ctx.language;
         // The two handles sit on the frame and appear with the pointer or
         // keyboard focus, so a table at rest holds only the note's own rows.
         let handle = |id: &'static str, label: &'static str| {
@@ -3784,8 +3965,7 @@ impl MarkdownPlugin for TablePlugin {
                     .restrict_scroll_to_axis()
                     .child(tbl),
             )
-            .child(add_col)
-            .child(add_row)
+            .when(editable, |table| table.child(add_col).child(add_row))
             .into_any_element()
     }
 }

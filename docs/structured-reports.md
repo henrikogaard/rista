@@ -13,10 +13,24 @@ or sort its rows, choose its columns, add or remove filters and set a row
 limit. A calendar and a timeline also offer **Date from**, and cards and a
 board **Picture from**, **Picture fit** and **Picture shape…**. Right-click a
 column heading to sort, rename, insert a column beside it, summarise, edit a
-formula, set a width or hide it. **Filter**, **+ View** and the **+** at the
-end of the headings open the same lists. Each choice writes the matching key
-to the file, and Source shows the result. A report inside a note is read-only:
-edit its fence in Source.
+formula, set a width or hide it. **+ View** and the **+** at the end of the
+headings open the same lists. **Filter** opens one small window with the
+property, the condition and the value, and Return adds the filter. Each choice
+writes the matching key to the file, and Source shows the result. When the
+views no longer fit beside each other, the rest are under **N more**. A report
+inside a note is read-only: edit its fence in Source.
+
+## Change a value in the table
+
+Click a cell of a property column to write in it. Return writes the value to
+the note and moves down, Tab moves to the next cell, Shift with either goes
+back, and Escape leaves the value as it was. A column with a few values offers
+them under the cell. A list takes its values with commas between them, a date
+opens the day picker, and a tick box changes with one click. An emptied cell
+removes the property from the note. Names, file fields and formulas are worked
+out from the notes and cannot be written. A value with several lines, a
+mapping, and a list whose values hold a comma or a list are changed in the
+note: a click says so and offers to open it.
 
 A file field is named in words, such as Modified for `file.mtime`, unless the
 file gives it a name under `properties`. A filter the app wrote reads as a

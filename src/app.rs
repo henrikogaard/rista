@@ -107,6 +107,9 @@ mod publish_ui;
 mod replace;
 #[path = "saved_workspaces.rs"]
 mod saved_workspaces;
+#[path = "table_ui.rs"]
+mod table_ui;
+pub(crate) use table_ui::{TableCell, TableEditing};
 #[path = "toast.rs"]
 mod toast;
 #[path = "toolbars.rs"]
@@ -343,6 +346,12 @@ pub struct Workspace {
     settings_view: Entity<SettingsView>,
     settings_sheet: Option<(FocusHandle, WeakFocusHandle)>,
     rename_input: Entity<InputState>,
+    /// The file or folder being renamed in its row of the tree.
+    tree_rename: Option<PathBuf>,
+    /// The field that name is typed in.
+    tree_rename_input: Entity<InputState>,
+    /// The field a table cell of a rendered note is typed in.
+    table_input: Entity<InputState>,
     /// Input backing the base-cell edit dialog.
     cell_input: Entity<InputState>,
     /// Name input for the tag-rename dialog (Tags pane context menu).
@@ -2110,6 +2119,18 @@ impl Workspace {
                 cx.notify();
             },
         );
+        let tree_rename_input = cx.new(|cx| InputState::new(window, cx));
+        let tree_rename_sub = cx.subscribe_in(
+            &tree_rename_input,
+            window,
+            |this, _, event: &input::InputEvent, window, cx| {
+                // A click elsewhere keeps the name, as a file manager does.
+                if matches!(event, input::InputEvent::Blur) {
+                    this.commit_tree_rename(false, window, cx);
+                }
+            },
+        );
+        let (table_input, table_sub) = Self::table_parts(window, cx);
         let weak = cx.weak_entity();
         let settings_view = cx.new(|cx| SettingsView::new(weak, &settings, window, cx));
         let panel_workspace = cx.weak_entity();
@@ -2158,6 +2179,9 @@ impl Workspace {
             settings_view,
             settings_sheet: None,
             rename_input,
+            tree_rename: None,
+            tree_rename_input,
+            table_input,
             cell_input,
             tag_input,
             prop_name_input,
@@ -2228,6 +2252,8 @@ impl Workspace {
                 appearance_sub,
                 folder_search_sub,
                 explorer_sub,
+                tree_rename_sub,
+                table_sub,
                 shared_settings_sub,
                 activation_sub,
                 theme_catalog_sub,
@@ -2863,7 +2889,7 @@ impl Workspace {
 
     /// Put keyboard focus back where it belongs after a dialog or sheet
     /// closes: the active editor when a note is open, else the workspace.
-    fn refocus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn refocus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.focus_settings(window, cx) {
             return;
         }
@@ -9899,7 +9925,8 @@ impl Workspace {
         }
         .open(window, cx, move |window, cx| {
             view.update(cx, |this, cx| {
-                this.commit_rename(path.clone(), window, cx)?;
+                let typed = this.rename_input.read(cx).value().to_string();
+                this.commit_rename(path.clone(), &typed, window, cx)?;
                 this.refocus(window, cx);
                 Ok(())
             })
@@ -9909,11 +9936,11 @@ impl Workspace {
     fn commit_rename(
         &mut self,
         path: PathBuf,
+        typed: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), SharedString> {
-        let typed = self.rename_input.read(cx).value().to_string();
-        let name = renamed(&path, &typed).ok_or_else(|| {
+        let name = renamed(&path, typed).ok_or_else(|| {
             self.tr(
                 "Use a name without .. or any of : < > \" | ? *",
                 "Bruk et navn uten .. og tegnene : < > \" | ? *",
@@ -10222,44 +10249,6 @@ impl Workspace {
         };
         self.note_status(message, cx);
         Ok(())
-    }
-
-    /// Edit cell `col` of the markdown table row on `line` (1-based) —
-    /// the preview's table cells call through here. The write lands in
-    /// the open doc's editor, so undo and autosave cover it.
-    pub fn show_table_cell_dialog(
-        &mut self,
-        line: usize,
-        col: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(doc) = self.active_doc().cloned() else {
-            return;
-        };
-        let Some(current) = doc.update(cx, |doc, cx| doc.table_cell_text(line, col, cx)) else {
-            return;
-        };
-        let input = self.cell_input.clone();
-        input.update(cx, |input, cx| input.set_value(current, window, cx));
-        let view = cx.entity();
-
-        let language = self.settings.language;
-        Prompt {
-            title: language.text("Edit cell", "Rediger celle").into(),
-            fields: vec![(language.text("Cell value", "Celleverdi"), input)],
-            hint: None,
-            action: language.text("Save", "Lagre"),
-            language,
-        }
-        .open(window, cx, move |window, cx| {
-            let text = view.read(cx).cell_input.read(cx).value().to_string();
-            doc.update(cx, |doc, cx| {
-                doc.set_table_cell(line, col, &text, window, cx)
-            });
-            view.update(cx, |this, cx| this.refocus(window, cx));
-            Ok(())
-        });
     }
 
     /// Rendered table's "+ New row" — splices `|  |  |…` after `line`.
@@ -11458,6 +11447,28 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let closed = !self.docs.iter().any(|d| d.entity.read(cx).path == path);
+        if self.write_note_property(path, key, value, window, cx) && closed {
+            self.note_status(
+                self.settings
+                    .language
+                    .pick(format!("Updated {key}"), format!("Oppdaterte {key}")),
+                cx,
+            );
+        }
+    }
+
+    /// Sets `key` in the note's frontmatter without a word about it: an
+    /// open note in its editor, any other on disk. `false` when the file
+    /// could not be read or written.
+    pub(crate) fn write_note_property(
+        &mut self,
+        path: PathBuf,
+        key: &str,
+        value: serde_yaml::Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if let Some(doc) = self
             .docs
             .iter()
@@ -11469,16 +11480,21 @@ impl Workspace {
                 let body = crate::properties::body_with(&text, key, value);
                 doc.set_properties(body, window, cx);
             });
-        } else if let Ok(text) = std::fs::read_to_string(&path) {
-            let body = crate::properties::body_with(&text, key, value);
-            if std::fs::write(&path, crate::properties::splice_frontmatter(&text, body)).is_ok() {
-                self.note_status(
-                    self.settings
-                        .language
-                        .pick(format!("Updated {key}"), format!("Oppdaterte {key}")),
-                    cx,
-                );
-            }
+            return true;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return false;
+        };
+        let body = crate::properties::body_with(&text, key, value);
+        std::fs::write(&path, crate::properties::splice_frontmatter(&text, body)).is_ok()
+    }
+
+    /// A note's text as it stands: the editor's when the note is open,
+    /// the file's otherwise.
+    pub(crate) fn note_text(&self, path: &Path, cx: &App) -> Option<String> {
+        match self.docs.iter().find(|d| d.entity.read(cx).path == path) {
+            Some(doc) => Some(doc.entity.read(cx).editor.read(cx).value().to_string()),
+            None => std::fs::read_to_string(path).ok(),
         }
     }
 
@@ -13308,6 +13324,8 @@ impl Workspace {
                                         let folder_count = is_folder
                                             .then(|| folder_note_count(item))
                                             .filter(|&n| n > 0);
+                                        let renaming =
+                                            this.tree_rename.as_deref() == Some(path.as_path());
                                         let folder_icon_color = if depth == 0 && this.settings.panel_layout.folder_colors {
                                             folder_accent_color(item.label.as_ref(), theme)
                                         } else {
@@ -13437,7 +13455,9 @@ impl Workspace {
                                                                 ),
                                                         )
                                                     })
-                                                    .child(
+                                                    .child(if renaming {
+                                                        this.tree_rename_field(cx)
+                                                    } else {
                                                         div()
                                                             .id(("folder-label", ix))
                                                             .flex_1()
@@ -13479,8 +13499,9 @@ impl Workspace {
                                                                         },
                                                                     ))
                                                             })
-                                                            .child(display_label.clone()),
-                                                    )
+                                                            .child(display_label.clone())
+                                                            .into_any_element()
+                                                    })
                                                     .when(is_starred, |h| {
                                                         h.child(
                                                             Icon::new(assets::IconName::StarFill)
@@ -15839,6 +15860,7 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(Self::on_focus_files))
             .on_action(cx.listener(Self::on_open_tree_entry))
+            .on_action(cx.listener(Self::on_rename_tree_entry))
             .on_action(cx.listener(|this, _: &FocusEditor, window, cx| this.refocus(window, cx)))
             .on_action(cx.listener(Self::on_new_file))
             .on_action(cx.listener(Self::on_new_canvas))
