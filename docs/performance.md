@@ -37,7 +37,28 @@ The first two are the app's own work. Use them to judge a change to the editor. 
 
 Typing and scrolling repeat 40 times, so each JSON line also has `typing_handle_p95`, `typing_frame_p95`, `scroll_handle_p95` and `scroll_frame_p95`. The other interactions report the median of their few repeats.
 
-`--budget` fails the run when the median across runs of one of those four is over its budget: 2 ms to handle a key or a wheel step, and 8 ms for the frame, which leaves a 120 Hz display its interval. The budgets are targets for a release build (`cargo build --release --locked --features perf-probe`). They are not measured ceilings: no run with the three-way timing has been recorded yet, so the first one decides whether a budget is met or is work to do.
+`--budget` fails the run when the median across runs of one of those four is over its budget: 2 ms to handle a key or a wheel step, and 8 ms for the frame, which leaves a 120 Hz display its interval. The budgets are targets for a release build (`cargo build --release --locked --features perf-probe`), not measured ceilings. The first run, below, meets both handling budgets and misses both frame budgets, so `--budget` fails until a frame of the long note costs less.
+
+### First run with the three timings
+
+Measured 19 December 2026 on the reference Mac mini with macOS 27.0, a release build of the probe and three runs in the dark window, with 99% of the CPU idle before the start. Each cell is the median of the three runs, in milliseconds.
+
+| Interaction | 100 handle | 100 frame | 5,000 handle | 5,000 frame |
+| --- | ---: | ---: | ---: | ---: |
+| Open hub | 0.75 | 5.2 | 1.07 | 7.2 |
+| Open long note | 12.7 | 37.3 | 8.9 | 30.3 |
+| Switch to long note | 0.38 | 37.6 | 0.34 | 32.2 |
+| Type a character | 0.31 | 22.0 | 0.28 | 21.9 |
+| Type a character, 95th percentile | 0.41 | 30.8 | 0.36 | 31.7 |
+| Save | 40.6 | 17.9 | 43.9 | 22.0 |
+| Scroll | 0.04 | 16.1 | 0.03 | 16.4 |
+| Scroll, 95th percentile | 0.05 | 20.2 | 0.05 | 19.1 |
+| Open Base | 1.5 | 26.1 | 2.3 | 106.9 |
+| Switch Base view | 0.10 | 17.1 | 0.03 | 20.1 |
+
+Handling a key or a wheel step is far inside its budget. The frame is not. With the long note open, a frame takes about 22 ms after a key and 16 ms after a wheel step, so typing there misses the interval of a 60 Hz display, and Command-S works for about 40 ms before it returns. The time until the frame had been shown was 83 ms for typing, saving and scrolling in every run: that is the display's wait, as described above.
+
+The same run measures the two changes this probe was written to see. **External edit** took 153 to 203 ms with 100 stations and 176 to 210 ms with 5,000, against 279 to 347 ms in the reference runs, while **Watcher burst** stayed where it was at 314 and 308 ms. And `startup_premain` was 386 to 495 ms for the first start of a copied executable and 5 ms for the second, so the slower first start is the system's and not the app's. The app's own share, `startup_frame`, was 300 ms with 100 stations and 419 ms with 5,000, of which indexing took 7 and 145 ms.
 
 ## Startup phases
 
@@ -61,7 +82,7 @@ Measured 13 December 2026 on an Apple M6 Mac mini with 16 GiB RAM and internal S
 
 The candidate counts source newlines once in document order, including nested list items. It also parses each note's YAML once for the vault indexes and once for a cold Base row. Before this change, tags, aliases and property extraction each parsed the same frontmatter independently.
 
-The interaction rows below, from **Open hub** to **Scroll**, **Switch during burst** and the two Base rows, were recorded as the time until a frame had been shown, and so hold the display's wait. **Watcher burst** and **External edit** were recorded with one 250 ms wait for every change. With the shorter wait for one note, expect **External edit** about 150 ms lower. The limits are unchanged until a new reference is recorded.
+The interaction rows below, from **Open hub** to **Scroll**, **Switch during burst** and the two Base rows, were recorded as the time until a frame had been shown, and so hold the display's wait. **Watcher burst** and **External edit** were recorded with one 250 ms wait for every change. With the shorter wait for one note, **External edit** is lower: by about 80 ms with 100 stations and 160 ms with 5,000 in the [first run with the three timings](#first-run-with-the-three-timings). The limits are unchanged until a new reference is recorded.
 
 Run the same command with `--check` on comparable hardware to compare medians across at least three dark runs. A regression exits nonzero and names the metric and vault. If one is reported, repeat the same pair of builds with other work paused and compare individual samples before diagnosing it. These limits flag regressions in this workload. They do not predict release performance, physical Canvas interaction (#274), mobile hardware, or behavior in a personal vault.
 
