@@ -277,8 +277,8 @@ impl Workspace {
                         "Ingen utvidelser i dette hvelvet",
                     ),
                     lang.text(
-                        "Install one from a catalog under Plugin directory, or put its JSON file in .rista/plugins and choose Reload.",
-                        "Installer en fra en katalog under Utvidelseskatalog, eller legg JSON-filen i .rista/plugins og velg Last på nytt.",
+                        "Install one from a catalog on the Directory tab, or put its JSON file in .rista/plugins and choose Reload.",
+                        "Installer en fra en katalog på fanen Katalog, eller legg JSON-filen i .rista/plugins og velg Last på nytt.",
                     ),
                     cx,
                 )
