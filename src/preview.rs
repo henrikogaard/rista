@@ -2239,6 +2239,7 @@ struct PropTag {
     written: Option<String>,
 }
 
+#[cfg(test)]
 impl PropTag {
     /// The tag as it reads on the page.
     fn text(&self) -> String {
