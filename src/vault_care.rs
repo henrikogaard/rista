@@ -682,6 +682,14 @@ impl Render for Care {
                 .map(IntoElement::into_any_element)
                 .unwrap_or_else(|| div().into_any_element()),
         };
+        // A list ends where a line of a note would, under a title and tabs
+        // that stay in place from part to part. Attachments is a table.
+        let body = div()
+            .w_full()
+            .when(self.part != Part::Attachments, |body| {
+                body.max_w(px(crate::workspace_design::READING_WIDTH))
+            })
+            .child(body);
         let column = ui
             .page_column()
             .child(ui.page_title(

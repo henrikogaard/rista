@@ -311,7 +311,7 @@ impl Workspace {
             count => format!("{count} {}", self.tr("captures", "notater")),
         };
         let column = ui
-            .page_column()
+            .list_column()
             .child(ui.page_title(
                 assets::IconName::Inbox,
                 self.tr("Inbox", "Innboks"),
