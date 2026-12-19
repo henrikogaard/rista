@@ -170,12 +170,15 @@ pub(crate) fn player(path: &Path, language: Language, cx: &mut App) -> Entity<Pl
         length: 0.,
         watch: None,
     });
-    let players = &mut cx.default_global::<Players>().0;
-    if players.len() >= 64 {
+    if cx.default_global::<Players>().0.len() >= 64 {
         // Sounds that are not playing are opened again when asked for.
-        players.clear();
+        let mut players = std::mem::take(&mut cx.default_global::<Players>().0);
+        players.retain(|_, player| player.read(cx).playing);
+        cx.default_global::<Players>().0 = players;
     }
-    players.insert(path.to_owned(), player.clone());
+    cx.default_global::<Players>()
+        .0
+        .insert(path.to_owned(), player.clone());
     player
 }
 

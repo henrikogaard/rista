@@ -798,6 +798,37 @@ mod navigation_tests {
     }
 
     #[test]
+    fn a_sound_beside_a_note_is_found_only_inside_the_vault() {
+        use super::beside_in_vault;
+        let top = std::env::temp_dir().join(format!("rista-beside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let vault = top.join("vault");
+        std::fs::create_dir_all(vault.join("Notes")).unwrap();
+        let note = vault.join("Notes/Log.md");
+        for file in [
+            note.clone(),
+            vault.join("Notes/tide.mp3"),
+            top.join("outside.mp3"),
+        ] {
+            std::fs::write(file, "x").unwrap();
+        }
+        let found = |target: &str| beside_in_vault(&vault, &note, target);
+        assert_eq!(
+            found("tide.mp3"),
+            Some(vault.join("Notes/tide.mp3").canonicalize().unwrap())
+        );
+        assert_eq!(found("../Notes/tide.mp3"), found("tide.mp3"));
+        // Neither `..`, a path from the root of the disk, a folder nor a
+        // missing file names a sound.
+        let outside = top.join("outside.mp3");
+        assert_eq!(found("../../outside.mp3"), None);
+        assert_eq!(found(outside.to_str().unwrap()), None);
+        assert_eq!(found("../Notes"), None);
+        assert_eq!(found("missing.mp3"), None);
+        std::fs::remove_dir_all(&top).unwrap();
+    }
+
+    #[test]
     fn block_embeds_resolve_inline_and_standalone_ids() {
         let text = "intro\n\npara one\npara two ^p1\n\n> quote a\n> quote b\n\n^q1\n\nafter";
         assert_eq!(
@@ -3719,6 +3750,15 @@ struct MediaEmbedPlugin {
     block: bool,
 }
 
+/// The file at `target` as a path from the note's folder, as an image may
+/// be written. A target that leaves the vault, by `..`, from the root of the
+/// disk or through a link, names nothing.
+fn beside_in_vault(root: &Path, note: &Path, target: &str) -> Option<PathBuf> {
+    let root = root.canonicalize().ok()?;
+    let file = note.parent()?.join(target).canonicalize().ok()?;
+    (file.starts_with(&root) && file.is_file()).then_some(file)
+}
+
 impl MarkdownPlugin for MediaEmbedPlugin {
     fn is_block(&self) -> bool {
         self.block
@@ -3748,9 +3788,8 @@ impl MarkdownPlugin for MediaEmbedPlugin {
             .read(cx)
             .resolve_link_target(&embed.target)
             .or_else(|| {
-                // A path beside the note, as an image may be written.
-                let beside = self.ctx.doc_path.as_deref()?.parent()?.join(&embed.target);
-                beside.exists().then_some(beside)
+                let root = self.ctx.vault.read(cx).root.clone()?;
+                beside_in_vault(&root, self.ctx.doc_path.as_deref()?, &embed.target)
             });
         let Some(path) = path else {
             return FileEmbed::note(

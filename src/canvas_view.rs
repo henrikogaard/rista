@@ -295,7 +295,7 @@ type SketchStamp = (std::time::SystemTime, u64, crate::canvas_lod::LodColors);
 
 /// The boards drawn in notes, each kept until its file or the colours change.
 #[derive(Default)]
-struct BoardSketches(HashMap<PathBuf, (SketchStamp, std::rc::Rc<BoardSketch>)>);
+struct BoardSketches(HashMap<PathBuf, (SketchStamp, Option<std::rc::Rc<BoardSketch>>)>);
 
 impl Global for BoardSketches {}
 
@@ -340,22 +340,30 @@ impl BoardSketch {
         let stamp = (file.modified().ok()?, file.len(), colors);
         let kept = cx.default_global::<BoardSketches>();
         if let Some((_, sketch)) = kept.0.get(path).filter(|(made, _)| *made == stamp) {
-            return Some(sketch.clone());
+            return sketch.clone();
         }
-        let model = CanvasDocument::parse(&std::fs::read_to_string(path).ok()?).ok()?;
-        let plan = crate::canvas_lod::build_plan(&model, &colors, |_, geometry| geometry);
-        // The same cards, in the same order, as the plan holds.
-        let labels = model
-            .nodes_in_paint_order()
-            .filter(|node| node["id"].as_str().is_some() && model.node_geometry(node).is_some())
-            .map(sketch_label)
-            .collect();
-        let sketch = std::rc::Rc::new(Self { plan, labels });
+        // A file that is no board is remembered as well, so a note that
+        // embeds one does not read it again for every frame.
+        let sketch = std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| CanvasDocument::parse(&text).ok())
+            .map(|model| {
+                let plan = crate::canvas_lod::build_plan(&model, &colors, |_, geometry| geometry);
+                // The same cards, in the same order, as the plan holds.
+                let labels = model
+                    .nodes_in_paint_order()
+                    .filter(|node| {
+                        node["id"].as_str().is_some() && model.node_geometry(node).is_some()
+                    })
+                    .map(sketch_label)
+                    .collect();
+                std::rc::Rc::new(Self { plan, labels })
+            });
         if kept.0.len() >= 32 {
             kept.0.clear();
         }
         kept.0.insert(path.to_owned(), (stamp, sketch.clone()));
-        Some(sketch)
+        sketch
     }
 
     pub(crate) fn cards(&self) -> usize {

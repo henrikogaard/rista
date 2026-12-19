@@ -95,8 +95,11 @@ A change is written in the notation the line has:
   after the fields: `⏫`, `🔁 every week`, `[priority:: high]`,
   `[repeat:: every week]`. A reminder is written before the other fields,
   where the Reminder plugin expects it.
-- **Remove due date** takes away the dates, the priority, the repeat rule and
-  the reminder, and keeps ids, tags, the created date and the done date.
+- **Remove due date** takes away the date the task follows, with its
+  priority, repeat rule and reminder. Ids, tags, the created date and the
+  done date stay. So does what was never the plan's: a `⏳` or `🛫` date
+  beside a `📅`, a rule Rísta cannot move, and a reminder for another day.
+  When another date is left, the task follows that one.
 - A task with no plan takes the notation of the first planned task in its
   note, and `@due(…)` when there is none.
 
