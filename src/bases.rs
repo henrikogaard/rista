@@ -6520,11 +6520,9 @@ impl Render for BaseView {
                                     // A note is named without its `.md`.
                                     let name = (cix == 0 && name_column && !cell.text.is_empty())
                                         .then(|| note_name(&cell.text).to_string());
-                                    if self
-                                        .cell_edit
-                                        .as_ref()
-                                        .is_some_and(|edit| edit.is_at(&row.path, cix))
-                                    {
+                                    if self.cell_edit.as_ref().is_some_and(|edit| {
+                                        edit.is_at(&row.path, cix, editable_prop(cix).as_deref())
+                                    }) {
                                         self.cell_field(&eff_sizes, cix, lang, cx)
                                     } else if let Some(target) = &cell.link {
                                         let target = target.clone();

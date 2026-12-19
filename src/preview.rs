@@ -3664,10 +3664,13 @@ impl MarkdownPlugin for TablePlugin {
             cols,
             row,
             col,
+            live: self.ctx.live_mode,
         };
-        // The cell that is a field right now, and the field.
+        // The cell that is a field right now, and the field. The same note
+        // in Preview beside Live shows the cell as it was.
+        let live = self.ctx.live_mode;
         let edited = TableEditing::in_window(window, self.ctx.doc_path.as_deref(), cx)
-            .filter(|editing| editable && editing.cell.start == start)
+            .filter(|editing| editable && editing.cell.start == start && editing.cell.live == live)
             .map(|editing| (editing.cell.row, editing.cell.col, editing.field.clone()));
         // Header words are bold, so allow for wide letters.
         let width = |ix: usize| {
@@ -3686,14 +3689,24 @@ impl MarkdownPlugin for TablePlugin {
                 .id(id)
                 .role(Role::Button)
                 .aria_label(label)
+                // A stop for Tab, so the menu can be had without a pointer:
+                // Return opens it under the handle.
+                .tab_index(0)
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded(px(3.))
+                .border_1()
+                .border_color(gpui::transparent_black())
                 .text_color(theme.muted_foreground)
                 .cursor_pointer()
                 .opacity(0.)
                 .hover(|s| s.opacity(1.).text_color(theme.foreground).bg(theme.muted))
+                .focus_visible(|s| {
+                    s.opacity(1.)
+                        .text_color(theme.foreground)
+                        .border_color(theme.ring)
+                })
                 .child(Icon::new(icon).size(px(11.)))
                 .on_click(move |click, window, cx| {
                     cx.stop_propagation();

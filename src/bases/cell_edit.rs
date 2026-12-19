@@ -30,8 +30,6 @@ pub(super) enum CellKind {
     List,
     /// A day, picked from the calendar or typed.
     Date,
-    /// Anything else, as YAML.
-    Yaml,
 }
 
 /// A cell of the table: the note, the column and the property it shows.
@@ -58,8 +56,10 @@ pub(super) struct CellEdit {
 }
 
 impl CellEdit {
-    pub(super) fn is_at(&self, path: &Path, col: usize) -> bool {
-        self.at.col == col && self.at.path == path
+    /// Whether the field stands in this cell. `prop` is the property the
+    /// column shows now: another view can have another one in its place.
+    pub(super) fn is_at(&self, path: &Path, col: usize, prop: Option<&str>) -> bool {
+        self.at.col == col && self.at.path == path && prop == Some(self.at.prop.as_str())
     }
 }
 
@@ -88,9 +88,35 @@ enum Start {
     /// A yes-or-no value flips without a field.
     Flip(Value),
     Edit(CellKind),
+    /// A value one line of text cannot hold: it is changed in the note.
+    Leave,
+}
+
+/// Whether a value can be shown as one line of text and written back the
+/// same. Line breaks, a mapping, a list in a list, and a list value that
+/// would come back split in two or as another type are left to the note.
+fn fits_a_field(value: &Value) -> bool {
+    let one_line = |text: &str| !text.contains(['\n', '\r']);
+    match value {
+        Value::Null | Value::Bool(_) | Value::Number(_) => true,
+        Value::String(text) => one_line(text),
+        Value::Sequence(values) => values.iter().all(|value| match value {
+            Value::Bool(_) | Value::Number(_) => true,
+            Value::String(text) => {
+                one_line(text)
+                    && items(text) == [text.as_str()]
+                    && matches!(scalar(text), Value::String(_))
+            }
+            _ => false,
+        }),
+        Value::Mapping(_) | Value::Tagged(_) => false,
+    }
 }
 
 fn start(control: PropertyControl, value: &Value) -> Start {
+    if !fits_a_field(value) {
+        return Start::Leave;
+    }
     match value {
         Value::Bool(on) => Start::Flip(Value::Bool(!on)),
         Value::Number(_) => Start::Edit(CellKind::Number),
@@ -105,7 +131,7 @@ fn start(control: PropertyControl, value: &Value) -> Start {
             PropertyControl::Date => Start::Edit(CellKind::Date),
             PropertyControl::Select | PropertyControl::Plain => Start::Edit(CellKind::Open),
         },
-        Value::Mapping(_) | Value::Tagged(_) => Start::Edit(CellKind::Yaml),
+        Value::Mapping(_) | Value::Tagged(_) => Start::Leave,
     }
 }
 
@@ -139,13 +165,27 @@ fn day_text(day: chrono::NaiveDate, was: &str) -> String {
 /// One typed value with the type it reads as: a number, yes or no, or text.
 /// A link keeps its brackets.
 fn scalar(text: &str) -> Value {
-    if text.starts_with('[') || text.starts_with('!') {
-        return Value::String(text.to_string());
+    match text {
+        "true" => return Value::Bool(true),
+        "false" => return Value::Bool(false),
+        _ => {}
     }
-    match serde_yaml::from_str::<Value>(text) {
-        Ok(value @ (Value::Bool(_) | Value::Number(_))) => value,
-        _ => Value::String(text.to_string()),
+    if plain_number(text) {
+        if let Ok(number @ Value::Number(_)) = serde_yaml::from_str::<Value>(text) {
+            return number;
+        }
     }
+    Value::String(text.to_string())
+}
+
+/// Digits as a number is written by hand: `7`, `-3`, `1.5`. A code such as
+/// `007`, and what only YAML reads as a number (`1e3`, `0x10`, `1_000`),
+/// stays the text that was typed.
+fn plain_number(text: &str) -> bool {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, "0"));
+    let all_digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    all_digits(whole) && all_digits(fraction) && (whole == "0" || !whole.starts_with('0'))
 }
 
 /// The value a field's text is written as. An empty field clears the
@@ -176,9 +216,6 @@ fn typed(kind: CellKind, text: &str) -> Value {
             } else {
                 Value::Sequence(items)
             }
-        }
-        CellKind::Yaml => {
-            serde_yaml::from_str(text).unwrap_or_else(|_| Value::String(text.to_string()))
         }
     }
 }
@@ -350,12 +387,12 @@ impl BaseView {
         self.open_cell(at, true, window, cx);
     }
 
-    /// Gives a cell the field. `false` when it has none: a yes-or-no value,
-    /// which only a click (`flip`) changes.
+    /// Gives a cell the field. `false` when it gets none: a yes-or-no value,
+    /// which only a click changes, and a value that is changed in the note.
     fn open_cell(
         &mut self,
         at: CellAt,
-        flip: bool,
+        clicked: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -384,14 +421,20 @@ impl BaseView {
             .control_for(&at.prop, &value);
         let kind = match start(control, &value) {
             Start::Flip(value) => {
-                if flip {
+                if clicked {
                     self.write(&at, value, window, cx);
+                }
+                return false;
+            }
+            Start::Leave => {
+                if clicked {
+                    self.leave_to_the_note(&at, cx);
                 }
                 return false;
             }
             Start::Edit(kind) => kind,
         };
-        let raw = properties::display_value(&value);
+        let mut raw = properties::display_value(&value);
         let choices = match kind {
             CellKind::Text | CellKind::Open | CellKind::List => {
                 column_choices(&self.computed(cx).rows, at.col)
@@ -420,6 +463,8 @@ impl BaseView {
                 field.set_value(raw.clone(), window, cx);
                 field.focus(window, cx);
             });
+            // What the field holds is what "unchanged" is measured against.
+            raw = self.cell_input.read(cx).value().to_string();
         }
         self.cell_edit = Some(CellEdit {
             at,
@@ -432,6 +477,32 @@ impl BaseView {
         });
         cx.notify();
         true
+    }
+
+    /// A click on a value a field cannot hold says where to change it.
+    fn leave_to_the_note(&mut self, at: &CellAt, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let path = at.path.clone();
+        workspace.update(cx, |ws, cx| {
+            let language = ws.language();
+            ws.note_action(
+                language.pick(
+                    format!(
+                        "{} has several lines or parts. Change it in the note.",
+                        at.prop
+                    ),
+                    format!(
+                        "{} har flere linjer eller deler. Endre det i notatet.",
+                        at.prop
+                    ),
+                ),
+                language.text("Open", "Åpne"),
+                move |ws, window, cx| ws.open_document_pub(path.clone(), window, cx),
+                cx,
+            );
+        });
     }
 
     /// What the open cell would be written as: the field's text, or the day
@@ -779,9 +850,9 @@ impl BaseView {
 mod tests {
     // Not `super::*`: the GPUI glob import there shadows `#[test]`.
     use super::{
-        column_choices, day_text, offered, start, step_from, typed, with_choice, Cell, CellAt,
-        CellKind, Grid, Lit, PathBuf, PropertyControl, Row, Start, Step, Value, CHOICE_CHARS,
-        OFFERED, SELECT_VALUES,
+        column_choices, day_text, offered, scalar, start, step_from, typed, with_choice, Cell,
+        CellAt, CellKind, Grid, Lit, PathBuf, PropertyControl, Row, Start, Step, Value,
+        CHOICE_CHARS, OFFERED, SELECT_VALUES,
     };
 
     fn cell(lit: Lit) -> Cell {
@@ -854,6 +925,53 @@ mod tests {
     }
 
     #[test]
+    fn a_value_one_line_cannot_hold_is_left_to_the_note() {
+        let plain = PropertyControl::Plain;
+        let list = |values: &[Value]| Value::Sequence(values.to_vec());
+        // Line breaks would be lost in a field.
+        assert_eq!(start(plain, &text("first\nsecond")), Start::Leave);
+        assert_eq!(start(plain, &list(&[text("a\nb")])), Start::Leave);
+        let mapping: Value = serde_yaml::from_str("a: 1\nb: 2").unwrap();
+        assert_eq!(start(plain, &mapping), Start::Leave);
+        assert_eq!(start(plain, &list(&[mapping])), Start::Leave);
+        assert_eq!(start(plain, &list(&[list(&[text("a")])])), Start::Leave);
+        // A comma in a value would split it in two on the way back.
+        assert_eq!(start(plain, &list(&[text("Oslo, Norway")])), Start::Leave);
+        // Text that reads as a number or yes-or-no would change its type.
+        assert_eq!(start(plain, &list(&[text("2024")])), Start::Leave);
+        assert_eq!(start(plain, &list(&[text("true")])), Start::Leave);
+        assert_eq!(start(plain, &list(&[text("")])), Start::Leave);
+        // What comes back the same gets the field.
+        assert_eq!(
+            start(
+                plain,
+                &list(&[
+                    text("sea"),
+                    Value::Number(3.into()),
+                    text("[[Ferry, the last]]"),
+                    text("007"),
+                ])
+            ),
+            Start::Edit(CellKind::List)
+        );
+    }
+
+    #[test]
+    fn only_a_number_written_by_hand_is_a_number() {
+        assert_eq!(scalar("7"), Value::Number(7.into()));
+        assert_eq!(scalar("-3"), Value::Number((-3).into()));
+        assert_eq!(scalar("1.50"), Value::Number(1.5.into()));
+        assert_eq!(scalar("0"), Value::Number(0.into()));
+        for kept in [
+            "007", "1e3", "0x10", "1_000", "+4", ".5", "5.", "-", "1.2.3", "True", "~",
+        ] {
+            assert_eq!(scalar(kept), text(kept), "{kept}");
+        }
+        assert_eq!(scalar("true"), Value::Bool(true));
+        assert_eq!(scalar("false"), Value::Bool(false));
+    }
+
+    #[test]
     fn typed_text_keeps_the_type_the_value_had() {
         assert_eq!(typed(CellKind::Text, " 12 "), text("12"));
         assert_eq!(typed(CellKind::Text, "true"), text("true"));
@@ -867,7 +985,6 @@ mod tests {
             CellKind::Number,
             CellKind::List,
             CellKind::Date,
-            CellKind::Yaml,
         ] {
             assert_eq!(typed(kind, "  "), Value::Null, "{kind:?}");
         }

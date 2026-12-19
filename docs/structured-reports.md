@@ -28,7 +28,9 @@ back, and Escape leaves the value as it was. A column with a few values offers
 them under the cell. A list takes its values with commas between them, a date
 opens the day picker, and a tick box changes with one click. An emptied cell
 removes the property from the note. Names, file fields and formulas are worked
-out from the notes and cannot be written.
+out from the notes and cannot be written. A value with several lines, a
+mapping, and a list whose values hold a comma or a list are changed in the
+note: a click says so and offers to open it.
 
 A file field is named in words, such as Modified for `file.mtime`, unless the
 file gives it a name under `properties`. A filter the app wrote reads as a

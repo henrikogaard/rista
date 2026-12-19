@@ -23,6 +23,8 @@ pub(crate) struct TableCell {
     /// The row, counted from the heading row, and the column.
     pub row: usize,
     pub col: usize,
+    /// Drawn in Live, not in Preview: the same note can be on show in both.
+    pub live: bool,
 }
 
 impl TableCell {
@@ -37,11 +39,22 @@ impl TableCell {
     }
 }
 
+/// Whether a field's text goes to its cell: only text that changed, and only
+/// into a cell that still holds what the field was opened on. A table that
+/// moved under the field is left as it is, since the line and column would
+/// name another cell by now.
+fn writes(was: &str, now: Option<&str>, typed: &str) -> bool {
+    typed != was && now == Some(was)
+}
+
 /// The cell being edited in a window, for the plugin that draws the table.
 pub(crate) struct TableEditing {
     pub window: WindowId,
     pub cell: TableCell,
     pub field: Entity<InputState>,
+    /// What the cell held when it became a field. The field is only
+    /// written back to a cell that still holds it.
+    was: String,
     doc: WeakEntity<Document>,
 }
 
@@ -62,6 +75,8 @@ impl TableEditing {
             .0
             .iter()
             .find(|editing| editing.window == id)
+            // A note that was closed has no cell to show a field in.
+            .filter(|editing| editing.doc.upgrade().is_some())
             .filter(|editing| match (&editing.cell.path, path) {
                 (Some(edited), Some(drawn)) => edited == drawn,
                 _ => true,
@@ -126,15 +141,17 @@ impl Workspace {
             return;
         };
         self.peek = None;
+        // The note escapes a pipe in a cell; the field shows the pipe.
+        let was = text.replace("\\|", "|");
         self.table_input.update(cx, |field, cx| {
-            // The note escapes a pipe in a cell; the field shows the pipe.
-            field.set_value(text.replace("\\|", "|"), window, cx);
+            field.set_value(was.clone(), window, cx);
             field.focus(window, cx);
         });
         let editing = TableEditing {
             window: window.window_handle().window_id(),
             cell,
             field: self.table_input.clone(),
+            was,
             doc: doc.downgrade(),
         };
         cx.default_global::<Editing>().0.push(editing);
@@ -155,11 +172,10 @@ impl Workspace {
         let line = table_edit::line_of(editing.cell.start, editing.cell.row);
         let text = self.table_input.read(cx).value().trim().to_string();
         doc.update(cx, |doc, cx| {
-            let was = doc
+            let now = doc
                 .table_cell_text(line, editing.cell.col, cx)
-                .map(|was| was.replace("\\|", "|"));
-            // A table that moved under the field is left as it is.
-            if was.is_some_and(|was| was != text) {
+                .map(|now| now.replace("\\|", "|"));
+            if writes(&editing.was, now.as_deref(), &text) {
                 doc.set_table_cell(line, editing.cell.col, &text, window, cx);
             }
         });
@@ -184,11 +200,18 @@ impl Workspace {
                 self.begin_table_cell(TableCell { row, col, ..cell }, window, cx);
             }
             None if step == Step::Right => {
-                let Some(doc) = doc else {
+                // The new row is written like the others: with the table's
+                // indent and its columns lined up.
+                let (start, last) = (cell.start, cell.last_line());
+                let added = doc.is_some_and(|doc| {
+                    doc.update(cx, |doc, cx| {
+                        doc.change_table(start, last, TableChange::RowBelow(rows - 1), window, cx)
+                    })
+                });
+                if !added {
+                    self.refocus(window, cx);
                     return;
-                };
-                let last = cell.last_line();
-                doc.update(cx, |doc, cx| doc.add_table_row(last, cell.cols, window, cx));
+                }
                 let next = TableCell {
                     row: rows,
                     col: 0,
@@ -345,7 +368,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{PathBuf, TableCell};
+    use super::{writes, PathBuf, TableCell};
 
     fn cell(start: usize, end: usize) -> TableCell {
         TableCell {
@@ -355,7 +378,22 @@ mod tests {
             cols: 2,
             row: 0,
             col: 0,
+            live: true,
         }
+    }
+
+    #[test]
+    fn a_field_is_written_only_to_the_cell_it_was_opened_on() {
+        assert!(writes("mast", Some("mast"), "mast and boom"));
+        // Nothing typed, nothing written.
+        assert!(!writes("mast", Some("mast"), "mast"));
+        // Lines moved under the field: another cell is on that line now.
+        assert!(!writes("mast", Some("rocks"), "mast and boom"));
+        // The line or the column is gone.
+        assert!(!writes("mast", None, "mast and boom"));
+        // An empty cell takes text, and a cell can be emptied.
+        assert!(writes("", Some(""), "new"));
+        assert!(writes("mast", Some("mast"), ""));
     }
 
     #[test]

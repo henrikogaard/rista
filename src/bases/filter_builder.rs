@@ -14,12 +14,12 @@ const LIST_HEIGHT: f32 = 224.;
 pub(super) fn filter_columns(all: &[String], shown: &[String]) -> Vec<String> {
     let bare = |column: &str| column.strip_prefix("note.").unwrap_or(column).to_string();
     let shown: Vec<String> = shown.iter().map(|column| bare(column)).collect();
-    let mut first: Vec<String> = shown
-        .iter()
-        .filter(|column| all.contains(column))
-        .cloned()
-        .collect();
-    first.dedup();
+    let mut first: Vec<String> = Vec::new();
+    for column in shown.iter().filter(|column| all.contains(column)) {
+        if !first.contains(column) {
+            first.push(column.clone());
+        }
+    }
     let rest = all.iter().filter(|column| !first.contains(column)).cloned();
     first.clone().into_iter().chain(rest).collect()
 }
@@ -86,6 +86,7 @@ impl BaseView {
         cx: &mut Context<Self>,
     ) {
         if open && !self.filter_open {
+            self.filter_prop = None;
             self.filter_op = 0;
             self.filter_value
                 .update(cx, |value, cx| value.set_value("", window, cx));

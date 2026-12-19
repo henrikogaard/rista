@@ -486,6 +486,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The field is in the tree: F2 there keeps what is typed.
+        if self.tree_rename.is_some() {
+            return;
+        }
         let tree = self.vault.read(cx).tree.read(cx);
         if let Some(entry) = tree.selected_entry().filter(|entry| !entry.is_disabled()) {
             let path = PathBuf::from(entry.item().id.as_str());

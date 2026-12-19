@@ -1684,10 +1684,15 @@ impl Document {
             let mut to = text.len();
             let mut lines = Vec::new();
             let mut at = 0usize;
+            // A note with Windows line ends keeps them.
+            let mut end_of_line = "\n";
             for (ix, line) in text.split_inclusive('\n').enumerate() {
                 let number = ix + 1;
                 if number == start {
                     from = Some(at);
+                    if line.ends_with("\r\n") {
+                        end_of_line = "\r\n";
+                    }
                 }
                 if (start..=end).contains(&number) {
                     lines.push(line.trim_end_matches(['\n', '\r']));
@@ -1702,7 +1707,7 @@ impl Document {
                 return false;
             };
             editor.set_selected_range(from..to, cx);
-            editor.replace(changed.join("\n"), window, cx);
+            editor.replace(changed.join(end_of_line), window, cx);
             true
         })
     }
