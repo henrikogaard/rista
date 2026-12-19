@@ -36,7 +36,7 @@ The desktop app is built in Rust with GPUI.
 - Choose **Create vault…** (`⌘⇧N`) to make a new folder, **Open vault…**
   (`⌘⇧O`) to use an existing folder or select a recent vault. In a vault,
   `⌘N` opens an empty note and `⌘⇧N` makes a subfolder. If Rísta finds
-  compatible Obsidian settings, [preview or skip the import](docs/vault-settings-import.md).
+  compatible Obsidian settings, [review or skip the import](docs/vault-settings-import.md).
 - Choose **Open file…** (`⌘O`) for one document. You can also open Markdown
   files from Finder.
 
@@ -270,7 +270,7 @@ sharing a note.
 - Right-click any folder → **Open terminal here**.
 - Uses your own shell, prompt, and configuration — nothing is rewritten.
 - Add your own commands and tool launchers with reloadable JSON extensions,
-  then run them on any file or folder from **Tools here…**.
+  then run them on any file or folder from **Run tool here…**.
 
 ### Make it yours
 

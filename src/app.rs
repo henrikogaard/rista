@@ -347,6 +347,8 @@ pub struct Workspace {
     plugin_listing: Option<plugin_panel::Listing>,
     settings_view: Entity<SettingsView>,
     settings_sheet: Option<(FocusHandle, WeakFocusHandle)>,
+    /// The gallery palette and side to choose again after a preview on the note.
+    pub(crate) gallery_return: Option<(String, usize)>,
     rename_input: Entity<InputState>,
     /// The file or folder being renamed in its row of the tree.
     tree_rename: Option<PathBuf>,
@@ -521,6 +523,23 @@ impl TagNode {
     }
 }
 
+/// The open tasks of one note, in the order they are written.
+fn note_tasks(
+    tasks: &[crate::properties::VaultTask],
+    note: Option<&Path>,
+) -> Vec<crate::properties::VaultTask> {
+    let Some(note) = note else {
+        return Vec::new();
+    };
+    let mut tasks: Vec<_> = tasks
+        .iter()
+        .filter(|task| task.path == note)
+        .cloned()
+        .collect();
+    tasks.sort_by_key(|task| task.line);
+    tasks
+}
+
 /// Insert `count` at the leaf of `segs`, creating intermediate nodes.
 fn tag_insert(
     nodes: &mut std::collections::BTreeMap<String, TagNode>,
@@ -567,7 +586,8 @@ enum PaletteEntry {
     File(PathBuf),
     Heading(usize),
     Command(PaletteCmd),
-    Tool(crate::extensions::Launcher),
+    /// A tool and, when it was asked for there, the file or folder to run it on.
+    Tool(crate::extensions::Launcher, Option<PathBuf>),
     Plugin(plugin_panel::Invocation),
     Setting(crate::settings_panel::Target),
 }
@@ -2188,6 +2208,7 @@ impl Workspace {
             plugin_listing: None,
             settings_view,
             settings_sheet: None,
+            gallery_return: None,
             rename_input,
             tree_rename: None,
             tree_rename_input,
@@ -8570,8 +8591,12 @@ impl Workspace {
             })
             .collect();
         if developer_tools {
-            self.palette_sections
-                .push(tools.into_iter().map(PaletteEntry::Tool).collect());
+            self.palette_sections.push(
+                tools
+                    .into_iter()
+                    .map(|tool| PaletteEntry::Tool(tool, None))
+                    .collect(),
+            );
         }
         let mut settings =
             crate::settings_panel::entries(language, |id| crate::hotkeys::shortcut(cx, id));
@@ -8712,7 +8737,9 @@ impl Workspace {
             Some(PaletteEntry::File(path)) => self.open_document(path, window, cx),
             Some(PaletteEntry::Heading(line)) => self.jump_section(line, window, cx),
             Some(PaletteEntry::Command(cmd)) => self.run_command(cmd, window, cx),
-            Some(PaletteEntry::Tool(tool)) => self.confirm_tool(tool, window, cx),
+            Some(PaletteEntry::Tool(tool, context)) => {
+                self.confirm_tool_in(tool, context, window, cx)
+            }
             Some(PaletteEntry::Plugin(invocation)) => self.run_plugin(invocation, window, cx),
             Some(PaletteEntry::Setting(target)) => {
                 let workspace = cx.entity();
@@ -9123,13 +9150,14 @@ impl Workspace {
                 window,
                 cx,
             ),
-            PaletteCmd::AssessVault => self.show_vault_settings_import(false, true, window, cx),
-            PaletteCmd::ExportSite => self.defer_dialog(Self::open_site_export, window, cx),
-            PaletteCmd::ImportVaultSettings => {
-                self.show_vault_settings_import(false, false, window, cx)
+            PaletteCmd::AssessVault | PaletteCmd::ImportVaultSettings => {
+                self.open_care(Some(vault_care::Part::Compatibility), window, cx)
             }
+            PaletteCmd::ExportSite => self.defer_dialog(Self::open_site_export, window, cx),
             PaletteCmd::ToggleTheme => self.on_toggle_theme(&ToggleTheme, window, cx),
-            PaletteCmd::ThemeGallery => self.defer_dialog(theme::gallery::open, window, cx),
+            PaletteCmd::ThemeGallery => {
+                self.settings_page(crate::settings_panel::Target::GALLERY, window, cx)
+            }
             PaletteCmd::Quit => window.dispatch_action(Quit.boxed_clone(), cx),
         }
     }
@@ -9285,26 +9313,49 @@ impl Workspace {
                 {
                     return;
                 }
-                this.show_vault_settings_import(true, false, window, cx);
+                this.offer_vault_settings(window, cx);
             });
         });
     }
 
-    fn show_vault_settings_import(
-        &mut self,
-        first_offer: bool,
-        scan: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // The compatibility check is a part of the Maintenance page.
-        if scan && !first_offer {
-            self.open_care(Some(vault_care::Part::Compatibility), window, cx);
+    /// A vault that brings settings of its own says so once, the first time
+    /// it opens. The offer waits above the status bar and takes no keyboard.
+    fn offer_vault_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(plan) = self.vault_import_plan(true, window, cx) else {
             return;
-        }
-        if let Some(plan) = self.vault_import_plan(first_offer, window, cx) {
-            self.show_vault_import_preview(plan, first_offer, scan, window, cx);
-        }
+        };
+        self.persist_vault_import_dismissal(&plan.root, cx);
+        let (message, label) = match plan.preview.len() {
+            0 => (
+                self.tr(
+                    "This vault was set up in Obsidian. Maintenance shows what Rísta reads differently.",
+                    "Dette hvelvet er satt opp i Obsidian. Vedlikehold viser hva Rísta leser annerledes.",
+                )
+                .to_string(),
+                self.tr("Check", "Sjekk"),
+            ),
+            1 => (
+                self.tr(
+                    "This vault has one Obsidian setting Rísta can use.",
+                    "Dette hvelvet har én Obsidian-innstilling Rísta kan bruke.",
+                )
+                .to_string(),
+                self.tr("Review", "Se gjennom"),
+            ),
+            count => (
+                self.settings.language.pick(
+                    format!("This vault has {count} Obsidian settings Rísta can use."),
+                    format!("Dette hvelvet har {count} Obsidian-innstillinger Rísta kan bruke."),
+                ),
+                self.tr("Review", "Se gjennom"),
+            ),
+        };
+        self.note_offer(
+            message,
+            label,
+            |this, window, cx| this.open_care(Some(vault_care::Part::Compatibility), window, cx),
+            cx,
+        );
     }
 
     /// What this vault's own settings would change here. A vault that
@@ -9770,6 +9821,22 @@ impl Workspace {
     pub(crate) fn editing_app_defaults(&self, cx: &App) -> bool {
         self.vault.read(cx).root.is_none()
             || (self.settings_sheet.is_some() && self.settings_view.read(cx).app_defaults)
+    }
+
+    /// The settings window is open on the app defaults, not on this vault.
+    pub(crate) fn settings_on_app_defaults(&self, cx: &App) -> bool {
+        self.settings_sheet.is_some() && self.settings_view.read(cx).app_defaults
+    }
+
+    /// Put the open settings window on the app defaults, as it was before
+    /// something closed it for a moment.
+    pub(crate) fn edit_app_defaults(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_sheet.is_none() || self.vault.read(cx).root.is_none() {
+            return;
+        }
+        let settings = self.settings.clone();
+        self.settings_view
+            .update(cx, |view, cx| view.set_scope(true, &settings, window, cx));
     }
 
     pub(crate) fn preference_settings<'a>(&'a self, cx: &'a App) -> &'a Settings {
@@ -12711,12 +12778,17 @@ impl Workspace {
             })
     }
 
-    /// Open `- [ ]` checkboxes vault-wide — click opens the note at
-    /// the task's line.
+    /// Open `- [ ]` checkboxes of the note in front. A click goes to the
+    /// task's line.
     fn render_tasks(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let ui = Metrics::get(cx);
-        let tasks = self.vault.read(cx).tasks.clone();
+        // The Tasks page lists the vault. This panel follows the note in front.
+        let note = self.active_doc().map(|doc| doc.read(cx).path.clone());
+        let tasks = note_tasks(&self.vault.read(cx).tasks, note.as_deref());
+        let today = chrono::Local::now().date_naive();
+        let language = self.settings.language;
+        let all = self.tr("All tasks", "Alle oppgaver");
 
         v_flex()
             .w_full()
@@ -12730,7 +12802,8 @@ impl Workspace {
                         Button::new("tasks-agenda")
                             .ghost()
                             .small()
-                            .label(self.tr("Agenda", "Agenda"))
+                            .label(all)
+                            .accessibility_label(all)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.show_agenda(window, cx);
@@ -12751,17 +12824,18 @@ impl Workspace {
                         .w_full()
                         .children(tasks.iter().enumerate().map(|(ix, task)| {
                             let path = task.path.clone();
-                            let note = task
-                                .path
-                                .file_stem()
-                                .map(|s| s.to_string_lossy().to_string())
-                                .unwrap_or_default();
                             let line = task.line;
                             let (raw, _) = crate::task_plan::split(&task.text);
                             let mut title = crate::daily_carryover::display_text(raw);
-                            let due = task
-                                .plan
-                                .map(|plan| format!("{} {}", self.tr("Due", "Frist"), plan.due));
+                            let due = task.plan.map(|plan| {
+                                let day = crate::workspace_design::day_in_phrase(
+                                    plan.due, today, language,
+                                );
+                                (
+                                    format!("{} {day}", self.tr("Due", "Frist")),
+                                    plan.due < today,
+                                )
+                            });
 
                             if title.is_empty() {
                                 title = self.tr("Empty task", "Tom oppgave").into();
@@ -12770,9 +12844,10 @@ impl Workspace {
                                 .id(("task-row", ix))
                                 .named_action(
                                     format!(
-                                        "{title} · {} {note}{}",
-                                        self.tr("From", "Fra"),
-                                        due.as_ref().map(|d| format!(" · {d}")).unwrap_or_default()
+                                        "{title}{}",
+                                        due.as_ref()
+                                            .map(|(due, _)| format!(" · {due}"))
+                                            .unwrap_or_default()
                                     ),
                                     theme.ring,
                                 )
@@ -12826,29 +12901,18 @@ impl Workspace {
                                                         })
                                                         .child(title),
                                                 )
-                                                .child(
-                                                    h_flex()
-                                                        .items_center()
-                                                        .w_full()
-                                                        .gap_1()
-                                                        .text_size(ui.caption)
-                                                        .text_color(theme.muted_foreground)
-                                                        .child(
-                                                            Icon::new(assets::IconName::FileText)
-                                                                .size_3()
-                                                                .flex_none(),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .flex_1()
-                                                                .min_w_0()
-                                                                .truncate()
-                                                                .child(note),
-                                                        )
-                                                        .when_some(due, |row, due| {
-                                                            row.child(div().flex_none().child(due))
-                                                        }),
-                                                ),
+                                                .when_some(due, |column, (due, late)| {
+                                                    column.child(
+                                                        div()
+                                                            .text_size(ui.caption)
+                                                            .text_color(if late {
+                                                                theme.danger
+                                                            } else {
+                                                                theme.muted_foreground
+                                                            })
+                                                            .child(due),
+                                                    )
+                                                }),
                                         ),
                                 )
                                 .hover(|s| s.bg(theme.muted.opacity(0.5)))
@@ -12876,7 +12940,17 @@ impl Workspace {
                         div()
                             .text_caption()
                             .text_color(theme.muted_foreground)
-                            .child(self.tr("No open tasks", "Ingen åpne oppgaver")),
+                            .child(if note.is_some() {
+                                self.tr(
+                                    "No open tasks in this note",
+                                    "Ingen åpne oppgaver i dette notatet",
+                                )
+                            } else {
+                                self.tr(
+                                    "Open a note to see its tasks",
+                                    "Åpne et notat for å se oppgavene i det",
+                                )
+                            }),
                     ),
                 )
             })
@@ -17432,6 +17506,27 @@ mod import_tests {
         let sub = TreeItem::new("/nonexistent/sub", "sub").children([leaf_a, leaf_b]);
         let root = TreeItem::new("/nonexistent/root", "root").children([sub, leaf_c]);
         assert_eq!(super::folder_note_count(&root), 3);
+    }
+
+    #[test]
+    fn the_tasks_panel_lists_only_the_note_in_front_in_written_order() {
+        let task = |path: &str, line| crate::properties::VaultTask {
+            path: path.into(),
+            line,
+            text: format!("{path} {line}"),
+            plan: None,
+        };
+        let tasks = [task("/v/a.md", 9), task("/v/b.md", 2), task("/v/a.md", 4)];
+        let lines = |note: Option<&str>| -> Vec<usize> {
+            super::note_tasks(&tasks, note.map(std::path::Path::new))
+                .iter()
+                .map(|task| task.line)
+                .collect()
+        };
+        assert_eq!(lines(Some("/v/a.md")), [4, 9]);
+        assert_eq!(lines(Some("/v/b.md")), [2]);
+        assert!(lines(Some("/v/c.md")).is_empty());
+        assert!(lines(None).is_empty());
     }
 
     #[test]

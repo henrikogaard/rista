@@ -1,8 +1,9 @@
 # Theme gallery
 
-Open a note and press **⌘K → Theme gallery…** (**Temagalleri…**). The gallery
-reads local JSON files and includes three examples. There is no account,
-network request, upload or automatic update.
+Open a note and press **⌘K → Theme gallery…** (**Temagalleri…**), or open
+**Settings → Appearance → Theme gallery → Browse…**. The gallery is a page of
+[Settings](settings.md). It reads local JSON files and includes three
+examples. There is no account, network request, upload or automatic update.
 
 1. Search by name, creator or licence. Choose **Night** or **Day** and a
    style. The cards show supported appearances. In the search field, use
@@ -10,15 +11,18 @@ network request, upload or automatic update.
    to reach filters, variants and actions.
 2. Compare prose, links, controls, code and contrast in the sample.
    Press **Enter** in search or choose **Preview on note** to try the
-   palette across all open notes in the window. Switch variants in the floating bar.
-   **Back to gallery** restores your colours and keeps the results.
-   **Escape** or **Cancel** restores your colours and closes the gallery.
+   palette across all open notes in the window. Settings steps aside and a
+   small bar stays under the note. Switch variants in the bar.
+   **Back to gallery** restores your colours and returns to the same theme
+   in Settings. **Escape** or **Cancel** restores your colours and closes
+   the bar.
    Preview leaves the note and saved preferences alone. Enabled
    [style snippets](style-snippets.md) still apply.
 3. **Install** adds all supported variants to Settings. **Use Day** or
    **Use Night** selects that appearance and palette in the current settings
-   scope. The other palette stays selected for its own appearance. You can
-   return to **System** in Settings.
+   scope. The other palette stays selected for its own appearance. The
+   palette is then listed with your others under **Appearance**, where you
+   can also return to **System**.
 4. Reopen the gallery after adding a newer file. **Update** keeps one
    previous revision. **Revert** restores it even without the original
    listing. **Remove…** asks before removing all managed variants of the

@@ -3,7 +3,9 @@
 //!
 //! A note leaves by itself. A problem stays until it is put away, because
 //! the thing the person asked for did not happen and they may not have been
-//! looking.
+//! looking. An offer is something the app found and nobody asked for: it
+//! waits without a clock, also while the person writes, and leaves when it is
+//! answered or closed.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -21,6 +23,14 @@ use gpui_kit::*;
 pub(crate) enum Tone {
     Note,
     Problem,
+    Offer,
+}
+
+impl Tone {
+    /// Whether the message leaves when the person writes on.
+    fn settles(self) -> bool {
+        self == Tone::Note
+    }
 }
 
 type Run = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
@@ -54,7 +64,7 @@ impl Toast {
     /// How long the card stays. `None` keeps it until it is put away.
     fn shown_for(&self) -> Option<Duration> {
         match self.tone {
-            Tone::Problem => None,
+            Tone::Problem | Tone::Offer => None,
             Tone::Note => {
                 let read = super::reading_time(&self.message);
                 Some(if self.action.is_some() {
@@ -67,13 +77,25 @@ impl Toast {
     }
 }
 
-/// The problem to bring back when the new card leaves. A note that covers an
-/// open problem keeps it. A new problem takes the place of an older one.
-fn held(before: Option<Toast>, held: Option<Toast>, new_stays: bool) -> Option<Toast> {
-    if new_stays {
+/// The card to bring back when the new one leaves. A note or an offer that
+/// covers an open problem keeps it. A new problem takes the place of an older
+/// one.
+fn held(before: Option<Toast>, held: Option<Toast>, new_problem: bool) -> Option<Toast> {
+    if new_problem {
         return None;
     }
     before.filter(Toast::stays).or(held)
+}
+
+/// The card shown and the card held once an offer among them is answered.
+/// A card the offer covered comes back, as when the offer is closed.
+fn without_offer(shown: Option<Toast>, held: Option<Toast>) -> (Option<Toast>, Option<Toast>) {
+    let offer = |toast: &Toast| toast.tone == Tone::Offer;
+    let held = held.filter(|toast| !offer(toast));
+    match shown {
+        Some(toast) if offer(&toast) => (held, None),
+        shown => (shown, held),
+    }
 }
 
 impl Workspace {
@@ -104,13 +126,28 @@ impl Workspace {
         self.show_toast(toast, cx);
     }
 
+    /// Offer something the app found by itself. The card waits to be answered
+    /// or closed, also while the person writes.
+    pub(crate) fn note_offer(
+        &mut self,
+        message: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+        run: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let mut toast = Toast::new(message, Tone::Offer);
+        toast.action = Some((label.into(), Rc::new(run)));
+        self.show_toast(toast, cx);
+    }
+
     /// A bumped epoch keeps an older timer from clearing a newer card.
     fn show_toast(&mut self, toast: Toast, cx: &mut Context<Self>) {
         self.status_epoch += 1;
         let epoch = self.status_epoch;
         let shown = toast.shown_for();
+        let toast_tone = toast.tone;
         let before = self.status_note.replace(toast);
-        self.status_held = held(before, self.status_held.take(), shown.is_none());
+        self.status_held = held(before, self.status_held.take(), toast_tone == Tone::Problem);
         if let Some(shown) = shown {
             cx.spawn(async move |this: WeakEntity<Self>, cx| {
                 smol::Timer::after(shown).await;
@@ -134,15 +171,32 @@ impl Workspace {
         self.status_note = self.status_held.take();
     }
 
-    /// Writing on puts a note away. A problem waits to be read.
+    /// Writing on puts a note away. A problem waits to be read, and an
+    /// offer for an answer: it is made once, so it must not be typed past.
     pub(super) fn settle_note(&mut self) {
         if self
             .status_note
             .as_ref()
-            .is_some_and(|toast| !toast.stays())
+            .is_some_and(|toast| toast.tone.settles())
         {
             self.put_note_away();
         }
+    }
+
+    /// What an offer pointed to has been opened another way, so the offer is
+    /// answered: it leaves, also from under a note that covers it.
+    pub(super) fn offer_answered(&mut self) {
+        // The card that returns must not meet an older timer. A note that
+        // covers the offer keeps its own.
+        if self
+            .status_note
+            .as_ref()
+            .is_some_and(|toast| toast.tone == Tone::Offer)
+        {
+            self.status_epoch += 1;
+        }
+        (self.status_note, self.status_held) =
+            without_offer(self.status_note.take(), self.status_held.take());
     }
 
     /// Nothing said so far concerns what is open now.
@@ -157,6 +211,7 @@ impl Workspace {
         let theme = cx.theme();
         let language = self.settings.language;
         let problem = toast.tone == Tone::Problem;
+        let stays = toast.stays();
         let dismiss = || {
             cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.put_note_away();
@@ -177,7 +232,7 @@ impl Workspace {
                     .occlude()
                     .max_w(px(520.))
                     .pl(ui.inset)
-                    .pr(if problem || toast.action.is_some() {
+                    .pr(if stays || toast.action.is_some() {
                         px(6.)
                     } else {
                         ui.inset
@@ -232,7 +287,7 @@ impl Workspace {
                                 })),
                         )
                     })
-                    .when(problem, |card| {
+                    .when(stays, |card| {
                         card.child(
                             Button::new("status-dismiss")
                                 .ghost()
@@ -249,7 +304,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{held, Toast, Tone, ACTION_TIME};
+    use super::{held, without_offer, Toast, Tone, ACTION_TIME};
     use std::rc::Rc;
 
     #[test]
@@ -271,6 +326,42 @@ mod tests {
         assert_eq!(text(held(note(), None, false)), None);
         assert_eq!(text(held(problem(), None, true)), None);
         assert_eq!(text(held(note(), problem(), true)), None);
+    }
+
+    #[test]
+    fn an_offer_waits_without_closing_the_problem_under_it() {
+        let offer = Toast::new("Settings found", Tone::Offer);
+        assert_eq!(offer.shown_for(), None);
+        // Writing on puts a note away, and neither an offer nor a problem.
+        assert!(Tone::Note.settles());
+        assert!(!Tone::Offer.settles() && !Tone::Problem.settles());
+        let problem = Some(Toast::new("Could not save", Tone::Problem));
+        // The offer is not a problem, so the problem it covers is kept.
+        let kept = held(problem, None, offer.tone == Tone::Problem);
+        assert_eq!(
+            kept.map(|toast| toast.message.to_string()).as_deref(),
+            Some("Could not save")
+        );
+    }
+
+    #[test]
+    fn an_answered_offer_leaves_from_on_top_and_from_under_a_note() {
+        let offer = || Some(Toast::new("Settings found", Tone::Offer));
+        let note = || Some(Toast::new("Saved", Tone::Note));
+        let problem = || Some(Toast::new("Could not save", Tone::Problem));
+        let said = |toast: &Option<Toast>| toast.as_ref().map(|toast| toast.message.to_string());
+        // On top of a problem: the problem comes back.
+        let (shown, held) = without_offer(offer(), problem());
+        assert_eq!(said(&shown).as_deref(), Some("Could not save"));
+        assert!(held.is_none());
+        // Under a note: the note stays, and nothing returns after it.
+        let (shown, held) = without_offer(note(), offer());
+        assert_eq!(said(&shown).as_deref(), Some("Saved"));
+        assert!(held.is_none());
+        // With no offer, both cards are as they were.
+        let (shown, held) = without_offer(note(), problem());
+        assert_eq!(said(&shown).as_deref(), Some("Saved"));
+        assert_eq!(said(&held).as_deref(), Some("Could not save"));
     }
 
     #[test]

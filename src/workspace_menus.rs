@@ -537,6 +537,8 @@ fn file_menu(
             move |this, _, cx| this.duplicate_file(path.clone(), cx),
         ))
     })
+    // What goes to the clipboard is a group of its own.
+    .separator()
     .item({
         let path = path.clone();
         menu_row(
@@ -580,8 +582,8 @@ fn file_menu(
             ))
             .item(menu_row(
                 view,
-                IconName::Blocks,
-                language.text("Tools here…", "Verktøy her…"),
+                IconName::Wrench,
+                language.text("Run tool here…", "Kjør verktøy her…"),
                 move |this, window, cx| this.open_tools_for(Some(tools.clone()), window, cx),
             ))
             .when(is_folder, |menu| {

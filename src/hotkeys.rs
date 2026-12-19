@@ -518,8 +518,8 @@ const ACTION_COMMANDS: &[CommandSpec] = &[
     ),
     action_command!(
         "open_tools",
-        "Open tools",
-        "Åpne verktøy",
+        "Run a tool…",
+        "Kjør et verktøy…",
         None,
         None,
         OpenTools

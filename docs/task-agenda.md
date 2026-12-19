@@ -18,9 +18,10 @@ task with a backlink at the destination.
 
 ## Find and change tasks
 
-Open **Tasks** in the sidebar, **Task agenda** from the palette or **Agenda**
-in the Tasks inspector. The agenda is a page beside your notes, so it stays
-open while you work through it. **Today**, **Overdue** and **Upcoming**
+Open **Tasks** in the sidebar, **Task agenda** from the palette or **All
+tasks** in the Tasks inspector. The inspector itself lists the open tasks of
+the note in front, in the order they are written. The agenda is a page
+beside your notes, so it stays open while you work through it. **Today**, **Overdue** and **Upcoming**
 compare the due date to the local calendar day, and each shows its count.
 **All** includes undated checkboxes. Tasks are grouped by day and sorted by
 date, then priority. Type part of a title, note path or priority to narrow

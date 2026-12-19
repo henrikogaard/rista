@@ -1,14 +1,18 @@
 use super::{classes, reset, Overrides};
+use crate::accessibility::ActionExt as _;
 use crate::app::Workspace;
 use crate::document::Document;
 use crate::properties::frontmatter_cssclasses;
 use crate::settings::{Language, Settings};
+use crate::settings_panel::{field_page, Category, Target};
 use crate::style_snippets::StyleSnippetCatalog;
 use crate::windows::{save_preferences, WindowManager};
 use crate::workspace_design::TypeScale as _;
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Disableable, Selectable, Sizable};
+use gpui_kit::component::{
+    h_flex, v_flex, ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable,
+};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::path::PathBuf;
@@ -120,6 +124,82 @@ impl Panel {
             self.error = Some(message);
             cx.notify();
         }
+    }
+
+    /// The page that changes a group of rows. This page gives way to it.
+    fn open_page(&self, page: Category, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        window.defer(cx, move |window, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.open_settings_at(Some(page.link()), window, cx)
+            });
+        });
+    }
+
+    /// Rows under the page that changes them, pages in the order of the
+    /// list beside this one. What no page changes comes last.
+    fn grouped(
+        mut rows: Vec<(Option<Category>, Div)>,
+        section: &'static str,
+        settings: &Settings,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        let language = settings.language;
+        let theme = cx.theme();
+        let (muted, foreground, ring, radius) = (
+            theme.muted_foreground,
+            theme.foreground,
+            theme.ring,
+            theme.radius,
+        );
+        // A stable sort, so rows keep their order within a page.
+        rows.sort_by_key(|(page, _)| page.map_or(usize::MAX, |page| page as usize));
+        let mut grouped = Vec::new();
+        let mut last = None;
+        for (page, row) in rows {
+            if last != Some(page) {
+                last = Some(page);
+                let caption = h_flex().flex_none().pt_1().text_caption().text_color(muted);
+                let caption = match page {
+                    Some(page) if Target::Category(page).available(settings) => {
+                        let name = page.label(language);
+                        let open = format!(
+                            "{} · {name}",
+                            language.text("Open settings page", "Åpne innstillingssiden")
+                        );
+                        let tip: SharedString = open.clone().into();
+                        caption.child(
+                            h_flex()
+                                .id((section, page as usize))
+                                .named_action(open, ring)
+                                .gap_0p5()
+                                .rounded(radius)
+                                .cursor_pointer()
+                                .hover(move |link| link.text_color(foreground))
+                                .tooltip(move |window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(tip.clone())
+                                        .build(window, cx)
+                                })
+                                .child(name)
+                                .child(Icon::new(IconName::ChevronRight).size_3())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_page(page, window, cx)
+                                })),
+                        )
+                    }
+                    Some(page) => caption.child(page.label(language)),
+                    None => caption.child(language.text(
+                        "Set from menus and commands",
+                        "Settes fra menyer og kommandoer",
+                    )),
+                };
+                grouped.push(caption.into_any_element());
+            }
+            grouped.push(row.into_any_element());
+        }
+        grouped
     }
 
     fn style_section(&self, doc: &Document, language: Language, cx: &Context<Self>) -> Div {
@@ -410,12 +490,14 @@ impl Render for Panel {
                 choice_label(&row, language)
             };
             let name = format!("{reset_label} {} · {source} · {value}", row.label);
+            let page = field_page(key);
             let rows = if row.overridden {
                 &mut vault_rows
             } else {
                 &mut app_rows
             };
-            rows.push(
+            rows.push((
+                page,
                 h_flex()
                     .gap_2()
                     .flex_none()
@@ -475,17 +557,18 @@ impl Render for Panel {
                                 })),
                         )
                     }),
-            );
+            ));
             if key == "typography" && self.expanded && enabled {
                 for (key, value) in typography_changes(changed, base) {
-                    rows.push(
+                    rows.push((
+                        page,
                         h_flex()
                             .pl_3()
                             .gap_2()
                             .text_caption()
                             .child(div().w(px(112.)).child(typography_label(key, language)))
                             .child(div().flex_1().min_w_0().child(value_label(value, language))),
-                    );
+                    ));
                 }
             }
         }
@@ -508,7 +591,7 @@ impl Render for Panel {
                         "vault-overrides",
                         language.text("Vault overrides", "Egne valg for hvelvet"),
                     ))
-                    .children(vault_rows),
+                    .children(Self::grouped(vault_rows, "vault-page", app, cx)),
             );
         }
         if !self.show_app || self.root.is_none() {
@@ -527,7 +610,7 @@ impl Render for Panel {
                     .when(target.is_some() || self.root.is_none(), |section| {
                         section.child(heading("app-defaults", label))
                     })
-                    .children(app_rows),
+                    .children(Self::grouped(app_rows, "app-page", app, cx)),
             );
         }
         view

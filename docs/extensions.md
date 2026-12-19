@@ -5,7 +5,7 @@ For native commands, editor actions, settings and panels, see the
 `RISTA_SAFE_MODE=1` to skip third-party manifests of both versions.
 
 Rísta reads declarative JSON extensions without recompiling. Extensions can add
-commands to **Tools** and the command palette, and configure external agents for
+commands to **Run a tool…** and the command palette, and configure external agents for
 the native Agent panel. Commands launch an installed executable in the native
 PTY terminal. Agents communicate through ACP over newline-delimited JSON-RPC.
 Five built-in presets launch ACP adapters; custom manifest agents are also
@@ -13,8 +13,10 @@ supported. Adapters and providers are not bundled: Rísta does not install tools
 or authenticate, and credentials remain with the configured tools. There is no
 JavaScript/WASM runtime.
 
-Create and inspect a manifest, then open **Tools** again. Rísta reads the
-extension folders each time Tools opens. No process runs
+Create and inspect a manifest, then choose **Run a tool…** in the command
+palette again. Type part of a tool's name and press Return. The same tools
+are under the wrench in the terminal panel. Rísta reads the extension
+folders each time the list opens. No process runs
 on discovery, reload, startup, or vault opening. Launching an agent requires
 explicit confirmation showing its executable, arguments, vault working
 directory, and unsandboxed permissions. Processes launch directly with an
@@ -28,8 +30,8 @@ argument vector, not through a shell.
 
 Only direct JSON files are loaded; symlinks, invalid manifests, unknown fields,
 unsupported API versions, and duplicate plugin IDs are rejected. User extensions
-load first; a vault cannot replace one by reusing its ID. Errors appear in Tools
-without preventing valid extensions from loading. Manifests are bounded to 64 KiB,
+load first; a vault cannot replace one by reusing its ID. Errors appear under
+the tools in **Run a tool…** without preventing valid extensions from loading. Manifests are bounded to 64 KiB,
 64 commands and 64 agents each, and 128 files per scope.
 
 ## Manifest
@@ -121,8 +123,8 @@ file prevents a `{{file}}` command from launching. Paths containing spaces
 remain one argument.
 Names must include both `en` and `nb`. Use unique plugin and command IDs.
 
-Right-click a file or folder and choose **Tools here…** to use that selection
-rather than the open tab. A selected file supplies `{{file}}` and its parent
+Right-click a file or folder and choose **Run tool here…** to use that selection
+rather than the open tab. The list names the place it will run in. A selected file supplies `{{file}}` and its parent
 supplies `{{folder}}`; a selected folder/dashboard has no current file, so a
 command requiring `{{file}}` will not launch. Reload preserves this context.
 
