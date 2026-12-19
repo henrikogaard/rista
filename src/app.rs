@@ -392,8 +392,9 @@ pub struct Workspace {
     /// Set while back/forward itself activates a doc — that traversal
     /// must not append a new history entry.
     nav_suppress: bool,
-    /// How each open picture is shown: its own size and its zoom.
-    image_views: RefCell<HashMap<PathBuf, image_view::Shown>>,
+    /// How the picture in each tab is shown: its own size, its zoom and the
+    /// room its pane gives it.
+    image_views: RefCell<HashMap<EntityId, image_view::Shown>>,
     /// The pictures in the folder of the one in view, in name order.
     image_strip: RefCell<Option<(PathBuf, Vec<PathBuf>)>>,
     /// The tab the next opened file takes over, for a step that stays in
