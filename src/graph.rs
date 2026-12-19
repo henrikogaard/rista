@@ -105,6 +105,9 @@ pub struct GraphView {
     /// BFS hop distance from the local center — ring 1 bright,
     /// ring 2 mid, the rest far (the local-graph depth).
     dist: Option<Vec<usize>>,
+    /// The same distance with nothing filtered out: what the map would
+    /// hold, for the count of what the filters hide.
+    reach: Option<Vec<usize>>,
     /// Local graphs show only nodes within this many hops of the center.
     depth: usize,
     /// Restart the animated layout on the next render (local center moved).
@@ -196,13 +199,14 @@ type BuiltGraph = (
 
 /// Hop distance from `center` over `adjacent`; `usize::MAX` for
 /// unreachable nodes (disconnected components — the reference editor dims them).
-fn bfs_dist(center: usize, adjacent: &[Vec<usize>]) -> Vec<usize> {
+fn bfs_dist(center: usize, adjacent: &[Vec<usize>], open: impl Fn(usize) -> bool) -> Vec<usize> {
     let mut dist = vec![usize::MAX; adjacent.len()];
     let mut queue = std::collections::VecDeque::from([center]);
     dist[center] = 0;
     while let Some(ix) = queue.pop_front() {
         for &nb in &adjacent[ix] {
-            if dist[nb] == usize::MAX {
+            // A node the filters hide is not a way through to the next one.
+            if dist[nb] == usize::MAX && open(nb) {
                 dist[nb] = dist[ix] + 1;
                 queue.push_back(nb);
             }
@@ -454,6 +458,27 @@ impl GraphView {
         }
     }
 
+    /// Hops from the note a local graph is about: once through every
+    /// link, and once past only what the filters leave on the map, so a
+    /// note reached only through a hidden one is not counted as near.
+    fn measure_local(&mut self) {
+        self.reach = self
+            .local
+            .map(|center| bfs_dist(center, &self.adjacent, |_| true));
+        self.dist = self.local.map(|center| {
+            bfs_dist(center, &self.adjacent, |ix| {
+                let node = &self.nodes[ix];
+                !filtered_out(
+                    self.hidden,
+                    node.degree,
+                    node.ghost,
+                    node.attachment,
+                    ix == center,
+                )
+            })
+        });
+    }
+
     /// Which nodes are on the map — local graphs hide everything past
     /// `depth` hops, and the filters hide what they name.
     fn shown(&self) -> Vec<bool> {
@@ -523,6 +548,7 @@ impl GraphView {
             // be gone.
             self.hidden = hidden;
             self.hovered = None;
+            self.measure_local();
             self.relayout = true;
         }
         if std::mem::take(&mut self.relayout) {
@@ -910,6 +936,7 @@ impl GraphView {
             mutual,
             local: None,
             dist: None,
+            reach: None,
             depth: 1,
             relayout: false,
             color_mode: GraphColors::Off,
@@ -961,7 +988,9 @@ impl GraphView {
             nodes[ix].pos = point(0., 0.);
             nodes[ix].pinned = true;
         }
-        let dist = local.map(|c| bfs_dist(c, &adjacent));
+        // The filters arrive with the settings, on the first frame.
+        let dist = local.map(|c| bfs_dist(c, &adjacent, |_| true));
+        let reach = dist.clone();
         let mut view = Self {
             focus_handle: cx.focus_handle(),
             workspace,
@@ -972,6 +1001,7 @@ impl GraphView {
             mutual,
             local,
             dist,
+            reach,
             depth: 1,
             relayout: false,
             color_mode: GraphColors::Off,
@@ -1048,7 +1078,7 @@ impl GraphView {
         }
         self.local = next;
         self.active = path.map(Path::to_path_buf);
-        self.dist = self.local.map(|center| bfs_dist(center, &self.adjacent));
+        self.measure_local();
         // The neighbourhood changed — let it settle (render has the window).
         self.relayout = self.local.is_some();
         if self.docked {
@@ -1135,7 +1165,7 @@ impl GraphView {
         self.mutual = mutual;
         let root = self.vault.read(cx).root.clone();
         self.regroup(root.as_deref());
-        self.dist = self.local.map(|c| bfs_dist(c, &self.adjacent));
+        self.measure_local();
         if self.docked {
             let active = self.active.clone();
             self.set_local_center(active.as_deref(), cx);
@@ -1890,21 +1920,15 @@ impl Render for GraphView {
             }
         );
         // A map thinned by the filters says so: an empty one is not a fault.
-        let left_out = self
-            .nodes
+        let left_out = shown
             .iter()
             .enumerate()
-            .filter(|(ix, node)| {
-                self.dist
-                    .as_ref()
-                    .is_none_or(|dist| dist[*ix] <= self.depth)
-                    && filtered_out(
-                        self.hidden,
-                        node.degree,
-                        node.ghost,
-                        node.attachment,
-                        self.local == Some(*ix),
-                    )
+            .filter(|(ix, shown)| {
+                !**shown
+                    && self
+                        .reach
+                        .as_ref()
+                        .is_none_or(|reach| reach[*ix] <= self.depth)
             })
             .count();
         let counts = if left_out > 0 {
@@ -2076,6 +2100,22 @@ mod tests {
     }
 
     #[test]
+    fn a_hidden_note_is_not_a_way_to_the_notes_behind_it() {
+        // 0 - 1 - 2, and 0 - 3 - 4 where 3 is filtered out.
+        let mut adjacent = vec![Vec::new(); 5];
+        for (a, b) in [(0, 1), (1, 2), (0, 3), (3, 4)] {
+            adjacent[a].push(b);
+            adjacent[b].push(a);
+        }
+        let all = bfs_dist(0, &adjacent, |_| true);
+        assert_eq!(all, [0, 1, 2, 1, 2]);
+        let past = bfs_dist(0, &adjacent, |ix| ix != 3);
+        assert_eq!(past[..3], [0, 1, 2]);
+        // Neither the hidden note nor the one only it leads to is near.
+        assert_eq!(within_depth(&past, 2), [true, true, true, false, false]);
+    }
+
+    #[test]
     fn tag_color_uses_the_first_declared_tag() {
         use crate::properties::first_tag;
         let frontmatter = "---\ntags: [zebra, alpha]\n---\nBody #inline\n";
@@ -2095,7 +2135,7 @@ mod tests {
             adjacent[a].push(b);
             adjacent[b].push(a);
         }
-        let dist = bfs_dist(0, &adjacent);
+        let dist = bfs_dist(0, &adjacent, |_| true);
         let visible = |depth| -> Vec<usize> {
             within_depth(&dist, depth)
                 .into_iter()

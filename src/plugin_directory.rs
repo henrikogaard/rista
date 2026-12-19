@@ -442,8 +442,8 @@ impl Render for Directory {
                 assets::IconName::BookOpen,
                 l.text("No catalog open", "Ingen katalog åpen"),
                 l.text(
-                    "A catalog is a JSON file on this Mac that lists plugins. Rísta keeps no catalog between visits: open the file each time.",
-                    "En katalog er en JSON-fil på denne Macen med en liste over utvidelser. Rísta husker ingen katalog: åpne filen hver gang.",
+                    "A catalog is a JSON file on this computer that lists plugins. Rísta keeps no catalog between visits: open the file each time.",
+                    "En katalog er en JSON-fil på denne maskinen med en liste over utvidelser. Rísta husker ingen katalog: åpne filen hver gang.",
                 ),
                 cx,
             ));

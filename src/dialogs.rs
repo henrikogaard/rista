@@ -413,22 +413,6 @@ pub(crate) fn picker_row(
 
 /// What a list, panel or page shows while it has nothing: a mark, what is
 /// missing and what to do about it. Add a button as a child when there is one.
-/// An empty state that stands in a page where a list will be: the same
-/// words, inside a quiet frame so the gap reads as a place, not a mistake.
-pub(crate) fn empty_panel(
-    icon: IconName,
-    title: impl Into<SharedString>,
-    hint: impl Into<SharedString>,
-    cx: &App,
-) -> Div {
-    empty_state(icon, title, hint, cx)
-        .py_3()
-        .gap_1()
-        .rounded(cx.theme().radius)
-        .border_1()
-        .border_color(cx.theme().border)
-}
-
 pub(crate) fn empty_state(
     icon: IconName,
     title: impl Into<SharedString>,
@@ -468,6 +452,22 @@ pub(crate) fn empty_state(
                         .child(hint.into()),
                 ),
         )
+}
+
+/// An empty state that stands in a page where a list will be: the same
+/// words, inside a quiet frame so the gap reads as a place, not a mistake.
+pub(crate) fn empty_panel(
+    icon: IconName,
+    title: impl Into<SharedString>,
+    hint: impl Into<SharedString>,
+    cx: &App,
+) -> Div {
+    empty_state(icon, title, hint, cx)
+        .py_3()
+        .gap_1()
+        .rounded(cx.theme().radius)
+        .border_1()
+        .border_color(cx.theme().border)
 }
 
 /// A control with its name above it.

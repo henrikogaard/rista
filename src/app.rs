@@ -394,8 +394,6 @@ pub struct Workspace {
     image_views: RefCell<HashMap<PathBuf, image_view::Shown>>,
     /// The pictures in the folder of the one in view, in name order.
     image_strip: RefCell<Option<(PathBuf, Vec<PathBuf>)>>,
-    /// The room the picture in view has, measured when it is laid out.
-    image_room: Rc<std::cell::Cell<Size<Pixels>>>,
     /// The tab the next opened file takes over, for a step that stays in
     /// its tab.
     replace_tab: Option<usize>,
@@ -2211,7 +2209,6 @@ impl Workspace {
             nav_suppress: false,
             image_views: RefCell::default(),
             image_strip: RefCell::default(),
-            image_room: Rc::default(),
             replace_tab: None,
             sidebar_details_scroll: ScrollHandle::new(),
             panel_focus: None,

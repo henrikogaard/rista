@@ -12,7 +12,7 @@ const STOPS: &[f32] = &[
 const MARGIN: f32 = 24.;
 
 /// How one open picture is shown.
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Default)]
 pub(super) struct Shown {
     /// Width and height in the picture's own pixels, when they can be read.
     size: Option<(f32, f32)>,
@@ -20,6 +20,9 @@ pub(super) struct Shown {
     vector: bool,
     /// `None` shows the whole picture; otherwise a multiple of its size.
     zoom: Option<f32>,
+    /// The room this picture has in its pane, measured when it is laid
+    /// out. Each picture has its own: two can be open side by side.
+    room: Rc<std::cell::Cell<Size<Pixels>>>,
 }
 
 impl Shown {
@@ -30,7 +33,7 @@ impl Shown {
         Self {
             size: natural_size(path, vector),
             vector,
-            zoom: None,
+            ..Self::default()
         }
     }
 }
@@ -63,21 +66,18 @@ fn fit_scale(size: (f32, f32), room: (f32, f32), vector: bool) -> Option<f32> {
     (scale.is_finite() && scale > 0.).then(|| if vector { scale } else { scale.min(1.) })
 }
 
-/// The next stop above or below `scale`.
-fn next_stop(scale: f32, larger: bool) -> f32 {
+/// The next stop above or below `scale`, or none when there is no stop
+/// that way: a tiny drawing can fit at more than the largest stop, and a
+/// huge photo at less than the smallest.
+fn next_stop(scale: f32, larger: bool) -> Option<f32> {
     if larger {
-        STOPS
-            .iter()
-            .copied()
-            .find(|stop| *stop > scale * 1.01)
-            .unwrap_or(STOPS[STOPS.len() - 1])
+        STOPS.iter().copied().find(|stop| *stop > scale * 1.01)
     } else {
         STOPS
             .iter()
             .rev()
             .copied()
             .find(|stop| *stop < scale * 0.99)
-            .unwrap_or(STOPS[0])
     }
 }
 
@@ -133,16 +133,16 @@ impl Workspace {
     }
 
     fn shown_picture(&self, path: &Path) -> Shown {
-        *self
-            .image_views
+        self.image_views
             .borrow_mut()
             .entry(path.to_path_buf())
             .or_insert_with(|| Shown::read(path))
+            .clone()
     }
 
     /// The scale a picture has when it shows whole in the pane.
-    fn picture_fit(&self, shown: Shown) -> Option<f32> {
-        let room = self.image_room.get();
+    fn picture_fit(shown: &Shown) -> Option<f32> {
+        let room = shown.room.get();
         fit_scale(
             shown.size?,
             (
@@ -164,7 +164,7 @@ impl Workspace {
             .collect();
         self.image_views.borrow_mut().retain(|path, view| {
             if changed.is_none_or(|changed| changed.contains(path)) {
-                view.size = Shown::read(path).size;
+                view.size = natural_size(path, view.vector);
             }
             open.contains(path)
         });
@@ -189,10 +189,14 @@ impl Workspace {
         let zoom = match to {
             PictureZoom::Fit => None,
             PictureZoom::Actual => shown.size.map(|_| 1.),
-            PictureZoom::Step(larger) => shown
-                .zoom
-                .or_else(|| self.picture_fit(shown))
-                .map(|scale| next_stop(scale, larger)),
+            // With no stop that way the picture stays as it is.
+            PictureZoom::Step(larger) => match shown.zoom.or_else(|| Self::picture_fit(&shown)) {
+                Some(scale) => match next_stop(scale, larger) {
+                    Some(stop) => Some(stop),
+                    None => return true,
+                },
+                None => None,
+            },
         };
         if let Some(view) = self.image_views.borrow_mut().get_mut(&path) {
             view.zoom = zoom;
@@ -229,7 +233,7 @@ impl Workspace {
         let ui = Metrics::get(cx);
         let path = doc.read(cx).path.clone();
         let shown = self.shown_picture(&path);
-        let fit = self.picture_fit(shown);
+        let fit = Self::picture_fit(&shown);
         let scale = shown.zoom.or(fit);
         let pictures = self.picture_strip(&path);
         let place = pictures.iter().position(|picture| *picture == path);
@@ -250,7 +254,7 @@ impl Workspace {
             }
         };
         let source = gpui::ImageSource::from(path.clone());
-        let room = self.image_room.clone();
+        let room = shown.room.clone();
         let measure = canvas(
             move |bounds, window, _| {
                 // The percentage and the zoom steps start from the room
@@ -324,7 +328,7 @@ impl Workspace {
                 }))
         };
         let no_size = shown.size.is_none();
-        let at = |stop: f32| scale.is_some_and(|scale| (scale - stop).abs() < stop * 0.01);
+        let no_stop = |larger: bool| scale.is_none_or(|scale| next_stop(scale, larger).is_none());
         let controls = h_flex()
             .w_full()
             .px_2()
@@ -377,7 +381,7 @@ impl Workspace {
                         assets::IconName::ZoomOut,
                         self.tr("Zoom out", "Zoom ut"),
                         PictureZoom::Step(false),
-                        no_size || at(STOPS[0]),
+                        no_size || no_stop(false),
                     ))
                     .child(
                         div()
@@ -395,7 +399,7 @@ impl Workspace {
                         assets::IconName::ZoomIn,
                         self.tr("Zoom in", "Zoom inn"),
                         PictureZoom::Step(true),
-                        no_size || at(STOPS[STOPS.len() - 1]),
+                        no_size || no_stop(true),
                     ))
                     .child(zoom(
                         "picture-fit",
@@ -463,16 +467,22 @@ mod tests {
     }
 
     #[test]
-    fn zoom_moves_to_the_next_stop_and_stays_at_the_ends() {
-        assert_eq!(next_stop(0.43, true), 0.5);
-        assert_eq!(next_stop(0.43, false), 0.33);
+    fn zoom_moves_to_the_next_stop_and_never_the_wrong_way() {
+        assert_eq!(next_stop(0.43, true), Some(0.5));
+        assert_eq!(next_stop(0.43, false), Some(0.33));
         // On a stop, the step leaves it.
-        assert_eq!(next_stop(1., true), 1.5);
-        assert_eq!(next_stop(1., false), 0.75);
-        assert_eq!(next_stop(8., true), 8.);
-        assert_eq!(next_stop(0.1, false), 0.1);
-        assert_eq!(next_stop(40., true), *STOPS.last().unwrap());
-        assert_eq!(next_stop(0.01, false), STOPS[0]);
+        assert_eq!(next_stop(1., true), Some(1.5));
+        assert_eq!(next_stop(1., false), Some(0.75));
+        // At an end there is nowhere further to go.
+        assert_eq!(next_stop(8., true), None);
+        assert_eq!(next_stop(0.1, false), None);
+        // A tiny drawing that fits at 40 times its size does not shrink
+        // when asked to grow, and comes down to the largest stop.
+        assert_eq!(next_stop(40., true), None);
+        assert_eq!(next_stop(40., false), STOPS.last().copied());
+        // A huge photo that fits at 1 % does not grow when asked to shrink.
+        assert_eq!(next_stop(0.01, false), None);
+        assert_eq!(next_stop(0.01, true), Some(STOPS[0]));
     }
 
     #[test]
