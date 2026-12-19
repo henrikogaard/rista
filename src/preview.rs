@@ -674,6 +674,28 @@ mod navigation_tests {
         assert_eq!(super::note_day(std::path::Path::new("Plan.md")), None);
         // Thirteen is no month, so the value stays as written.
         assert_eq!(super::prop_date("2026-13-01", today, english), None);
+        // What follows the day is a time, or the value is not only a date.
+        let tomorrow = Some("tomorrow 07:40".to_owned());
+        assert_eq!(
+            super::prop_date("2026-12-03T07:40:12Z", today, english),
+            tomorrow
+        );
+        assert_eq!(
+            super::prop_date("2026-12-03 07:40+01:00", today, english),
+            tomorrow
+        );
+        assert_eq!(
+            super::prop_date("2026-12-03 to 2026-12-10", today, english),
+            None
+        );
+        assert_eq!(
+            super::prop_date("2026-12-03 (tentative)", today, english),
+            None
+        );
+        assert_eq!(
+            super::prop_date("2026-12-03 07:40 or later", today, english),
+            None
+        );
     }
 
     #[test]
@@ -799,6 +821,37 @@ mod navigation_tests {
             "[chart](missing:chart.png)"
         );
         assert_eq!(render_embed("Plan", dir, &none), "![](<transclude:Plan>)");
+    }
+
+    #[test]
+    fn a_sound_beside_a_note_is_found_only_inside_the_vault() {
+        use super::beside_in_vault;
+        let top = std::env::temp_dir().join(format!("rista-beside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let vault = top.join("vault");
+        std::fs::create_dir_all(vault.join("Notes")).unwrap();
+        let note = vault.join("Notes/Log.md");
+        for file in [
+            note.clone(),
+            vault.join("Notes/tide.mp3"),
+            top.join("outside.mp3"),
+        ] {
+            std::fs::write(file, "x").unwrap();
+        }
+        let found = |target: &str| beside_in_vault(&vault, &note, target);
+        assert_eq!(
+            found("tide.mp3"),
+            Some(vault.join("Notes/tide.mp3").canonicalize().unwrap())
+        );
+        assert_eq!(found("../Notes/tide.mp3"), found("tide.mp3"));
+        // Neither `..`, a path from the root of the disk, a folder nor a
+        // missing file names a sound.
+        let outside = top.join("outside.mp3");
+        assert_eq!(found("../../outside.mp3"), None);
+        assert_eq!(found(outside.to_str().unwrap()), None);
+        assert_eq!(found("../Notes"), None);
+        assert_eq!(found("missing.mp3"), None);
+        std::fs::remove_dir_all(&top).unwrap();
     }
 
     #[test]
@@ -2369,14 +2422,19 @@ fn prop_date(
     let value = value.trim();
     let day = chrono::NaiveDate::parse_from_str(value.get(..10)?, "%Y-%m-%d").ok()?;
     let label = crate::workspace_design::day_in_phrase(day, today, language);
-    let time = value[10..]
-        .trim_start_matches(['T', 't', ' '])
+    let rest = value[10..].trim_start_matches(['T', 't', ' ']);
+    if rest.is_empty() {
+        return Some(label);
+    }
+    // After the day comes a time of day, with seconds and a zone or without.
+    // Words there, as in a range of days, are part of the value.
+    let time = rest
         .get(..5)
-        .filter(|time| chrono::NaiveTime::parse_from_str(time, "%H:%M").is_ok());
-    Some(match time {
-        Some(time) => format!("{label} {time}"),
-        None => label,
-    })
+        .filter(|time| chrono::NaiveTime::parse_from_str(time, "%H:%M").is_ok())?;
+    rest[5..]
+        .chars()
+        .all(|c| c.is_ascii_digit() || matches!(c, ':' | '.' | '+' | '-' | 'Z' | 'z'))
+        .then(|| format!("{label} {time}"))
 }
 
 /// The day a daily note is named for, as `2026-12-18.md`.
@@ -3742,6 +3800,15 @@ struct MediaEmbedPlugin {
     block: bool,
 }
 
+/// The file at `target` as a path from the note's folder, as an image may
+/// be written. A target that leaves the vault, by `..`, from the root of the
+/// disk or through a link, names nothing.
+fn beside_in_vault(root: &Path, note: &Path, target: &str) -> Option<PathBuf> {
+    let root = root.canonicalize().ok()?;
+    let file = note.parent()?.join(target).canonicalize().ok()?;
+    (file.starts_with(&root) && file.is_file()).then_some(file)
+}
+
 impl MarkdownPlugin for MediaEmbedPlugin {
     fn is_block(&self) -> bool {
         self.block
@@ -3771,9 +3838,8 @@ impl MarkdownPlugin for MediaEmbedPlugin {
             .read(cx)
             .resolve_link_target(&embed.target)
             .or_else(|| {
-                // A path beside the note, as an image may be written.
-                let beside = self.ctx.doc_path.as_deref()?.parent()?.join(&embed.target);
-                beside.exists().then_some(beside)
+                let root = self.ctx.vault.read(cx).root.clone()?;
+                beside_in_vault(&root, self.ctx.doc_path.as_deref()?, &embed.target)
             });
         let Some(path) = path else {
             return FileEmbed::note(

@@ -150,7 +150,7 @@ impl Workspace {
             )],
         ];
         let tools_label = match &place {
-            Some(place) => format!("{} · {place}", language.text("Run in", "Kjør i")),
+            Some(place) => format!("{} · {place}", language.text("Tools for", "Verktøy for")),
             None => language.text("Tools", "Verktøy").to_string(),
         };
         let placeholder =

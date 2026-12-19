@@ -4,7 +4,8 @@
 //! A note leaves by itself. A problem stays until it is put away, because
 //! the thing the person asked for did not happen and they may not have been
 //! looking. An offer is something the app found and nobody asked for: it
-//! waits without a clock, and leaves when it is answered or written past.
+//! waits without a clock, also while the person writes, and leaves when it is
+//! answered or closed.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -23,6 +24,13 @@ pub(crate) enum Tone {
     Note,
     Problem,
     Offer,
+}
+
+impl Tone {
+    /// Whether the message leaves when the person writes on.
+    fn settles(self) -> bool {
+        self == Tone::Note
+    }
 }
 
 type Run = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
@@ -152,12 +160,13 @@ impl Workspace {
         self.status_note = self.status_held.take();
     }
 
-    /// Writing on puts a note or an offer away. A problem waits to be read.
+    /// Writing on puts a note away. A problem waits to be read, and an
+    /// offer for an answer: it is made once, so it must not be typed past.
     pub(super) fn settle_note(&mut self) {
         if self
             .status_note
             .as_ref()
-            .is_some_and(|toast| toast.tone != Tone::Problem)
+            .is_some_and(|toast| toast.tone.settles())
         {
             self.put_note_away();
         }
@@ -296,6 +305,9 @@ mod tests {
     fn an_offer_waits_without_closing_the_problem_under_it() {
         let offer = Toast::new("Settings found", Tone::Offer);
         assert_eq!(offer.shown_for(), None);
+        // Writing on puts a note away, and neither an offer nor a problem.
+        assert!(Tone::Note.settles());
+        assert!(!Tone::Offer.settles() && !Tone::Problem.settles());
         let problem = Some(Toast::new("Could not save", Tone::Problem));
         // The offer is not a problem, so the problem it covers is kept.
         let kept = held(problem, None, offer.tone == Tone::Problem);

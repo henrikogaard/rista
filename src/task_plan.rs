@@ -494,10 +494,25 @@ impl<'a> Fields<'a> {
         let anchor = self.anchor();
         let mut out = String::new();
         let (mut priority, mut repeat, mut reminder) = (false, false, false);
+        // A reminder for another day is the Reminder plugin's own.
+        let own_reminder = |day: Option<NaiveDate>, time: Option<NaiveTime>| {
+            time.is_some() && day.is_none_or(|day| old.is_some_and(|old| old.due == day))
+        };
         for (index, field) in self.items.iter().enumerate() {
             let kept = || Some(field.text.to_string());
             let text = match (field.key, plan) {
                 (Key::Done | Key::Other, _) => kept(),
+                // Without a plan the date it followed goes, and its priority,
+                // rule and reminder with it. Another date, a rule this app
+                // cannot move and a reminder for another day were never the
+                // plan's, and stay.
+                (Key::Due(_) | Key::Scheduled(_) | Key::Start(_), None)
+                    if Some(index) != anchor =>
+                {
+                    kept()
+                }
+                (Key::Repeat(None), None) => kept(),
+                (Key::Reminder(day, time), None) if !own_reminder(day, time) => kept(),
                 (_, None) => None,
                 (Key::Due(day) | Key::Scheduled(day) | Key::Start(day), Some(plan)) => {
                     let day = if Some(index) == anchor {
@@ -530,8 +545,7 @@ impl<'a> Fields<'a> {
                     }
                 }
                 (Key::Reminder(day, time), Some(plan)) => {
-                    let ours = time.is_some()
-                        && day.is_none_or(|day| old.is_some_and(|old| old.due == day));
+                    let ours = own_reminder(day, time);
                     match plan.reminder {
                         _ if std::mem::replace(&mut reminder, true) => None,
                         Some(time) => Some(field.with(&self.reminder(plan.due, time))),
@@ -1025,6 +1039,20 @@ mod tests {
         assert_eq!(
             edited(rule, 1, Some("2027-01-01 monthly")),
             "- [ ] Water 🔁 every month 📅 2027-01-01\n"
+        );
+        // Taking the plan away takes the date it followed, with its priority.
+        // Another date, such a rule and a reminder for another day stay, and
+        // the next date is the one the task then follows.
+        let full =
+            "- [ ] Water 🔁 every 2 weeks 📅 2026-12-31 ⏳ 2026-12-30 ⏫ ⏰ 2027-01-05 09:00\n";
+        let once = edited(full, 1, None);
+        assert_eq!(
+            once,
+            "- [ ] Water 🔁 every 2 weeks ⏳ 2026-12-30 ⏰ 2027-01-05 09:00\n"
+        );
+        assert_eq!(
+            edited(&once, 1, None),
+            "- [ ] Water 🔁 every 2 weeks ⏰ 2027-01-05 09:00\n"
         );
 
         // A line without a plan takes the notation of the note's other tasks.
