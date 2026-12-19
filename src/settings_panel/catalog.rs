@@ -78,6 +78,7 @@ catalog! {
         Density("Workspace density", "Tetthet i arbeidsområdet", "spacing compact comfortable spacious avstand kompakt behagelig romslig") [density];
         Colors("Graph colours", "Graffarger", "colors folder tag mappe tagg farger graf") [graph_colors];
         Depth("Local graph depth", "Dybde i lokal graf", "graph graf local depth lokal dybde") [local_graph_depth];
+        Shown("Graph shows", "Grafen viser", "graph graf filter hide show orphans unresolved attachments images skjul vis uten lenker bilder vedlegg") [graph_hidden];
         Presets("Workspace presets", "Forhåndsvalg for arbeidsområdet", "preset layout writer knowledge journal projects developer skriving kunnskap dagbok prosjekter utvikling oppsett") [];
         Layouts("Saved layouts", "Lagrede oppsett", "save load rename delete workspace layout tabs windows lagre last arbeidsoppsett faner") [];
     }
@@ -398,6 +399,7 @@ impl Setting {
             Self::Density => language.text("Compact", "Kompakt").into(),
             Self::Colors | Self::Snippets => toggle(false).into(),
             Self::Depth => defaults.local_graph_depth.to_string(),
+            Self::Shown => language.text("Everything", "Alt").into(),
             Self::OtherFiles => toggle(defaults.show_other_files).into(),
             Self::Attachments => defaults.attachments_dir.clone(),
             Self::Templates => defaults.templates_dir.clone(),

@@ -237,7 +237,34 @@ fn value_label(value: &serde_json::Value, language: Language) -> String {
     }
 }
 
+/// What the graph leaves out, in words: the stored value is three switches.
+fn hidden_label(value: &serde_json::Value, l: Language) -> String {
+    let parts: Vec<&str> = [
+        (
+            "orphans",
+            l.text("notes without links", "notater uten lenker"),
+        ),
+        (
+            "unresolved",
+            l.text("notes not written yet", "notater som ikke er skrevet"),
+        ),
+        ("attachments", l.text("images", "bilder")),
+    ]
+    .into_iter()
+    .filter(|(key, _)| value[key] == true)
+    .map(|(_, name)| name)
+    .collect();
+    if parts.is_empty() {
+        l.text("Shows everything", "Viser alt").into()
+    } else {
+        format!("{} {}", l.text("Hides", "Skjuler"), parts.join(", "))
+    }
+}
+
 fn choice_label(row: &Row, l: Language) -> String {
+    if row.key == "graph_hidden" {
+        return hidden_label(&row.value, l);
+    }
     match (row.key, row.value.as_str().unwrap_or_default()) {
         ("appearance", "dark") => l.text("Dark", "Mørk"),
         ("appearance", "light") => l.text("Light", "Lys"),

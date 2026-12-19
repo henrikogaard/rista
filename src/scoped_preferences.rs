@@ -45,6 +45,7 @@ pub(crate) const FIELDS: &[(&str, &str, &str)] = &[
     ("properties_visibility", "Properties", "Egenskaper"),
     ("graph_colors", "Graph colors", "Graffarger"),
     ("local_graph_depth", "Graph depth", "Grafdybde"),
+    ("graph_hidden", "Graph filters", "Graffiltre"),
     ("tree_sort", "File order", "Filrekkefølge"),
     ("folder_file_list", "Folder file list", "Filliste i mappe"),
     ("show_other_files", "Show other files", "Vis andre filer"),

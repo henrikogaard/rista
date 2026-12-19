@@ -19,6 +19,14 @@
 - **Filter** in a database opens one small window with the property, the condition and the value. Return adds the filter.
 - When a database has more views than a narrow window has room for, the rest are under **N more** beside the tabs.
 
+### Graph and first impressions
+
+- The graph has its choices on the graph: a button beside search opens **Colour by** folder or tag, **Links away** for a local graph, and switches for notes without links, notes not written yet and images. The choices are kept, per vault when you set them there, and are also under **Settings → Workspace**. A note nothing links to is dimmer than a linked one, and the line under the map says how many notes the switches hide.
+- With no vault open, the start actions stand beside your recent vaults, each with the day it was last opened. Drop a folder from Finder on the page to open it as a vault, or a file to open the file.
+- An empty canvas says what goes on it and has buttons for a text, file and link card. **Plugins**, **Plugin directory** and **Style snippets** say what belongs there and how to add it while they are empty.
+- **Workspace presets** are cards with a picture of the layout: sidebar, page or two views, and inspector. The card you have chosen follows the changes you make below it.
+- A picture opens whole in its pane, with its size in pixels and its place in the folder under it. Zoom in and out, show it at its actual size or fit it again from the buttons there, or with ⌘+, ⌘− and ⌘0. The arrows show the previous and next picture in the folder, in the same tab. A photo smaller than the pane keeps its own size.
+
 ## v0.6.0 — 2026-12-18
 
 ### Look and reading

@@ -80,6 +80,8 @@ mod external_file_recovery;
 mod folder_dashboard;
 #[path = "history_view.rs"]
 mod history_view;
+#[path = "image_view.rs"]
+mod image_view;
 #[path = "inbox_panel.rs"]
 mod inbox_panel;
 #[path = "migration_panel.rs"]
@@ -388,6 +390,15 @@ pub struct Workspace {
     /// Set while back/forward itself activates a doc — that traversal
     /// must not append a new history entry.
     nav_suppress: bool,
+    /// How each open picture is shown: its own size and its zoom.
+    image_views: RefCell<HashMap<PathBuf, image_view::Shown>>,
+    /// The pictures in the folder of the one in view, in name order.
+    image_strip: RefCell<Option<(PathBuf, Vec<PathBuf>)>>,
+    /// The room the picture in view has, measured when it is laid out.
+    image_room: Rc<std::cell::Cell<Size<Pixels>>>,
+    /// The tab the next opened file takes over, for a step that stays in
+    /// its tab.
+    replace_tab: Option<usize>,
     sidebar_details_scroll: ScrollHandle,
     panel_focus: Option<(Panel, FocusHandle)>,
     reveal_panel: bool,
@@ -2198,6 +2209,10 @@ impl Workspace {
             nav_sections: HashMap::new(),
             nav_pos: 0,
             nav_suppress: false,
+            image_views: RefCell::default(),
+            image_strip: RefCell::default(),
+            image_room: Rc::default(),
+            replace_tab: None,
             sidebar_details_scroll: ScrollHandle::new(),
             panel_focus: None,
             reveal_panel: false,
@@ -3001,6 +3016,7 @@ impl Workspace {
                 cx.notify();
             }
             VaultEvent::Files { changed } => {
+                self.pictures_changed(changed.as_deref(), cx);
                 self.refresh_reminders(cx);
                 self.merge_fs_check(changed.clone());
                 match changed {
@@ -3838,6 +3854,12 @@ impl Workspace {
                 })
             })
             .flatten();
+        // A step from one picture to the next names the tab it stays in.
+        let replacement = self
+            .replace_tab
+            .take()
+            .filter(|ix| *ix < self.docs.len())
+            .or(replacement);
         let live = (!doc.read(cx).is_image
             && !doc.read(cx).is_canvas
             && doc.read(cx).pdf.is_none()
@@ -5118,6 +5140,27 @@ impl Workspace {
     /// Remember `root` as a recently opened vault, most recent first.
     fn remember_vault(&mut self, root: &Path) {
         crate::settings::push_recent_vault(&mut self.settings.recent_vaults, root);
+        crate::settings::stamp_recent_vault(
+            &mut self.settings.recent_vault_opened,
+            &self.settings.recent_vaults,
+            root,
+            chrono::Local::now().timestamp(),
+        );
+    }
+
+    /// A folder dropped on the welcome page opens as a vault; a file opens
+    /// as a file.
+    pub(crate) fn open_dropped(
+        &mut self,
+        paths: &[PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(folder) = paths.iter().find(|path| path.is_dir()) {
+            self.open_vault_at(folder.clone(), window, cx);
+        } else if let Some(file) = paths.iter().find(|path| path.is_file()) {
+            self.open_path(file.clone(), window, cx);
+        }
     }
 
     /// List recent vaults; choosing one switches the workspace to it.
@@ -7780,16 +7823,23 @@ impl Workspace {
         self.note_status(status, cx);
     }
 
+    // With a picture in view the zoom keys zoom the picture, not the notes.
     fn on_zoom_in(&mut self, _: &ZoomIn, w: &mut Window, cx: &mut Context<Self>) {
-        self.set_note_size(self.settings.editor_font_size + 1., w, cx);
+        if !self.zoom_picture(image_view::PictureZoom::Step(true), cx) {
+            self.set_note_size(self.settings.editor_font_size + 1., w, cx);
+        }
     }
 
     fn on_zoom_out(&mut self, _: &ZoomOut, w: &mut Window, cx: &mut Context<Self>) {
-        self.set_note_size(self.settings.editor_font_size - 1., w, cx);
+        if !self.zoom_picture(image_view::PictureZoom::Step(false), cx) {
+            self.set_note_size(self.settings.editor_font_size - 1., w, cx);
+        }
     }
 
     fn on_zoom_reset(&mut self, _: &ZoomReset, w: &mut Window, cx: &mut Context<Self>) {
-        self.set_note_size(crate::settings::DEFAULT_NOTE_SIZE, w, cx);
+        if !self.zoom_picture(image_view::PictureZoom::Fit, cx) {
+            self.set_note_size(crate::settings::DEFAULT_NOTE_SIZE, w, cx);
+        }
     }
 
     fn on_close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
@@ -9883,6 +9933,18 @@ impl Workspace {
 
     pub fn settings(&self) -> &Settings {
         &self.settings
+    }
+
+    /// A choice made on the graph itself: its colours, depth and filters
+    /// are preferences like the ones in Settings.
+    pub(crate) fn change_graph_settings(
+        &mut self,
+        change: impl FnOnce(&mut Settings),
+        cx: &mut Context<Self>,
+    ) {
+        change(&mut self.settings);
+        self.persist_settings(cx);
+        cx.notify();
     }
 
     // ------------------------------------------------------------------
@@ -14761,54 +14823,6 @@ impl Workspace {
                     .child(text.unwrap_or_else(|| message.into())),
             )
             .into_any_element()
-    }
-
-    fn render_image_view(
-        &self,
-        doc: &Entity<Document>,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
-        let path = doc.read(cx).path.clone();
-        let caption = {
-            let name = doc.read(cx).file_name();
-            let kb = std::fs::metadata(&path)
-                .map(|m| m.len() as f64 / 1024.)
-                .unwrap_or(0.);
-            let kb = if kb >= 1024. {
-                format!("{:.1} MB", kb / 1024.)
-            } else {
-                format!("{} KB", kb.round() as u64)
-            };
-            format!("{name} · {kb}")
-        };
-        let picture = div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .p_6()
-            .child(
-                img(gpui::ImageSource::from(path.clone()))
-                    .size_full()
-                    .object_fit(gpui::ObjectFit::Contain),
-            );
-        v_flex()
-            .size_full()
-            .overflow_hidden()
-            .when_some(self.render_document_header(None, doc, cx), |this, crumb| {
-                this.child(crumb)
-            })
-            .child(div().flex_1().min_h_0().child(picture))
-            .child(
-                div()
-                    .w_full()
-                    .p_2()
-                    .text_caption()
-                    .text_center()
-                    .text_color(muted)
-                    .child(caption),
-            )
     }
 
     /// The path and document tools stay in place when the view mode,

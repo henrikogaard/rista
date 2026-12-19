@@ -10,7 +10,7 @@ Open a vault, then choose **Workspace presets** from the command palette (⌘K),
 | Projects | Home dashboard in navigation and tasks first in the inspector |
 | Developer | Source mode and developer controls available |
 
-Select a name to preview the arrangement at the current window width. The miniature shows the sidebar sections, the focused pane’s view and the inspector’s groups and active tabs. Heights of panels that grow with note content are approximate. The preview lists which controls will appear or disappear. At smaller sizes, some controls move into overflow menus and the sidebar may fold away.
+Each preset is a card with a small picture of its layout. Select a card to preview the arrangement at the current window width. The miniature shows the sidebar sections, the focused pane’s view and the inspector’s groups and active tabs. Heights of panels that grow with note content are approximate. The preview lists which controls will appear or disappear. At smaller sizes, some controls move into overflow menus and the sidebar may fold away.
 
 **Apply** switches to a preset and the page stays open, with **Applied to this window** beside the button. Adjust the view, controls or sidebar style and choose **Save and apply** to update it. To keep both versions, open **Manage**, enter a new name and choose **Save and use copy**. Leaving the page or closing Settings with Escape before applying leaves the workspace unchanged.
 

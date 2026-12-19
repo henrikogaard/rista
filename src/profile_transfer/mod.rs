@@ -94,6 +94,7 @@ preferences!(
     preview_follows_source,
     graph_colors,
     local_graph_depth,
+    graph_hidden,
     tree_sort,
     folder_file_list,
     show_other_files,

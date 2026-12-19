@@ -13,13 +13,16 @@ use std::rc::Rc;
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::popover::Popover;
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::actions::{CloseGraph, ToggleLocalGraphPanel};
 use crate::app::Workspace;
-use crate::settings::{GraphColors, Language};
+use crate::settings::{GraphColors, GraphHidden, Language};
 use crate::workspace_design::TypeScale as _;
 
 fn note_labels(notes: &[PathBuf], root: Option<&Path>) -> Vec<crate::app::TabTitle> {
@@ -107,6 +110,10 @@ pub struct GraphView {
     /// Restart the animated layout on the next render (local center moved).
     relayout: bool,
     color_mode: GraphColors,
+    /// What is left off the map.
+    hidden: GraphHidden,
+    /// The options under the header button are on show.
+    options_open: bool,
     /// Colored groups, most common first — index = palette slot.
     groups: Vec<String>,
     /// Each node's palette slot, if its group is colored.
@@ -207,6 +214,29 @@ fn bfs_dist(center: usize, adjacent: &[Vec<usize>]) -> Vec<usize> {
 /// Nodes within `depth` hops of the local center.
 fn within_depth(dist: &[usize], depth: usize) -> Vec<bool> {
     dist.iter().map(|d| *d <= depth).collect()
+}
+
+/// A note or image with no link to or from it.
+fn is_orphan(degree: usize, ghost: bool) -> bool {
+    degree == 0 && !ghost
+}
+
+/// Whether the filters leave a node off the map. The note a local graph
+/// is about always shows.
+fn filtered_out(
+    hidden: GraphHidden,
+    degree: usize,
+    ghost: bool,
+    attachment: bool,
+    center: bool,
+) -> bool {
+    if center {
+        false
+    } else if ghost {
+        hidden.unresolved
+    } else {
+        (attachment && hidden.attachments) || (hidden.orphans && degree == 0)
+    }
 }
 
 /// A note's folder group — its first path component under `root`,
@@ -413,21 +443,36 @@ impl GraphView {
                 0.12
             };
         }
+        let node = &self.nodes[ix];
         match self.dist.as_ref().map(|d| d[ix]) {
             Some(0) | Some(1) => 1.0,
             Some(2) => 0.7,
             Some(_) => 0.5,
+            // A note nothing links to stands back from the linked ones.
+            None if is_orphan(node.degree, node.ghost) => 0.5,
             None => 1.0,
         }
     }
 
     /// Which nodes are on the map — local graphs hide everything past
-    /// `depth` hops; the full graph shows all.
+    /// `depth` hops, and the filters hide what they name.
     fn shown(&self) -> Vec<bool> {
-        match &self.dist {
+        let mut shown = match &self.dist {
             Some(dist) => within_depth(dist, self.depth),
             None => vec![true; self.nodes.len()],
+        };
+        if self.hidden != GraphHidden::default() {
+            for (ix, (shown, node)) in shown.iter_mut().zip(&self.nodes).enumerate() {
+                *shown &= !filtered_out(
+                    self.hidden,
+                    node.degree,
+                    node.ghost,
+                    node.attachment,
+                    self.local == Some(ix),
+                );
+            }
         }
+        shown
     }
 
     /// Recompute color groups for the current mode, ranked over the vault.
@@ -454,9 +499,13 @@ impl GraphView {
     /// Pick up graph settings changes — colors regroup, a new depth
     /// re-settles the local layout.
     fn sync_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((mode, depth)) = self.workspace.upgrade().map(|ws| {
+        let Some((mode, depth, hidden)) = self.workspace.upgrade().map(|ws| {
             let settings = ws.read(cx).settings();
-            (settings.graph_colors, settings.local_graph_depth)
+            (
+                settings.graph_colors,
+                settings.local_graph_depth,
+                settings.graph_hidden,
+            )
         }) else {
             return;
         };
@@ -468,6 +517,13 @@ impl GraphView {
         if depth != self.depth {
             self.depth = depth;
             self.relayout = self.local.is_some();
+        }
+        if hidden != self.hidden {
+            // What is left settles again, and a node under the pointer may
+            // be gone.
+            self.hidden = hidden;
+            self.hovered = None;
+            self.relayout = true;
         }
         if std::mem::take(&mut self.relayout) {
             let idle = self.steps == 0;
@@ -514,7 +570,11 @@ impl GraphView {
         let workspace = workspace.upgrade()?;
         Some(cx.observe(&workspace, |this, workspace, cx| {
             let settings = workspace.read(cx).settings();
-            if (settings.graph_colors, settings.local_graph_depth) != (this.color_mode, this.depth)
+            if (
+                settings.graph_colors,
+                settings.local_graph_depth,
+                settings.graph_hidden,
+            ) != (this.color_mode, this.depth, this.hidden)
             {
                 cx.notify();
             }
@@ -562,6 +622,8 @@ impl GraphView {
             self.localized(cx, "Graph", "Graf")
         };
         let search_label = self.localized(cx, "Search graph", "Søk i grafen");
+        let options_label = self.localized(cx, "Graph options", "Grafvalg");
+        let this = cx.entity();
         let fit_label = self.localized(cx, "Fit graph to view", "Tilpass grafen til visningen");
         let hide_label = self.localized(cx, "Hide local graph", "Skjul lokal graf");
         let close_label = self.localized(cx, "Close graph (Esc)", "Lukk graf (Esc)");
@@ -594,6 +656,31 @@ impl GraphView {
                         this.auto_fit = true;
                         cx.notify();
                     })),
+            )
+            .child(
+                Popover::new("graph-options")
+                    .anchor(Anchor::TopRight)
+                    .open(self.options_open)
+                    .on_open_change({
+                        let this = this.clone();
+                        move |open, _, cx| {
+                            this.update(cx, |view, cx| {
+                                view.options_open = *open;
+                                cx.notify();
+                            })
+                        }
+                    })
+                    .trigger(
+                        Button::new("graph-options-button")
+                            .ghost()
+                            .xsmall()
+                            .icon(assets::IconName::SlidersHorizontal)
+                            .tooltip(options_label),
+                    )
+                    .content({
+                        let this = this.clone();
+                        move |_, _, cx| this.read(cx).render_options(&this, cx)
+                    }),
             )
             .child(
                 Button::new("graph-filter")
@@ -631,6 +718,134 @@ impl GraphView {
                         })),
                 )
             })
+    }
+
+    /// Writes a choice made here to the preferences; the map follows them.
+    fn change(
+        this: &Entity<Self>,
+        change: impl FnOnce(&mut crate::settings::Settings),
+        cx: &mut App,
+    ) {
+        if let Some(workspace) = this.read(cx).workspace.upgrade() {
+            workspace.update(cx, |ws, cx| ws.change_graph_settings(change, cx));
+        }
+    }
+
+    /// What the map colours, how far a local graph reaches and what it
+    /// leaves out: the choices that change the picture sit on the picture.
+    fn render_options(&self, this: &Entity<Self>, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let ring = theme.ring;
+        let tr = |en: &'static str, nb: &'static str| self.localized(cx, en, nb);
+        let choice = |label: String| {
+            Tab::new()
+                .label(label)
+                .tab_index(0)
+                .focus_visible(move |s| s.border_2().border_color(ring))
+        };
+        let line = |label: String, control: AnyElement| {
+            h_flex()
+                .w_full()
+                .min_h(px(28.))
+                .gap_3()
+                .items_center()
+                .justify_between()
+                .child(div().text_label().child(label))
+                .child(div().flex_none().child(control))
+        };
+        let heading = |label: String| {
+            div()
+                .pt_1()
+                .text_caption()
+                .font_medium()
+                .text_color(theme.muted_foreground)
+                .child(label)
+        };
+        let colors = TabBar::new("graph-options-colors")
+            .segmented()
+            .selected_index(match self.color_mode {
+                GraphColors::Off => 0,
+                GraphColors::Folder => 1,
+                GraphColors::Tag => 2,
+            })
+            .children([
+                choice(tr("Off", "Av")),
+                choice(tr("Folder", "Mappe")),
+                choice(tr("Tag", "Tagg")),
+            ])
+            .on_click({
+                let this = this.clone();
+                move |index, _, cx| {
+                    let mode = match *index {
+                        1 => GraphColors::Folder,
+                        2 => GraphColors::Tag,
+                        _ => GraphColors::Off,
+                    };
+                    Self::change(&this, |settings| settings.graph_colors = mode, cx);
+                }
+            });
+        let depth = TabBar::new("graph-options-depth")
+            .segmented()
+            .selected_index(self.depth.saturating_sub(1))
+            .children([choice("1".into()), choice("2".into()), choice("3".into())])
+            .on_click({
+                let this = this.clone();
+                move |index, _, cx| {
+                    let depth = *index + 1;
+                    Self::change(&this, |settings| settings.local_graph_depth = depth, cx);
+                }
+            });
+        let hidden = self.hidden;
+        let show = |id: &'static str,
+                    label: String,
+                    shown: bool,
+                    set: fn(&mut GraphHidden, bool)| {
+            let this = this.clone();
+            line(
+                label.clone(),
+                Switch::new(id)
+                    .small()
+                    .checked(shown)
+                    .accessibility_label(label)
+                    .on_click(move |_, _, cx| {
+                        Self::change(&this, |settings| set(&mut settings.graph_hidden, shown), cx);
+                    })
+                    .into_any_element(),
+            )
+        };
+        v_flex()
+            .w(px(232.))
+            .gap_1()
+            .child(line(
+                tr("Colour by", "Farge etter"),
+                colors.into_any_element(),
+            ))
+            .when(self.local.is_some(), |options| {
+                options.child(line(
+                    tr("Links away", "Lenker unna"),
+                    depth.into_any_element(),
+                ))
+            })
+            .child(heading(tr("Show", "Vis")))
+            .child(show(
+                "graph-show-orphans",
+                tr("Notes without links", "Notater uten lenker"),
+                !hidden.orphans,
+                |hidden, shown| hidden.orphans = shown,
+            ))
+            .child(show(
+                "graph-show-unresolved",
+                tr("Notes not written yet", "Notater som ikke er skrevet"),
+                !hidden.unresolved,
+                |hidden, shown| hidden.unresolved = shown,
+            ))
+            .child(show(
+                "graph-show-attachments",
+                tr("Images", "Bilder"),
+                !hidden.attachments,
+                |hidden, shown| hidden.attachments = shown,
+            ))
+            .into_any_element()
     }
 
     fn render_filter_row(&self, cx: &mut Context<Self>) -> Div {
@@ -698,6 +913,8 @@ impl GraphView {
             depth: 1,
             relayout: false,
             color_mode: GraphColors::Off,
+            hidden: GraphHidden::default(),
+            options_open: false,
             groups: Vec::new(),
             group_of: Vec::new(),
             active: None,
@@ -758,6 +975,8 @@ impl GraphView {
             depth: 1,
             relayout: false,
             color_mode: GraphColors::Off,
+            hidden: GraphHidden::default(),
+            options_open: false,
             groups: Vec::new(),
             group_of: Vec::new(),
             active: Some(center.to_path_buf()),
@@ -1670,6 +1889,29 @@ impl Render for GraphView {
                 tr("links", "lenker")
             }
         );
+        // A map thinned by the filters says so: an empty one is not a fault.
+        let left_out = self
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(ix, node)| {
+                self.dist
+                    .as_ref()
+                    .is_none_or(|dist| dist[*ix] <= self.depth)
+                    && filtered_out(
+                        self.hidden,
+                        node.degree,
+                        node.ghost,
+                        node.attachment,
+                        self.local == Some(*ix),
+                    )
+            })
+            .count();
+        let counts = if left_out > 0 {
+            format!("{counts} · {left_out} {}", tr("hidden", "skjult"))
+        } else {
+            counts
+        };
         let caption = if !self.filter.is_empty() {
             let matches = self
                 .nodes
@@ -1747,7 +1989,9 @@ impl Render for GraphView {
 
 #[cfg(test)]
 mod tests {
-    use super::{bfs_dist, folder_group, rank_groups, within_depth};
+    use super::{
+        bfs_dist, filtered_out, folder_group, is_orphan, rank_groups, within_depth, GraphHidden,
+    };
     use std::path::Path;
 
     #[test]
@@ -1767,6 +2011,68 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["Report · A/Notes", "Report · B/Notes", "Report", "Diary"]
         );
+    }
+
+    #[test]
+    fn filters_hide_what_they_name_and_never_the_note_a_local_graph_is_about() {
+        let all = GraphHidden::default();
+        // (degree, ghost, attachment)
+        let orphan = (0, false, false);
+        let linked = (2, false, false);
+        let unwritten = (1, true, false);
+        let image = (1, false, true);
+        let loose_image = (0, false, true);
+        for node in [orphan, linked, unwritten, image, loose_image] {
+            assert!(!filtered_out(all, node.0, node.1, node.2, false));
+        }
+        let no_orphans = GraphHidden {
+            orphans: true,
+            ..all
+        };
+        assert!(filtered_out(
+            no_orphans, orphan.0, orphan.1, orphan.2, false
+        ));
+        assert!(!filtered_out(
+            no_orphans, linked.0, linked.1, linked.2, false
+        ));
+        // An image nothing links to leaves with the notes nothing links to;
+        // one that is linked stays.
+        assert!(filtered_out(
+            no_orphans,
+            loose_image.0,
+            loose_image.1,
+            loose_image.2,
+            false
+        ));
+        assert!(!filtered_out(no_orphans, image.0, image.1, image.2, false));
+        assert!(is_orphan(0, false) && !is_orphan(1, false) && !is_orphan(0, true));
+        let notes_only = GraphHidden {
+            unresolved: true,
+            attachments: true,
+            ..all
+        };
+        assert!(filtered_out(
+            notes_only,
+            unwritten.0,
+            unwritten.1,
+            unwritten.2,
+            false
+        ));
+        assert!(filtered_out(notes_only, image.0, image.1, image.2, false));
+        assert!(filtered_out(
+            notes_only,
+            loose_image.0,
+            loose_image.1,
+            loose_image.2,
+            false
+        ));
+        assert!(!filtered_out(
+            notes_only, orphan.0, orphan.1, orphan.2, false
+        ));
+        // The centre of a local graph shows whatever it is.
+        assert!(!filtered_out(
+            no_orphans, orphan.0, orphan.1, orphan.2, true
+        ));
     }
 
     #[test]

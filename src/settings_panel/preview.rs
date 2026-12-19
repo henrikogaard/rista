@@ -2,6 +2,7 @@
 //! while they are still current, never restoring an entire stale profile.
 use super::{Appearance, GraphColors, PropertiesVisibility, Settings, ViewMode};
 use crate::scoped_preferences::Overrides;
+use crate::settings::GraphHidden;
 use crate::workspace_design::Density;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -89,6 +90,7 @@ visual_changes! {
     enabled_style_snippets: Vec<String>,
     graph_colors: GraphColors,
     local_graph_depth: usize,
+    graph_hidden: GraphHidden,
     terminal_font: String,
     terminal_font_size: f32,
 }

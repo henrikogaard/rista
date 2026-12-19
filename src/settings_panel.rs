@@ -2231,15 +2231,18 @@ impl SettingsView {
                     .when(
                         snippets.entries().is_empty(),
                         |view| {
-                            view.child(
-                                div()
-                                    .text_caption()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(settings.language.text(
-                                        "No snippets yet. Add JSON files in this folder and see the Style snippets guide.",
-                                        "Ingen utdrag ennå. Legg til JSON-filer i mappen, og se veiledningen for stilutdrag.",
-                                    )),
-                            )
+                            view.child(crate::dialogs::empty_panel(
+                                assets::IconName::Palette,
+                                settings.language.text(
+                                    "No style snippets yet",
+                                    "Ingen stilutdrag ennå",
+                                ),
+                                settings.language.text(
+                                    "A snippet is a JSON file of note styles. Choose Open folder, add a file, then Reload.",
+                                    "Et stilutdrag er en JSON-fil med notatstiler. Velg Åpne mappe, legg til en fil og velg Last inn.",
+                                ),
+                                cx,
+                            ))
                         },
                     )
                     .children(
@@ -2613,6 +2616,49 @@ impl SettingsView {
                         .on_click(cx.listener(|this, &index, window, cx| this.update_setting(cx, |s| {
                             s.local_graph_depth = index + 1;
                         }, window))))),
+                Setting::Shown => {
+                    let hidden = settings.graph_hidden;
+                    let show = |id: &'static str,
+                                name: &'static str,
+                                shown: bool,
+                                set: fn(&mut crate::settings::GraphHidden, bool)| {
+                        Self::row(
+                            cx,
+                            name,
+                            Switch::new(id)
+                                .accessibility_label(name)
+                                .checked(shown)
+                                .on_click(cx.listener(move |this, checked: &bool, window, cx| {
+                                    let hide = !*checked;
+                                    this.update_setting(cx, |s| set(&mut s.graph_hidden, hide), window);
+                                })),
+                        )
+                        .pl_3()
+                    };
+                    // The three switches answer one question, so its name
+                    // stands over them.
+                    v_flex()
+                        .gap_1()
+                        .child(div().min_h(px(24.)).text_label().child(label))
+                        .child(show(
+                            "graph-shows-orphans",
+                            language.text("Notes without links", "Notater uten lenker"),
+                            !hidden.orphans,
+                            |hidden, hide| hidden.orphans = hide,
+                        ))
+                        .child(show(
+                            "graph-shows-unresolved",
+                            language.text("Notes not written yet", "Notater som ikke er skrevet"),
+                            !hidden.unresolved,
+                            |hidden, hide| hidden.unresolved = hide,
+                        ))
+                        .child(show(
+                            "graph-shows-attachments",
+                            language.text("Images", "Bilder"),
+                            !hidden.attachments,
+                            |hidden, hide| hidden.attachments = hide,
+                        ))
+                }
                 Setting::TerminalFont => v_flex().gap_2()
                 .child(Self::row(cx, terminal_label(language.text("Font", "Skrifttype")), Input::new(&self.terminal_font_input).aria_label(settings.language.text("Font", "Skrifttype")).w(px(180.)))),
                 Setting::TerminalSize => v_flex().gap_2()
