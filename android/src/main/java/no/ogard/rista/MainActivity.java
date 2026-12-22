@@ -347,6 +347,9 @@ public final class MainActivity extends Activity {
         } else finish();
     }
 
+    // Android 16 calls the callback registered in onCreate and earlier versions
+    // call this, so one press never goes back twice.
+    @android.annotation.SuppressLint("GestureBackNavigation")
     @Override public void onBackPressed() { back(); }
 
     @Override public boolean onKeyShortcut(int key, KeyEvent event) {

@@ -2,6 +2,31 @@ plugins {
     id 'com.android.application' version '8.13.2'
 }
 
+// The desktop crate holds the version for every platform.
+def crate = providers.fileContents(layout.projectDirectory.file('../Cargo.toml')).asText.get()
+def crateVersion = (crate =~ /(?m)^version = "(\d+\.\d+\.\d+)"$/)
+if (!crateVersion.find()) throw new GradleException('Cargo.toml has no X.Y.Z version.')
+
+def buildNumber = providers.gradleProperty('ristaVersionCode').getOrElse('1')
+if (!(buildNumber ==~ /[1-9]\d{0,9}/) || buildNumber.toLong() > 2100000000L)
+    throw new GradleException('ristaVersionCode must be a whole number from 1 to 2100000000.')
+
+// A release build is unsigned unless this variable names a properties file
+// outside the checkout.
+def signing = new Properties()
+def signingPath = providers.environmentVariable('RISTA_ANDROID_SIGNING_PROPERTIES').getOrElse('')
+if (signingPath) {
+    def file = new File(signingPath)
+    def checkout = projectDir.parentFile.canonicalFile.toPath()
+    if (!file.absolute || !file.file || file.canonicalFile.toPath().startsWith(checkout))
+        throw new GradleException('RISTA_ANDROID_SIGNING_PROPERTIES must be the full path of a file outside the checkout.')
+    file.withInputStream { signing.load(it) }
+    def missing = ['storeFile', 'storePassword', 'keyAlias', 'keyPassword'].findAll { !signing[it] }
+    if (missing) throw new GradleException("The signing properties file lacks ${missing.join(', ')}.")
+    def store = new File(signing.storeFile as String)
+    signing.store = store.absolute ? store : new File(file.parentFile, store.path)
+}
+
 android {
     namespace 'no.ogard.rista'
     compileSdk 36
@@ -10,7 +35,21 @@ android {
         applicationId 'no.ogard.rista'
         minSdk 26
         targetSdk 36
+        versionCode buildNumber.toInteger()
+        versionName crateVersion.group(1)
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+    }
+
+    if (signingPath) {
+        signingConfigs {
+            release {
+                storeFile signing.store
+                storePassword signing.storePassword
+                keyAlias signing.keyAlias
+                keyPassword signing.keyPassword
+            }
+        }
+        buildTypes.release.signingConfig signingConfigs.release
     }
 
     compileOptions {
@@ -19,8 +58,36 @@ android {
     }
 }
 
+configurations {
+    bundletool {
+        canBeConsumed = false
+        attributes {
+            attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage, Usage.JAVA_RUNTIME))
+            attribute(TargetJvmEnvironment.TARGET_JVM_ENVIRONMENT_ATTRIBUTE,
+                    objects.named(TargetJvmEnvironment, TargetJvmEnvironment.STANDARD_JVM))
+        }
+    }
+}
+
 dependencies {
     testImplementation 'junit:junit:4.13.2'
     androidTestImplementation 'androidx.test.ext:junit:1.2.1'
     androidTestImplementation 'androidx.test:runner:1.6.2'
+    // The version Android Gradle Plugin 8.13.2 builds bundles with.
+    bundletool 'com.android.tools.build:bundletool:1.18.1'
+}
+
+// Writes the manifest inside a finished bundle as XML, for release checks.
+tasks.register('dumpBundleManifest', JavaExec) {
+    mustRunAfter 'bundleRelease'
+    def bundle = file(providers.gradleProperty('ristaBundle')
+            .getOrElse('build/outputs/bundle/release/Rista-release.aab'))
+    def xml = layout.buildDirectory.file('bundle-manifest.xml').get().asFile
+    classpath = configurations.bundletool
+    mainClass = 'com.android.tools.build.bundletool.BundleToolMain'
+    args 'dump', 'manifest', "--bundle=$bundle"
+    doFirst {
+        xml.parentFile.mkdirs()
+        standardOutput = new FileOutputStream(xml)
+    }
 }

@@ -17,7 +17,7 @@ Wait for **Draft on device** before closing the app. Edits go to the private jou
 
 Rísta checks the original contents before replacing a note and reads the file back afterward. An interrupted save remembers the allocated URI. A retry that finds the intended bytes succeeds without writing again. If the file changed, keep the draft or save a separate copy. **Reload from file** archives the editor text before loading the provider version. **History** restores one of the last 12 local snapshots as a draft. Review and save it explicitly.
 
-Providers do not offer an atomic comparison and replacement. A concurrent writer can still race the final write. A failed write may leave a partial file or an unreferenced attachment. Compare the file and History before retrying. Journal data, including local copies, history and staged media, stays in app storage. Clearing app data or uninstalling loses that recovery data.
+Providers do not offer an atomic comparison and replacement. A concurrent writer can still race the final write. A failed write may leave a partial file or an unreferenced attachment. Compare the file and History before retrying. Journal data, including local copies, history and staged media, stays in app storage. Clearing app data or uninstalling loses that recovery data. Android backup and transfer to a new phone leave it out too, so save your drafts before you change phones.
 
 ## Portable preferences
 
@@ -25,12 +25,15 @@ Use **More → Import preferences** with a `rista-preferences` JSON file, versio
 
 ## Build and verify
 
-From this directory use JDK 17, Gradle 8.14.3, Android SDK 36 and Build Tools 35.0.0. Point `ANDROID_HOME` at the SDK. The project uses [Android Gradle Plugin 8.13.2](https://developer.android.com/build/releases/agp-8-13-0-release-notes). Use a disposable test profile for connected tests, which create drafts.
+From this directory use JDK 17 or later, Android SDK 36 and Build Tools 35.0.0. Point `ANDROID_HOME` at the SDK. The wrapper downloads Gradle 8.14.3 and checks its SHA-256. The project uses [Android Gradle Plugin 8.13.2](https://developer.android.com/build/releases/agp-8-13-0-release-notes). Use a disposable test profile for connected tests, which create drafts. Never run them on a device with a build from Google Play.
 
 ```sh
-gradle testDebugUnitTest assembleDebug assembleDebugAndroidTest
-ANDROID_SERIAL="$TEST_DEVICE_SERIAL" gradle connectedDebugAndroidTest
+./gradlew testDebugUnitTest assembleDebug assembleDebugAndroidTest
+./gradlew testReleaseUnitTest lintRelease bundleRelease
+ANDROID_SERIAL="$TEST_DEVICE_SERIAL" ./gradlew connectedDebugAndroidTest
 ```
+
+The version name comes from `../Cargo.toml`. `-PristaVersionCode=N` sets the build number, which is otherwise 1. `bundleRelease` makes an unsigned bundle unless `RISTA_ANDROID_SIGNING_PROPERTIES` names a properties file outside the checkout. To send a build to testers, follow [Android betas on Google Play](../docs/play-testing.md).
 
 For only the provider-independent tests, set `JUNIT` and `HAMCREST` to JUnit 4.13.2 and Hamcrest Core 1.3 jars. Run in Bash or Zsh.
 

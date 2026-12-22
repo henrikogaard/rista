@@ -1,0 +1,5 @@
+<resources>
+    <!-- Fixed, so the launcher icon looks the same in light and dark. -->
+    <color name="icon_paper">#f6f4ef</color>
+    <color name="icon_ink">#363b47</color>
+</resources>
