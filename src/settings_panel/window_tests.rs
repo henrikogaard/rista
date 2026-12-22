@@ -15,6 +15,7 @@ use gpui_kit::{
 };
 use std::path::{Path, PathBuf};
 
+mod beside;
 mod keyboard;
 
 fn vault(name: &str) -> (tempfile::TempDir, PathBuf) {
