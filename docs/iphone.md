@@ -146,6 +146,21 @@ Repeat these checks on representative physical hardware.
    recovery controls. Compare cold opening and repeat search time for the
    sample and a larger local copy on the same device. Record counts, timing
    and provider availability separately.
+6. Leave an unsaved draft and a pending capture. Restart the iPhone and open
+   the app. Expect the local vault and the Files folder to open without a
+   new choice, with the draft, capture, route and caret in place. Repeat after
+   an iOS update when one is available.
+7. Attach a PNG and open its link. Save the image from the preview's share menu
+   and expect iOS to ask for permission in the language of the device. Check the
+   picture in Photos. Turn the permission off in Settings and try again. Confirm
+   that the app stays open and the draft is unchanged.
+8. In Safari share a page with the share button, then share selected text
+   from the same page. Each must fill in **Shared text**. Record the page and
+   the message if Rísta asks for a single link or text selection.
+9. Install one [TestFlight build](testflight.md) and then a later one without
+   removing the app. Before the update leave an unsaved draft, a pending capture
+   and a folder chosen in Files. Expect all three afterwards, in the same vault.
+   Save the draft and compare the files on macOS as in step 4.
 
 ### Evidence and limits
 

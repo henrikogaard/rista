@@ -125,6 +125,13 @@ locale, text size, appearance, window size, input method and result bundle.
    The [tablet tests](../ios/Tests/TabletTests.swift) attach outline and full
    inspector parsing times for 50 and 500 sections. Measure interaction
    latency separately.
+7. Leave a split open with an unsaved draft in each pane, Inspector showing and
+   a second window on another note. Restart the iPad. Expect both windows, the
+   pane order, tabs, selection and drafts, and the Files folder without a new
+   choice. Repeat the same state across two [TestFlight builds](testflight.md)
+   without removing the app.
+8. Repeat the [preview and Safari checks](iphone.md#build-and-verify) in steps 7
+   and 8 on iPad, with Safari beside Rísta for the second one.
 
 ### Evidence and limits
 

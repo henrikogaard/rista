@@ -28,6 +28,20 @@ struct Ledger {
         return try PropertyListDecoder().decode(type, from: bytes)
     }
 
+    struct Unreadable: Error {}
+
+    /// Loads a record that is always saved under the same ID. A record this build can't
+    /// decode is moved aside before throwing, so the next save can't replace it.
+    func reopen<T: Decodable>(_ type: T.Type, id: UUID) throws -> T? {
+        let file = directory(type).appending(path: id.uuidString)
+        let bytes: Data
+        do { bytes = try Data(contentsOf: file) } catch CocoaError.fileReadNoSuchFile { return nil }
+        do { return try PropertyListDecoder().decode(type, from: bytes) } catch {
+            try FileManager.default.moveItem(at: file, to: file.appendingPathExtension("unreadable-\(UUID().uuidString)"))
+            throw Unreadable()
+        }
+    }
+
     func all<T: Decodable>(_ type: T.Type) throws -> [T] {
         let folder = directory(type)
         guard FileManager.default.fileExists(atPath: folder.path) else { return [] }

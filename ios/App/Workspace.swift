@@ -1,23 +1,5 @@
 import SwiftUI
 
-struct Session: Codable, Identifiable {
-    static let phone = UUID(uuidString: "3323FCE9-8619-4118-AEFB-049EFAB60B1E")!
-    let id: UUID
-    var vault: Vault?
-    var tabletLayout: TabletLayout?
-    var paths = [String]()
-    var carets = [String: Int]()
-    var drafts = [String: UUID]()
-    var inbox = false
-    var reviews = [UUID: Set<String>]()
-    var query = ""
-
-    var reviewed: Set<String> {
-        get { vault.flatMap { reviews[$0.id] } ?? [] }
-        set { if let vault { reviews[vault.id] = newValue } }
-    }
-}
-
 enum Panel: Identifiable {
     case capture(Capture), create(String), preferences(PreferencesImport), recovery
     var id: String {
@@ -43,6 +25,7 @@ final class Workspace {
     var error: String?
     var accessError: String?
     var ready = false
+    private var remembers = true
     var previewURL: URL?
 
     init(sceneID: UUID = Session.phone) { session = Session(id: sceneID) }
@@ -51,16 +34,23 @@ final class Workspace {
 
     func restore() async {
         guard !ready else { return }
-        do {
-            if let saved = try Ledger.local.all(Session.self).first(where: { $0.id == session.id }) { session = saved }
-            preferences = try Ledger.local.all(Preferences.self).first ?? Preferences()
-            files = session.vault.map(VaultFiles.init)
-        } catch { self.error = error.localizedDescription }
+        do { if let saved = try Ledger.local.reopen(Session.self, id: session.id) { session = saved } }
+        catch is Ledger.Unreadable {
+            self.error = String(localized: "Rísta couldn’t read the saved workspace and opened a new one. The old file is kept on this device. Choose your vault again. Unsaved edits are under Recover drafts.")
+        } catch {
+            // The saved file is still in place and may open next time. Leave it alone.
+            remembers = false
+            self.error = error.localizedDescription
+        }
+        files = session.vault.map(VaultFiles.init)
+        do { preferences = try Ledger.local.all(Preferences.self).first ?? Preferences() }
+        catch { self.error = self.error ?? error.localizedDescription }
         ready = true
         await refresh()
     }
 
     func remember() {
+        guard remembers else { return }
         do { try Ledger.local.save(session) } catch { self.error = error.localizedDescription }
     }
 
