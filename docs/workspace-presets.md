@@ -10,9 +10,9 @@ Open a vault, then choose **Workspace presets** from the command palette (⌘K),
 | Projects | Home dashboard in navigation and tasks first in the inspector |
 | Developer | Source mode and developer controls available |
 
-Each preset is a card with a small picture of its layout. Select a card to preview the arrangement at the current window width. The miniature shows the sidebar sections, the focused pane’s view and the inspector’s groups and active tabs. Heights of panels that grow with note content are approximate. The preview lists which controls will appear or disappear. At smaller sizes, some controls move into overflow menus and the sidebar may fold away.
+Each preset is a card with a small picture of its layout. Select a card to preview the arrangement at the width of the workspace window. The miniature shows the sidebar sections, the focused pane’s view and the inspector’s groups and active tabs. Heights of panels that grow with note content are approximate. The preview lists which controls will appear or disappear. At smaller sizes, some controls move into overflow menus and the sidebar may fold away.
 
-**Apply** switches to a preset and the page stays open, with **Applied to this window** beside the button. Adjust the view, controls or sidebar style and choose **Save and apply** to update it. To keep both versions, open **Manage**, enter a new name and choose **Save and use copy**. Leaving the page or closing Settings with Escape before applying leaves the workspace unchanged.
+**Apply** switches to a preset and the page stays open, with **Applied to the workspace window** beside the button. Adjust the view, controls or sidebar style and choose **Save and apply** to update it. To keep both versions, open **Manage**, enter a new name and choose **Save and use copy**. Leaving the page or closing Settings with Escape before applying leaves the workspace unchanged.
 
 For a more detailed arrangement, use the **Panels** and **Toolbars and status bar** pages first. Back on the presets page, select a preset and choose **Use current layout** to capture panel order, tabs, sizes, toolbar pins and their order, visibility, the current note view and sidebar styling. Save a copy to keep your original preset.
 
@@ -28,7 +28,7 @@ The file carries the preset kind, note view, sidebar order, visibility, expansio
 
 ## Import a copy
 
-Choose **Manage → Import setup…** in the destination vault. Review the miniature and warnings before choosing **Save and use copy**. The preview follows the window size. Rísta skips unavailable panels, limits heights and widths, and closes the inspector and then the sidebar if the page needs the space. You can reopen panels later. Developer controls are hidden in the copy. Nothing is installed, granted access or started.
+Choose **Manage → Import setup…** in the destination vault. Review the miniature and warnings before choosing **Save and use copy**. The preview follows the size of the workspace window, not of Settings. Rísta skips unavailable panels, limits heights and widths, and closes the inspector and then the sidebar if the page needs the space. You can reopen panels later. Developer controls are hidden in the copy. Nothing is installed, granted access or started.
 
 If both named themes and their required fonts are installed, select **Use themes in this vault** to apply the pair. Otherwise the current themes stay in place. The app's default themes and the light or dark appearance selection stay unchanged.
 
@@ -42,6 +42,6 @@ For a repeatable check, use a scratch copy of [Private Archive](fixtures/workspa
 
 ## What stays open
 
-A preset affects the current window and changes the view only in the focused pane. Other splits and tabs stay in place. Each view keeps its own scroll position. Your choice of expanded, collapsed or hidden note properties stays in effect. Switching leaves note contents, editor history and the ordinary autosave schedule alone. Open Home, Quick capture, the terminal or another tool explicitly when needed.
+A preset affects the workspace window Settings belongs to and changes the view only in the focused pane. Other splits and tabs stay in place. Each view keeps its own scroll position. Your choice of expanded, collapsed or hidden note properties stays in effect. Switching leaves note contents, editor history and the ordinary autosave schedule alone. Open Home, Quick capture, the terminal or another tool explicitly when needed.
 
 Presets are stored under `workspace_presets` in the local settings file, keyed by vault path. The catalog does not contain note contents or tab paths. The existing `workspace_layouts` catalog is separate. If another window changes the same vault’s presets while the page is open, open it again before applying changes.

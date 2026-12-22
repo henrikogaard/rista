@@ -18,7 +18,8 @@ pair a name, for example **Skerries**.
 4. Choose **Dark**, **Light** or **System** at the bottom. This controls the
    appearance after saving, independently of the sample you are viewing.
 5. **Save and use** installs **Skerries Night** and **Skerries Day**.
-   **Cancel** discards the draft. Any files you explicitly exported remain.
+   **Cancel** discards the draft, and so does opening another vault in the
+   workspace. Any files you explicitly exported remain.
 
 Use **Duplicate** to suggest a new name, or edit the name directly.
 Saving always creates a new pair and keeps the original available. To return

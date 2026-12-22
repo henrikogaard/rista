@@ -207,17 +207,21 @@ fallback such as Menlo.
   `question` for confirmations, `picker_row` for choices, `switch_row` for
   on and off, `facts` for a command or a folder, and `empty_state` for
   nothing yet. Write paths with `~`.
-- **Settings** — one window in the middle of the workspace, at most 940 by
-  660, with the categories on the left and one page on the right. A feature
-  that needs preferences adds an entry to `src/settings_panel/catalog.rs` and
-  draws its rows on that page, never in a preferences dialog of its own.
-  Short prompts (a name, a confirmation) and the theme gallery and editor
-  open above Settings and hand the keyboard back to it. A row
+- **Settings** — a window of its own beside the workspace, 940 by 700 at
+  first and never under 680 by 440, with the categories on the left and one
+  page on the right. It wears the palette, density and text size of its
+  workspace and names the vault in its title. A feature that needs
+  preferences adds an entry to `src/settings_panel/catalog.rs` and draws its
+  rows on that page, never in a preferences dialog of its own. The page must
+  hold up while the workspace changes beside it. Never dim or block the
+  workspace. The theme gallery is a page. Short prompts (a name, a
+  confirmation) and the theme editor open above the page and hand the
+  keyboard back to it. A row
   reads name on the left and control on the right. Put a sentence of help
   under the name with `described`. A page too large for a row opens in place
   with `page_link`, and the header then shows its category in front. Scope
-  headings say who a choice applies to: this vault, this window, the active
-  pane or all vaults.
+  headings say who a choice applies to: this vault, the workspace window,
+  the active pane or all vaults.
 - **Dates** — `DateField` in `src/date_field.rs`: type a date in words or
   digits, or click a day. Never ask for a typed date alone.
 - **Menus** — build rows with `menu_row`: an icon, a short name and the

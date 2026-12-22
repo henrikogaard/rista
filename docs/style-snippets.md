@@ -61,11 +61,22 @@ semantic names such as `foreground`, `muted.foreground`, `link`,
 
 Open **Settings → General → Vault preferences → Review…** with a Markdown
 note active. In a standalone window, the row is called **App defaults and
-note style**. Select a width class or a local snippet, then choose **Save
-classes to note**. The change uses normal editor undo, autosave and conflict
-protection. Leaving the page or closing Settings without saving discards
-the selection. **Reset note style** stages removal of the supported
-classes and keeps unknown classes. Save to apply it.
+note style**. **Note style** names the note and follows you when you switch
+to another one. Classes you write in the note show there too. An untitled
+note needs a file first.
+
+Select a width class or a local snippet, then choose **Save classes to
+note**. The change uses normal editor undo, autosave and conflict
+protection, and the caret stays where you were writing. Until you save, the
+selection belongs to the note it was made for. You can go to another tab and
+still save it, and the page then moves on to the note in front. If you
+closed the note, open it again to save. If its classes changed in the
+meantime, nothing is written over. The page shows what the note holds now
+with your selection on top, and you save again.
+
+Leaving the page or closing Settings without saving discards the selection.
+**Reset note style** stages removal of the supported classes and keeps
+unknown classes. Save to apply it.
 
 Only class names go in the note. Simple strings, inline lists and block lists
 are supported under `cssclasses` or `cssclass`. The editor preserves the rest

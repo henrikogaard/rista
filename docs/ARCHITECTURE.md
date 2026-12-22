@@ -12,7 +12,7 @@ helper and Share extension. The [release history](../CHANGELOG.md) records the i
 | `src/main.rs` | Bootstraps the app, themes, menus, key bindings, application-level file URLs, and workspace recreation after the last window closes. |
 | `macos/capture/`, `src/cli/desktop.rs` | The sandboxed Share extension passes one draft to the native panel. Only Save invokes the bundled executable with `--desktop-capture` and bounded JSON on stdin. The CLI lock and socket coordinate with open editors. |
 | `src/web_clip.rs`, `src/web_clip_panel.rs` | Review a local [web clip](web-clipper.md) before saving notes or attachments. |
-| `src/windows.rs`, `src/editor_layout.rs` | Window creation and session restore, split tree, tab groups, selected tab and view mode per group. |
+| `src/windows.rs`, `src/windows/settings_window.rs`, `src/editor_layout.rs` | Window creation and session restore, the Settings window that hangs on a workspace's record, split tree, tab groups, selected tab and view mode per group. |
 | `src/app.rs` | Workspace destinations, active pane, focus, dialogs, palette and action routing. |
 | `src/actions.rs`, `src/hotkeys.rs` | Action types, command IDs, default shortcuts, keymap overrides and conflict checks. |
 | `src/workspace_design.rs`, `src/dialogs.rs`, `src/menus.rs`, `src/date_field.rs`, `src/workspace_menus.rs` | Shared spacing and type sizes, the dialog frame, prompts and rows, menu rows with icons and shortcuts, the typed-or-clicked date field, and the workspace's file, tab, notes and vault menus. |
@@ -46,7 +46,7 @@ helper and Share extension. The [release history](../CHANGELOG.md) records the i
 | `src/media.rs` | Sound and video named in an embed: which files they are, and the player a sound gets in a note. |
 | `src/emoji.rs` | Emoji support. |
 | `src/decorations.rs` | Editor decorations. |
-| `src/settings.rs`, `src/settings_panel.rs`, `src/scoped_preferences.rs` | App defaults, vault overrides, saved window state and the Settings window. `settings_panel/catalog.rs` lists every page and search entry, `settings_panel/navigation.rs` draws the categories, search and scope selector. Typography, vault preferences, transfer, presets, saved layouts, panels and plugins are pages of that window instead of dialogs. |
+| `src/settings.rs`, `src/settings_panel.rs`, `src/scoped_preferences.rs` | App defaults, vault overrides, saved window state and the Settings window. `settings_panel/catalog.rs` lists every page and search entry, `settings_panel/navigation.rs` draws the categories, search and scope selector, and `settings_panel/fields.rs` saves text that is still being typed. Typography, vault preferences, transfer, presets, saved layouts, panels, plugins and the theme gallery are pages of that window. |
 | `src/vault_check.rs`, `src/vault_settings_import.rs`, `src/migration_panel.rs` | [Compatibility checks and import](vault-settings-import.md) for existing vaults. `migration_panel.rs` is the Compatibility part of the Maintenance page: the check, and below it the settings a vault brought along, chosen and imported in place. |
 | `src/theme.rs`, `src/style_snippets.rs` | Built-in and custom palettes, global snippets and per-note style resolution. |
 
@@ -77,6 +77,18 @@ helper and Share extension. The [release history](../CHANGELOG.md) records the i
 | Note | Properties, links and `cssclasses` travel with the Markdown. The matching snippet files belong to the app configuration. [Snippet resolution](style-snippets.md) applies enabled global snippets before note classes. |
 
 ## Files and workspace lifecycle
+
+Settings opens in a window of its own, one per workspace. `WindowRecord`
+holds it, so it draws with its workspace's theme and closes with it. It is
+no session: nothing about it is saved, its place is remembered until the app
+quits, and it never opens at launch. A page there holds the Settings window
+and must reach the workspace through `in_workspace`, because an editor
+changed through another window loses its place. For the same reason the
+workspace and the notes listen with `subscribe_here` and `observe_here`,
+which keep a callback in the window it was made for. Pages may read
+`Workspace`, `Vault` and `Document` as they draw, but never an editor.
+Before the vault, the scope or the window goes, text that is still being
+typed is saved where it was typed.
 
 Panel edits leave the editor tree mounted. Each window session and saved
 workspace carries `panel_layout`, panel sizes, disclosure states and the

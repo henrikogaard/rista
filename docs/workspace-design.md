@@ -3,7 +3,8 @@
 Open **Settings → Workspace → Workspace density**. Choose **Compact** for
 more lines on screen, **Comfortable** for a little more separation or
 **Spacious** for the largest controls and margins. You can tab to a choice,
-press Space to select it and press Escape to close Settings.
+press Space to select it and press Escape to close Settings. The workspace
+beside [Settings](settings.md#beside-the-note) changes as you choose.
 
 Choose **This vault** to change density for the open vault or **App defaults**
 for windows that inherit it. **Use app value** restores inheritance.
@@ -33,7 +34,8 @@ This opens the **Panels** page of [Settings](settings.md). You can also
 choose **Arrange panels…** in the **…** menu beside Notes or use the sliders
 beside the inspector heading.
 Tab and Shift-Tab move between controls. Space activates the focused control.
-Escape closes Settings. Changes take effect immediately.
+Changes take effect immediately in the workspace beside Settings. Escape
+closes Settings.
 
 - **Sidebar** controls Navigation (the workspace shortcuts), Pinned, Notes
   and Calendar. Drag a row by its name onto another to reorder it. In
@@ -245,6 +247,7 @@ refresh. The current toolbars are shorter and folder paths are plain text.
 
 The native captures below show the density comparison before toolbar
 customization. They include the earlier status bar and its panel buttons.
+The last row shows Settings from before it had a window of its own.
 
 | View | Density | Width | Dark | Light |
 | --- | --- | ---: | --- | --- |
