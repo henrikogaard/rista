@@ -16,6 +16,19 @@ pub(super) fn toggle(classes: &mut Vec<String>, name: &str) {
     }
 }
 
+/// Carry the choices that made `from` into `chosen` over to `written`.
+pub(super) fn rebase(from: &[String], chosen: &[String], written: &[String]) -> Vec<String> {
+    let mut classes = written.to_vec();
+    let removed = from.iter().filter(|class| !chosen.contains(class));
+    let added = chosen.iter().filter(|class| !from.contains(class));
+    for class in removed.chain(added) {
+        if classes.contains(class) != chosen.contains(class) {
+            toggle(&mut classes, class);
+        }
+    }
+    classes
+}
+
 fn body(text: &str) -> Option<Range<usize>> {
     let block = &text[frontmatter_span(text)?];
     Some(block.find('\n')? + 1..block.trim_end().rfind('\n')? + 1)

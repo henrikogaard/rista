@@ -3134,6 +3134,10 @@ impl Workspace {
             .map(|d| &d.entity)
     }
 
+    pub(crate) fn open_docs(&self) -> impl Iterator<Item = &Entity<Document>> {
+        self.docs.iter().map(|open| &open.entity)
+    }
+
     pub(crate) fn active_document_path(&self, cx: &App) -> Option<PathBuf> {
         self.active_doc()
             .filter(|doc| !doc.read(cx).is_untitled())

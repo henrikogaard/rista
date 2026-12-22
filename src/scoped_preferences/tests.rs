@@ -168,6 +168,18 @@ fn note_style_choices_are_exclusive_and_preserve_unknown_classes() {
 }
 
 #[test]
+fn staged_choices_carry_over_to_classes_written_since() {
+    let list = |classes: &[&str]| classes.iter().map(|c| c.to_string()).collect::<Vec<_>>();
+    let rebase = |from: &[&str], chosen: &[&str], written: &[&str]| {
+        classes::rebase(&list(from), &list(chosen), &list(written))
+    };
+    assert_eq!(rebase(&["wide"], &[], &["wide", "ink"]), ["ink"]);
+    assert_eq!(rebase(&[], &["paper"], &["ink"]), ["ink", "paper"]);
+    assert_eq!(rebase(&["wide"], &["narrow"], &["readable"]), ["narrow"]);
+    assert_eq!(rebase(&["wide"], &["wide", "ink"], &["ink"]), ["ink"]);
+}
+
+#[test]
 fn malformed_ambiguous_or_structured_metadata_is_never_replaced() {
     for text in [
         "---\ninvalid: [\n---\n",
