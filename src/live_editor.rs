@@ -1066,32 +1066,18 @@ impl LiveView {
         let doc_sub = cx.subscribe_in(
             &doc_editor,
             window,
-            |this, editor, event: &InputEvent, window, cx| {
-                if !matches!(event, InputEvent::Change) {
-                    return;
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.follow_document(window, cx);
                 }
-                let current = editor.read(cx).value().to_string();
-                if current == this.last_doc_text {
-                    // This Change event was produced by LiveView's own write; stay in the block!
-                    return;
-                }
-                this.update_document_text(current);
-                let focused = this
-                    .block_editor
-                    .read(cx)
-                    .focus_handle(cx)
-                    .is_focused(window)
-                    || this.focus_handle.is_focused(window);
-                this.active_range = None;
-                this.active_kind = None;
-                this.drag = None;
-                if focused {
-                    let sel = editor.read(cx).selected_range();
-                    this.select_document(sel.start, sel.end, window, cx);
-                }
-                cx.notify();
             },
         );
+        // The source editor says nothing when a whole new text is loaded.
+        let reload_sub = cx.subscribe_in(&doc, window, |this, _, event, window, cx| {
+            if matches!(event, crate::document::DocumentEvent::Reloaded) {
+                this.follow_document(window, cx);
+            }
+        });
 
         Self {
             workspace,
@@ -1117,7 +1103,14 @@ impl LiveView {
             scroll: ScrollHandle::new(),
             position: Default::default(),
             focus_handle: cx.focus_handle(),
-            _subscriptions: vec![block_sub, title_sub, doc_sub, selection_sub, search_sub],
+            _subscriptions: vec![
+                block_sub,
+                title_sub,
+                doc_sub,
+                reload_sub,
+                selection_sub,
+                search_sub,
+            ],
         }
     }
 
@@ -1139,6 +1132,32 @@ impl LiveView {
     /// Replace `range` inside the canonical `Document::editor` and snapshot the resulting
     /// text in `self.last_doc_text` so GPUI's queued `InputEvent::Change` never kicks the
     /// user out of the active WYSIWYG block.
+    /// The note's text is not what this view last read: find the block being
+    /// edited again, because its place in the text may have moved.
+    fn follow_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = self.doc.read(cx).editor.clone();
+        let current = editor.read(cx).value().to_string();
+        if current == self.last_doc_text {
+            // This view wrote it. Stay in the block.
+            return;
+        }
+        self.update_document_text(current);
+        let focused = self
+            .block_editor
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+            || self.focus_handle.is_focused(window);
+        self.active_range = None;
+        self.active_kind = None;
+        self.drag = None;
+        if focused {
+            let selection = editor.read(cx).selected_range();
+            self.select_document(selection.start, selection.end, window, cx);
+        }
+        cx.notify();
+    }
+
     fn write_doc_range(
         &mut self,
         range: Range<usize>,
@@ -1147,6 +1166,11 @@ impl LiveView {
         cx: &mut Context<Self>,
     ) -> Range<usize> {
         let new_range = range.start..range.start + replacement.len();
+        debug_assert_eq!(
+            self.doc.read(cx).editor.read(cx).value().as_ref(),
+            self.last_doc_text,
+            "a range of an older text would overwrite something else"
+        );
         self.doc.update(cx, |doc, cx| {
             doc.replace_live_range(range, &replacement, window, cx);
         });

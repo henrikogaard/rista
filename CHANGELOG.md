@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Your text is safe when another program changes the note
+
+- Fixed: in Live, typing could overwrite other text in the note after a sync service or another program had changed the open file. Rísta wrote the paragraph back where it used to be. This was also in 0.6.0 and 0.7.0. If a note lost text this way, open **Page history** and restore the version before it.
+- The insertion point, the selection and the scroll position stay where you were when the open note is reloaded. Before, they jumped to the top.
+
 ### Settings beside the note
 
 - Settings opens in its own window. Move it, resize it and keep writing while it is open. Each vault has its own, named in the title, and it closes with its workspace. Escape, **⌘W** and the close button keep what you have chosen.

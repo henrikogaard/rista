@@ -152,6 +152,9 @@ pub enum DocumentEvent {
     Changed,
     /// Saved to disk.
     Saved,
+    /// The text is another program's version. A view that keeps places in
+    /// the text must find them again before it writes.
+    Reloaded,
     /// A companion-file undo/redo could not be applied without overwriting
     /// changes made outside the composer.
     ComposerHistoryConflict,
@@ -2800,9 +2803,17 @@ impl Document {
         self.vim_internal_text = None;
         self.vim_insert_keystroke_pending = false;
         self.editor.update(cx, |editor, cx| {
+            // The editor starts over with a new text. Stay where the writer was.
+            let selection = editor.selected_range();
+            let [start, end] = [selection.start, selection.end]
+                .map(|at| same_place(&editor.value(), &content, at));
+            let scroll = editor.scroll_offset();
             editor.set_value(content, window, cx);
+            editor.set_selected_range(start..end.max(start), cx);
+            editor.set_scroll_offset(scroll, cx);
         });
         self.vim.reset(self.editor.read(cx).cursor());
+        cx.emit(DocumentEvent::Reloaded);
         cx.emit(DocumentEvent::Selection);
         self.reloading = false;
         self.disk_bytes = Some(bytes);
@@ -5148,6 +5159,41 @@ pub fn build_conflict_diff(label: &str, disk: &str, local: &str) -> ConflictDiff
     }
 }
 
+/// Where a place in `old` is in `new`, another program's version of the note.
+/// What the two share at the start and at the end holds it. Between those it
+/// stays in its line if that line is still there, and else as near as it can.
+fn same_place(old: &str, new: &str, at: usize) -> usize {
+    fn shared(a: impl Iterator<Item = u8>, b: impl Iterator<Item = u8>) -> usize {
+        a.zip(b).take_while(|(a, b)| a == b).count()
+    }
+    let head = shared(old.bytes(), new.bytes());
+    let head = old.floor_char_boundary(head);
+    if at <= head {
+        return at;
+    }
+    let (old_rest, new_rest) = (&old[head..], &new[head..]);
+    let tail = shared(old_rest.bytes().rev(), new_rest.bytes().rev());
+    let tail = old_rest.len() - old_rest.ceil_char_boundary(old_rest.len() - tail);
+    if at >= old.len() - tail {
+        return new.len() - (old.len() - at);
+    }
+    let start = old[..at].rfind('\n').map_or(0, |end| end + 1);
+    let line = old[start..].split('\n').next().unwrap_or_default();
+    let mut next = 0;
+    let same_line = new
+        .split('\n')
+        .filter_map(|candidate| {
+            let start = next;
+            next += candidate.len() + 1;
+            (candidate == line && !line.trim().is_empty()).then_some(start)
+        })
+        .min_by_key(|candidate| candidate.abs_diff(start));
+    match same_line {
+        Some(line) => line + (at - start),
+        None => new.floor_char_boundary(at.min(new.len() - tail)),
+    }
+}
+
 fn markdown_heading_level(line: &str) -> Option<usize> {
     let trimmed = line.trim_start();
     let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
@@ -5313,7 +5359,7 @@ mod tests {
         block_anchor, block_candidates, block_link_targets, composer_history_boundary_matches,
         composer_history_buffer_conflicts, file_stamp, format_table_md, guarded_write,
         highlight_color_edit, is_embed_source_path, is_note_like_path, linked_block_id_edit,
-        new_block_id, ComposerHistoryDirection,
+        new_block_id, same_place, ComposerHistoryDirection,
     };
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -5390,6 +5436,37 @@ mod tests {
         assert!(link.is_symlink());
         assert_eq!(std::fs::read(&target).unwrap(), b"original");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_place_follows_its_text_into_another_version() {
+        let old = "Ås\n\nFirst.\n\nSecond.\n\nThird.\n";
+        let place = |new: &str, text: &str| {
+            let at = old.find(text).unwrap() + 2;
+            let moved = same_place(old, new, at);
+            new[moved..].to_owned()
+        };
+        assert_eq!(place(old, "Second"), "cond.\n\nThird.\n");
+        // Text before it, after it, and on both sides.
+        assert_eq!(place(&format!("New.\n{old}"), "Third"), "ird.\n");
+        assert_eq!(place(&format!("{old}New.\n"), "Third"), "ird.\nNew.\n");
+        assert_eq!(
+            place("Øs\n\nLonger first.\n\nSecond.\n\nLast.\n", "Second"),
+            "cond.\n\nLast.\n"
+        );
+        // Its own line is gone: near it, and never inside a letter.
+        for new in [
+            "",
+            "Æ",
+            "Ås\n\nÆØÅæøåÆØÅæøå\n\nThird.\n",
+            "ÅÅÅÅÅÅÅÅÅÅÅÅÅÅÅÅÅÅÅ",
+        ] {
+            for (at, _) in old.char_indices().chain([(old.len(), ' ')]) {
+                assert!(new.is_char_boundary(same_place(old, new, at)), "{new} {at}");
+            }
+        }
+        assert_eq!(same_place(old, "Ås\n", old.len()), "Ås\n".len());
+        assert_eq!(same_place("", "New.", 0), 0);
     }
 
     #[test]

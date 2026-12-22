@@ -101,6 +101,102 @@ fn a_workspace_opens_with_its_vault_and_note(cx: &mut TestAppContext) {
     assert_eq!(open.text(cx), "One line.\n");
 }
 
+/// Another program saves `text` as the open note, and the app notices.
+fn save_outside(open: &Open, root: &Path, text: &str, cx: &mut TestAppContext) {
+    std::fs::write(root.join("Note.md"), text).unwrap();
+    open.update(cx, |ws, window, cx| {
+        ws.active_doc().unwrap().clone().update(cx, |doc, cx| {
+            doc.invalidate_disk_stamp();
+            doc.check_external(window, cx);
+        })
+    });
+}
+
+#[gpui_kit::test]
+fn live_goes_on_in_the_same_paragraph_after_an_outside_change(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("# Log\n\nFirst paragraph.\n\nSecond.\n\nThird.\n");
+    let settings = Settings {
+        view_mode: crate::settings::ViewMode::Live,
+        ..Default::default()
+    };
+    start(&settings, cx);
+    let open = Open::new(&root, cx);
+    let live = open.workspace.read_with(cx, |ws, _| {
+        ws.docs[ws.active.unwrap()]
+            .live
+            .clone()
+            .expect("Live is open")
+    });
+    open.update(cx, |_, window, cx| {
+        live.update(cx, |live, cx| live.focus_block_for_line(7, window, cx))
+    });
+    cx.simulate_keystrokes(open.record.window, "end");
+    cx.simulate_input(open.record.window, " Mine.");
+    let mine = "# Log\n\nFirst paragraph.\n\nSecond.\n\nThird. Mine.\n";
+    assert_eq!(open.text(cx), mine);
+    open.update(cx, |_, _, cx| {
+        open.doc.update(cx, |doc, cx| doc.save(cx)).unwrap()
+    });
+
+    // Text above grows, then shrinks, and the last time the paragraph goes.
+    let longer = mine.replace("First", "A much longer first");
+    save_outside(&open, &root, &longer, cx);
+    assert_eq!(open.text(cx), longer);
+    cx.simulate_input(open.record.window, " More.");
+    assert_eq!(open.text(cx), longer.replace("Mine.", "Mine. More."));
+    open.update(cx, |_, _, cx| {
+        open.doc.update(cx, |doc, cx| doc.save(cx)).unwrap()
+    });
+
+    let shorter = "Second.\n\nThird. Mine. More.\n";
+    save_outside(&open, &root, shorter, cx);
+    cx.simulate_input(open.record.window, " Again.");
+    assert_eq!(open.text(cx), "Second.\n\nThird. Mine. More. Again.\n");
+    open.update(cx, |_, _, cx| {
+        open.doc.update(cx, |doc, cx| doc.save(cx)).unwrap()
+    });
+
+    save_outside(&open, &root, "Second.\n", cx);
+    cx.simulate_input(open.record.window, "!");
+    let text = open.text(cx);
+    assert_eq!(text.replace('!', ""), "Second.\n");
+}
+
+#[gpui_kit::test]
+fn the_caret_stays_in_source_after_an_outside_change(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("# Log\n\nFirst paragraph.\n\nThird.\n");
+    let settings = Settings {
+        view_mode: crate::settings::ViewMode::Source,
+        ..Default::default()
+    };
+    start(&settings, cx);
+    let open = Open::new(&root, cx);
+    open.update(cx, |_, window, cx| {
+        let editor = open.doc.read(cx).editor.clone();
+        editor.update(cx, |editor, cx| {
+            let end = editor.value().find("Third.").unwrap();
+            editor.set_selected_range(end..end + 5, cx);
+            editor.focus(window, cx);
+        })
+    });
+    save_outside(
+        &open,
+        &root,
+        "# Log\n\nA longer first paragraph.\n\nThird.\n",
+        cx,
+    );
+    let editor = open.doc.read_with(cx, |doc, _| doc.editor.clone());
+    let selected = editor.read_with(cx, |editor, _| {
+        editor.value()[editor.selected_range()].to_owned()
+    });
+    assert_eq!(selected, "Third");
+    cx.simulate_input(open.record.window, "Last");
+    assert_eq!(
+        open.text(cx),
+        "# Log\n\nA longer first paragraph.\n\nLast.\n"
+    );
+}
+
 #[gpui_kit::test]
 fn two_workspaces_settle_after_they_paint(cx: &mut TestAppContext) {
     let (_first, first) = vault("First.\n");

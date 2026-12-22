@@ -3770,6 +3770,7 @@ impl Workspace {
                     cx.notify();
                 }
                 DocumentEvent::Selection => this.source_position(changed_doc, false, cx),
+                DocumentEvent::Reloaded => {}
                 DocumentEvent::Statistics => cx.notify(),
                 DocumentEvent::ComposerHistoryConflict => {
                     this.note_problem(
