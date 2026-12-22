@@ -603,6 +603,11 @@ impl Snapshot {
         snapshot
     }
 
+    /// The palette is only tried on, from the theme gallery.
+    pub(crate) fn previewing(&self) -> bool {
+        self.preview.is_some()
+    }
+
     pub(crate) fn install(&self, cx: &mut App) {
         if cx
             .try_global::<Self>()

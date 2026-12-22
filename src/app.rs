@@ -354,8 +354,6 @@ pub struct Workspace {
     plugin_listing: Option<plugin_panel::Listing>,
     settings_view: Entity<SettingsView>,
     settings_sheet: Option<(FocusHandle, WeakFocusHandle)>,
-    /// The gallery palette and side to choose again after a preview on the note.
-    pub(crate) gallery_return: Option<(String, usize)>,
     rename_input: Entity<InputState>,
     /// The file or folder being renamed in its row of the tree.
     tree_rename: Option<PathBuf>,
@@ -2218,7 +2216,6 @@ impl Workspace {
             plugin_listing: None,
             settings_view,
             settings_sheet: None,
-            gallery_return: None,
             rename_input,
             tree_rename: None,
             tree_rename_input,
@@ -8416,6 +8413,17 @@ impl Workspace {
         }
     }
 
+    /// Take off a palette the gallery is trying on. False when there is none.
+    pub(crate) fn end_try_on(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.window_theme.previewing() {
+            return false;
+        }
+        self.window_theme = theme::Snapshot::capture(&self.settings, cx);
+        self.retheme_notes(cx);
+        cx.notify();
+        true
+    }
+
     pub(crate) fn reload_style_snippets(&mut self, cx: &mut Context<Self>) {
         if let Some(queue) = cx.try_global::<crate::style_snippets::StyleSnippetReloadQueue>() {
             queue.request_manual();
@@ -9262,6 +9270,7 @@ impl Workspace {
 
     pub(crate) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((_, origin)) = self.settings_sheet.take() {
+            self.end_try_on(cx);
             if let Some(origin) = origin
                 .upgrade()
                 .filter(|h| self.focus_handle.contains(h, window))
@@ -9320,7 +9329,11 @@ impl Workspace {
         gpui_kit::base::Sheet::new(cx)
             .focus_handle(focus)
             .request_close(move |window, cx| {
-                handle.update(cx, |this, cx| this.close_settings(window, cx))
+                handle.update(cx, |this, cx| {
+                    if !this.end_try_on(cx) {
+                        this.close_settings(window, cx);
+                    }
+                })
             })
             .overlay(div().size_full().occlude().bg(cx.theme().overlay))
             .surface(surface)
@@ -9863,22 +9876,6 @@ impl Workspace {
     pub(crate) fn editing_app_defaults(&self, cx: &App) -> bool {
         self.vault.read(cx).root.is_none()
             || (self.settings_sheet.is_some() && self.settings_view.read(cx).app_defaults)
-    }
-
-    /// The settings window is open on the app defaults, not on this vault.
-    pub(crate) fn settings_on_app_defaults(&self, cx: &App) -> bool {
-        self.settings_sheet.is_some() && self.settings_view.read(cx).app_defaults
-    }
-
-    /// Put the open settings window on the app defaults, as it was before
-    /// something closed it for a moment.
-    pub(crate) fn edit_app_defaults(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings_sheet.is_none() || self.vault.read(cx).root.is_none() {
-            return;
-        }
-        let settings = self.settings.clone();
-        self.settings_view
-            .update(cx, |view, cx| view.set_scope(true, &settings, window, cx));
     }
 
     pub(crate) fn preference_settings<'a>(&'a self, cx: &'a App) -> &'a Settings {
