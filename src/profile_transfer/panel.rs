@@ -50,6 +50,7 @@ impl Workspace {
                 undo: None,
                 message: None,
                 conflict: None,
+                _settings: cx.observe_global::<WindowManager>(Panel::follow),
             }
         })
         .into()
@@ -66,9 +67,29 @@ struct Panel {
     undo: Option<Receipt>,
     message: Option<String>,
     conflict: Option<String>,
+    _settings: Subscription,
 }
 
 impl Panel {
+    /// The workspace is in use beside this page. An export keeps up with what
+    /// is chosen there. A file under review stays, and `apply` checks it again.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let language = cx.global::<WindowManager>().settings.language;
+        if !self.export || (self.l == language && self.local == snapshot(self.root.as_deref(), cx))
+        {
+            return;
+        }
+        self.l = language;
+        let chosen = std::mem::take(&mut self.rows);
+        self.preview(None, None, cx);
+        for old in chosen.iter().filter(|row| row.selected) {
+            let same = |row: &&mut Row| row.group == old.group && row.name == old.name;
+            if let Some(row) = self.rows.iter_mut().find(same) {
+                row.selected = row.enabled();
+            }
+        }
+    }
+
     fn preview(&mut self, input: Option<Value>, undo: Option<Receipt>, cx: &mut Context<Self>) {
         self.local = snapshot(self.root.as_deref(), cx);
         self.undo = undo;
@@ -580,8 +601,50 @@ impl Render for Panel {
 
 #[cfg(test)]
 mod tests {
-    use super::{display, Language};
+    use super::{display, selection, Language, Panel};
+    use crate::headless::{open_note, open_settings, start};
+    use crate::settings::Settings;
+    use crate::windows::{save_preferences, WindowManager};
+    use gpui_kit::{AppContext, TestAppContext};
     use serde_json::json;
+
+    #[gpui_kit::test]
+    fn an_export_follows_choices_made_beside_it(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        std::fs::write(root.join("Note.md"), "One line.\n").unwrap();
+        start(&Settings::default(), cx);
+        let record = open_note(&root, "Note.md", cx);
+        let settings = open_settings(record.id, cx);
+        let ws = record.workspace.upgrade().unwrap();
+        let page = cx
+            .update_window(settings, |_, _, cx| {
+                ws.update(cx, |ws, cx| ws.transfer_page(cx))
+            })
+            .unwrap()
+            .downcast::<Panel>()
+            .unwrap();
+        page.update(cx, |page, _| {
+            let mut rows = page.rows.iter_mut();
+            let row = rows.find(|row| row.name == "ui_font_size").unwrap();
+            row.selected = true;
+        });
+        cx.update(|cx| {
+            let mut chosen = cx.global::<WindowManager>().settings.clone();
+            chosen.ui_font_size = 15.;
+            chosen.tab_size = 8;
+            chosen.language = Language::Norwegian;
+            save_preferences(chosen, cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+        page.update(cx, |page, _| {
+            let export = selection(&page.rows);
+            assert_eq!(export["app"]["ui_font_size"], 15.);
+            assert!(export["app"].get("tab_size").is_none(), "not chosen");
+            assert_eq!(page.l, Language::Norwegian);
+        });
+    }
 
     #[test]
     fn values_read_as_words_never_as_raw_json() {
