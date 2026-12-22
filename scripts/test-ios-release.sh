@@ -31,7 +31,7 @@ same "the English photo text" "$(value ios/App/en.lproj/InfoPlist.strings NSPhot
 same "NSPrivacyTracking" "$(value ios/App/PrivacyInfo.xcprivacy NSPrivacyTracking)" false
 same "the number of collected data types" "$(value ios/App/PrivacyInfo.xcprivacy NSPrivacyCollectedDataTypes)" 0
 # The manifest and the answers in docs/testflight.md say that the app uses none of these.
-if grep -rnE 'UserDefaults|AppStorage|systemUptime|volumeAvailable|systemFreeSize|creationDate|modificationDate|activeInputModes|URLSession|NWConnection|WKWebView' \
+if grep -rniE 'UserDefaults|AppStorage|systemUptime|mach_absolute_time|volume(Available|Total)|systemFreeSize|systemSize|attributesOfFileSystem|creationDate|modificationDate|[^a-z](l|f)?stat(fs|vfs)?\(|getattrlist|activeInputModes|URLSession|NWConnection|WKWebView' \
   ios/App ios/Core ios/Share ios/Shared ios/Widget --include='*.swift'; then
   fail "update ios/App/PrivacyInfo.xcprivacy and the privacy answers for this API first."
 fi
@@ -165,6 +165,8 @@ commit() {
 }
 git -c init.defaultBranch=main init -q "$repo"
 main=$(commit main)
+touch "$repo/later"
+next=$(commit later)
 git clone -q --bare "$repo" "$work/origin.git"
 git -C "$repo" remote add origin "$work/origin.git"
 touch "$repo/other"
@@ -239,6 +241,8 @@ TEST_FAIL="test" refuses "" check --revision "$main"
 refuses "run check for $main first" build --revision "$main"
 TEST_BREAK=privacy refuses "NSPrivacyTracking" check --revision "$main"
 passes check --revision "$main"
+refuses "run check for $next first" build --revision "$next"
+passes check --revision "$main"
 called "static checks"
 called "id=AAAAAAAA-0000-0000-0000-000000000001 test"
 called "id=AAAAAAAA-0000-0000-0000-000000000003 test"
@@ -247,6 +251,9 @@ not_called "-allowProvisioningUpdates"
 not_called "security"
 not_called "altool"
 [ ! -e "$work/executed" ] || fail "the settings file was run."
+echo '# edited' >> "$repo/scripts/release-ios-beta.sh"
+refuses "this script is not the one in $main" build --revision "$main" --dry-run
+git -C "$repo" checkout -q -- scripts/release-ios-beta.sh
 
 # A dry run signs and inspects, and keeps neither the IPA nor a number.
 passes build --revision "$main" --dry-run

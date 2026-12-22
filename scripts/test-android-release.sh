@@ -251,6 +251,11 @@ rm "$STATE/release.env.bak"
 write_settings
 TEST_CI=skipped expect 1 "CI has not passed" "skipped emulator tests are refused" release build --revision "$MAIN"
 TEST_LINT_FAILS=1 expect 1 "" "failing lint stops the build" release build --revision "$MAIN"
+for script in release-android-beta.sh play-publish.mjs; do
+  echo "# edited" >>"$checkout/scripts/$script"
+  expect 1 "$script is not the one in $MAIN" "an edited $script is refused" release build --revision "$MAIN"
+  git -C "$checkout" checkout --quiet -- "scripts/$script"
+done
 holds "no number was taken so far" test ! -e "$STATE/build-number"
 
 : >"$TEST_LOG"

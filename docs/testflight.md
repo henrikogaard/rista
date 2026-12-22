@@ -81,9 +81,10 @@ requests and Actions logs.
 ## Deliver a build
 
 Run [the release script](../scripts/release-ios-beta.sh) on the release Mac, from the
-release clone. Use the full SHA of a commit on `origin/main`. The script builds a
-clean export of that commit, so local changes never reach a build. Each approval
-covers one step for one build.
+release clone. Use the full SHA of a commit on `origin/main`. Check out that commit
+in the clone first: the script stops if it is not the one in the commit. It builds
+a clean export, so local changes never reach a build. Each approval covers one step
+for one build.
 
 | Step | Command | Approval |
 | --- | --- | --- |
@@ -149,8 +150,8 @@ templates or daily folder rules. Share accepts one link or one text selection.
 ## Privacy and compliance answers
 
 The account owner makes the declarations. These answers come from the source at
-version 0.7.0. The static checks fail if the app starts using a listed API that
-would change them.
+version 0.7.0. The static checks look for the listed APIs by name and fail when
+one appears. They don't replace reading the code before a release.
 
 | Question | Answer |
 | --- | --- |

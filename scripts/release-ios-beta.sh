@@ -100,6 +100,9 @@ take_revision() {
   source=$work/source
   mkdir "$source"
   git -C "$root" archive "$revision" | tar -x -C "$source"
+  # An older or edited copy of this script could sign without a check that the commit has.
+  cmp -s "$root/scripts/release-ios-beta.sh" "$source/scripts/release-ios-beta.sh" ||
+    fail "this script is not the one in $revision. Check out that commit in the release clone."
   version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$source/Cargo.toml" | head -1)
   [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "Cargo.toml has no X.Y.Z version."
   project=(-project "$source/ios/Rista.xcodeproj" -scheme Rista -derivedDataPath "$work/DerivedData")

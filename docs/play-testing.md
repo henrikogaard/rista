@@ -93,7 +93,9 @@ when a later step fails.
 
 Start from a full commit SHA on `main`. The **Android build** and **Android
 emulator** jobs in CI must have passed on that commit. A skipped job doesn't
-count.
+count. A later push to `main` cancels a run that is still going, so run it again
+on the commit you want to release. Check out that commit in the release clone
+first: the script stops if it is not the one in the commit.
 
 ```sh
 scripts/release-android-beta.sh check --revision SHA

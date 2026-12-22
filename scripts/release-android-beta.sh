@@ -135,6 +135,12 @@ export_source() {
   # An export holds the commit and nothing else, whatever the checkout looks like.
   mkdir "$WORK/source"
   git -C "$ROOT" archive "$revision" | tar -x -C "$WORK/source"
+  # An older or edited copy could sign or upload without a check that the commit has.
+  local script
+  for script in release-android-beta.sh play-publish.mjs; do
+    cmp -s "$ROOT/scripts/$script" "$WORK/source/scripts/$script" ||
+      fail "$script is not the one in $revision. Check out that commit in the release clone."
+  done
   version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$WORK/source/Cargo.toml" | head -1)"
   [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "Cargo.toml has no X.Y.Z version."
 }
