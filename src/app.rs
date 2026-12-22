@@ -27,6 +27,7 @@ use crate::settings::{Appearance, Language, Period, Settings, TreeSort, ViewMode
 use crate::settings_panel::SettingsView;
 use crate::theme;
 use crate::vault::{Vault, VaultEvent, IMAGE_EXTS};
+use crate::windows::subscribe_here;
 use crate::workspace_design::Metrics;
 use crate::workspace_design::TypeScale as _;
 use chrono::NaiveDate;
@@ -2153,9 +2154,10 @@ impl Workspace {
             },
         );
         let tree_rename_input = cx.new(|cx| InputState::new(window, cx));
-        let tree_rename_sub = cx.subscribe_in(
+        let tree_rename_sub = subscribe_here(
             &tree_rename_input,
             window,
+            cx,
             |this, _, event: &input::InputEvent, window, cx| {
                 // A click elsewhere keeps the name, as a file manager does.
                 if matches!(event, input::InputEvent::Blur) {
@@ -2173,9 +2175,10 @@ impl Workspace {
         focus_handle.focus(window, cx);
 
         Self::start_reminder_clock(cx);
-        let vault_sub = cx.subscribe_in(
+        let vault_sub = subscribe_here(
             &vault,
             window,
+            cx,
             |this, _v, event: &VaultEvent, window, cx| {
                 this.on_vault_event(event, window, cx);
             },
@@ -3750,10 +3753,8 @@ impl Workspace {
             });
             doc.update(cx, |doc, _| doc.canvas_view = Some(canvas_view));
         }
-        let sub = cx.subscribe_in(
-            &doc,
-            window,
-            |this, changed_doc, event, window, cx| match event {
+        let sub = subscribe_here(&doc, window, cx, |this, changed_doc, event, window, cx| {
+            match event {
                 DocumentEvent::Saved | DocumentEvent::Changed => {
                     if matches!(event, DocumentEvent::Saved) {
                         for moved in &mut this.external_moves {
@@ -3823,8 +3824,8 @@ impl Workspace {
                         });
                     }
                 }
-            },
-        );
+            }
+        });
         let editor_focus = doc
             .read(cx)
             .canvas_view
@@ -6528,7 +6529,7 @@ impl Workspace {
             })
             .collect::<Vec<_>>();
         let targets = Rc::new(targets);
-        let refresh = cx.subscribe_in(&input, window, |_, _, event, window, _| {
+        let refresh = subscribe_here(&input, window, cx, |_: &mut Self, _, event, window, _| {
             if matches!(event, input::InputEvent::Change) {
                 window.refresh();
             }
@@ -10241,7 +10242,7 @@ impl Workspace {
         };
         let date_state = cx.new(|cx| DatePickerState::new(window, cx));
         date_state.update(cx, |s, cx| s.set_date(date, window, cx));
-        self.date_sub = Some(cx.subscribe_in(&date_state, window, {
+        self.date_sub = Some(subscribe_here(&date_state, window, cx, {
             let prop = prop.clone();
             move |this, _state, ev: &DatePickerEvent, window, cx| {
                 if let DatePickerEvent::Change(DateTime::Single(Some(dt))) = ev {

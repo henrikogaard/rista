@@ -11,6 +11,7 @@ use crate::sentence_focus::{Dimming, FocusLayer, Typewriter};
 use crate::settings::Settings;
 use crate::spellcheck::{self, Analysis, Projection, SpellChecker};
 use crate::vim::{Effect as VimEffect, Key as VimKey, Outcome as VimOutcome, VimState};
+use crate::windows::{observe_here, subscribe_here};
 use crate::writing::{word_stats, SessionGoal};
 use gpui_kit::component::input::{
     EditorState, InputEvent, RopeExt, TabSize, TextDecoration, TextDecorationCollection,
@@ -667,7 +668,7 @@ impl Document {
         this._subscriptions = vec![
             vim_subscription,
             vim_blur_subscription,
-            cx.subscribe_in(&this.editor, window, |this, _editor, event, window, cx| {
+            subscribe_here(&this.editor, window, cx, |this, _, event, window, cx| {
                 if matches!(event, InputEvent::Change) {
                     let is_vim_edit = if this.vim_enabled {
                         let current = this.editor.read(cx).value().to_string();
@@ -691,7 +692,7 @@ impl Document {
             // gpui-base never clears `completion.trigger_start_offset`, so a
             // later '/' at an earlier offset would be ignored. While the menu
             // is closed, keep the trigger anchor pinned to the cursor instead.
-            cx.observe_in(&this.editor, window, |this, editor, window, cx| {
+            observe_here(&this.editor, window, cx, |this, editor, window, cx| {
                 let offset = editor.read(cx).scroll_offset();
                 if this.source_scroll_offset != offset {
                     this.source_scroll_offset = offset;
@@ -1515,6 +1516,7 @@ impl Document {
         self.refresh_preview_style(cx);
         cx.notify();
     }
+
     /// Notes that `[[link]]` here — drives the preview's mentions footer.
     /// Only runs on open/vault events, not the typing debounce. Uses
     /// cached targets because inbound links only change elsewhere.

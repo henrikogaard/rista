@@ -985,6 +985,35 @@ pub(crate) fn activate_window(id: u64, window: &Window, cx: &mut Context<Workspa
     });
 }
 
+/// `Context::subscribe_in`, kept to the window it is given. GPUI's own hands
+/// the callback the window that last drew the subscriber, and skips it once
+/// that window has closed, so another window that only reads a workspace or a
+/// note would take over their events.
+pub(crate) fn subscribe_here<T: 'static, E: EventEmitter<V>, V: 'static>(
+    emitter: &Entity<E>,
+    window: &mut Window,
+    cx: &mut Context<T>,
+    mut on_event: impl FnMut(&mut T, &Entity<E>, &V, &mut Window, &mut Context<T>) + 'static,
+) -> Subscription {
+    let subscriber = cx.weak_entity();
+    window.subscribe(emitter, cx, move |emitter, event, window, cx| {
+        let _ = subscriber.update(cx, |this, cx| on_event(this, &emitter, event, window, cx));
+    })
+}
+
+/// `Context::observe_in`, kept to the window it is given.
+pub(crate) fn observe_here<T: 'static, E: 'static>(
+    observed: &Entity<E>,
+    window: &mut Window,
+    cx: &mut Context<T>,
+    mut on_notify: impl FnMut(&mut T, Entity<E>, &mut Window, &mut Context<T>) + 'static,
+) -> Subscription {
+    let observer = cx.weak_entity();
+    window.observe(observed, cx, move |observed, window, cx| {
+        let _ = observer.update(cx, |this, cx| on_notify(this, observed, window, cx));
+    })
+}
+
 pub(crate) fn observe_window_closed(cx: &mut App) {
     cx.on_window_closed(|cx, closed_id| {
         let settings = {

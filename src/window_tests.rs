@@ -1,9 +1,11 @@
 //! A real workspace beside a second window that reads it as it draws.
-use super::{ToggleTheme, Workspace};
-use crate::document::Document;
+use super::{TableCell, ToggleTheme, Workspace};
+use crate::document::{Document, DocumentEvent};
 use crate::headless::{close, open_note, open_reader, start};
 use crate::settings::Settings;
+use crate::vault::VaultEvent;
 use crate::windows::WindowRecord;
+use gpui_kit::component::input::InputEvent;
 use gpui_kit::{AnyWindowHandle, AppContext, Context, Entity, TestAppContext, Window};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -48,6 +50,14 @@ impl Open {
             .unwrap();
         cx.run_until_parked();
         result
+    }
+
+    fn type_text(&self, text: &str, cx: &mut TestAppContext) {
+        let doc = self.doc.clone();
+        self.update(cx, |_, window, cx| {
+            let editor = doc.read(cx).editor.clone();
+            editor.update(cx, |editor, cx| editor.insert(text.to_owned(), window, cx));
+        });
     }
 
     fn text(&self, cx: &mut TestAppContext) -> String {
@@ -119,4 +129,148 @@ fn two_workspaces_settle_after_they_paint(cx: &mut TestAppContext) {
     assert!(changes.get() > 0, "a new palette recolours the open note");
     assert_eq!(first_window.text(cx), "First.\n");
     assert_eq!(second_window.text(cx), "Second.\n");
+}
+
+#[gpui_kit::test]
+fn an_edit_marks_its_note_after_another_window_read_it(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("One line.\n");
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    open.type_text("Before. ", cx);
+    assert!(open.doc.read_with(cx, |doc, _| doc.dirty));
+    open.doc.update(cx, |doc, cx| doc.save(cx).unwrap());
+    assert!(!open.doc.read_with(cx, |doc, _| doc.dirty));
+
+    let second = open.read_beside(cx);
+    close(second, cx);
+    open.type_text("After. ", cx);
+    assert!(
+        open.doc.read_with(cx, |doc, _| doc.dirty),
+        "the edit is in the editor, but the note does not know it changed"
+    );
+}
+
+#[gpui_kit::test]
+fn a_note_reports_its_caret_after_another_window_read_it(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("One line.\n");
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    let moves = Rc::new(Cell::new(0));
+    let seen = moves.clone();
+    let _subscription = cx.update(|cx| {
+        cx.subscribe(&open.doc, move |_, event, _| {
+            if matches!(event, DocumentEvent::Selection) {
+                seen.set(seen.get() + 1);
+            }
+        })
+    });
+
+    let second = open.read_beside(cx);
+    close(second, cx);
+    let doc = open.doc.clone();
+    open.update(cx, |_, _, cx| {
+        let editor = doc.read(cx).editor.clone();
+        editor.update(cx, |editor, cx| editor.set_selected_range(4..4, cx));
+    });
+    assert_eq!(moves.get(), 1);
+}
+
+#[gpui_kit::test]
+fn a_workspace_hears_its_vault_and_notes_after_another_window_read_them(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("One line.\n");
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    let key = root.to_string_lossy().to_string();
+    open.update(cx, |ws, _, _| {
+        ws.settings.expanded_folders.remove(&key);
+        ws.docs[0].preview = true;
+    });
+
+    let second = open.read_beside(cx);
+    close(second, cx);
+    cx.update(|cx| {
+        let vault = open.workspace.read(cx).vault.clone();
+        vault.update(cx, |_, cx| cx.emit(VaultEvent::TreeExpansion));
+    });
+    assert!(open
+        .workspace
+        .read_with(cx, |ws, _| ws.settings.expanded_folders.contains_key(&key)));
+
+    let second = open.read_beside(cx);
+    close(second, cx);
+    open.doc.update(cx, |doc, cx| {
+        doc.dirty = true;
+        cx.emit(DocumentEvent::Changed);
+    });
+    assert!(!open.workspace.read_with(cx, |ws, _| ws.docs[0].preview));
+}
+
+#[gpui_kit::test]
+fn a_table_cell_is_written_while_another_window_reads_the_note(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("| A | B |\n| --- | --- |\n| one | two |\n");
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    open.update(cx, |_, window, _| window.activate_window());
+    open.update(cx, |ws, window, cx| {
+        let cell = TableCell {
+            path: None,
+            start: 1,
+            end: 3,
+            cols: 2,
+            row: 1,
+            col: 0,
+            live: true,
+        };
+        ws.begin_table_cell(cell, window, cx);
+        let field = ws.table_input.clone();
+        field.update(cx, |field, cx| field.set_value("changed", window, cx));
+    });
+
+    open.read_beside(cx);
+    open.update(cx, |ws, window, cx| {
+        ws.focus_handle.focus(window, cx);
+        cx.notify();
+    });
+    let text = open.text(cx);
+    assert!(text.contains("changed"), "{text}");
+}
+
+#[gpui_kit::test]
+fn a_name_in_the_tree_is_kept_while_another_window_reads_the_vault(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("One line.\n");
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    open.update(cx, |_, window, _| window.activate_window());
+    open.update(cx, |ws, window, cx| {
+        ws.begin_tree_rename(root.join("Note.md"), window, cx);
+        let field = ws.tree_rename_input.clone();
+        field.update(cx, |field, cx| field.set_value("Renamed", window, cx));
+    });
+
+    let second = open.read_beside(cx);
+    close(second, cx);
+    let field = open
+        .workspace
+        .read_with(cx, |ws, _| ws.tree_rename_input.clone());
+    field.update(cx, |_, cx| cx.emit(InputEvent::Blur));
+    assert!(root.join("Renamed.md").is_file());
+}
+
+/// A page of preferences reads the workspace, its vault and its notes. What
+/// those listen to must name its window, or the page takes it over.
+#[test]
+fn workspace_and_note_events_name_their_window() {
+    for (file, source) in [
+        ("app.rs", include_str!("app.rs")),
+        ("document.rs", include_str!("document.rs")),
+        ("note_find.rs", include_str!("note_find.rs")),
+        ("table_ui.rs", include_str!("table_ui.rs")),
+    ] {
+        for call in [".subscribe_in(", ".observe_in(", ".defer_in("] {
+            assert!(
+                !source.contains(call),
+                "{call} in {file} follows the window that drew last"
+            );
+        }
+    }
 }

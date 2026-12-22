@@ -98,9 +98,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> (Entity<InputState>, Subscription) {
         let field = cx.new(|cx| InputState::new(window, cx));
-        let sub = cx.subscribe_in(
+        let sub = subscribe_here(
             &field,
             window,
+            cx,
             |this, field, event: &input::InputEvent, window, cx| {
                 // Focus that went elsewhere keeps what was typed.
                 if matches!(event, input::InputEvent::Blur)

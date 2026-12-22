@@ -209,7 +209,7 @@ impl Workspace {
                         }
                     }
                 }),
-                cx.subscribe_in(&doc, window, |this, _, event, window, cx| {
+                subscribe_here(&doc, window, cx, |this, _, event, window, cx| {
                     if let Some(find) = &mut this.note_find {
                         if matches!(event, DocumentEvent::Changed)
                             && find.focus.contains_focused(window, cx)
