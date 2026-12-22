@@ -223,6 +223,38 @@ pub(crate) fn startup_phase(name: &str) {
     }
 }
 
+/// Explorer opens a console window for a console program. Let go of it when no
+/// shell shares it. A shell still waits for the command and gets its output,
+/// exit code and pipes.
+#[cfg(windows)]
+fn release_own_console() {
+    use std::io::IsTerminal;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetConsoleProcessList(ids: *mut u32, count: u32) -> u32;
+        fn FreeConsole() -> i32;
+        fn SetStdHandle(id: u32, handle: *mut std::ffi::c_void) -> i32;
+    }
+    // Standard input, output and error. A redirected stream keeps its handle.
+    let streams = [
+        (-10_i32 as u32, std::io::stdin().is_terminal()),
+        (-11_i32 as u32, std::io::stdout().is_terminal()),
+        (-12_i32 as u32, std::io::stderr().is_terminal()),
+    ];
+    let mut ids = [0; 2];
+    // One is this process alone. Zero means there is no console.
+    if unsafe { GetConsoleProcessList(ids.as_mut_ptr(), 2) } != 1 || unsafe { FreeConsole() } == 0 {
+        return;
+    }
+    for (id, console) in streams {
+        if console {
+            // Writes to a null handle do nothing. A stale one could come to
+            // name another file.
+            unsafe { SetStdHandle(id, std::ptr::null_mut()) };
+        }
+    }
+}
+
 /// What every window needs before the first one opens. Tests start here too.
 fn install(cx: &mut App) {
     theme::register_window_theme(cx);
@@ -322,6 +354,8 @@ fn main() {
             return;
         }
         cli::Startup::Gui(requests) => {
+            #[cfg(windows)]
+            release_own_console();
             if let Err(error) = cli::validate_gui_startup(&requests) {
                 let settings = settings::Settings::load();
                 eprintln!("{}", error.message(cli::settings_language(&settings)));

@@ -512,6 +512,9 @@ fn is_executable_file(path: &Path) -> bool {
 fn agent_command(program: &str, args: &[String], cwd: &Path, path: Option<OsString>) -> Command {
     let mut command = Command::new(program);
     command.args(args).current_dir(cwd);
+    // Windows opens a console window for each agent when the app has none.
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // CREATE_NO_WINDOW
     if let Some(path) = path {
         command.env("PATH", path);
     }
