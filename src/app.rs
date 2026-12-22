@@ -2043,7 +2043,7 @@ impl Workspace {
             let _ = workspace.update(cx, |this, cx| {
                 if this.settings.appearance == Appearance::System {
                     this.window_theme = theme::Snapshot::capture(&this.settings, cx);
-                    this.retheme_previews(cx);
+                    this.retheme_notes(cx);
                     cx.notify();
                 }
             });
@@ -2083,7 +2083,7 @@ impl Workspace {
         // Rebuild each window from its own vault preferences in that case too.
         let refresh_theme = |this: &mut Self, cx: &mut Context<Self>| {
             this.window_theme = theme::Snapshot::capture(&this.settings, cx);
-            this.retheme_previews(cx);
+            this.retheme_notes(cx);
             this.settings_view.update(cx, |_, cx| cx.notify());
             cx.notify();
         };
@@ -8363,7 +8363,7 @@ impl Workspace {
             _ => Appearance::Dark,
         };
         self.window_theme = theme::Snapshot::capture(&self.settings, cx);
-        self.retheme_previews(cx);
+        self.retheme_notes(cx);
         self.persist_settings(cx);
         cx.notify();
     }
@@ -8408,13 +8408,11 @@ impl Workspace {
         });
     }
 
-    /// Re-render open previews after a theme change — colored highlights
-    /// bake theme colors into the preview markup.
-    pub(crate) fn retheme_previews(&self, cx: &mut Context<Self>) {
+    /// Recolour the open notes after a theme change — highlights bake theme
+    /// colors into the editor's decorations and the preview markup.
+    pub(crate) fn retheme_notes(&self, cx: &mut Context<Self>) {
         for doc in &self.docs {
-            doc.entity.update(cx, |doc, cx| {
-                doc.refresh_preview_style(cx);
-            });
+            doc.entity.update(cx, |doc, cx| doc.retheme(cx));
         }
     }
 
@@ -10005,7 +10003,7 @@ impl Workspace {
         if writing_changed {
             self.apply_writing_modes(window, cx);
         }
-        self.retheme_previews(cx);
+        self.retheme_notes(cx);
         // The agent panel is a cached view that reads settings such as the
         // language, so it must be redrawn alongside the workspace.
         self.agent_panel.update(cx, |_, cx| cx.notify());

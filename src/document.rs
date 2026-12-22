@@ -732,13 +732,6 @@ impl Document {
                     this.schedule_spellcheck(cx);
                 }
             }),
-            cx.observe_global::<gpui_kit::component::Theme>(|this, cx| {
-                let raw = this.editor.read(cx).value();
-                this.refresh_decorations(&raw, cx);
-                this.refresh_spell_decorations(cx);
-                this.schedule_spellcheck(cx);
-                cx.notify();
-            }),
         ];
 
         this.refresh_style(cx);
@@ -1511,6 +1504,17 @@ impl Document {
         self.sync_preview(cx);
     }
 
+    /// Take the palette its window was just given. The theme is one global
+    /// that every window swaps as it paints, so a note that followed the
+    /// global would repaint its window for each paint of another one.
+    pub(crate) fn retheme(&mut self, cx: &mut Context<Self>) {
+        let raw = self.editor.read(cx).value();
+        self.refresh_decorations(&raw, cx);
+        self.refresh_spell_decorations(cx);
+        self.schedule_spellcheck(cx);
+        self.refresh_preview_style(cx);
+        cx.notify();
+    }
     /// Notes that `[[link]]` here — drives the preview's mentions footer.
     /// Only runs on open/vault events, not the typing debounce. Uses
     /// cached targets because inbound links only change elsewhere.

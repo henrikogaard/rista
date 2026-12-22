@@ -175,7 +175,7 @@ impl Browser {
             Theme::update(cx, |t| t.apply_config(&Rc::new(config)));
             crate::apply_ui_settings(ws.settings(), cx);
             ws.window_theme = theme::Snapshot::current(Some(v), ws.settings(), cx);
-            ws.retheme_previews(cx);
+            ws.retheme_notes(cx);
             cx.notify();
         });
         self.confirm_remove = false;
@@ -239,7 +239,7 @@ impl Browser {
         if std::mem::take(&mut self.preview) {
             let _ = self.workspace.update(cx, |ws, cx| {
                 ws.window_theme = theme::Snapshot::capture(ws.settings(), cx);
-                ws.retheme_previews(cx);
+                ws.retheme_notes(cx);
                 cx.notify();
             });
         }
