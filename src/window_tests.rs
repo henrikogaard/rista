@@ -8,7 +8,7 @@ use crate::windows::WindowRecord;
 use gpui_kit::component::input::InputEvent;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
-    div, point, px, size, AnyWindowHandle, AppContext, Bounds, Context, Entity, IntoElement,
+    div, point, px, size, AnyWindowHandle, App, AppContext, Bounds, Context, Entity, IntoElement,
     KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement, Pixels, PlatformInput, Point, Render, Styled, TestAppContext, VisualTestContext,
     Window,
@@ -1527,6 +1527,40 @@ fn a_link_shows_the_text_it_wants_to_add(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_question_or_a_list_from_a_link_comes_in_front(cx: &mut TestAppContext) {
+    use crate::cli::{CliRequest, Command, RequestOrigin};
+    use crate::windows::{confirm_cli_write, show_cli_results};
+    let (_folder, root) = vault("One line.\n");
+    let (_elsewhere, other) = vault("Two.\n");
+    start(&Settings::default(), cx);
+    let asked = Open::new(&root, cx).record.window;
+    let front = Open::new(&other, cx).record.window;
+    for question in [true, false] {
+        cx.update_window(front, |_, window, _| window.activate_window())
+            .unwrap();
+        cx.run_until_parked();
+        let request = CliRequest {
+            command: Command::Append {
+                vault: root.clone(),
+                note: "Note.md".into(),
+                text: Some("More".into()),
+            },
+            origin: RequestOrigin::Url,
+        };
+        cx.update(|cx| match question {
+            true => confirm_cli_write(request, cx),
+            false => show_cli_results(Some(&root), "Open tasks".into(), Vec::new(), cx),
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let seen = cx.update_window(asked, |_, window, cx| {
+            window.is_window_active() && window.has_active_dialog(cx)
+        });
+        assert!(seen.unwrap(), "question: {question}");
+    }
+}
+
+#[gpui_kit::test]
 fn saving_paused_leaves_when_the_conflict_is_solved(cx: &mut TestAppContext) {
     use crate::external_file::Choice;
     for choice in [Choice::Both("local"), Choice::Disk, Choice::Local] {
@@ -1951,6 +1985,169 @@ fn a_new_card_has_its_property_once(cx: &mut TestAppContext) {
     let new = std::fs::read_to_string(root.join("Untitled.md")).unwrap();
     assert_eq!(new.matches("status:").count(), 1, "{new}");
     assert!(!crate::properties::unreadable(&new), "{new}");
+}
+
+#[gpui_kit::test]
+fn a_link_leaves_a_window_to_the_vault_it_waits_for(cx: &mut TestAppContext) {
+    use crate::windows::{open_cli_vault, WindowManager};
+    let (_folder, root) = vault("Text.\n");
+    let (_disk, disk) = vault("");
+    let away = disk.join("Away");
+    let settings = Settings {
+        last_vault: Some(away.clone()),
+        ..Default::default()
+    };
+    start(&settings, cx);
+    let mut saved_after = |vault: &Path| {
+        cx.update(|cx| open_cli_vault(vault, None, cx)).unwrap();
+        cx.run_until_parked();
+        let first = cx.read(|cx| cx.global::<WindowManager>().records[0].window);
+        cx.update_window(first, |_, window, _| window.activate_window())
+            .unwrap();
+        cx.run_until_parked();
+        let sessions = Settings::load().window_sessions.into_iter();
+        let vaults: Vec<_> = sessions.filter_map(|saved| saved.last_vault).collect();
+        vaults
+    };
+    let both = vec![away.clone(), root.clone()];
+    assert_eq!(saved_after(&root), both);
+    // The disk is connected, and a link to its vault opens it in its window.
+    std::fs::create_dir(&away).unwrap();
+    assert_eq!(saved_after(&away), both);
+}
+
+/// Rísta was quit with two tabs of a vault in a small window, and is started
+/// by `open`. Whether the first window is that one again, and the notes in each
+/// window with the one in front last.
+fn started_by(
+    saved: bool,
+    open: impl FnOnce(&mut App) -> Result<(), crate::cli::CliError>,
+    root: &Path,
+    cx: &mut TestAppContext,
+) -> (bool, Vec<Vec<String>>) {
+    let place = Bounds::new(point(px(40.), px(50.)), size(px(900.), px(640.)));
+    let mut settings = Settings::default();
+    if saved {
+        let path = |name: &str| root.join(name).to_string_lossy().into_owned();
+        let mut session = WindowSession::from_settings(3, &settings);
+        session.last_vault = Some(root.to_path_buf());
+        session.open_tabs = vec![path("Note.md"), path("Second.md")];
+        session.active_tab = Some(path("Second.md"));
+        session.geometry = Some(crate::settings::WindowGeometry {
+            x: place.origin.x.into(),
+            y: place.origin.y.into(),
+            width: place.size.width.into(),
+            height: place.size.height.into(),
+            maximized: false,
+        });
+        settings.active_window_id = Some(3);
+        settings.window_sessions = vec![session];
+    }
+    start(&settings, cx);
+    cx.update(open).unwrap();
+    cx.run_until_parked();
+    let manager = |cx: &App| cx.global::<crate::windows::WindowManager>().records.clone();
+    let records = cx.read(manager);
+    let first = cx.update_window(records[0].window, |_, window, _| window.bounds());
+    let mut windows = Vec::new();
+    for record in records {
+        let workspace = record.workspace.upgrade().unwrap();
+        let notes = workspace.read_with(cx, |ws, cx| {
+            let front = ws.active_document_path(cx);
+            let open = ws.docs.iter().map(|doc| doc.entity.read(cx).path.clone());
+            let mut notes: Vec<_> = open.filter(|path| Some(path) != front.as_ref()).collect();
+            notes.extend(front);
+            notes
+        });
+        let name = |path: &PathBuf| path.file_name().unwrap().to_string_lossy().into_owned();
+        windows.push(notes.iter().map(name).collect());
+        close(record.window, cx);
+    }
+    (first.unwrap() == place, windows)
+}
+
+#[gpui_kit::test]
+fn a_start_from_a_note_or_a_link_keeps_the_saved_tabs(cx: &mut TestAppContext) {
+    use crate::windows::{open_cli_vault, open_paths_checked};
+    let (_folder, root) = vault("Text.\n");
+    let (_elsewhere, other) = vault("Other.\n");
+    for note in ["Second.md", "Third.md"] {
+        std::fs::write(root.join(note), "Text.\n").unwrap();
+    }
+    std::fs::write(other.join("Far.md"), "Text.\n").unwrap();
+    let mut from_file = |saved, path: PathBuf| {
+        started_by(saved, |cx| open_paths_checked(vec![path], cx), &root, cx)
+    };
+    let tabs = |notes: &[&str]| notes.iter().map(|note| note.to_string()).collect();
+    let all = tabs(&["Note.md", "Second.md", "Third.md"]);
+    assert_eq!(from_file(true, root.join("Third.md")), (true, vec![all]));
+    let one = tabs(&["Second.md", "Note.md"]);
+    assert_eq!(from_file(true, root.join("Note.md")), (true, vec![one]));
+    let far = tabs(&["Note.md", "Second.md", "Far.md"]);
+    assert_eq!(from_file(true, other.join("Far.md")), (true, vec![far]));
+    let third = tabs(&["Third.md"]);
+    assert_eq!(
+        from_file(false, root.join("Third.md")),
+        (false, vec![third])
+    );
+    // A folder is opened instead of what was saved.
+    assert_eq!(from_file(true, other.clone()), (false, vec![tabs(&[])]));
+
+    let mut from_link = |saved, vault: &Path, note: &str| {
+        let note = Some(Path::new(note));
+        started_by(saved, |cx| open_cli_vault(vault, note, cx), &root, cx)
+    };
+    let all = tabs(&["Note.md", "Second.md", "Third.md"]);
+    assert_eq!(from_link(true, &root, "Third.md"), (true, vec![all]));
+    // Another vault gets its own window, as in a Rísta that runs already.
+    let beside = vec![tabs(&["Note.md", "Second.md"]), tabs(&["Far.md"])];
+    assert_eq!(from_link(true, &other, "Far.md"), (true, beside));
+    let third = tabs(&["Third.md"]);
+    assert_eq!(from_link(false, &root, "Third.md"), (false, vec![third]));
+
+    // `rista open` with a folder is a start from a folder.
+    let mut from_terminal = |note: Option<&str>| {
+        let request = crate::cli::CliRequest {
+            command: crate::cli::Command::Open {
+                vault: other.clone(),
+                note: note.map(PathBuf::from),
+            },
+            origin: crate::cli::RequestOrigin::Terminal,
+        };
+        let open = |cx: &mut App| {
+            let response = crate::dispatch_cli_requests(vec![request], cx);
+            response.result.map(drop)
+        };
+        started_by(true, open, &root, cx)
+    };
+    assert_eq!(from_terminal(None), (false, vec![tabs(&[])]));
+    let beside = vec![tabs(&["Note.md", "Second.md"]), tabs(&["Far.md"])];
+    assert_eq!(from_terminal(Some("Far.md")), (true, beside));
+}
+
+/// On a Mac Rísta goes on without a window.
+#[gpui_kit::test]
+fn a_closed_window_stays_closed_when_a_link_or_a_note_opens(cx: &mut TestAppContext) {
+    use crate::windows::{open_cli_vault, open_paths_checked, WindowManager};
+    let (_folder, root) = vault("Text.\n");
+    let (_elsewhere, other) = vault("Other.\n");
+    start(&Settings::default(), cx);
+    for link in [true, false] {
+        let closed = Open::new(&root, cx);
+        close(closed.record.window, cx);
+        cx.update(|cx| match link {
+            true => open_cli_vault(&other, None, cx),
+            false => open_paths_checked(vec![other.join("Note.md")], cx),
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let records = cx.read(|cx| cx.global::<WindowManager>().records.clone());
+        assert_eq!(records.len(), 1, "link: {link}");
+        let workspace = records[0].workspace.upgrade().unwrap();
+        let shown = workspace.read_with(cx, |ws, cx| ws.vault.read(cx).root.clone());
+        assert_eq!(shown, link.then(|| other.clone()));
+        close(records[0].window, cx);
+    }
 }
 
 #[gpui_kit::test]

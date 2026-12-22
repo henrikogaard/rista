@@ -2724,6 +2724,18 @@ impl Workspace {
             .is_some_and(|current| same_canonical_path(current, root))
     }
 
+    /// The start page, with no note, and not kept for another vault than
+    /// `root`, such as one on a disk that is not connected.
+    pub(crate) fn is_free_for(&self, root: &Path, cx: &Context<Self>) -> bool {
+        self.vault.read(cx).root.is_none()
+            && self.docs.is_empty()
+            && self
+                .settings
+                .last_vault
+                .as_ref()
+                .is_none_or(|last| last == root)
+    }
+
     pub(crate) fn cli_guard_destination(
         &self,
         destination: &Path,

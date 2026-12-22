@@ -131,6 +131,8 @@ pub(crate) struct WindowManager {
     pub(crate) settings: Settings,
     pub(crate) records: Vec<WindowRecord>,
     pub(crate) next_id: u64,
+    /// No window has been open in this run yet.
+    pub(crate) starting: bool,
     pub(crate) restoring: bool,
     pub(crate) quitting: bool,
     /// Where a Settings window was last put, and on which display. Kept for
@@ -163,6 +165,7 @@ impl WindowManager {
             settings,
             records: Vec::new(),
             next_id,
+            starting: true,
             restoring: false,
             quitting: false,
             settings_bounds: None,
@@ -189,6 +192,7 @@ impl WindowManager {
         window: AnyWindowHandle,
         workspace: WeakEntity<Workspace>,
     ) {
+        self.starting = false;
         self.records.push(WindowRecord {
             id,
             window,
@@ -281,14 +285,15 @@ pub(crate) fn open_paths_checked(
         open_paths(paths, cx);
         return Ok(());
     }
-    // An incoming clip is a review dialog in the existing session. Preserve
-    // the last vault and tabs on cold launch, including when the user cancels.
-    if paths
-        .iter()
-        .any(|path| crate::web_clip::is_clip(path) && path.is_file())
-        && cx.global::<WindowManager>().records.is_empty()
-    {
-        restore_startup(cx);
+    // A clip is a review dialog in the last vault and tabs, so they come back
+    // for it. A note that starts the app joins them, and a folder is opened
+    // instead of them.
+    if paths.iter().any(|path| crate::web_clip::is_clip(path)) {
+        if cx.global::<WindowManager>().records.is_empty() {
+            restore_startup(cx);
+        }
+    } else if !paths.iter().any(|path| path.is_dir()) {
+        restore_before_opening(cx);
     }
     let record = {
         let manager = cx.global::<WindowManager>();
@@ -400,6 +405,7 @@ pub(crate) fn show_cli_results(
         let result = record.workspace.update(cx, |workspace, cx| {
             workspace.show_cli_results(title, lines, window, cx);
         });
+        window.activate_window();
         result.is_ok()
     });
     if matches!(shown, Ok(true)) {
@@ -447,6 +453,7 @@ pub(crate) fn confirm_cli_write(
     let opened = record.window.update(cx, |_, window, cx| {
         record.workspace.update(cx, |workspace, cx| {
             workspace.confirm_cli_write(request, settings, now, destination, window, cx);
+            window.activate_window();
         })
     });
     if matches!(opened, Ok(Ok(()))) {
@@ -599,10 +606,26 @@ fn cli_vault_record(root: &Path, cx: &mut App) -> Result<WindowRecord, crate::cl
             })
             .cloned()
     };
+    restore_before_opening(cx);
     if let Some(record) = find(cx) {
         return Ok(record);
     }
-    open_workspace(vec![root.to_path_buf()], false, cx);
+    // A window with nothing in it yet takes the vault.
+    let active = cx.global::<WindowManager>().active();
+    let taken = active.is_some_and(|record| {
+        let opened = record.window.update(cx, |_, window, cx| {
+            record.workspace.update(cx, |workspace, cx| {
+                workspace.is_free_for(root, cx)
+                    && workspace
+                        .cli_open_path(root.to_path_buf(), window, cx)
+                        .is_ok()
+            })
+        });
+        matches!(opened, Ok(Ok(true)))
+    });
+    if !taken {
+        open_workspace(vec![root.to_path_buf()], false, cx);
+    }
     find(cx).ok_or_else(cli_window_unavailable)
 }
 
@@ -723,6 +746,14 @@ fn prepare_new_window_session(mut session: WindowSession, paths: &[PathBuf]) -> 
     session.editor_session = None;
     session.pinned_tabs.clear();
     session
+}
+
+/// The saved windows come back before the link or the note that starts Rísta
+/// is opened, so that it doesn't take their place.
+fn restore_before_opening(cx: &mut App) {
+    if cx.global::<WindowManager>().starting {
+        restore_startup(cx);
+    }
 }
 
 fn restore_startup(cx: &mut App) {

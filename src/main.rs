@@ -601,6 +601,10 @@ fn dispatch_cli_requests(requests: Vec<cli::CliRequest>, cx: &mut App) -> cli::C
         let result = (|| -> Result<Vec<String>, cli::CliError> {
             match &request.command {
                 cli::Command::Open { vault, note } => {
+                    if note.is_none() && request.origin == cli::RequestOrigin::Terminal {
+                        // A folder is opened instead of the saved windows.
+                        cx.global_mut::<windows::WindowManager>().starting = false;
+                    }
                     windows::open_cli_vault(vault, note.as_deref(), cx)?;
                     Ok(Vec::new())
                 }
