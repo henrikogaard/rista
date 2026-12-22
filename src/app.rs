@@ -15439,9 +15439,10 @@ impl Workspace {
                     .active_doc()
                     .cloned()
                     .map(|doc| {
-                        let tab_size = this.settings.tab_size;
                         doc.update(cx, |doc, cx| {
-                            doc.continue_list(window, cx) || doc.break_line(tab_size, window, cx)
+                            let handled = doc.continue_list(window, cx);
+                            doc.follow_line_ends(cx);
+                            handled
                         })
                     })
                     .unwrap_or(false);
@@ -15708,8 +15709,7 @@ impl Workspace {
 
     /// Paste with images/files on the clipboard → import into the attachments
     /// folder and insert `![[name]]`. Plain-text paste falls through to the
-    /// editor's own handler (propagation continues), unless the note has other
-    /// line breaks than the text.
+    /// editor's own handler (propagation continues).
     fn on_editor_paste_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else {
             return;
@@ -15745,11 +15745,10 @@ impl Workspace {
                 }
             }
         }
-        if let (false, Some(text), Some(doc)) = (handled, item.text(), self.active_doc().cloned()) {
-            handled = doc.update(cx, |doc, cx| doc.paste_lines(&text, window, cx));
-        }
         if handled {
             cx.stop_propagation();
+        } else if let Some(doc) = self.active_doc().cloned() {
+            doc.update(cx, |doc, cx| doc.follow_line_ends(cx));
         }
     }
 

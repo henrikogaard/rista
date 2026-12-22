@@ -3161,84 +3161,11 @@ impl Document {
         })
     }
 
-    /// The keys go to the text, and not to the search field in the editor.
-    fn is_writing(&self, window: &Window, cx: &App) -> bool {
-        !self.is_canvas
-            && !self.is_read_only()
-            && self.editor.read(cx).focus_handle(cx).is_focused(window)
-    }
-
-    /// Enter in a note from Windows. The editor would add a lone "\n", so this
-    /// adds the note's own line break and the editor's indentation. False in
-    /// every other note, where the editor does it.
-    pub fn break_line(
-        &mut self,
-        tab_size: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if !self.is_writing(window, cx) {
-            return false;
-        }
-        let editor = self.editor.read(cx);
-        let note = editor.value();
-        let ends = LineEnds::of(&note);
-        if !ends.is_crlf() {
-            return false;
-        }
-        let caret = editor.cursor();
-        let start = note[..caret].rfind('\n').map_or(0, |at| at + 1);
-        let (before, after) = (&note[start..caret], &note[caret..]);
-        // Inside a later row of a wrapped line the editor does not indent.
-        let row = |at: usize| editor.range_to_bounds(&(at..at)).map(|place| place.top());
-        let previous = before.char_indices().next_back();
-        let later_row = previous
-            .is_some_and(|(at, _)| row(start + at) == row(caret) && row(start) < row(caret));
-        let indent: String = note[start..]
-            .chars()
-            .take_while(|c| !later_row && c.is_whitespace() && !matches!(c, '\r' | '\n'))
-            .collect();
-        let mut text = format!("\n{indent}");
-        if before.trim_end().ends_with(['(', '[', '{']) {
-            text.push_str(&" ".repeat(tab_size));
-        }
-        let between_brackets = editor.selected_range().is_empty()
-            && ["()", "[]", "{}"]
-                .iter()
-                .any(|pair| before.ends_with(&pair[..1]) && after.starts_with(&pair[1..]));
-        if between_brackets {
-            // The closing bracket goes on a line of its own, below the caret.
-            let at = caret + ends.write(&text).len();
-            text.push('\n');
-            text.push_str(&indent);
-            self.replace_live_range(caret..caret, &text, window, cx);
-            self.editor
-                .update(cx, |editor, cx| editor.set_selected_range(at..at, cx));
-            self.finish_projected_edit(cx);
-        } else {
-            self.insert_at_carets(&ends.write(&text), window, cx);
-        }
-        true
-    }
-
-    /// Paste `text` in a note from Windows with the note's own line breaks.
-    /// False when the editor's own paste would do the same.
-    pub fn paste_lines(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.is_writing(window, cx) {
-            return false;
-        }
-        let own = LineEnds::of(&self.editor.read(cx).value()).write(text);
-        if own == text {
-            return false;
-        }
-        self.insert_at_carets(&own, window, cx);
-        true
-    }
-
-    /// As the editor's own Enter and paste: at every caret, as one undo step.
-    fn insert_at_carets(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.editor.update(cx, |editor, cx| {
-            editor.replace_text_in_range(None, text, window, cx)
+    /// Enter and paste in the editor add the note's own line breaks.
+    pub fn follow_line_ends(&self, cx: &mut Context<Self>) {
+        self.editor.update(cx, |editor, _| {
+            let crlf = LineEnds::of(&editor.value()).is_crlf();
+            editor.set_line_break(crlf.then_some("\r\n"));
         });
     }
 

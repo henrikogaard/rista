@@ -1025,6 +1025,9 @@ impl LiveView {
                 )));
             state
         });
+        // The block has "\n". Writing it to the note adds the note's own.
+        let clean = ends.is_crlf().then_some("\n");
+        block_editor.update(cx, |block, _| block.set_line_break(clean));
         let completion_menu =
             crate::completion_menu::CompletionMenu::new(block_editor.clone(), window, cx);
         *menu_slot.borrow_mut() = Some(completion_menu.downgrade());
@@ -1152,6 +1155,9 @@ impl LiveView {
     fn follow_document(&mut self, from_top: bool, window: &mut Window, cx: &mut Context<Self>) {
         let editor = self.doc.read(cx).editor.clone();
         self.ends = LineEnds::of(&editor.read(cx).value());
+        let clean = self.ends.is_crlf().then_some("\n");
+        self.block_editor
+            .update(cx, |block, _| block.set_line_break(clean));
         let current = self.note(cx);
         if current == self.last_doc_text {
             // This view wrote it. Stay in the block.
@@ -1457,24 +1463,13 @@ impl LiveView {
         let Some(mut kind) = self.active_kind.clone() else {
             return;
         };
-        let (mut body, mut new_caret) = {
+        let (mut body, new_caret) = {
             let ed = self.block_editor.read(cx);
             (ed.value().to_string(), ed.cursor())
         };
         if body == self.last_block_text {
             return;
         }
-        // Pasted text can bring line breaks that the note's text is without
-        // here. Every place in the block would be wrong.
-        if self.ends.is_crlf() && body.contains("\r\n") {
-            new_caret -= body[..new_caret].matches("\r\n").count();
-            body = body.replace("\r\n", "\n");
-            self.block_editor.update(cx, |ed, cx| {
-                ed.set_value(body.clone(), window, cx);
-                ed.set_selected_range(new_caret..new_caret, cx);
-            });
-        }
-
         if kind == BlockKind::Other {
             let start = range.start;
             self.write_doc_range(range, body, window, cx);

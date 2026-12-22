@@ -302,6 +302,60 @@ fn writing_in_source_keeps_the_line_breaks_of_a_note_from_windows(cx: &mut TestA
     twins.save(cx);
 }
 
+/// Several insertion points get the note's line breaks too, each with its own
+/// indentation, and lines that are pasted go to one insertion point each.
+#[gpui_kit::test]
+fn writing_at_several_places_keeps_the_line_breaks_of_a_note_from_windows(cx: &mut TestAppContext) {
+    let below = if cfg!(target_os = "macos") {
+        "cmd-alt-down cmd-alt-down"
+    } else if cfg!(windows) {
+        "ctrl-alt-down ctrl-alt-down"
+    } else {
+        "shift-alt-down shift-alt-down"
+    };
+    let add = Keys(below);
+    let words = Keys("shift-right shift-right shift-right");
+    let cut = Keys("secondary-x");
+    let back = Keys("secondary-v");
+    let mark = Type("!");
+    let written_at = |places: usize, twins: &Twins, cx: &mut TestAppContext| {
+        for (open, ..) in &twins.open {
+            assert_eq!(open.text(cx).matches('!').count(), places);
+        }
+    };
+
+    let twins = Twins::new(ViewMode::Source, cx);
+    for (note, first) in [
+        ("a1\n  b\n    c\n", "right right"),
+        ("f()\ngh\nij\n", "right right"),
+    ] {
+        twins.run(note, 1, &[Keys(first), add, Keys("enter"), mark], cx);
+        written_at(3, &twins, cx);
+    }
+    let words_note = "one\ntwo\nsix\n";
+    for steps in [
+        &[add, words, cut, back, mark][..],
+        &[add, Paste("1\r\n2\r\n3"), mark, Keys("enter")],
+        &[add, Paste("1\r\n2"), mark, Keys("enter")],
+        &[add, words, Paste("1\r\n2\r\n3\r\n4"), mark],
+    ] {
+        twins.run(words_note, 1, steps, cx);
+        written_at(3, &twins, cx);
+    }
+    twins.save(cx);
+
+    let twins = Twins::new(ViewMode::Live, cx);
+    for steps in [
+        &[add, Paste("1\r\n2\r\n3"), mark][..],
+        &[add, Paste("1\r\n2"), mark],
+        &[add, words, cut, back, mark],
+    ] {
+        twins.run(&format!("{words_note}\nEnd.\n"), 1, steps, cx);
+        written_at(3, &twins, cx);
+    }
+    twins.save(cx);
+}
+
 #[gpui_kit::test]
 fn commands_keep_the_line_breaks_of_a_note_from_windows(cx: &mut TestAppContext) {
     let twins = Twins::new(ViewMode::Source, cx);
