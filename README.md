@@ -302,7 +302,9 @@ sharing a note.
 [Download the latest release](https://github.com/henrikogaard/rista/releases/latest)
 for **Apple Silicon Macs**. The bundle declares macOS 13 as its minimum.
 Development builds for 0.7.0 were tested on macOS 26 and 27.
-See the [Linux and Windows guide](docs/native-desktop.md) for experimental builds and remaining desktop checks.
+Linux and Windows packages are experimental and unsigned. A release names
+them in its notes only after their installed checks pass. See the
+[Linux and Windows guide](docs/native-desktop.md) to verify, install or build one.
 
 Native [iPhone](docs/iphone.md), [iPad](docs/ipad.md) and
 [Android](android/README.md) apps are in development.

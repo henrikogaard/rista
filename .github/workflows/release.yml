@@ -3,12 +3,38 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  # Publishes staged Linux or Windows packages, and only when the owner starts
+  # it on main. The checksums name the exact files that passed the installed
+  # checks. Nothing starts this by itself.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published release (vX.Y.Z)
+        required: true
+        type: string
+      run_id:
+        description: Run that staged the packages
+        required: true
+        type: string
+      linux_sha256:
+        description: SHA-256 of the verified .deb, or empty to leave Linux out
+        type: string
+      windows_sha256:
+        description: SHA-256 of the verified installer, or empty to leave Windows out
+        type: string
+      evidence:
+        description: Link to the installed results on #329 or #477
+        required: true
+        type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   macos:
+    if: github.event_name == 'push'
+    permissions:
+      contents: write
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -152,3 +178,111 @@ jobs:
             "${RUNNER_TEMP}/developer-id.p12" \
             "${RUNNER_TEMP}/AuthKey.p8" \
             "${RUNNER_TEMP}/rista-signing.keychain-db"
+
+  # Passes no secrets. A failure here cannot stop or change the macOS release.
+  candidates:
+    if: github.event_name == 'push'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/native-candidates.yml
+    with:
+      revision: ${{ github.ref_name }}
+
+  publish-native:
+    name: Publish verified native packages
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: publish-native-${{ inputs.tag }}
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.tag }}
+      RUN_ID: ${{ inputs.run_id }}
+      LINUX_SHA256: ${{ inputs.linux_sha256 }}
+      WINDOWS_SHA256: ${{ inputs.windows_sha256 }}
+      EVIDENCE: ${{ inputs.evidence }}
+    steps:
+      - name: Match the approval to the release and the staged run
+        shell: bash
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "Use a tag vX.Y.Z"
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]] || fail "Use a numeric run ID"
+          [[ "$EVIDENCE" =~ ^https://github\.com/[^/]+/[^/]+/issues/[0-9]+(#issuecomment-[0-9]+)?$ &&
+            "$EVIDENCE" == "https://github.com/$GH_REPO/"* ]] || fail "Link the results on an issue"
+          [[ -n "$LINUX_SHA256$WINDOWS_SHA256" ]] || fail "Name at least one verified package"
+          test "$(gh release view "$TAG" --json isDraft -q .isDraft)" = false || fail "$TAG is not published"
+          commit="$(gh api "repos/$GH_REPO/commits/refs/tags/$TAG" --jq .sha)"
+          # Pull requests stage packages too. Take only the run of this tag, or
+          # one started with the workflow on main.
+          run="$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID" --jq '[.event, .path, .head_branch] | join(" ")')"
+          case "$run" in
+            "push .github/workflows/release.yml $TAG" | \
+              "workflow_dispatch .github/workflows/native-candidates.yml main") ;;
+            *) fail "Run $RUN_ID is not a staging run ($run)" ;;
+          esac
+          stage() { # platform, approved digest, package name
+            [[ -n "$2" ]] || return 0
+            local from="staged/$1" record="staged/$1/candidate.json" digest
+            digest="$(tr A-F a-f <<<"$2")" # PowerShell prints capitals.
+            [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || fail "The $1 checksum is not a SHA-256 digest"
+            gh run download "$RUN_ID" --name "rista-candidate-$1-x64" --dir "$from" ||
+              fail "Run $RUN_ID has no $1 package"
+            test "$(jq -r '.unmerged // "merged"' "$record")" = merged || fail "The $1 package is not from main"
+            test "$(jq -r .commit "$record")" = "$commit" || fail "The $1 package is from another commit"
+            test "$(jq -r .version "$record")" = "${TAG#v}" || fail "The $1 package has another version"
+            test "$(jq -r .package "$record")" = "$3" || fail "Unexpected $1 package name"
+            echo "$digest  $from/$3" | sha256sum -c - || fail "The $1 package is not the verified file"
+            mkdir -p publish
+            cp "$from/$3" "publish/$3"
+            (cd publish && sha256sum "$3" >"SHA256SUMS-$1-x64")
+          }
+          stage linux "$LINUX_SHA256" "rista_${TAG#v}_amd64.deb"
+          stage windows "$WINDOWS_SHA256" "rista-${TAG#v}-windows-x64.exe"
+
+      - name: Upload and check the public files
+        shell: bash
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          cd publish
+          publish() {
+            local file="$1" digest current
+            digest="sha256:$(sha256sum "$file" | cut -d' ' -f1)"
+            current="$(gh release view "$TAG" --json assets \
+              -q ".assets[] | select(.name == \"$file\") | .digest")"
+            if [[ -z "$current" ]]; then
+              gh release upload "$TAG" "$file" # Without --clobber this never replaces a file.
+            elif [[ "$current" != "$digest" ]]; then
+              fail "$TAG already has a different $file"
+            fi
+            curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/$file" \
+              "https://github.com/$GH_REPO/releases/download/$TAG/$file"
+            cmp "$file" "$RUNNER_TEMP/$file" || fail "The public $file differs"
+          }
+          # The package first, so no checksum names a missing file.
+          for sums in SHA256SUMS-*; do
+            publish "$(sed 's/^[0-9a-f]*  //' "$sums")"
+            publish "$sums"
+          done
+
+      # Last, so the notes name only files that anyone can download.
+      - name: Name the packages in the release notes
+        shell: bash
+        run: |
+          gh release view "$TAG" --json body -q .body >"$RUNNER_TEMP/notes.md"
+          for sums in publish/SHA256SUMS-*; do
+            package="$(sed 's/^[0-9a-f]*  //' "$sums")"
+            ! grep -qF "$package" "$RUNNER_TEMP/notes.md" || continue
+            platform=Linux
+            [[ "$sums" != *windows* ]] || platform=Windows
+            # shellcheck disable=SC2016
+            printf '\n\n**%s x64, experimental and unsigned:** `%s`, checksum in `%s`. No automatic updates. See [what was checked](%s) and [platform differences](https://github.com/%s/blob/%s/docs/native-desktop.md).\n' \
+              "$platform" "$package" "${sums#publish/}" "$EVIDENCE" "$GH_REPO" "$TAG" >>"$RUNNER_TEMP/notes.md"
+          done
+          gh release edit "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md" >>"$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,255 @@
+name: Native candidates
+
+# Builds unsigned Linux and Windows packages, installs, checks and removes them,
+# and keeps them as run artifacts. Nothing here signs, tags or publishes.
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Release tag (vX.Y.Z) or full commit SHA on main
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      revision:
+        required: true
+        type: string
+  # Tries a packaging change before it is merged. These packages say that they
+  # are unmerged, and the release workflow refuses them.
+  pull_request:
+    paths:
+      - .cargo/**
+      - .github/workflows/native-candidates.yml
+      - linux/**
+      - scripts/native.py
+      - windows/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-candidates-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  revision:
+    name: Resolve revision
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+      version: ${{ steps.resolve.outputs.version }}
+      kind: ${{ steps.resolve.outputs.kind }}
+      suffix: ${{ steps.resolve.outputs.suffix }}
+      source: ${{ steps.resolve.outputs.source }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve the commit and version
+        id: resolve
+        shell: bash
+        env:
+          REVISION: ${{ inputs.revision || github.event.pull_request.head.sha }}
+          PULL_REQUEST: ${{ github.event.pull_request.number }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          [[ "$REVISION" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+|[0-9a-f]{40})$ ]] ||
+            fail "Use a tag vX.Y.Z or a full commit SHA"
+          ref="$REVISION"
+          [[ "$REVISION" != v* ]] || ref="refs/tags/$REVISION"
+          sha="$(git rev-parse --verify "$ref^{commit}")" || fail "There is no $REVISION"
+          kind=candidate suffix='' source=main
+          if [[ -n "$PULL_REQUEST" ]]; then
+            kind=unmerged suffix=-unmerged source="pull request $PULL_REQUEST"
+          else
+            git merge-base --is-ancestor "$sha" origin/main || fail "$sha is not on main"
+          fi
+          # Older revisions build an app that needs the Visual C++ runtime.
+          git cat-file -e "$sha:.cargo/config.toml" || fail "$sha is from before these checks"
+          version="$(git show "$sha:Cargo.toml" | sed -n 's/^version = "\(.*\)"/\1/p' | head -n 1)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "Unexpected version $version"
+          [[ "$REVISION" != v* || "$REVISION" == "v$version" ]] ||
+            fail "Tag $REVISION does not match Cargo version $version"
+          printf '%s\n' "sha=$sha" "version=$version" "kind=$kind" "suffix=$suffix" "source=$source" |
+            tee -a "$GITHUB_OUTPUT"
+
+  linux:
+    name: Linux x64 package
+    needs: revision
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env: &candidate
+      SHA: ${{ needs.revision.outputs.sha }}
+      VERSION: ${{ needs.revision.outputs.version }}
+      KIND: ${{ needs.revision.outputs.kind }}
+      SUFFIX: ${{ needs.revision.outputs.suffix }}
+      SOURCE: ${{ needs.revision.outputs.source }}
+      PYTHONUTF8: "1"
+    steps:
+      # No dependency cache, so a candidate depends only on the locked sources.
+      - &checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.revision.outputs.sha }}
+          persist-credentials: false
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: "false"
+      - name: Install build and packaging tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang libclang-dev pkg-config \
+            libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev \
+            libssl-dev libzstd-dev libvulkan1 dpkg-dev desktop-file-utils
+      - &toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Name the package
+        shell: bash
+        run: |
+          echo "DIR=out/native/$SHA/x86_64-unknown-linux-gnu" >>"$GITHUB_ENV"
+          echo "PACKAGE=rista_${VERSION}_amd64$SUFFIX.deb" >>"$GITHUB_ENV"
+      - &package
+        name: Build and package
+        shell: bash
+        run: |
+          arguments=(package)
+          [[ "$KIND" != unmerged ]] || arguments+=(--unmerged "$SOURCE")
+          python scripts/native.py "${arguments[@]}"
+      - name: Install, check, upgrade and remove the package
+        shell: bash
+        run: |
+          deb="$PWD/$DIR/$PACKAGE"
+          dpkg-deb --info "$deb"
+          test "$(dpkg-deb -f "$deb" Package)" = rista
+          test "$(dpkg-deb -f "$deb" Version)" = "$VERSION"
+          test "$(dpkg-deb -f "$deb" Architecture)" = amd64
+          check() { python scripts/native.py smoke /usr/bin/rista --candidate "$DIR/candidate.json" "$@"; }
+
+          sudo apt-get install -y "$deb"
+          check --record "$DIR/smoke.json"
+          # The desktop reads this cache to find handlers for files and links.
+          handlers=/usr/share/applications/mimeinfo.cache
+          for type in text/markdown x-scheme-handler/rista; do
+            grep -q "^$type=.*no\.ogard\.rista\.desktop" "$handlers"
+          done
+
+          # Installing over the app must leave settings and notes alone.
+          settings="${XDG_CONFIG_HOME:-$HOME/.config}/rista/settings.json"
+          note="$RUNNER_TEMP/Hvelv æøå/Ferje.md"
+          mkdir -p "$(dirname "$settings")" "$(dirname "$note")"
+          echo '{"language": "norwegian"}' >"$settings"
+          echo 'Blåbær 🌊' >"$note"
+          sha256sum "$settings" "$note" >"$RUNNER_TEMP/user-files"
+          sudo apt-get install -y --reinstall "$deb"
+          sha256sum -c "$RUNNER_TEMP/user-files"
+          [[ "$(/usr/bin/rista --help)" == *"Bruk: rista"* ]] # The settings are in use.
+          check
+
+          sudo apt-get remove -y rista
+          test ! -e /usr/bin/rista
+          test ! -e /usr/share/applications/no.ogard.rista.desktop
+          sha256sum -c "$RUNNER_TEMP/user-files"
+      - &checksums
+        name: Write checksums
+        shell: bash
+        run: |
+          cd "$DIR"
+          field() { jq -r "$1" candidate.json | tr -d '\r'; } # jq.exe writes CRLF.
+          test "$(field .package)" = "$PACKAGE"
+          test "$(field .commit)" = "$SHA"
+          test "$(field .version)" = "$VERSION"
+          sha256sum "$PACKAGE" candidate.json smoke.json | sed 's/ \*/  /' >SHA256SUMS
+          sha256sum -c SHA256SUMS
+          test "$(sha256sum "$PACKAGE" | cut -d' ' -f1)" = "$(field .package_sha256)"
+          {
+            echo "### $PACKAGE"
+            if [[ "$KIND" == unmerged ]]; then
+              echo "**From $SOURCE, which is not merged. Use it to check packaging. It can't be published.**"
+            else
+              echo "Unsigned candidate from main. Not a release."
+            fi
+            echo '```'
+            cat SHA256SUMS candidate.json
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
+      # Last, so an artifact exists only for a package that passed the checks.
+      - &upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: rista-${{ needs.revision.outputs.kind }}-${{ github.job }}-x64
+          path: ${{ env.DIR }}/
+          if-no-files-found: error
+          retention-days: ${{ needs.revision.outputs.kind == 'unmerged' && 14 || 90 }}
+
+  windows:
+    name: Windows x64 installer
+    needs: revision
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env: *candidate
+    steps:
+      - *checkout
+      - *toolchain
+      - name: Name the package
+        shell: bash
+        run: |
+          echo "DIR=out/native/$SHA/x86_64-pc-windows-msvc" >>"$GITHUB_ENV"
+          echo "PACKAGE=rista-$VERSION-windows-x64$SUFFIX.exe" >>"$GITHUB_ENV"
+      - name: Find Inno Setup
+        shell: pwsh
+        run: (Get-Command ISCC.exe -ErrorAction Stop).Source
+      - *package
+      - name: Install, check, upgrade and remove the application
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true # Stop when python or rista fails.
+          function Assert($condition, $message) { if (-not $condition) { throw $message } }
+          function Invoke-Setup($file, $arguments) {
+            $process = Start-Process -FilePath $file -ArgumentList $arguments -Wait -PassThru
+            Assert ($process.ExitCode -eq 0) "$file exited $($process.ExitCode)"
+          }
+          $quiet = '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+          $setup = (Resolve-Path "$env:DIR/$env:PACKAGE").Path
+          $app = Join-Path $env:LOCALAPPDATA 'Programs\Rista'
+          $exe = Join-Path $app 'rista.exe'
+          $smoke = 'scripts/native.py', 'smoke', $exe, '--candidate', "$env:DIR/candidate.json"
+
+          $classes = 'HKCU:\Software\Classes'
+          $handlers = "$classes\no.ogard.rista.Markdown\shell\open\command", "$classes\rista\shell\open\command"
+          $uninstall = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\no.ogard.rista_is1'
+          function Test-Registration {
+            Assert ((Get-ItemProperty $uninstall).DisplayVersion -eq $env:VERSION) 'Wrong installed version'
+            foreach ($key in $handlers) {
+              Assert ((Get-ItemProperty $key).'(default)' -eq "`"$exe`" --desktop-open `"%1`"") "Wrong handler in $key"
+            }
+          }
+
+          Invoke-Setup $setup ($quiet + '/TASKS=protocol')
+          python scripts/native.py runtime $exe
+          python @smoke --record "$env:DIR/smoke.json"
+          Test-Registration
+
+          # Installing over the app must leave settings, notes and handlers alone.
+          $settings = Join-Path $env:APPDATA 'ogard\rista\config\settings.json'
+          $note = Join-Path $env:RUNNER_TEMP 'Hvelv æøå\Ferje.md'
+          New-Item -ItemType Directory -Force (Split-Path $settings), (Split-Path $note) | Out-Null
+          Set-Content -LiteralPath $settings '{"language": "norwegian"}'
+          Set-Content -LiteralPath $note 'Blåbær 🌊'
+          function Get-UserFiles { (Get-FileHash -LiteralPath $settings, $note).Hash -join ' ' }
+          $before = Get-UserFiles
+          Invoke-Setup $setup $quiet
+          Assert ((Get-UserFiles) -eq $before) 'The upgrade changed user files'
+          Assert ((& $exe --help) -match '^Bruk: rista') 'The upgraded app does not read its settings'
+          python @smoke
+          Test-Registration
+
+          Invoke-Setup (Join-Path $app 'unins000.exe') $quiet
+          Assert (-not (Test-Path $exe)) 'The application is still installed'
+          foreach ($key in $handlers + $uninstall) { Assert (-not (Test-Path $key)) "$key is still registered" }
+          Assert ((Get-UserFiles) -eq $before) 'Removal changed user files'
+      - *checksums
+      - *upload

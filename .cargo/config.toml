@@ -1,0 +1,4 @@
+# Link the C runtime into rista.exe. A clean Windows has no Visual C++ runtime
+# and the installer doesn't bring one. Setting RUSTFLAGS replaces this.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
