@@ -410,6 +410,15 @@ fn escape_and_shortcuts_act_on_settings(cx: &mut TestAppContext) {
     assert!(!shown.searching(cx));
     cx.dispatch_action(shown.0.window, OpenSettings);
     assert!(shown.searching(cx));
+    // The next search takes the place of the last one.
+    cx.simulate_input(shown.0.window, "wrap");
+    cx.dispatch_action(open.window, OpenSettings);
+    cx.simulate_input(shown.0.window, "line");
+    assert_eq!(
+        shown.update(cx, |view, _, cx| view.nav.search.read(cx).value()),
+        "line"
+    );
+    cx.simulate_keystrokes(shown.0.window, "backspace backspace backspace backspace");
 
     // Escape ends what is most recent: the shortcut being recorded, the
     // palette that is tried on, then the window.

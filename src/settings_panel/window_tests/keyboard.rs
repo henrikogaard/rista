@@ -81,6 +81,10 @@ fn tab_goes_around_settings_and_stays_there(cx: &mut TestAppContext) {
         // Every category and the controls of the page are on the way.
         let categories = shown.update(cx, |view, _, _| view.categories().len());
         assert!(stops.len() > categories);
+        if category == Category::Editor && crate::spellcheck::is_supported() {
+            let languages = shown.update(cx, |view, _, _| view.spell_system_focus.clone());
+            assert!(stops.contains(&languages));
+        }
         for stop in stops.iter().rev() {
             cx.simulate_keystrokes(window, "shift-tab");
             assert_eq!(focused(window, cx).as_ref(), Some(stop));

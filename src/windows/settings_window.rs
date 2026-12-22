@@ -83,6 +83,9 @@ pub(crate) fn open_settings(id: u64, target: Option<Target>, cx: &mut App) {
     };
     let mut options = window_options(WindowBounds::Windowed(bounds), MIN_SIZE);
     options.display_id = display.map(|display| display.id());
+    // macOS gives a new window the keyboard before it can tell VoiceOver, which
+    // then never hears where the keyboard is. The window gets it further down.
+    options.focus = !cfg!(target_os = "macos");
 
     let owner = workspace.clone();
     let opened = gpui_kit::open_window(options, cx, move |window, cx| {

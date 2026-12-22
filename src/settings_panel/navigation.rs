@@ -186,7 +186,12 @@ impl SettingsView {
                 self.clear_search(window, cx);
                 self.navigate(Some(target), window, cx);
             }
-            None => self.focus_search(window, cx),
+            None => {
+                self.focus_search(window, cx);
+                // What is typed next replaces an earlier search.
+                self.active_search()
+                    .update(cx, |input, cx| input.select_all(window, cx));
+            }
         }
     }
 
@@ -846,6 +851,14 @@ impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = self.studio_settings(cx).unwrap_or_default();
         let language = settings.language;
+        // A segmented control marks its choice where the words were last time.
+        // When they change, draw once more. Nothing else would do it in a
+        // window that is not in front.
+        let words = (language, window.rem_size());
+        if self.words.replace(words).is_some_and(|last| last != words) {
+            let view = cx.entity_id();
+            window.on_next_frame(move |_, cx| cx.notify(view));
+        }
         if std::mem::take(&mut self.nav.focus_control) {
             // Wait until the page has mounted, then step from its edge to the
             // first control. The categories sit between the search and the page.

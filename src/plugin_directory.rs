@@ -278,8 +278,8 @@ impl Directory {
         for command in &plugin.commands {
             lines.push(plugin_panel::describe_command(command, l));
         }
-        let notice = l.text("Only this vault changes. The plugin will be disabled. Review permissions in Manage plugins before enabling it.",
-            "Bare dette hvelvet endres. Utvidelsen blir deaktivert. Se gjennom tillatelsene i Administrer utvidelser før du aktiverer den.");
+        let notice = l.text("Only this vault changes. The plugin will be disabled. Review its permissions under Plugins before enabling it.",
+            "Bare dette hvelvet endres. Utvidelsen blir deaktivert. Se gjennom tillatelsene under Programtillegg før du aktiverer den.");
         window.open_dialog(cx, move |dialog, window, cx| {
             let owner = owner.clone();
             dialog

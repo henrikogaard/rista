@@ -56,6 +56,8 @@ pub struct SettingsView {
     spell_language_search: Entity<InputState>,
     choosing_spell_languages: bool,
     spell_system_focus: FocusHandle,
+    /// The language and text size of the last draw.
+    words: Option<(Language, Pixels)>,
     installed_spell_languages: Vec<String>,
     capture_focus: FocusHandle,
     recording: Option<String>,
@@ -350,7 +352,8 @@ impl SettingsView {
             hotkey_search,
             spell_language_search,
             choosing_spell_languages: false,
-            spell_system_focus: cx.focus_handle(),
+            spell_system_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            words: None,
             installed_spell_languages,
             capture_focus,
             recording: None,
