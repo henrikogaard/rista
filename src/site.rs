@@ -169,7 +169,14 @@ impl Site {
             } else {
                 let slug = slug(source);
                 *counts.entry(slug.clone()).or_insert(0usize) += 1;
-                let hash = digest(crate::native_path::portable(source).as_bytes());
+                // The same name on every system.
+                let mut path = source.as_os_str().as_encoded_bytes().to_vec();
+                if cfg!(windows) {
+                    path.iter_mut()
+                        .filter(|byte| **byte == b'\\')
+                        .for_each(|byte| *byte = b'/');
+                }
+                let hash = digest(&path);
                 format!("page-{slug}-{}.html", &hash[..12])
             };
             included.insert(path, name);

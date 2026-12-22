@@ -1033,7 +1033,10 @@ fn compile_node(query: &Query, options: EvaluationOptions) -> Result<CompiledNod
                 CompiledTerm::Regex(regex)
             }
             Term::Tag(value) => CompiledTerm::Tag(value.clone()),
-            Term::Path(value) => CompiledTerm::Path(value.clone()),
+            // Paths are compared with `/`, also when typed the Windows way.
+            Term::Path(value) => {
+                CompiledTerm::Path(crate::native_path::portable(std::path::Path::new(value)))
+            }
             Term::File(value) => CompiledTerm::File(value.clone()),
         }),
         Query::Scope { kind, query } => CompiledNode::Scope {

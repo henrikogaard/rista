@@ -276,7 +276,7 @@ impl Browser {
         let dest = attachments::destination(
             &self.root,
             source,
-            &self.destination.read(cx).value(),
+            &crate::native_path::portable(Path::new(&*self.destination.read(cx).value())),
             &filters,
         );
         let mut moved = false;

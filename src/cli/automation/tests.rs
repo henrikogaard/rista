@@ -55,12 +55,12 @@ fn structured_queries_filter_typed_properties_and_keep_legacy_output() {
     // A path in a folder has `/` on every system.
     fs::create_dir(root.join("Coast")).unwrap();
     fs::write(root.join("Coast").join("Log.md"), "- [ ] tide\n").unwrap();
-    let rows = report(&root, "query", &["path:Coast/Log"]);
-    assert_eq!(rows[0]["path"], "Coast/Log.md");
-    assert_eq!(
-        report(&root, "tasks", &["coast/log"])[0]["path"],
-        "Coast/Log.md"
-    );
+    let typed = format!("Coast{}Log", std::path::MAIN_SEPARATOR);
+    for path in ["Coast/Log", &typed] {
+        let rows = report(&root, "query", &[&format!("path:{path}")]);
+        assert_eq!(rows[0]["path"], "Coast/Log.md");
+        assert_eq!(report(&root, "tasks", &[path])[0]["path"], "Coast/Log.md");
+    }
     assert!(run_read_only(&request(&root, "query", &["[bad"]).command, true).is_err());
     let search = request(&root, "search", &["[rank>=2]"]);
     assert_eq!(

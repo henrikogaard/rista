@@ -665,7 +665,8 @@ pub(crate) fn whole_path(path: &std::path::Path, vault: Option<&std::path::Path>
 const PATH_LENGTH: usize = 48;
 
 fn shortened(path: &str) -> String {
-    if path.chars().count() <= PATH_LENGTH {
+    // A network share is known by its whole start.
+    if path.chars().count() <= PATH_LENGTH || cfg!(windows) && path.starts_with(r"\\") {
         return path.to_owned();
     }
     // Only a Windows path outside the vault and the home folder has `\`.
