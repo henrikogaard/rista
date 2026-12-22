@@ -461,7 +461,7 @@ impl Workspace {
             self.persist_settings(cx);
             cx.notify();
         }
-        if self.sidebar_hidden(window) {
+        if self.sidebar_hidden() {
             self.on_toggle_sidebar(&ToggleSidebar, window, cx);
         }
         let tree = self.vault.read(cx).tree.clone();
@@ -506,7 +506,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let hidden = self.zen
-            || self.sidebar_hidden(window)
+            || self.sidebar_hidden()
             || !self.settings.panel_layout.visible(Section::Notes);
         if hidden {
             self.show_rename_dialog(path, window, cx);

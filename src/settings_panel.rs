@@ -2424,7 +2424,7 @@ impl SettingsView {
                 ),
                 Setting::Panels => v_flex().children(
                     self.workspace
-                        .update(cx, |ws, cx| ws.panels_page(window, cx))
+                        .update(cx, |ws, cx| ws.panels_page(cx))
                         .ok(),
                 ),
                 Setting::PluginAccess => v_flex().children(

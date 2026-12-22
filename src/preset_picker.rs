@@ -702,9 +702,17 @@ impl Picker {
         .detach();
     }
 
-    fn render_review(&self, review: &Review, window: &Window, cx: &Context<Self>) -> Div {
+    /// The workspace the setup is for, not the window this page is shown in.
+    fn viewport(&self, cx: &App) -> Size<Pixels> {
+        self.workspace
+            .upgrade()
+            .map(|workspace| workspace.read(cx).viewport)
+            .unwrap_or_default()
+    }
+
+    fn render_review(&self, review: &Review, cx: &Context<Self>) -> Div {
         let l = self.language;
-        let size = window.viewport_size();
+        let size = self.viewport(cx);
         let ui = Metrics::get(cx);
         let importing = review.copy_name.is_some();
         let heading = if importing {
@@ -860,9 +868,9 @@ impl Picker {
 }
 
 impl Render for Picker {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(review) = &self.review {
-            return self.render_review(review, window, cx).into_any_element();
+            return self.render_review(review, cx).into_any_element();
         }
         let l = self.language;
         let ui = Metrics::get(cx);
@@ -1046,7 +1054,7 @@ impl Render for Picker {
             .flex_none()
             .gap_2()
             .child(choices)
-            .child(self.preview(&self.draft, window.viewport_size().width, cx))
+            .child(self.preview(&self.draft, self.viewport(cx).width, cx))
             .when_some(self.draft.themes.as_ref(), |col, themes| {
                 col.child(div().text_caption().child(format!(
                     "{} · {} / {}",

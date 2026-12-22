@@ -319,6 +319,9 @@ struct TabViewport {
 
 pub struct Workspace {
     window_id: u64,
+    /// The size of this workspace's window. Its pages can be shown in another
+    /// window, so what depends on the workspace's width reads it here.
+    viewport: Size<Pixels>,
     vault: Entity<Vault>,
     search_service: SearchService,
     note_find: Option<note_find::NoteFind>,
@@ -2186,6 +2189,7 @@ impl Workspace {
 
         let mut this = Self {
             window_id,
+            viewport: window.viewport_size(),
             vault,
             search_service: SearchService::new(),
             note_find: None,
@@ -8023,8 +8027,8 @@ impl Workspace {
         self.cycle_pane(-1, window, cx);
     }
 
-    fn should_fold_sidebar(&self, window: &Window) -> bool {
-        let width = f32::from(window.viewport_size().width);
+    fn should_fold_sidebar(&self) -> bool {
+        let width = f32::from(self.viewport.width);
         let dock = self.settings.inspector_open
             || self.settings.graph_dock_open
             || (self.settings.toolbar_layout.show_developer_tools && self.settings.agent_open);
@@ -8049,24 +8053,19 @@ impl Workspace {
         columns > 1 && width - self.effective_sidebar_width() - right < minimum * columns as f32
     }
 
-    fn sidebar_hidden(&self, window: &Window) -> bool {
+    fn sidebar_hidden(&self) -> bool {
         self.settings.sidebar_collapsed
-            || (self.should_fold_sidebar(window) && !self.narrow_sidebar_requested)
+            || (self.should_fold_sidebar() && !self.narrow_sidebar_requested)
     }
 
-    fn on_toggle_sidebar(
-        &mut self,
-        _: &ToggleSidebar,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn on_toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
         self.peek = None;
         // A manual reveal during automatic folding lasts until the layout has room.
-        if self.should_fold_sidebar(window) && !self.settings.sidebar_collapsed {
+        if self.should_fold_sidebar() && !self.settings.sidebar_collapsed {
             self.narrow_sidebar_requested = !self.narrow_sidebar_requested;
         } else {
             self.settings.sidebar_collapsed = !self.settings.sidebar_collapsed;
-            self.narrow_sidebar_requested = self.should_fold_sidebar(window);
+            self.narrow_sidebar_requested = self.should_fold_sidebar();
             self.persist_settings(cx);
         }
         cx.notify();
@@ -15782,6 +15781,7 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.viewport = window.viewport_size();
         // Follow GPUI's hover suppression even if the target disappeared.
         // Escape and typing stay with the focused editor.
         if window.last_input_was_keyboard() || cx.has_active_drag() {
@@ -15944,10 +15944,10 @@ impl Render for Workspace {
             && (self.settings.graph_dock_open
                 || (self.settings.toolbar_layout.show_developer_tools && self.settings.agent_open)
                 || self.settings.inspector_open);
-        if !self.should_fold_sidebar(window) {
+        if !self.should_fold_sidebar() {
             self.narrow_sidebar_requested = false;
         }
-        let sidebar_visible = vault_open && !self.sidebar_hidden(window) && !self.zen;
+        let sidebar_visible = vault_open && !self.sidebar_hidden() && !self.zen;
         let background = cx.theme().background;
 
         let root = v_flex()

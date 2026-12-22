@@ -1,12 +1,12 @@
 //! A real workspace beside a second window that reads it as it draws.
-use super::{TableCell, ToggleTheme, Workspace};
+use super::{TableCell, ToggleSidebar, ToggleTheme, Workspace};
 use crate::document::{Document, DocumentEvent};
 use crate::headless::{close, open_note, open_reader, start};
 use crate::settings::Settings;
 use crate::vault::VaultEvent;
 use crate::windows::WindowRecord;
 use gpui_kit::component::input::InputEvent;
-use gpui_kit::{AnyWindowHandle, AppContext, Context, Entity, TestAppContext, Window};
+use gpui_kit::{px, size, AnyWindowHandle, AppContext, Context, Entity, TestAppContext, Window};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -254,6 +254,42 @@ fn a_name_in_the_tree_is_kept_while_another_window_reads_the_vault(cx: &mut Test
         .read_with(cx, |ws, _| ws.tree_rename_input.clone());
     field.update(cx, |_, cx| cx.emit(InputEvent::Blur));
     assert!(root.join("Renamed.md").is_file());
+}
+
+#[gpui_kit::test]
+fn the_sidebar_folds_by_the_workspace_and_not_the_window_that_asks(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("One line.\n");
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    let second = open.read_beside(cx);
+    cx.simulate_window_resize(second, size(px(680.), px(440.)));
+    let toggle_from_second = |cx: &mut TestAppContext| {
+        cx.update_window(second, |_, window, cx| {
+            open.workspace.update(cx, |ws, cx| {
+                ws.on_toggle_sidebar(&ToggleSidebar, window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        open.workspace.read_with(cx, |ws, _| {
+            (
+                ws.settings.sidebar_collapsed,
+                ws.narrow_sidebar_requested,
+                ws.sidebar_hidden(),
+            )
+        })
+    };
+
+    // Wide enough for both sides: the choice is saved, then taken back.
+    open.update(cx, |ws, _, _| ws.settings.inspector_open = true);
+    cx.simulate_window_resize(open.record.window, size(px(1280.), px(800.)));
+    assert_eq!(toggle_from_second(cx), (true, false, true));
+    assert_eq!(toggle_from_second(cx), (false, false, false));
+
+    // Folded by its own width: shown for now, with nothing saved.
+    cx.simulate_window_resize(open.record.window, size(px(810.), px(800.)));
+    assert!(open.workspace.read_with(cx, |ws, _| ws.sidebar_hidden()));
+    assert_eq!(toggle_from_second(cx), (false, true, false));
 }
 
 /// A page of preferences reads the workspace, its vault and its notes. What
