@@ -280,3 +280,31 @@ fn every_page_opens_small_large_and_in_norwegian(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui_kit::test]
+fn open_pages_follow_a_language_chosen_for_all_vaults(cx: &mut TestAppContext) {
+    let (_first, first) = vault("Work");
+    let (_second, second) = vault("Home");
+    start(&Settings::default(), cx);
+    let (work, home) = (Open::new(&first, cx), Open::new(&second, cx));
+    let page = |shown: &Shown, cx: &mut TestAppContext| {
+        frames(shown.0.window, cx);
+        shown.update(cx, |view, _, _| {
+            let (id, page) = view.hosted.last().unwrap();
+            let page = page.as_ref().unwrap().as_ref().unwrap();
+            (*id == Setting::Vault, page.entity_id())
+        })
+    };
+    let of_home = home.settings(None, cx);
+    for (target, language) in [
+        (Target::GALLERY, Language::Norwegian),
+        (Target::Setting(Setting::Vault), Language::English),
+    ] {
+        let of_work = work.settings(Some(target), cx);
+        let before = page(&of_work, cx);
+        of_home.set(cx, |s| s.language = language);
+        let after = page(&of_work, cx);
+        // Classes chosen for a note stay on its page.
+        assert_eq!(before == after, before.0);
+    }
+}

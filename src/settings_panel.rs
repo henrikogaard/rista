@@ -440,6 +440,12 @@ impl SettingsView {
         if previous.spellcheck_languages != settings.spellcheck_languages {
             self.choosing_spell_languages = false;
         }
+        if previous.language != settings.language {
+            // Most of these pages take their words when they are made. The two
+            // that keep up by themselves may hold choices not yet used.
+            self.hosted
+                .retain(|(id, _)| matches!(id, Setting::Vault | Setting::Transfer));
+        }
         for (field, input) in self.fields() {
             let (old, new) = (field.text(previous), field.text(settings));
             if refresh.sync_text(&old, &new, input.read(cx).value().as_ref()) {
