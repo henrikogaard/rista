@@ -47,6 +47,32 @@ fn writes(was: &str, now: Option<&str>, typed: &str) -> bool {
     typed != was && now == Some(was)
 }
 
+/// Where a cell is when its note goes from `before` to `now`. `None` when
+/// its row or the table's heading is not the same any more.
+fn followed(cell: &TableCell, before: &str, now: &str) -> Option<TableCell> {
+    use crate::document::same_line;
+    if before == now {
+        return Some(cell.clone());
+    }
+    let start = same_line(before, now, cell.start)?;
+    let line = same_line(before, now, table_edit::line_of(cell.start, cell.row))?;
+    let lines = now
+        .lines()
+        .skip(start - 1)
+        .take_while(|line| line.contains('|'))
+        .count();
+    let row = match cell.row {
+        0 => 0,
+        _ => line.checked_sub(start + 1)?,
+    };
+    (line < start + lines).then(|| TableCell {
+        start,
+        end: if lines > 2 { start + lines - 1 } else { start },
+        row,
+        ..cell.clone()
+    })
+}
+
 /// The cell being edited in a window, for the plugin that draws the table.
 pub(crate) struct TableEditing {
     pub window: WindowId,
@@ -55,6 +81,8 @@ pub(crate) struct TableEditing {
     /// What the cell held when it became a field. The field is only
     /// written back to a cell that still holds it.
     was: String,
+    /// The note's text that the cell's lines are counted in.
+    note: SharedString,
     doc: WeakEntity<Document>,
 }
 
@@ -153,11 +181,59 @@ impl Workspace {
             cell,
             field: self.table_input.clone(),
             was,
+            note: doc.read(cx).editor.read(cx).value(),
             doc: doc.downgrade(),
         };
         cx.default_global::<Editing>().0.push(editing);
         window.refresh();
         cx.notify();
+    }
+
+    /// The note changed while a cell is open. The field goes with its row.
+    /// When the row is not the same any more, what was typed has no place to
+    /// go, and that is said.
+    pub(super) fn follow_table_cell(
+        &mut self,
+        doc: &Entity<Document>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = window.window_handle().window_id();
+        let now = doc.read(cx).editor.read(cx).value();
+        let Some(editing) = cx.try_global::<Editing>().and_then(|open| {
+            open.0
+                .iter()
+                .find(|editing| editing.window == id && editing.doc == *doc)
+        }) else {
+            return;
+        };
+        if editing.note == now {
+            return;
+        }
+        if let Some(cell) = followed(&editing.cell, &editing.note, &now) {
+            for editing in &mut cx.global_mut::<Editing>().0 {
+                if editing.window == id {
+                    editing.cell = cell.clone();
+                    editing.note = now.clone();
+                }
+            }
+        } else {
+            let typed = self.table_input.read(cx).value().trim().to_string();
+            let lost = typed != editing.was;
+            self.cancel_table_cell(window, cx);
+            if lost {
+                self.note_problem(
+                    self.settings.language.pick(
+                        format!("This table row changed in the note. “{typed}” was not saved."),
+                        format!(
+                            "Raden i tabellen ble endret i notatet. «{typed}» ble ikke lagret."
+                        ),
+                    ),
+                    cx,
+                );
+            }
+        }
+        window.refresh();
     }
 
     /// Writes the open cell to its note if its text changed, and closes it.
@@ -239,24 +315,33 @@ impl Workspace {
         &mut self,
         cell: &TableCell,
         change: TableChange,
+        before: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.write_table_cell(window, cx);
-        let changed = self.table_doc(cell, cx).is_some_and(|doc| {
-            let (start, end) = (cell.start, cell.last_line());
+        let changed = self.table_doc(cell, cx).and_then(|doc| {
             doc.update(cx, |doc, cx| {
-                doc.change_table(start, end, change, window, cx)
+                let now = doc.editor.read(cx).value();
+                // The change names its row by number, so the rows must be
+                // the ones the menu was opened on.
+                let at = followed(cell, before, &now)
+                    .filter(|at| at.row == cell.row && at.rows() == cell.rows())?;
+                Some(doc.change_table(at.start, at.last_line(), change, window, cx))
             })
         });
-        if !changed {
-            self.note_problem(
-                self.tr(
-                    "This table can only be changed as Markdown.",
-                    "Denne tabellen kan bare endres som Markdown.",
-                ),
-                cx,
-            );
+        let problem = match changed {
+            Some(true) => None,
+            Some(false) => Some(self.tr(
+                "This table can only be changed as Markdown.",
+                "Denne tabellen kan bare endres som Markdown.",
+            )),
+            None => Some(self.tr(
+                "This table changed. Try again.",
+                "Tabellen ble endret. Prøv igjen.",
+            )),
+        };
+        if let Some(problem) = problem {
+            self.note_problem(problem, cx);
         }
         window.refresh();
     }
@@ -271,17 +356,23 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.peek = None;
+        // An open cell is written first: that changes the text too.
+        self.write_table_cell(window, cx);
+        let before = self
+            .table_doc(&cell, cx)
+            .map(|doc| doc.read(cx).editor.read(cx).value())
+            .unwrap_or_default();
         let language = self.settings.language;
         let view = cx.entity();
         self.clear_file_menu();
         let menu = PopupMenu::build(window, cx, move |menu, _, _| {
             let row = |icon, en, nb, change: TableChange| {
-                let cell = cell.clone();
+                let (cell, before) = (cell.clone(), before.clone());
                 menu_row(
                     &view,
                     icon,
                     language.text(en, nb),
-                    move |this, window, cx| this.change_table(&cell, change, window, cx),
+                    move |this, window, cx| this.change_table(&cell, change, &before, window, cx),
                 )
             };
             let (at, col, rows, cols) = (cell.row, cell.col, cell.rows(), cell.cols);
@@ -405,5 +496,27 @@ mod tests {
         // A lone heading still ends on its row of dashes.
         assert_eq!(cell(4, 4).rows(), 1);
         assert_eq!(cell(4, 4).last_line(), 5);
+    }
+
+    #[test]
+    fn a_cell_goes_with_its_row_or_says_it_cannot() {
+        let before = "Intro.\n\n| A |\n| --- |\n| one |\n| two |\n\nEnd.\n";
+        let two = TableCell {
+            row: 2,
+            ..cell(3, 6)
+        };
+        let at = |now: &str| {
+            super::followed(&two, before, now).map(|cell| (cell.start, cell.end, cell.row))
+        };
+        assert_eq!(at(before), Some((3, 6, 2)));
+        // Text above the table, and a row above the cell.
+        let moved = before.replace("Intro.", "Intro.\n\nMore.");
+        assert_eq!(at(&moved), Some((5, 8, 2)));
+        let added = before.replace("| one |", "| new |\n| one |");
+        assert_eq!(at(&added), Some((3, 7, 3)));
+        // The row is another, or gone.
+        assert_eq!(at(&before.replace("| two |", "| 2 |")), None);
+        assert_eq!(at(&before.replace("| two |\n", "")), None);
+        assert_eq!(at("Nothing here.\n"), None);
     }
 }

@@ -43,7 +43,8 @@ pub(super) struct CellAt {
 pub(super) struct CellEdit {
     at: CellAt,
     kind: CellKind,
-    /// The value as the note has it.
+    /// The value the note had when the field opened, and as text.
+    was: Value,
     raw: String,
     /// Values the column already holds, most used first.
     choices: Vec<String>,
@@ -420,16 +421,7 @@ impl BaseView {
         workspace.update(cx, |ws, cx| {
             ws.hide_peek(&crate::app::PeekKind::Note(at.path.clone()), cx)
         });
-        let value = workspace
-            .read(cx)
-            .note_text(&at.path, cx)
-            .and_then(|text| {
-                properties::properties(&text)
-                    .into_iter()
-                    .find(|(key, _)| *key == at.prop)
-            })
-            .map(|(_, value)| value)
-            .unwrap_or(Value::Null);
+        let value = self.cell_value(&at, cx);
         let control = self
             .vault
             .read(cx)
@@ -485,6 +477,7 @@ impl BaseView {
         self.cell_edit = Some(CellEdit {
             at,
             kind,
+            was: value,
             raw,
             choices,
             chosen: None,
@@ -563,7 +556,36 @@ impl BaseView {
         if text.trim() == edit.raw.trim() {
             return;
         }
+        // Another program can have written the property meanwhile.
+        if self.cell_value(&edit.at, cx) != edit.was {
+            if let Some(workspace) = self.workspace.upgrade() {
+                let (prop, text) = (&edit.at.prop, text.trim());
+                workspace.update(cx, |ws, cx| {
+                    ws.note_problem(
+                        ws.language().pick(
+                            format!("{prop} changed in the note. “{text}” was not saved."),
+                            format!("{prop} ble endret i notatet. «{text}» ble ikke lagret."),
+                        ),
+                        cx,
+                    );
+                });
+            }
+            return;
+        }
         self.write(&edit.at, typed(edit.kind, &text), window, cx);
+    }
+
+    /// What the note says the cell holds now.
+    fn cell_value(&self, at: &CellAt, cx: &App) -> Value {
+        self.workspace
+            .upgrade()
+            .and_then(|workspace| workspace.read(cx).note_text(&at.path, cx))
+            .and_then(|text| {
+                properties::properties(&text)
+                    .into_iter()
+                    .find(|(key, _)| *key == at.prop)
+            })
+            .map_or(Value::Null, |(_, value)| value)
     }
 
     fn write(&mut self, at: &CellAt, value: Value, window: &mut Window, cx: &mut Context<Self>) {
@@ -1198,5 +1220,47 @@ mod tests {
         assert_eq!(step_from(&grid, &at("b", 3, "due"), Step::Down), None);
         // A row that is no longer on show has no neighbours.
         assert_eq!(step_from(&grid, &at("z", 1, "status"), Step::Down), None);
+    }
+
+    #[gpui_kit::test]
+    fn a_value_another_program_wrote_is_not_overwritten(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::{BaseView, SpecSrc};
+        use gpui_kit::AppContext as _;
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        std::fs::write(root.join("Note.md"), "One.\n").unwrap();
+        let boat = root.join("Boat.md");
+        std::fs::write(&boat, "---\ntags: [a, b]\n---\n").unwrap();
+        crate::headless::start(&crate::settings::Settings::default(), cx);
+        let record = crate::headless::open_note(&root, "Note.md", cx);
+        let workspace = record.workspace.clone();
+        let at = CellAt {
+            path: boat.clone(),
+            col: 1,
+            prop: "tags".into(),
+        };
+        let view = cx
+            .update_window(record.window, |_, window, cx| {
+                let vault = cx.new(|cx| crate::vault::Vault::new(cx));
+                let spec = SpecSrc::Inline("views:\n  - type: table\n".into());
+                let view =
+                    cx.new(|cx| BaseView::for_inline(spec, vault, workspace, None, window, cx));
+                view.update(cx, |view, cx| {
+                    view.begin_cell(at, window, cx);
+                    view.cell_input
+                        .update(cx, |field, cx| field.set_value("a, b, d", window, cx));
+                });
+                view
+            })
+            .unwrap();
+        std::fs::write(&boat, "---\ntags: [a, b, c]\n---\n").unwrap();
+        cx.update_window(record.window, |_, window, cx| {
+            view.update(cx, |view, cx| view.write_cell(window, cx))
+        })
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&boat).unwrap(),
+            "---\ntags: [a, b, c]\n---\n"
+        );
     }
 }

@@ -740,6 +740,32 @@ pub(crate) fn add_property_row(id: &'static str, language: Language, cx: &App) -
 // Properties panel — rows of typed key/value controls, applied on commit.
 // ------------------------------------------------------------------
 
+/// What the dialog writes. Another program can have changed the note while
+/// it was open: only what was changed in the dialog is taken from it.
+fn merged(
+    before: &[(String, Value)],
+    opened: &Mapping,
+    edited: Mapping,
+    now: Vec<(String, Value)>,
+) -> Mapping {
+    if now == before {
+        return edited;
+    }
+    let mut out: Mapping = now
+        .into_iter()
+        .map(|(key, value)| (Value::String(key), value))
+        .collect();
+    for key in opened.keys().filter(|key| !edited.contains_key(*key)) {
+        out.shift_remove(key);
+    }
+    for (key, value) in edited {
+        if opened.get(&key) != Some(&value) {
+            out.insert(key, value);
+        }
+    }
+    out
+}
+
 struct PropRow {
     key: Entity<InputState>,
     value: Entity<InputState>,
@@ -752,6 +778,10 @@ pub struct PropertiesPanel {
     language: Language,
     doc: Entity<Document>,
     rows: Vec<PropRow>,
+    /// The note's properties when the dialog opened, and the same as the
+    /// rows had them, to tell what was changed here.
+    before: Vec<(String, Value)>,
+    opened: Mapping,
     schema: PropertySchema,
     _subscriptions: Vec<Subscription>,
 }
@@ -766,7 +796,9 @@ impl PropertiesPanel {
     ) -> Self {
         let text = doc.read(cx).editor.read(cx).value().to_string();
         let mut subscriptions = Vec::new();
-        let rows = properties(&text)
+        let before = properties(&text);
+        let rows: Vec<PropRow> = before
+            .clone()
             .into_iter()
             .map(|(key, value)| {
                 let control = schema.control_for(&key, &value);
@@ -786,9 +818,12 @@ impl PropertiesPanel {
                 )
             })
             .collect();
+        let opened = Self::mapping(&rows, cx);
         Self {
             doc,
             rows,
+            before,
+            opened,
             language,
             schema,
             _subscriptions: subscriptions,
@@ -920,9 +955,9 @@ impl PropertiesPanel {
         cx.notify();
     }
 
-    fn apply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn mapping(rows: &[PropRow], cx: &App) -> Mapping {
         let mut map = Mapping::new();
-        for row in &self.rows {
+        for row in rows {
             let key = row.key.read(cx).value().trim().to_string();
             if key.is_empty() {
                 continue;
@@ -930,6 +965,17 @@ impl PropertiesPanel {
             let raw = row.value.read(cx).value();
             map.insert(Value::String(key), value_from_text(row.kind, &raw));
         }
+        map
+    }
+
+    fn apply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = properties(&self.doc.read(cx).editor.read(cx).value());
+        let map = merged(
+            &self.before,
+            &self.opened,
+            Self::mapping(&self.rows, cx),
+            now,
+        );
         let body = if map.is_empty() {
             None
         } else {
@@ -1211,10 +1257,10 @@ pub fn open_properties(
 #[cfg(test)]
 mod tests {
     use super::{
-        caret_below_frontmatter, initial_control_value, row_kind, row_value_text, value_from_text,
-        vault_schema, PropKind, PropertyControl,
+        caret_below_frontmatter, initial_control_value, merged, row_kind, row_value_text,
+        value_from_text, vault_schema, PropKind, PropertyControl,
     };
-    use serde_yaml::Value;
+    use serde_yaml::{Mapping, Value};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -1351,5 +1397,24 @@ mod tests {
         let empty = Value::String(String::new());
         assert_eq!(row_value_text(PropertyControl::Bool, &empty), "");
         assert_eq!(row_value_text(PropertyControl::Bool, &Value::Null), "false");
+    }
+
+    #[test]
+    fn the_dialog_writes_only_what_was_changed_in_it() {
+        let map = |text: &str| serde_yaml::from_str::<Mapping>(text).unwrap();
+        let note = |yaml: &str| super::properties(&format!("---\n{yaml}\n---\n"));
+        let opened = "status: draft\ntags: [a]\nold: 1";
+        let edited = map("status: done\ntags: [a]\nmine: 2");
+        let before = note(opened);
+        assert_eq!(
+            merged(&before, &map(opened), edited.clone(), before.clone()),
+            edited
+        );
+        // Another program added a tag and a key.
+        let now = note("status: draft\ntags: [a, b]\nold: 1\nadded: true");
+        assert_eq!(
+            serde_yaml::to_string(&merged(&before, &map(opened), edited, now)).unwrap(),
+            "status: done\ntags:\n- a\n- b\nadded: true\nmine: 2\n"
+        );
     }
 }

@@ -2903,17 +2903,9 @@ impl Workspace {
     ) {
         for tab in &self.docs {
             if same_canonical_path(&tab.entity.read(cx).path, destination) {
-                tab.entity.update(cx, |document, cx| {
-                    let selection = document.editor.read(cx).selected_range();
-                    document.check_external(window, cx);
-                    document.editor.update(cx, |editor, cx| {
-                        if editor.selected_range() != selection
-                            && editor.value().get(selection.clone()).is_some()
-                        {
-                            editor.set_selected_range(selection, cx);
-                        }
-                    });
-                });
+                // The note finds the caret's place in the new text itself.
+                tab.entity
+                    .update(cx, |document, cx| document.check_external(window, cx));
             }
         }
     }
@@ -3799,6 +3791,7 @@ impl Workspace {
                             tab.preview = false;
                         }
                     }
+                    this.follow_table_cell(changed_doc, window, cx);
                     this.settle_note();
                     cx.notify();
                 }
@@ -10296,6 +10289,8 @@ impl Workspace {
     ) {
         let input = self.cell_input.clone();
         input.update(cx, |input, cx| input.set_value(current, window, cx));
+        let opened = input.read(cx).value().trim().to_string();
+        let before = self.note_property(&path, &prop, cx);
         let view = cx.entity();
         let title = format!("{} {prop}", self.tr("Edit", "Rediger"));
 
@@ -10312,28 +10307,58 @@ impl Workspace {
         }
         .open(window, cx, move |window, cx| {
             view.update(cx, |this, cx| {
-                this.commit_cell_edit(path.clone(), prop.clone(), window, cx);
+                this.commit_cell_edit(
+                    path.clone(),
+                    prop.clone(),
+                    &opened,
+                    before.as_ref(),
+                    window,
+                    cx,
+                )?;
                 this.refocus(window, cx);
-            });
-            Ok(())
+                Ok(())
+            })
         });
     }
 
+    fn note_property(&self, path: &Path, key: &str, cx: &App) -> Option<serde_yaml::Value> {
+        properties::properties(&self.note_text(path, cx)?)
+            .into_iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value)
+    }
+
+    /// `opened` is the text the field began with, and `before` the value the
+    /// note had then.
     fn commit_cell_edit(
         &mut self,
         path: PathBuf,
         prop: String,
+        opened: &str,
+        before: Option<&serde_yaml::Value>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Result<(), SharedString> {
         let text = self.cell_input.read(cx).value().to_string();
         let text = text.trim();
+        if text == opened {
+            return Ok(());
+        }
+        if self.note_property(&path, &prop, cx).as_ref() != before {
+            return Err(self
+                .tr(
+                    "This property changed in the note. Cancel and open it again.",
+                    "Egenskapen ble endret i notatet. Avbryt og åpne den på nytt.",
+                )
+                .into());
+        }
         // Parse as YAML so `2`, `true`, `[a, b]` land with their real
         // types; anything else (incl. `a, b`) stays a plain string.
         // Empty input clears the property.
         let value = serde_yaml::from_str::<serde_yaml::Value>(text)
             .unwrap_or_else(|_| serde_yaml::Value::String(text.to_string()));
         self.set_note_property(path, &prop, value, window, cx);
+        Ok(())
     }
 
     /// Tags pane context menu → "Rename tag…" dialog.
@@ -10538,7 +10563,6 @@ impl Workspace {
         menu: PopupMenu,
         workspace: &WeakEntity<Self>,
         key: &str,
-        edit: &str,
         current: assets::IconName,
         language: Language,
     ) -> PopupMenu {
@@ -10558,17 +10582,23 @@ impl Workspace {
         // The tick goes on the right, so every type keeps its own mark.
         let menu = menu.check_side(gpui_kit::component::Side::Right);
         types.into_iter().fold(menu, |menu, (en, nb, kind, icon)| {
-            let (workspace, key, edit) = (workspace.clone(), key.to_string(), edit.to_string());
+            let (workspace, key) = (workspace.clone(), key.to_string());
             menu.item(
                 PopupMenuItem::new(language.text(en, nb))
                     .icon(icon)
                     .checked(icon == current)
                     .on_click(move |_, window, cx| {
-                        let value = coerce_property_value(&edit, kind);
                         let _ = workspace.update(cx, |this, cx| {
-                            if let Some(path) = this.active_doc().map(|d| d.read(cx).path.clone()) {
-                                this.set_note_property(path, &key, value, window, cx);
-                            }
+                            let Some(path) = this.active_document_path(cx) else {
+                                return;
+                            };
+                            // The value as the note has it now, not as drawn.
+                            let Some(value) = this.note_property(&path, &key, cx) else {
+                                return;
+                            };
+                            let edit = crate::preview::prop_edit_text(&value);
+                            let value = coerce_property_value(&edit, kind);
+                            this.set_note_property(path, &key, value, window, cx);
                         });
                     }),
             )
@@ -11026,9 +11056,23 @@ impl Workspace {
                 .map(|(s, _)| s)
                 .unwrap_or_default(),
         };
+        let selected = job.selection.clone();
         self.fill_template(
             job,
             move |this, expanded, window, cx| {
+                // The template takes the place of the selected text. Another
+                // program can have changed that while a question was open.
+                let now = doc.read(cx).selected_text(cx);
+                if now.is_some_and(|(now, _)| now != selected) {
+                    this.note_problem(
+                        this.tr(
+                            "The selected text changed. Insert the template again.",
+                            "Den markerte teksten ble endret. Sett inn malen på nytt.",
+                        ),
+                        cx,
+                    );
+                    return;
+                }
                 doc.update(cx, |doc, cx| {
                     doc.insert_template(&expanded.text, expanded.cursor, window, cx)
                 });

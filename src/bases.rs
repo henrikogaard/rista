@@ -4418,6 +4418,9 @@ pub struct BaseView {
     rename_input: Entity<InputState>,
     /// The expression of a new formula, asked for beside its name.
     formula_input: Entity<InputState>,
+    /// What the file was when the open menu was made. A menu names a view by
+    /// its place, and another program can move the views meanwhile.
+    menu_revision: Option<u64>,
     /// How far a table wider than its pane is scrolled sideways.
     table_scroll: ScrollHandle,
     /// In-progress column drag-resize: (column ix, grab x, start
@@ -4615,6 +4618,7 @@ impl BaseView {
             search,
             rename_input: cx.new(|cx| InputState::new(window, cx)),
             formula_input: cx.new(|cx| InputState::new(window, cx)),
+            menu_revision: None,
             table_scroll: ScrollHandle::new(),
             col_resize: None,
             cell_edit: None,
@@ -5534,6 +5538,7 @@ impl Render for BaseView {
                                 if !matches!(this.read(cx).spec_src, SpecSrc::Doc(_)) {
                                     return menu;
                                 }
+                                this.update(cx, |view, cx| view.menu_opened(cx));
                                 view_menu.build(menu, &this, lang, window, cx)
                             }
                         }),
@@ -5551,7 +5556,10 @@ impl Render for BaseView {
                 .icon(assets::IconName::Plus)
                 .label(lang.text("View", "Visning"))
                 .tooltip(lang.text("Add view", "Legg til visning"))
-                .dropdown_menu(move |menu, _, _| menus::add_view_menu(menu, &this, &names, lang))
+                .dropdown_menu(move |menu, _, cx| {
+                    this.update(cx, |view, cx| view.menu_opened(cx));
+                    menus::add_view_menu(menu, &this, &names, lang)
+                })
         });
 
         let vault_root = self.vault.read(cx).root.clone();
@@ -5809,7 +5817,10 @@ impl Render for BaseView {
                             column,
                         };
                         let this = this_menu.clone();
-                        move |menu, window, cx| column_menu.build(menu, &this, lang, window, cx)
+                        move |menu, window, cx| {
+                            this.update(cx, |view, cx| view.menu_opened(cx));
+                            column_menu.build(menu, &this, lang, window, cx)
+                        }
                     })
             }))
             // The columns that are not on show, and a formula to write.
@@ -5827,7 +5838,10 @@ impl Render for BaseView {
                         .flex_none()
                         .dropdown_menu_with_anchor(
                             gpui_kit::Anchor::TopRight,
-                            move |menu, _, _| menus::add_column_menu(menu, &this, &available, lang),
+                            move |menu, _, cx| {
+                                this.update(cx, |view, cx| view.menu_opened(cx));
+                                menus::add_column_menu(menu, &this, &available, lang)
+                            },
                         ),
                 )
             });
@@ -6823,6 +6837,7 @@ impl Render for BaseView {
                                             .on_click(move |_, window, cx| {
                                                 this.update(cx, |view, cx| {
                                                     let view_ix = view.view_ix;
+                                                    view.menu_revision = None;
                                                     view.edit_spec(cx, |doc, cx| {
                                                         doc.remove_base_view_filter(
                                                             view_ix, tix, window, cx,

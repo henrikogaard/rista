@@ -2059,7 +2059,7 @@ impl MarkdownPlugin for PropertiesPlugin {
                             .text_color(theme.muted_foreground);
                         match edit_ctx.clone() {
                             Some(workspace) => {
-                                let (k, edit, kind) = (k.clone(), edit.clone(), *kind);
+                                let (k, kind) = (k.clone(), *kind);
                                 Button::new(("property-type", ix))
                                     .ghost()
                                     .xsmall()
@@ -2070,7 +2070,7 @@ impl MarkdownPlugin for PropertiesPlugin {
                                     ))
                                     .dropdown_menu(move |menu, _, _| {
                                         crate::app::Workspace::property_type_menu(
-                                            menu, &workspace, &k, &edit, kind, language,
+                                            menu, &workspace, &k, kind, language,
                                         )
                                     })
                                     .into_any_element()
@@ -2681,7 +2681,7 @@ impl PropertiesPlugin {
 
 /// Edit-box text for a frontmatter property — scalars as-is, lists in
 /// YAML flow form (`[a, b]`) so committing parses back to a sequence.
-fn prop_edit_text(v: &serde_yaml::Value) -> String {
+pub(crate) fn prop_edit_text(v: &serde_yaml::Value) -> String {
     match v {
         serde_yaml::Value::String(s) => s.clone(),
         serde_yaml::Value::Sequence(items) => {

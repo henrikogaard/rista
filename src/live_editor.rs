@@ -1129,9 +1129,6 @@ impl LiveView {
         (!selected.is_empty()).then(|| crate::writing::word_stats(selected))
     }
 
-    /// Replace `range` inside the canonical `Document::editor` and snapshot the resulting
-    /// text in `self.last_doc_text` so GPUI's queued `InputEvent::Change` never kicks the
-    /// user out of the active WYSIWYG block.
     /// The note's text is not what this view last read: find the block being
     /// edited again, because its place in the text may have moved.
     fn follow_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1151,6 +1148,9 @@ impl LiveView {
         self.active_range = None;
         self.active_kind = None;
         self.drag = None;
+        self.completion_menu.update(cx, |menu, cx| {
+            menu.dismiss(cx);
+        });
         if focused {
             let selection = editor.read(cx).selected_range();
             self.select_document(selection.start, selection.end, window, cx);
@@ -1158,6 +1158,9 @@ impl LiveView {
         cx.notify();
     }
 
+    /// Replace `range` inside the canonical `Document::editor` and snapshot the resulting
+    /// text in `self.last_doc_text` so GPUI's queued `InputEvent::Change` never kicks the
+    /// user out of the active WYSIWYG block.
     fn write_doc_range(
         &mut self,
         range: Range<usize>,

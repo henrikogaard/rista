@@ -409,6 +409,142 @@ fn the_sidebar_folds_by_the_workspace_and_not_the_window_that_asks(cx: &mut Test
     assert_eq!(toggle_from_second(cx), (false, true, false));
 }
 
+#[gpui_kit::test]
+fn a_command_line_edit_keeps_the_caret_in_its_paragraph(cx: &mut TestAppContext) {
+    let text = "# Log\n\nFirst.\n\nSecond.";
+    let (_folder, root) = vault(text);
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    let doc = open.doc.clone();
+    open.update(cx, |_, _, cx| {
+        let editor = doc.read(cx).editor.clone();
+        editor.update(cx, |editor, cx| {
+            editor.set_selected_range(text.len()..text.len(), cx)
+        });
+    });
+    let outside = format!("---\nstatus: done\n---\n{text}");
+    std::fs::write(root.join("Note.md"), &outside).unwrap();
+    open.update(cx, |ws, window, cx| {
+        ws.cli_refresh_open_document(&root.join("Note.md"), window, cx)
+    });
+    open.type_text(" Mine.", cx);
+    assert_eq!(open.text(cx), format!("{outside} Mine."));
+}
+
+#[gpui_kit::test]
+fn a_table_cell_follows_its_row_when_another_program_adds_one(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("| A | B |\n| --- | --- |\n|  | two |\n");
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    open.update(cx, |_, window, _| window.activate_window());
+    open.update(cx, |ws, window, cx| {
+        let cell = TableCell {
+            path: None,
+            start: 1,
+            end: 3,
+            cols: 2,
+            row: 1,
+            col: 0,
+            live: true,
+        };
+        ws.begin_table_cell(cell, window, cx);
+        let field = ws.table_input.clone();
+        field.update(cx, |field, cx| field.set_value("mine", window, cx));
+    });
+    save_outside(
+        &open,
+        &root,
+        "| A | B |\n| --- | --- |\n|  | new |\n|  | two |\n",
+        cx,
+    );
+    open.update(cx, |ws, window, cx| {
+        ws.focus_handle.focus(window, cx);
+        cx.notify();
+    });
+    let text = open.text(cx);
+    assert!(
+        text.lines()
+            .any(|row| row.contains("mine") && row.contains("two")),
+        "{text}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_table_menu_never_deletes_a_row_it_was_not_opened_on(cx: &mut TestAppContext) {
+    let before = "| A |\n| --- |\n| one |\n| two |\n";
+    let (_folder, root) = vault(before);
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    let now = "| A |\n| --- |\n| new |\n| one |\n| two |\n";
+    save_outside(&open, &root, now, cx);
+    open.update(cx, |ws, window, cx| {
+        let cell = TableCell {
+            path: None,
+            start: 1,
+            end: 4,
+            cols: 1,
+            row: 1,
+            col: 0,
+            live: true,
+        };
+        let change = crate::table_edit::TableChange::DeleteRow(1);
+        ws.change_table(&cell, change, before, window, cx);
+    });
+    assert_eq!(open.text(cx), now);
+}
+
+#[gpui_kit::test]
+fn the_property_dialog_keeps_what_another_program_wrote(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("---\ntags: [a]\n---\nText.\n");
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    let path = root.join("Note.md");
+    let before = open
+        .workspace
+        .read_with(cx, |ws, cx| ws.note_property(&path, "tags", cx));
+    let now = "---\ntags: [a, b]\n---\nText.\n";
+    save_outside(&open, &root, now, cx);
+    let mut commit = |text: &str, cx: &mut TestAppContext| {
+        open.update(cx, |ws, window, cx| {
+            let field = ws.cell_input.clone();
+            field.update(cx, |field, cx| field.set_value(text.to_owned(), window, cx));
+            ws.commit_cell_edit(
+                path.clone(),
+                "tags".into(),
+                "[a]",
+                before.as_ref(),
+                window,
+                cx,
+            )
+        })
+    };
+    assert!(commit("[a]", cx).is_ok());
+    assert!(commit("[a, c]", cx).is_err());
+    assert_eq!(open.text(cx), now);
+}
+
+#[gpui_kit::test]
+fn an_outside_change_closes_the_completion_menu(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("/h\n");
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    let doc = open.doc.clone();
+    let menu = doc.read_with(cx, |doc, _| doc.completion_menu.clone());
+    open.update(cx, |_, _, cx| {
+        let editor = doc.read(cx).editor.clone();
+        editor.update(cx, |editor, cx| editor.set_selected_range(2..2, cx));
+    });
+    open.update(cx, |_, _, cx| {
+        let item = lsp_types::CompletionItem {
+            label: "Heading".into(),
+            ..Default::default()
+        };
+        menu.update(cx, |menu, cx| menu.offer(2, vec![item], cx));
+    });
+    save_outside(&open, &root, "Go\n", cx);
+    assert!(!open.update(cx, |_, _, cx| menu.update(cx, |menu, cx| menu.dismiss(cx))));
+}
+
 /// A page of preferences reads the workspace, its vault and its notes. What
 /// those listen to must name its window, or the page takes it over.
 #[test]

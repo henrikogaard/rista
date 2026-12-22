@@ -2813,6 +2813,10 @@ impl Document {
             editor.set_scroll_offset(scroll, cx);
         });
         self.vim.reset(self.editor.read(cx).cursor());
+        // Its rows name places in the text that was.
+        self.completion_menu.update(cx, |menu, cx| {
+            menu.dismiss(cx);
+        });
         cx.emit(DocumentEvent::Reloaded);
         cx.emit(DocumentEvent::Selection);
         self.reloading = false;
@@ -5192,6 +5196,21 @@ fn same_place(old: &str, new: &str, at: usize) -> usize {
         Some(line) => line + (at - start),
         None => new.floor_char_boundary(at.min(new.len() - tail)),
     }
+}
+
+/// The number of the line in `new` that is line `line` of `old`, counted
+/// from 1. `None` when that line is not the same any more.
+pub(crate) fn same_line(old: &str, new: &str, line: usize) -> Option<usize> {
+    let text = old.split('\n').nth(line.checked_sub(1)?)?;
+    let end = old
+        .split('\n')
+        .take(line)
+        .map(|line| line.len() + 1)
+        .sum::<usize>()
+        - 1;
+    let at = same_place(old, new, end);
+    let number = new[..at].matches('\n').count() + 1;
+    (new.split('\n').nth(number - 1) == Some(text)).then_some(number)
 }
 
 fn markdown_heading_level(line: &str) -> Option<usize> {

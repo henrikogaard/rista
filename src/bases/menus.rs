@@ -326,13 +326,34 @@ pub(super) fn ask(
 }
 
 impl BaseView {
+    /// Remember what the file was when a menu opened on it.
+    pub(super) fn menu_opened(&mut self, cx: &App) {
+        self.menu_revision = match &self.spec_src {
+            SpecSrc::Doc(doc) => Some(doc.read(cx).content_revision),
+            _ => None,
+        };
+    }
+
     /// Change the `.base` source behind this view and show the result.
     pub(super) fn edit_spec(
         &mut self,
         cx: &mut Context<Self>,
         edit: impl FnOnce(&mut Document, &mut Context<Document>) -> bool,
     ) -> bool {
+        let opened = self.menu_revision.take();
         let changed = match &self.spec_src {
+            SpecSrc::Doc(doc) if opened.is_some_and(|at| at != doc.read(cx).content_revision) => {
+                if let Some(workspace) = self.workspace.upgrade() {
+                    workspace.update(cx, |ws, cx| {
+                        let text = ws.language().text(
+                            "The database changed. Try again.",
+                            "Databasen ble endret. Prøv igjen.",
+                        );
+                        ws.note_problem(text, cx);
+                    });
+                }
+                false
+            }
             SpecSrc::Doc(doc) => doc.clone().update(cx, edit),
             _ => false,
         };
@@ -863,7 +884,9 @@ impl ViewMenu {
                 .icon(IconName::Delete)
                 .on_click(move |_, window, cx| {
                     this.update(cx, |view, cx| {
-                        view.edit_spec(cx, |doc, cx| doc.remove_base_view(ix, window, cx));
+                        if !view.edit_spec(cx, |doc, cx| doc.remove_base_view(ix, window, cx)) {
+                            return;
+                        }
                         // Keep the selection on a view that is still there.
                         if ix < view.view_ix {
                             view.view_ix -= 1;
@@ -1391,5 +1414,53 @@ mod tests {
         for refused in ["wide", "16:0", "0", "1:2:3", "-2"] {
             assert_eq!(aspect_ratio(refused), Err(()), "{refused}");
         }
+    }
+
+    #[gpui_kit::test]
+    fn a_menu_never_deletes_a_view_it_was_not_opened_on(cx: &mut gpui_kit::TestAppContext) {
+        use super::super::BaseView;
+        use gpui_kit::AppContext as _;
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        let file = root.join("Boats.base");
+        std::fs::write(
+            &file,
+            "views:\n  - type: table\n    name: A\n  - type: table\n    name: B\n",
+        )
+        .unwrap();
+        crate::headless::start(&crate::settings::Settings::default(), cx);
+        let record = crate::headless::open_note(&root, "Boats.base", cx);
+        let workspace = record.workspace.upgrade().unwrap();
+        let doc = workspace.read_with(cx, |ws, _| ws.active_doc().unwrap().clone());
+        let now = "views:\n  - type: table\n    name: New\n  - type: table\n    name: A\n  - type: table\n    name: B\n";
+        cx.update_window(record.window, |_, window, cx| {
+            let vault = cx.new(|cx| crate::vault::Vault::new(cx));
+            let view = cx.new(|cx| {
+                BaseView::new(
+                    doc.clone(),
+                    vault,
+                    workspace.downgrade(),
+                    0,
+                    Vec::new(),
+                    window,
+                    cx,
+                )
+            });
+            view.update(cx, |view, cx| view.menu_opened(cx));
+            std::fs::write(&file, now).unwrap();
+            doc.update(cx, |doc, cx| {
+                doc.invalidate_disk_stamp();
+                doc.check_external(window, cx);
+            });
+            view.update(cx, |view, cx| {
+                assert!(!view.edit_spec(cx, |doc, cx| doc.remove_base_view(0, window, cx)));
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            doc.read_with(cx, |doc, cx| doc.editor.read(cx).value().to_string()),
+            now
+        );
     }
 }
