@@ -6,7 +6,7 @@ updates. Use a disposable desktop account, a local filesystem with hard
 links, and a copy of your vault. No release up to v0.7.0 includes them. A
 release that does names each package in its notes.
 
-- [Automated checks](#automated-checks) and the [earlier records](#native-check-on-13-december-2026)
+- [Automated checks](#automated-checks), the [desktop check](#desktop-check-on-22-december-2026) and the [earlier records](#native-check-on-13-december-2026)
 - [Stage a package](#stage-a-package), then [install, update or remove it](#install-update-or-remove)
 - [Build on the target machine](#build-on-the-target-machine)
 - [Check the installed app](#check-the-installed-app) and [platform differences](#platform-differences)
@@ -15,9 +15,10 @@ release that does names each package in its notes.
 | Configuration | Evidence | Still to verify |
 | --- | --- | --- |
 | Apple Silicon macOS | The bundle declares macOS 13 as its minimum. [Earlier rendered checks](rendered-checks.md#screenshot-record) used macOS 27.0 and development revision `c9c762a`. | Other OS versions and regression checks for this change |
-| Ubuntu 24.04.5 x86_64, GNOME X11, Mesa lavapipe | [Earlier Linux report at `20c3b02`](https://github.com/henrikogaard/rista/issues/329#issuecomment-6203148076) covers launch, desktop entry, Ctrl shortcuts, notes, boards and preview. | Current .deb install and desktop checks, especially Norwegian input |
+| Ubuntu 24.04.5 x86_64, XFCE X11, software rendering | [Desktop check](#desktop-check-on-22-december-2026) of the .deb from `652ca2a`: install, use, Norwegian input, conflicts, links and removal. | A package with the fixes from that check, a graphics card, Orca |
+| Ubuntu 24.04.5 x86_64, GNOME X11, Mesa lavapipe | [Earlier Linux report at `20c3b02`](https://github.com/henrikogaard/rista/issues/329#issuecomment-6203148076) covers launch, desktop entry, Ctrl shortcuts, notes, boards and preview. | The current package |
 | Debian 12 x86_64 and ARM64 | The same report records builds, clippy and 356 tests. | Current package and interactive checks on each architecture |
-| Windows x64 MSVC | [Windows Server 2025](#windows-recheck) passed the build, CLI smoke test and 705 automated tests. | Installer, file and URL handlers, keyboard, rendering and recovery on Windows 11 |
+| Windows 11 LTSC x64, build 26100, software rendering | [Desktop check](#desktop-check-on-22-december-2026) of the installer from `652ca2a`: install, use, Norwegian input, conflicts, file handlers and removal. | A package with the fixes from that check, a graphics card, other display scales, Narrator, the unknown publisher warning |
 
 Wayland, high DPI, Windows on ARM, network shares and other distributions
 remain unqualified. A headless CI result alone cannot verify a desktop.
@@ -51,8 +52,9 @@ have read-only access, no secrets, a 40-minute limit, and stop when a newer
 push replaces them.
 
 GitHub doesn't charge for standard runners in a public repository. Without
-a cache the 0.4.0 runs below took about 10.5 minutes on Linux and 12 minutes
-on Windows. Current times aren't recorded yet.
+a cache the Linux checks took 11 minutes on 22 December 2026. The packages
+took 12 minutes on Linux and 20 on Windows. The Windows checks stopped early
+in that run, so their time isn't recorded yet.
 
 To run the same checks locally:
 
@@ -70,6 +72,38 @@ On Windows use Git Bash, `python` and `target/release/rista.exe`, and add
 `python scripts/native.py runtime target/release/rista.exe`. Clone with
 `git clone -c core.autocrlf=false`, because tests compare fixtures byte for
 byte.
+
+## Desktop check on 22 December 2026
+
+The packages from [run 51040346614](https://github.com/henrikogaard/rista/actions/runs/51040346614)
+were installed, used and removed on two disposable desktops. They were built
+from [`652ca2a`](https://github.com/henrikogaard/rista/commit/652ca2aff0ab4289bcafe509deb634c9a2f1ca1c),
+a pull request, so the release workflow refuses them.
+
+| Desktop | SHA-256 of the package | SHA-256 of the installed executable |
+| --- | --- | --- |
+| Ubuntu 24.04.5, XFCE, X11, Mesa software rendering | `2b0ef9071b392eb86646247359b2577cbb5f4e9f03df9b85c40a393c08af8528` | `85328cec02c66fd61239847a32b97f03e33fa5dd861979410c62adb75900b7da` |
+| Windows 11 LTSC, build 26100, Direct3D 11 in software, 100% scale | `2c5e6deec405dd9c185190b065c297fbc6faed3ad225bec92dbd49db57736dc8` | `312daa1f0b65e111983390a7150db4cbf69df172184c81328c39597fb919eac3` |
+
+**Passed on both:** installation without administrator rights on Windows and
+through apt on Ubuntu, launch, the four views, search, saving, quitting and
+reopening, page history, trash, a conflict with another program, Settings in
+its own window, the keyboard in light and dark, **Open with**, and cancelling
+and accepting a proposed write. Removing the app left settings, history and
+notes unchanged by SHA-256: 48 files on Ubuntu and 82 on Windows. No Visual
+C++ runtime was installed on the Windows desktop.
+
+**Failed, and fixed after this check:**
+
+- In Live, typing after another program had changed the open note overwrote
+  other text. This affected macOS as well, and releases 0.6.0 and 0.7.0.
+- With a Norwegian layout on Ubuntu, `æ` and `å` typed quotes and brackets in
+  Source and Split.
+- No `rista:` link worked on Windows.
+
+**Not checked:** GNOME, Wayland, a graphics card, Orca, Narrator, display
+scales other than 100%, the warning for an unknown publisher, links from a
+browser, and an update between two different versions.
 
 ## Native check on 13 December 2026
 
@@ -168,7 +202,7 @@ sudo apt install ./rista_X.Y.Z_amd64.deb
 
 Install a newer package the same way. Add `--reinstall` for a package with
 the same version. Remove with `sudo apt remove rista`. Rísta needs a
-graphical session and a Vulkan driver.
+graphical session and a graphics driver with Vulkan or OpenGL ES.
 
 ### Windows 11, x64
 
@@ -322,8 +356,8 @@ disposable fixture. Mark every skipped or failed check explicitly.
 
 Linux and Windows have no native spellcheck, in-app PDF viewing, PDF export,
 Quick Look, the macOS Share extension or Sparkle updates. Use a system PDF
-viewer. The earlier X11 check reported a garbled legacy `WM_NAME` and dropped
-synthetic Norwegian characters with a US layout. Check real input separately.
+viewer. On X11 the old window title `WM_NAME` is garbled, and `_NET_WM_NAME`,
+which desktops show, is right.
 
 | | macOS | Linux | Windows |
 | --- | --- | --- | --- |
@@ -331,7 +365,7 @@ synthetic Norwegian characters with a US layout. Check real input separately.
 | Updates | Offered by the app | Install a newer package | Run a newer installer |
 | Shortcuts | Command | Ctrl | Ctrl |
 | Opening a file or link while Rísta runs | Opens in the running app | Opens in the running app | Refused with a message. Quit Rísta or open it from the app |
-| Rendering | Metal | Needs a Vulkan driver | Direct3D |
+| Rendering | Metal | Needs Vulkan or OpenGL ES | Direct3D |
 
 ## Publish verified packages
 

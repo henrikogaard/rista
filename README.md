@@ -311,9 +311,10 @@ Native [iPhone](docs/iphone.md), [iPad](docs/ipad.md) and
 [Preview the mobile layouts](public/README.md#mobile-previews).
 The macOS download does not include mobile builds or a hosted sync service.
 
-On Linux, Rísta needs a graphical session and a Vulkan driver. If the first
-window fails to open, check `vulkaninfo --summary`. On Debian and Ubuntu,
-`mesa-vulkan-drivers` includes a software renderer for machines without a GPU.
+On Linux, Rísta needs a graphical session and a graphics driver with Vulkan
+or OpenGL ES. If the first window fails to open, check `vulkaninfo --summary`.
+On Debian and Ubuntu, `mesa-vulkan-drivers` includes a software renderer for
+machines without a GPU.
 
 A desktop entry lets GNOME and other desktops show Rísta's name and
 icon. With `rista` on your `PATH` (desktops read `PATH` at login), install it

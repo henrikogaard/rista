@@ -32,6 +32,7 @@
 - Windows: paths on a drive are shown without `\\?\`, and your own folder as `~`. **Show in folder** works after a site export, and so does **Open extensions folder** with a vault open.
 - Windows: a terminal tab with Git Bash or cmd.exe starts, in the vault. Agents installed with npm start. The terminal uses Consolas by default.
 - Windows: publishing also stops when text names the vault's own folder in quotes or brackets, as on a Mac. Web page names for notes in folders are the same on every system.
+- The Linux package says how much space it needs, and removing Rísta on Windows leaves no empty registry keys.
 - Fixed on every system: text files other than notes open in the fixed-width font. A link to a note on a board card opens the note, and a tag in a folder's introduction searches for it.
 
 ### For development

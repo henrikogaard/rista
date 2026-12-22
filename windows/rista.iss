@@ -25,8 +25,10 @@ Name: "{userprograms}\Rísta"; Filename: "{app}\rista.exe"; AppUserModelID: "no.
 [Registry]
 Root: HKCU; Subkey: "Software\Classes\no.ogard.rista.Markdown"; ValueType: string; ValueData: "Markdown note"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\no.ogard.rista.Markdown\shell\open\command"; ValueType: string; ValueData: """{app}\rista.exe"" --desktop-open ""%1"""
-Root: HKCU; Subkey: "Software\Classes\.md\OpenWithProgids"; ValueType: string; ValueName: "no.ogard.rista.Markdown"; ValueData: ""; Flags: uninsdeletevalue
-Root: HKCU; Subkey: "Software\Classes\.markdown\OpenWithProgids"; ValueType: string; ValueName: "no.ogard.rista.Markdown"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Classes\.md"; Flags: uninsdeletekeyifempty
+Root: HKCU; Subkey: "Software\Classes\.md\OpenWithProgids"; ValueType: string; ValueName: "no.ogard.rista.Markdown"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: HKCU; Subkey: "Software\Classes\.markdown"; Flags: uninsdeletekeyifempty
+Root: HKCU; Subkey: "Software\Classes\.markdown\OpenWithProgids"; ValueType: string; ValueName: "no.ogard.rista.Markdown"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty
 Root: HKCU; Subkey: "Software\Classes\rista"; ValueType: string; ValueData: "URL:Rísta"; Flags: uninsdeletekey; Tasks: protocol
 Root: HKCU; Subkey: "Software\Classes\rista"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""; Tasks: protocol
 Root: HKCU; Subkey: "Software\Classes\rista\shell\open\command"; ValueType: string; ValueData: """{app}\rista.exe"" --desktop-open ""%1"""; Tasks: protocol

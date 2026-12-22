@@ -139,15 +139,19 @@ def deb(binary, record, directory):
         deps = output("dpkg-shlibdeps", "-O", "-e" + str(root / "usr/bin/rista"), cwd=work)
         prefix = "shlibs:Depends="
         require(deps.startswith(prefix) and "\n" not in deps, "Could not determine shared libraries")
+        # As dpkg-gencontrol counts it: KiB, each file and folder rounded up.
+        size = sum((path.stat().st_size + 1023) // 1024 if path.is_file() else 1
+                   for path in root.rglob("*"))
         (root / "DEBIAN").mkdir()
         (root / "DEBIAN/control").write_text(
             f"Package: rista\nVersion: {record['version']}\nArchitecture: {arch}\n"
             "Maintainer: Rísta contributors <noreply@github.com>\n"
+            f"Installed-Size: {size}\n"
             f"Depends: {deps[len(prefix):]}, libvulkan1, libwayland-client0, xdg-utils\n"
             "Recommends: mesa-vulkan-drivers | vulkan-icd\n"
             "Description: Local-first Markdown editor (experimental)\n"
             " Unsigned package without automatic updates. Needs a graphical session\n"
-            " and a Vulkan driver.\n",
+            " and a graphics driver with Vulkan or OpenGL ES.\n",
             encoding="utf-8",
         )
         subprocess.run(["dpkg-deb", "--build", "--root-owner-group", root, artifact], check=True)
