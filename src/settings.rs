@@ -647,6 +647,18 @@ pub(crate) fn stamp_recent_vault(
     opened.retain(|vault, _| recent.contains(vault));
 }
 
+/// Tests save settings as the app does, but never to the writer's profile.
+/// Each runs on a thread of its own, and each thread has its own folder.
+#[cfg(test)]
+pub fn config_dir() -> PathBuf {
+    thread_local! {
+        static DIR: tempfile::TempDir =
+            tempfile::tempdir().expect("tests need a temporary folder");
+    }
+    DIR.with(|dir| dir.path().to_path_buf())
+}
+
+#[cfg(not(test))]
 pub fn config_dir() -> PathBuf {
     directories::ProjectDirs::from("no", "ogard", "rista")
         .map(|dirs| dirs.config_dir().to_path_buf())
@@ -783,6 +795,23 @@ pub const EDITOR_FONTS: &[&str] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_test_saves_to_its_own_folder_and_not_the_writers_profile() {
+        let profile = directories::ProjectDirs::from("no", "ogard", "rista").unwrap();
+        let mine = config_dir();
+        assert!(!mine.starts_with(profile.config_dir()));
+        assert_eq!(config_dir(), mine);
+        assert_ne!(std::thread::spawn(config_dir).join().unwrap(), mine);
+
+        let settings = Settings {
+            sidebar_width: Some(311.),
+            ..Settings::default()
+        };
+        settings.save();
+        assert!(mine.join("settings.json").is_file());
+        assert_eq!(Settings::load().sidebar_width, Some(311.));
+    }
 
     #[test]
     fn note_zoom_uses_existing_preferences_and_respects_explicit_snippets() {
