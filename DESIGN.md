@@ -314,6 +314,7 @@ than an ornament. Warm paper and ink keep it legible in both app themes.
 |---|---|
 | [`public/icon.svg`](public/icon.svg) | Master app icon, warm paper tile |
 | [`public/icon.png`](public/icon.png) | 1024 × 1024 transparent PNG used by the macOS bundle |
+| [`windows/rista.ico`](windows/rista.ico) | The same icon at 16 to 256 px, for `rista.exe` and its installer |
 | [`rista-icon-dark.svg`](public/logos/rista-icon-dark.svg) | Alternate dark tile; not an automatic OS appearance switch |
 | [`rista-mark.svg`](public/logos/rista-mark.svg) | Ink mark on a light background |
 | [`rista-mark-light.svg`](public/logos/rista-mark-light.svg) | Paper mark on a dark background |
@@ -327,10 +328,12 @@ than an ornament. Warm paper and ink keep it legible in both app themes.
   extra runic details. The icon's small offset shadow is not UI chrome.
 - The original brand artwork is covered by the repository's [MIT license](LICENSE).
 
-After editing the master SVG, regenerate the committed app PNG on macOS:
+After editing the master SVG, regenerate the committed app PNG and the
+Windows icon on macOS:
 
 ```bash
 sips -s format png public/icon.svg --out public/icon.png
+python3 scripts/windows-icon.py
 ```
 
 The bundle script creates a full macOS iconset from that PNG. Inspect the

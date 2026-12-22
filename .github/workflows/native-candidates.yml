@@ -20,6 +20,7 @@ on:
     paths:
       - .cargo/**
       - .github/workflows/native-candidates.yml
+      - build.rs
       - linux/**
       - scripts/native.py
       - windows/**

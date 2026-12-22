@@ -14989,7 +14989,7 @@ impl Workspace {
                     .label(self.tr("Open in default app", "Åpne i standardappen"))
                     .on_click({
                         let path = path.clone();
-                        move |_, _, cx| cx.open_with_system(crate::native_path::desktop(&path))
+                        move |_, _, cx| crate::native_path::open_in_default_app(&path, cx)
                     }),
             );
         if let Some(text) = &text {

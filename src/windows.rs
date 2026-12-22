@@ -802,8 +802,40 @@ fn restore_startup(cx: &mut App) {
     }
 }
 
+/// GPUI 0.3.8 puts a window with its own title bar half a resize frame above
+/// the place it is given on Windows. Keep the title bar on the screen. A window
+/// left at the top edge is saved this much below it, so it stays where it was.
+fn keep_title_bar_on_screen(
+    mut bounds: Bounds<Pixels>,
+    screens: &[Bounds<Pixels>],
+) -> Bounds<Pixels> {
+    const HALF_FRAME: f32 = 4.;
+    if let Some(screen) = screens
+        .iter()
+        .find(|screen| screen.contains(&bounds.center()))
+    {
+        bounds.origin.y = bounds.origin.y.max(screen.top() + px(HALF_FRAME));
+    }
+    bounds
+}
+
 /// What the windows of the app have in common.
-fn window_options(bounds: WindowBounds, min_size: Size<Pixels>) -> WindowOptions {
+fn window_options(bounds: WindowBounds, min_size: Size<Pixels>, cx: &App) -> WindowOptions {
+    let bounds = if cfg!(windows) {
+        let screens = cx
+            .displays()
+            .iter()
+            .map(|display| display.visible_bounds())
+            .collect::<Vec<_>>();
+        let place = |bounds| keep_title_bar_on_screen(bounds, &screens);
+        match bounds {
+            WindowBounds::Windowed(bounds) => WindowBounds::Windowed(place(bounds)),
+            WindowBounds::Maximized(bounds) => WindowBounds::Maximized(place(bounds)),
+            WindowBounds::Fullscreen(bounds) => WindowBounds::Fullscreen(place(bounds)),
+        }
+    } else {
+        bounds
+    };
     let linux = cfg!(any(target_os = "linux", target_os = "freebsd"));
     WindowOptions {
         window_bounds: Some(bounds),
@@ -875,7 +907,7 @@ fn create_workspace(
             }
         })
         .unwrap_or(WindowBounds::Windowed(bounds));
-    let options = window_options(window_bounds, size(px(720.), px(480.)));
+    let options = window_options(window_bounds, size(px(720.), px(480.)), cx);
     let result = gpui_kit::open_window(options, cx, move |window, cx| {
         // GPUI asks for this before the window is on screen, and X11 window
         // managers do not hear it then.
@@ -1986,5 +2018,19 @@ mod tests {
             persisted.window_sessions[1].last_vault,
             Some(PathBuf::from("/vault/b"))
         );
+    }
+
+    #[test]
+    fn the_title_bar_stays_on_the_screen() {
+        use gpui_kit::{point, px, size, Bounds};
+        let area = |x: f32, y: f32, width: f32, height: f32| {
+            Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
+        };
+        let screens = [area(0., 0., 1280., 752.), area(0., -1080., 1920., 1040.)];
+        let top = |bounds| super::keep_title_bar_on_screen(bounds, &screens).origin.y;
+        assert_eq!(top(area(0., 0., 1280., 752.)), px(4.));
+        assert_eq!(top(area(0., 4., 1280., 748.)), px(4.));
+        assert_eq!(top(area(100., 30., 800., 600.)), px(30.));
+        assert_eq!(top(area(0., -1080., 1280., 752.)), px(-1076.));
     }
 }

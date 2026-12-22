@@ -100,6 +100,17 @@ C++ runtime was installed on the Windows desktop.
 - With a Norwegian layout on Ubuntu, `æ` and `å` typed quotes and brackets in
   Source and Split.
 - No `rista:` link worked on Windows.
+- On Ubuntu the close button was cut off unless the window was maximized, a
+  right-click on a tab opened the window manager's menu over the tab's, and
+  each line of a file with CRLF line endings ended in a small box.
+- On Windows the app had no icon, version or proper name, **Open in default
+  app** did nothing for a PNG, and the first window began 4 pixels above the
+  screen.
+- On both, a wide image in Live ran past the text, **Saving paused** stayed
+  after the conflict was solved, and the question before a link adds text
+  didn't show the text.
+
+The fixes have not been seen on either desktop yet.
 
 **Not checked:** GNOME, Wayland, a graphics card, Orca, Narrator, display
 scales other than 100%, the warning for an unknown publisher, links from a
@@ -357,7 +368,13 @@ disposable fixture. Mark every skipped or failed check explicitly.
 Linux and Windows have no native spellcheck, in-app PDF viewing, PDF export,
 Quick Look, the macOS Share extension or Sparkle updates. Use a system PDF
 viewer. On X11 the old window title `WM_NAME` is garbled, and `_NET_WM_NAME`,
-which desktops show, is right.
+which desktops show, is right. The window manager also chooses where windows
+open there, so a saved position isn't restored.
+
+On Windows a console window shows for a moment when Rísta starts from the
+Start menu, because the same program answers in a terminal. A screen reader
+there is told that Rísta has the keyboard, but not which text field. The
+library that draws the fields corrects that in a later version.
 
 | | macOS | Linux | Windows |
 | --- | --- | --- | --- |

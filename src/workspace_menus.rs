@@ -463,7 +463,7 @@ fn file_menu(
             view,
             IconName::ExternalLink,
             language.text("Open in default app", "Åpne i standardappen"),
-            move |_, _, cx| cx.open_with_system(crate::native_path::desktop(&path)),
+            move |_, _, cx| crate::native_path::open_in_default_app(&path, cx),
         )
     })
     .item({

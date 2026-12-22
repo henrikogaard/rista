@@ -3920,7 +3920,7 @@ impl MarkdownPlugin for MediaEmbedPlugin {
                     .on_click(move |_, _, cx| {
                         // In Live the row would take the click to edit the line.
                         cx.stop_propagation();
-                        cx.open_with_system(crate::native_path::desktop(&path));
+                        crate::native_path::open_in_default_app(&path, cx);
                     }),
             )
             .into_any_element()

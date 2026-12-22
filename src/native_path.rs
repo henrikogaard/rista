@@ -20,6 +20,60 @@ pub(crate) fn desktop(path: &Path) -> &Path {
     path
 }
 
+/// Opens a file in the app the system has chosen for it.
+pub(crate) fn open_in_default_app(path: &Path, cx: &gpui_kit::App) {
+    let path = desktop(path);
+    #[cfg(not(windows))]
+    cx.open_with_system(path);
+    #[cfg(windows)]
+    {
+        let path = path.to_path_buf();
+        cx.background_executor()
+            .spawn(async move { shell_open(&path) })
+            .detach();
+    }
+}
+
+/// GPUI asks for the verb `open`, which an app such as Paint does not have.
+/// No verb does what a double-click does. Without any app, Windows asks which
+/// one to use.
+#[cfg(windows)]
+fn shell_open(path: &Path) {
+    use std::{ffi::c_void, os::windows::ffi::OsStrExt, ptr};
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            owner: *mut c_void,
+            verb: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            directory: *const u16,
+            show: i32,
+        ) -> *mut c_void;
+    }
+    const SW_SHOWDEFAULT: i32 = 10;
+    const SE_ERR_NOASSOC: usize = 31;
+    let file: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let choose: Vec<u16> = "openas".encode_utf16().chain([0]).collect();
+    let run = |verb: *const u16| unsafe {
+        ShellExecuteW(
+            ptr::null_mut(),
+            verb,
+            file.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            SW_SHOWDEFAULT,
+        )
+    } as usize;
+    let mut result = run(ptr::null());
+    if result == SE_ERR_NOASSOC {
+        result = run(choose.as_ptr());
+    }
+    if result <= 32 {
+        eprintln!("Rísta could not open {}: error {result}", path.display());
+    }
+}
+
 pub(crate) fn local_absolute(path: &Path) -> bool {
     #[cfg(windows)]
     {
@@ -158,5 +212,35 @@ mod tests {
         assert_eq!(name(Path::new("/")), "/");
         #[cfg(windows)]
         assert_eq!(name(Path::new(r"\\?\D:\")), r"D:\");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_opens_in_an_app_that_has_no_open_verb() {
+        use std::{process::Command, time::Duration};
+        let folder = tempfile::tempdir().unwrap();
+        let marker = folder.path().join("opened");
+        let id = std::process::id();
+        let class = format!("rista.test.{id}");
+        let extension = format!("ristatest{id}");
+        let class_key = format!(r"HKCU\Software\Classes\{class}");
+        let extension_key = format!(r"HKCU\Software\Classes\.{extension}");
+        let edit_key = format!(r"{class_key}\shell\edit\command");
+        let command = format!("cmd /c copy nul \"{}\"", marker.display());
+        let reg = |arguments: &[&str]| Command::new("reg").args(arguments).status().unwrap();
+        assert!(reg(&["add", &extension_key, "/ve", "/d", &class, "/f"]).success());
+        assert!(reg(&["add", &edit_key, "/ve", "/d", &command, "/f"]).success());
+        let file = folder.path().join(format!("Blå.{extension}"));
+        std::fs::write(&file, "").unwrap();
+
+        shell_open(&file);
+        let opened = (0..100).any(|_| {
+            std::thread::sleep(Duration::from_millis(50));
+            marker.exists()
+        });
+
+        reg(&["delete", &extension_key, "/f"]);
+        reg(&["delete", &class_key, "/f"]);
+        assert!(opened);
     }
 }

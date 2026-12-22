@@ -858,7 +858,7 @@ impl Render for PdfView {
                                 .on_click({
                                     let path = self.path.clone();
                                     move |_, _, cx| {
-                                        cx.open_with_system(crate::native_path::desktop(&path))
+                                        crate::native_path::open_in_default_app(&path, cx)
                                     }
                                 }),
                         ),

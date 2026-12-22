@@ -6483,6 +6483,7 @@ dependencies = [
  "chrono",
  "crc32fast",
  "directories",
+ "embed-resource",
  "futures-channel",
  "gpui-kit",
  "image",

@@ -14,5 +14,20 @@ fn main() {
         println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/../Frameworks");
         println!("cargo:rustc-link-arg=-Wl,-rpath,{manifest}/vendor/sparkle");
     }
+    if target.contains("windows") {
+        let version = std::env::var("CARGO_PKG_VERSION").unwrap();
+        let macros = [
+            format!("VERSION_NUMBERS={},0", version.replace('.', ",")),
+            format!("VERSION_TEXT=\"{version}\""),
+        ];
+        println!("cargo:rerun-if-changed=windows/rista.rc");
+        println!("cargo:rerun-if-changed=windows/rista.ico");
+        embed_resource::compile(
+            "windows/rista.rc",
+            embed_resource::ParamsMacrosAndIncludeDirs(macros, ["windows"]),
+        )
+        .manifest_required()
+        .unwrap();
+    }
     println!("cargo:rerun-if-changed=build.rs");
 }

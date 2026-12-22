@@ -81,7 +81,7 @@ pub(crate) fn open_settings(id: u64, target: Option<Target>, cx: &mut App) {
         }
         None => Bounds::centered(None, SIZE, cx),
     };
-    let mut options = window_options(WindowBounds::Windowed(bounds), MIN_SIZE);
+    let mut options = window_options(WindowBounds::Windowed(bounds), MIN_SIZE, cx);
     options.display_id = display.map(|display| display.id());
     // macOS gives a new window the keyboard before it can tell VoiceOver, which
     // then never hears where the keyboard is. The window gets it further down.

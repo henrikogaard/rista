@@ -58,8 +58,9 @@ def save_record(path, record):
     print(text)
 
 
-def pe_imports(path):
-    """Read the machine type and every linked DLL, including delayed ones."""
+def pe_tables(path):
+    """Open a Windows executable: its bytes, a number reader, the place of its
+    header and data directories, and a map from addresses to the file."""
     data = path.read_bytes()
 
     def number(start, size=4):
@@ -78,8 +79,14 @@ def pe_imports(path):
         for start, size, raw in sections:
             if start <= address < start + size:
                 return raw + address - start
-        raise SystemExit(f"{path} has an import outside its sections")
+        raise SystemExit(f"{path} has an entry outside its sections")
 
+    return data, number, header, directories, offset
+
+
+def pe_imports(path):
+    """Read the machine type and every linked DLL, including delayed ones."""
+    data, number, header, directories, offset = pe_tables(path)
     names = []
     # Import and delay-import tables: index, entry size and name field.
     for index, size, field in ((1, 20, 12), (13, 32, 4)):
@@ -92,6 +99,28 @@ def pe_imports(path):
     return number(header + 4, 2), sorted(names, key=str.lower)
 
 
+def pe_resources(path):
+    """Read every resource, keyed by type, name and language."""
+    data, number, _, directories, offset = pe_tables(path)
+    address = number(directories + 8 * 2)
+    root = offset(address) if address else None
+    found = {}
+
+    def walk(table, key):
+        entries = number(table + 12, 2) + number(table + 14, 2)
+        for entry in range(table + 16, table + 16 + 8 * entries, 8):
+            here, target = key + (number(entry),), number(entry + 4)
+            if target >> 31:
+                walk(root + (target & 0x7FFFFFFF), here)
+            else:
+                start = offset(number(root + target))
+                found[here] = data[start:start + number(root + target + 4)]
+
+    if root is not None:
+        walk(root, ())
+    return found
+
+
 def runtime(binary):
     """A clean Windows has no Visual C++ runtime, and the installer brings none."""
     machine, imports = pe_imports(binary)
@@ -100,6 +129,11 @@ def runtime(binary):
     needed = [name for name in imports
               if re.match(r"(vcruntime|msvcp|msvcr|concrt|vccorlib|vcomp)\d|ucrtbased", name, re.I)]
     require(not needed, f"{binary} needs the Visual C++ runtime: {', '.join(needed)}")
+    # build.rs embeds the icon and the name. GPUI embeds the manifest.
+    resources = {key[:2]: data for key, data in pe_resources(binary).items()}
+    for kind, what in ((14, "icon"), (16, "version details"), (24, "manifest")):
+        require((kind, 1) in resources, f"{binary} has no {what}")
+    require("Rísta".encode("utf-16-le") in resources[16, 1], f"{binary} does not say it is Rísta")
 
 
 def package_name(record, name):

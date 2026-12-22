@@ -11,6 +11,8 @@ ArchitecturesInstallIn64BitMode=x64compatible
 DisableProgramGroupPage=yes
 ChangesAssociations=yes
 UninstallDisplayIcon={app}\rista.exe
+SetupIconFile=rista.ico
+VersionInfoVersion={#AppVersion}
 
 [Tasks]
 Name: "protocol"; Description: "Open rista: links with Rísta"; Flags: unchecked; Check: ProtocolAvailable

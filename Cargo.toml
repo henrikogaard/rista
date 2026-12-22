@@ -103,6 +103,10 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
 ] }
 block2 = "0.6.2"
 
+[build-dependencies]
+# Already built for GPUI, which embeds its Windows manifest with it.
+embed-resource = "3"
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

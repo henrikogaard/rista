@@ -1,0 +1,31 @@
+// The icon, name and version of rista.exe. build.rs passes the version.
+// GPUI loads icon 1 for its windows and embeds manifest 1 itself.
+#pragma code_page(65001)
+
+1 ICON "rista.ico"
+
+1 VERSIONINFO
+FILEVERSION VERSION_NUMBERS
+PRODUCTVERSION VERSION_NUMBERS
+FILEOS 0x40004
+FILETYPE 0x1
+{
+    BLOCK "StringFileInfo"
+    {
+        BLOCK "040904b0"
+        {
+            VALUE "CompanyName", "Henrik Øgård"
+            VALUE "FileDescription", "Rísta"
+            VALUE "FileVersion", VERSION_TEXT
+            VALUE "InternalName", "rista"
+            VALUE "LegalCopyright", "Copyright (c) 2026 Henrik Øgård"
+            VALUE "OriginalFilename", "rista.exe"
+            VALUE "ProductName", "Rísta"
+            VALUE "ProductVersion", VERSION_TEXT
+        }
+    }
+    BLOCK "VarFileInfo"
+    {
+        VALUE "Translation", 0x0409, 0x04b0
+    }
+}
