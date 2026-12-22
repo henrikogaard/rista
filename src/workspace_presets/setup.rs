@@ -392,8 +392,8 @@ impl Setup {
         if resized {
             warnings.push(
                 l.text(
-                    "Panel sizes or visibility adjusted to fit this window.",
-                    "Panelstørrelser eller synlighet er tilpasset vinduet.",
+                    "Panel sizes or visibility adjusted to fit the workspace window.",
+                    "Panelstørrelser eller synlighet er tilpasset arbeidsvinduet.",
                 )
                 .into(),
             );

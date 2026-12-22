@@ -9,6 +9,7 @@
 use crate::accessibility::ActionExt;
 use crate::app::Workspace;
 use crate::document::Document;
+use crate::line_ends::LineEnds;
 use crate::preview;
 use crate::sentence_focus::{Dimming, FocusLayer, Typewriter};
 use crate::settings::NoteMetrics;
@@ -928,6 +929,8 @@ pub struct LiveView {
     /// The suggestions under the caret of `block_editor`.
     completion_menu: Entity<crate::completion_menu::CompletionMenu>,
     block_decorations: Option<TextDecorationCollection>,
+    /// Only the column's width is used: images are resized in Preview.
+    images: crate::image_resize::ImagePreview,
     focus_layer: FocusLayer,
     typewriter: Typewriter,
     searching: bool,
@@ -937,6 +940,9 @@ pub struct LiveView {
     active_kind: Option<BlockKind>,
     /// Exact full document text last written by LiveView (eliminates GPUI deferred-event races).
     last_doc_text: String,
+    /// The line endings of the note. Every text and place in this view is as
+    /// if they are "\n".
+    ends: LineEnds,
     /// Exact editable body text last programmatically loaded into `block_editor`.
     last_block_text: String,
     drag: Option<prose::Drag>,
@@ -967,6 +973,11 @@ impl LiveView {
         self.scroll.offset().y
     }
 
+    #[cfg(test)]
+    pub(crate) fn block_editor(&self) -> &Entity<EditorState> {
+        &self.block_editor
+    }
+
     pub fn new(
         workspace: WeakEntity<Workspace>,
         vault: Option<Entity<crate::vault::Vault>>,
@@ -975,12 +986,15 @@ impl LiveView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (title, path, initial_doc_text) = {
+        let (title, path, ends, initial_doc_text) = {
             let d = doc.read(cx);
+            let note = d.editor.read(cx).value();
+            let ends = LineEnds::of(&note);
             (
                 d.title(),
                 d.path.clone(),
-                d.editor.read(cx).value().to_string(),
+                ends,
+                ends.read(&note).into_owned(),
             )
         };
         let completion_title = Rc::new(std::cell::RefCell::new(title.clone()));
@@ -1066,45 +1080,34 @@ impl LiveView {
         let doc_sub = cx.subscribe_in(
             &doc_editor,
             window,
-            |this, editor, event: &InputEvent, window, cx| {
-                if !matches!(event, InputEvent::Change) {
-                    return;
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.follow_document(false, window, cx);
                 }
-                let current = editor.read(cx).value().to_string();
-                if current == this.last_doc_text {
-                    // This Change event was produced by LiveView's own write; stay in the block!
-                    return;
-                }
-                this.update_document_text(current);
-                let focused = this
-                    .block_editor
-                    .read(cx)
-                    .focus_handle(cx)
-                    .is_focused(window)
-                    || this.focus_handle.is_focused(window);
-                this.active_range = None;
-                this.active_kind = None;
-                this.drag = None;
-                if focused {
-                    let sel = editor.read(cx).selected_range();
-                    this.select_document(sel.start, sel.end, window, cx);
-                }
-                cx.notify();
             },
         );
+        // The source editor says nothing when a whole new text is loaded.
+        let reload_sub = cx.subscribe_in(&doc, window, |this, _, event, window, cx| {
+            if let crate::document::DocumentEvent::Reloaded { from_top } = event {
+                this.follow_document(*from_top, window, cx);
+            }
+        });
 
+        let images = crate::image_resize::ImagePreview::new(doc.downgrade(), "", 0, Vec::new());
         Self {
             workspace,
             doc,
             block_editor,
             completion_menu,
             block_decorations: None,
+            images,
             focus_layer: Default::default(),
             typewriter: Default::default(),
             searching: false,
             active_range: None,
             active_kind: None,
             last_doc_text: initial_doc_text,
+            ends,
             last_block_text: String::new(),
             drag: None,
             hovered_wiki: None,
@@ -1117,7 +1120,14 @@ impl LiveView {
             scroll: ScrollHandle::new(),
             position: Default::default(),
             focus_handle: cx.focus_handle(),
-            _subscriptions: vec![block_sub, title_sub, doc_sub, selection_sub, search_sub],
+            _subscriptions: vec![
+                block_sub,
+                title_sub,
+                doc_sub,
+                reload_sub,
+                selection_sub,
+                search_sub,
+            ],
         }
     }
 
@@ -1136,6 +1146,61 @@ impl LiveView {
         (!selected.is_empty()).then(|| crate::writing::word_stats(selected))
     }
 
+    /// The note's text is not what this view last read: find the block being
+    /// edited again, because its place in the text may have moved. `from_top`
+    /// says that the caret stood before all text until now.
+    fn follow_document(&mut self, from_top: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = self.doc.read(cx).editor.clone();
+        self.ends = LineEnds::of(&editor.read(cx).value());
+        let current = self.note(cx);
+        if current == self.last_doc_text {
+            // This view wrote it. Stay in the block.
+            return;
+        }
+        self.update_document_text(current);
+        // Nobody has put the caret anywhere yet, so there is no place to keep.
+        let in_source = editor.read(cx).focus_handle(cx).is_focused(window);
+        let untouched =
+            !in_source && self.active_range.is_none() && (from_top || self.is_untouched(cx));
+        if untouched {
+            editor.update(cx, |editor, cx| {
+                if editor.selected_range() != (0..0) {
+                    editor.set_selected_range(0..0, cx);
+                }
+            });
+        }
+        let focused = self
+            .block_editor
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+            || self.focus_handle.is_focused(window);
+        self.active_range = None;
+        self.active_kind = None;
+        self.drag = None;
+        self.completion_menu.update(cx, |menu, cx| {
+            menu.dismiss(cx);
+        });
+        if focused && !untouched {
+            let selection = self.note_selection(cx);
+            self.select_document(selection.start, selection.end, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// The note, with "\n" for every line break.
+    fn note(&self, cx: &App) -> String {
+        let note = self.doc.read(cx).editor.read(cx).value();
+        self.ends.read(&note).into_owned()
+    }
+
+    /// What is selected in the source editor, as places in `note`.
+    fn note_selection(&self, cx: &App) -> Range<usize> {
+        let editor = self.doc.read(cx).editor.read(cx);
+        self.ends
+            .range_read(&editor.value(), &editor.selected_range())
+    }
+
     /// Replace `range` inside the canonical `Document::editor` and snapshot the resulting
     /// text in `self.last_doc_text` so GPUI's queued `InputEvent::Change` never kicks the
     /// user out of the active WYSIWYG block.
@@ -1147,10 +1212,16 @@ impl LiveView {
         cx: &mut Context<Self>,
     ) -> Range<usize> {
         let new_range = range.start..range.start + replacement.len();
+        debug_assert_eq!(
+            self.note(cx),
+            self.last_doc_text,
+            "a range of an older text would overwrite something else"
+        );
+        let range = self.ends.range_in_note(&self.last_doc_text, &range);
         self.doc.update(cx, |doc, cx| {
             doc.replace_live_range(range, &replacement, window, cx);
         });
-        self.update_document_text(self.doc.read(cx).editor.read(cx).value().to_string());
+        self.update_document_text(self.note(cx));
         self.reverse_selection = None;
         cx.defer_in(window, |this, _, cx| {
             this.sync_selection(cx);
@@ -1196,7 +1267,7 @@ impl LiveView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let raw = self.doc.read(cx).editor.read(cx).value().to_string();
+        let raw = self.note(cx);
         let parsed = parse_live_document(&raw);
         if parsed.blocks.is_empty() {
             return;
@@ -1215,6 +1286,7 @@ impl LiveView {
         self.sync_selection(cx);
     }
 
+    /// The caret as a place in the source editor.
     pub(crate) fn prose_caret(&self, window: &mut Window, cx: &mut App) -> Option<usize> {
         if !self
             .block_editor
@@ -1228,7 +1300,10 @@ impl LiveView {
             return None;
         }
         let selection = self.document_selection(cx)?;
-        selection.is_empty().then_some(selection.start)
+        selection.is_empty().then(|| {
+            self.ends
+                .place_in_note(&self.last_doc_text, selection.start)
+        })
     }
 
     /// No block is open for editing and no caret has been placed yet.
@@ -1238,7 +1313,7 @@ impl LiveView {
     }
 
     pub fn focus_active_or_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let sel = self.doc.read(cx).editor.read(cx).selected_range();
+        let sel = self.note_selection(cx);
         if self.document_selection(cx) != Some(sel.clone())
             && (sel.start != 0 || sel.end != 0 || self.active_range.is_some())
         {
@@ -1291,6 +1366,12 @@ impl LiveView {
         }
     }
 
+    /// The active block has the theme's colours in its editor, as the note does.
+    pub(crate) fn retheme(&mut self, cx: &mut Context<Self>) {
+        self.refresh_block_decorations(cx);
+        cx.notify();
+    }
+
     fn refresh_block_decorations(&mut self, cx: &mut Context<Self>) {
         self.focus_layer.invalidate();
         let dimming = self.dimming(cx);
@@ -1340,7 +1421,7 @@ impl LiveView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let raw = self.doc.read(cx).editor.read(cx).value().to_string();
+        let raw = self.note(cx);
         let parsed = parse_live_document(&raw);
         let Some(block) = parsed.blocks.get(idx) else {
             return;
@@ -1354,8 +1435,7 @@ impl LiveView {
     }
 
     fn activate_empty_line(&mut self, offset: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let len = self.doc.read(cx).editor.read(cx).value().len();
-        let pos = offset.min(len);
+        let pos = offset.min(self.note(cx).len());
         self.active_range = Some(pos..pos);
         self.active_kind = Some(BlockKind::Paragraph);
         self.load_block_editor(String::new(), 0, window, cx);
@@ -1377,12 +1457,22 @@ impl LiveView {
         let Some(mut kind) = self.active_kind.clone() else {
             return;
         };
-        let (mut body, new_caret) = {
+        let (mut body, mut new_caret) = {
             let ed = self.block_editor.read(cx);
             (ed.value().to_string(), ed.cursor())
         };
         if body == self.last_block_text {
             return;
+        }
+        // Pasted text can bring line breaks that the note's text is without
+        // here. Every place in the block would be wrong.
+        if self.ends.is_crlf() && body.contains("\r\n") {
+            new_caret -= body[..new_caret].matches("\r\n").count();
+            body = body.replace("\r\n", "\n");
+            self.block_editor.update(cx, |ed, cx| {
+                ed.set_value(body.clone(), window, cx);
+                ed.set_selected_range(new_caret..new_caret, cx);
+            });
         }
 
         if kind == BlockKind::Other {
@@ -1406,7 +1496,7 @@ impl LiveView {
 
         // Horizontal rule shortcut (`--- ` on a paragraph):
         if kind == BlockKind::Paragraph && body == "--- " {
-            let raw = self.doc.read(cx).editor.read(cx).value().to_string();
+            let raw = self.note(cx);
             let after_slice = &raw[range.end.min(raw.len())..];
             let trailing = if after_slice.starts_with('\n')
                 && !after_slice.starts_with("\n\n")
@@ -1437,7 +1527,7 @@ impl LiveView {
         // by a single `\n` before another block, insert an extra `\n` after it so the
         // new block stays cleanly separated instead of merging into the next block.
         let needs_trailing_sep = if range.start == range.end && !serialized.is_empty() {
-            let raw = self.doc.read(cx).editor.read(cx).value().to_string();
+            let raw = self.note(cx);
             let after_slice = &raw[range.end.min(raw.len())..];
             after_slice.starts_with('\n')
                 && !after_slice.starts_with("\n\n")
@@ -1450,14 +1540,22 @@ impl LiveView {
         } else {
             serialized.clone()
         };
-        let written = self.write_doc_range(range, to_write, window, cx);
-        self.active_range = Some(written.start..(written.start + serialized.len()));
+        let lead = if range.is_empty()
+            && crate::properties::ends_properties(&self.last_doc_text, range.start)
+        {
+            "\n"
+        } else {
+            ""
+        };
+        let written = self.write_doc_range(range, format!("{lead}{to_write}"), window, cx);
+        let start = written.start + lead.len();
+        self.active_range = Some(start..start + serialized.len());
         self.refresh_block_decorations(cx);
         cx.notify();
     }
 
     fn append_and_focus_block(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let raw = self.doc.read(cx).editor.read(cx).value().to_string();
+        let raw = self.note(cx);
         let parsed = parse_live_document(&raw);
         if parsed.blocks.is_empty() && raw[parsed.body_start.min(raw.len())..].trim().is_empty() {
             let pos = raw.len();
@@ -1492,7 +1590,7 @@ impl LiveView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let raw = self.doc.read(cx).editor.read(cx).value().to_string();
+        let raw = self.note(cx);
         let before_slice = &raw[..range.start.min(raw.len())];
         let after_slice = &raw[range.end.min(raw.len())..];
         let needs_leading_nl = before_slice.ends_with('\n') && !before_slice.ends_with("\n\n");
@@ -1522,7 +1620,7 @@ impl LiveView {
             return None;
         }
         let start = self.active_range.as_ref()?.start;
-        let value = self.doc.read(cx).editor.read(cx).value();
+        let value = self.note(cx);
         Some(value.get(..start)?.bytes().filter(|&b| b == b'\n').count() + 1)
     }
 
@@ -1694,7 +1792,7 @@ impl LiveView {
 
         // Heading or non-empty Paragraph: split cleanly into a new Paragraph block below
         // while keeping clean `\n\n` separation from any following block.
-        let raw = self.doc.read(cx).editor.read(cx).value().to_string();
+        let raw = self.note(cx);
         let after_slice = &raw[range.end.min(raw.len())..];
         let trailing_nl = if after_slice.is_empty() || after_slice.starts_with("\n\n") {
             ""
@@ -1758,7 +1856,7 @@ impl LiveView {
 
         // 2. Paragraph at column 0: pull up through extra blank lines first, then merge
         // cleanly onto the previous block!
-        let raw = self.doc.read(cx).editor.read(cx).value().to_string();
+        let raw = self.note(cx);
         let parsed = parse_live_document(&raw);
         let start = range.start.min(raw.len());
         let end = range.end.min(raw.len()).max(start);
@@ -1846,7 +1944,7 @@ impl LiveView {
         if !up && (pos.line as usize + 1) < line_count {
             return false;
         }
-        let raw = self.doc.read(cx).editor.read(cx).value().to_string();
+        let raw = self.note(cx);
         let parsed = parse_live_document(&raw);
         let slots = build_render_slots(
             &raw,
@@ -1957,9 +2055,8 @@ impl LiveView {
         self.sync_selection(cx);
         self.doc
             .update(cx, |doc, cx| doc.toggle_wrap(marker, window, cx));
-        let editor = self.doc.read(cx).editor.read(cx);
-        let sel = editor.selected_range();
-        self.update_document_text(editor.value().to_string());
+        let sel = self.note_selection(cx);
+        self.update_document_text(self.note(cx));
         self.select_document(sel.start, sel.end, window, cx);
     }
 
@@ -2238,7 +2335,7 @@ impl LiveView {
             let query = format!("#{tag}");
             crate::search::open_project_search_for(ws, Some(query.as_str()), window, cx);
         } else {
-            cx.open_url(&url);
+            ws.update(cx, |this, cx| this.open_link_outside(&url, cx));
         }
     }
 
@@ -2586,7 +2683,7 @@ impl Render for LiveView {
         ) = {
             let doc = self.doc.read(cx);
             (
-                doc.editor.read(cx).value().to_string(),
+                self.note(cx),
                 doc.path.clone(),
                 doc.title(),
                 doc.banner.clone(),
@@ -2594,7 +2691,7 @@ impl Render for LiveView {
                 doc.base_embeds.clone(),
                 doc.query_embeds.clone(),
                 doc.pdf_embeds.clone(),
-                doc.image_preview.clone(),
+                self.images.clone(),
                 doc.resolved_style.clone(),
                 doc.css_classes.clone(),
             )
@@ -3247,6 +3344,7 @@ impl Render for LiveView {
         column = column.child(
             div()
                 .id("live-tail-canvas")
+                .debug_selector(|| "live-column".into())
                 .on_prepaint(Self::finish_sections(cx))
                 .w_full()
                 .flex_1()

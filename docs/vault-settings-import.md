@@ -47,7 +47,7 @@ Importable values include daily and periodic note folders/formats, selected peri
 
 ## How settings reach a window
 
-The window manager keeps app defaults and local overrides separate. Each workspace resolves its settings for the canonical vault before indexing or opening notes. A GPUI root plugin installs the cached window theme before rendering. The CLI uses the same resolved daily-note and template paths. [Scoped preferences](../src/scoped_preferences.rs) lists the settings that can be overridden.
+The window manager keeps app defaults and local overrides separate. Each workspace resolves its settings for the canonical vault before indexing or opening notes. A GPUI root plugin installs the cached window theme before rendering. A Settings window belongs to one workspace. It draws with that workspace's theme and changes only what its workspace resolves. The CLI uses the same resolved daily-note and template paths. [Scoped preferences](../src/scoped_preferences.rs) lists the settings that can be overridden.
 
 ## Safety and limits
 

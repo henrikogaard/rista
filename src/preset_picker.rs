@@ -169,7 +169,12 @@ impl Workspace {
         Some(picker.into())
     }
 
-    fn project_preset(&mut self, preset: Preset, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn project_preset(
+        &mut self,
+        preset: Preset,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // Stay on the same document and group. The editor retains each view's
         // selection, undo history and scroll handles, even across mode changes.
         // Defer the individual session writes so the final panel update
@@ -259,7 +264,7 @@ impl Picker {
                 next
             }
         };
-        workspace.update(cx, |this, cx| {
+        let applied = crate::windows::in_workspace(&self.workspace, cx, |this, window, cx| {
             // Other windows may have published new entries while this one was idle.
             let all = &cx
                 .global::<crate::windows::WindowManager>()
@@ -272,6 +277,9 @@ impl Picker {
                 .insert(self.root.clone(), catalog);
             this.project_preset(preset, window, cx);
         });
+        if applied.is_none() {
+            return;
+        }
         // The page stays open, so follow what was just published.
         self.catalog = catalog_for(&self.root, cx);
         if let Some(draft) = self.catalog.get(&self.selected) {
@@ -702,9 +710,17 @@ impl Picker {
         .detach();
     }
 
-    fn render_review(&self, review: &Review, window: &Window, cx: &Context<Self>) -> Div {
+    /// The workspace the setup is for, not the window this page is shown in.
+    fn viewport(&self, cx: &App) -> Size<Pixels> {
+        self.workspace
+            .upgrade()
+            .map(|workspace| workspace.read(cx).viewport)
+            .unwrap_or_default()
+    }
+
+    fn render_review(&self, review: &Review, cx: &Context<Self>) -> Div {
         let l = self.language;
-        let size = window.viewport_size();
+        let size = self.viewport(cx);
         let ui = Metrics::get(cx);
         let importing = review.copy_name.is_some();
         let heading = if importing {
@@ -860,9 +876,9 @@ impl Picker {
 }
 
 impl Render for Picker {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(review) = &self.review {
-            return self.render_review(review, window, cx).into_any_element();
+            return self.render_review(review, cx).into_any_element();
         }
         let l = self.language;
         let ui = Metrics::get(cx);
@@ -1046,7 +1062,7 @@ impl Render for Picker {
             .flex_none()
             .gap_2()
             .child(choices)
-            .child(self.preview(&self.draft, window.viewport_size().width, cx))
+            .child(self.preview(&self.draft, self.viewport(cx).width, cx))
             .when_some(self.draft.themes.as_ref(), |col, themes| {
                 col.child(div().text_caption().child(format!(
                     "{} · {} / {}",
@@ -1170,9 +1186,10 @@ impl Render for Picker {
                                     .role(Role::Status)
                                     .text_label()
                                     .text_color(cx.theme().muted_foreground)
-                                    .child(
-                                        l.text("Applied to this window", "Brukt i dette vinduet"),
-                                    ),
+                                    .child(l.text(
+                                        "Applied to the workspace window",
+                                        "Brukt i arbeidsvinduet",
+                                    )),
                             )
                         },
                     )
@@ -1260,5 +1277,60 @@ impl Picker {
                         ),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Commit, Kind, Picker};
+    use crate::headless::{open_note, open_settings, start};
+    use crate::settings::{Language, Settings};
+    use gpui_kit::{AppContext, TestAppContext};
+
+    #[gpui_kit::test]
+    fn a_preset_is_applied_to_the_workspace_and_taken_back(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        std::fs::write(root.join("Note.md"), "One line.\n").unwrap();
+        start(&Settings::default(), cx);
+        let record = open_note(&root, "Note.md", cx);
+        let settings = open_settings(record.id, cx);
+        let ws = record.workspace.upgrade().unwrap();
+        let shown = |cx: &mut TestAppContext| {
+            cx.run_until_parked();
+            ws.read_with(cx, |ws, _| {
+                let settings = ws.settings();
+                (settings.view_mode, settings.sidebar_collapsed)
+            })
+        };
+        let before = shown(cx);
+        let page = cx
+            .update_window(settings, |_, window, cx| {
+                ws.update(cx, |ws, cx| ws.presets_page(window, cx))
+                    .unwrap()
+                    .downcast::<Picker>()
+                    .unwrap()
+            })
+            .unwrap();
+        let commit = |action, cx: &mut TestAppContext| {
+            cx.update_window(settings, |_, window, cx| {
+                page.update(cx, |page, cx| {
+                    page.commit(action, window, cx);
+                    assert_eq!(page.error, None);
+                    assert!(page.applied);
+                })
+            })
+            .unwrap();
+        };
+        let (mode, collapsed) = page.update(cx, |page, _| {
+            page.selected = Kind::Developer.label(Language::English).into();
+            page.draft = page.catalog.get(&page.selected).unwrap();
+            (page.draft.mode, page.draft.panels.sidebar_collapsed)
+        });
+        assert_ne!((mode, collapsed), before);
+        commit(Commit::Apply, cx);
+        assert_eq!(shown(cx), (mode, collapsed));
+        commit(Commit::Restore, cx);
+        assert_eq!(shown(cx), before);
     }
 }

@@ -166,6 +166,9 @@ impl Workspace {
                             return;
                         }
                     };
+                    if !this.write_open_cells(window, cx) {
+                        return;
+                    }
                     if this.save_all(cx).is_err() {
                         this.note_problem(
                             this.tr(
@@ -349,14 +352,11 @@ impl Workspace {
                         .children(self.settings.recent_vaults.iter().enumerate().map(
                             |(ix, root)| {
                                 let path = root.clone();
-                                let name = path
-                                    .file_name()
-                                    .unwrap_or_default()
-                                    .to_string_lossy()
-                                    .into_owned();
+                                let name = crate::native_path::name(&path);
                                 // The row shows where the vault is at a glance; the
                                 // whole path is one hover away.
-                                let whole = path.display().to_string();
+                                let whole =
+                                    crate::native_path::desktop(&path).display().to_string();
                                 let location = crate::dialogs::shown_path(&path, None);
                                 let opened = self
                                     .settings

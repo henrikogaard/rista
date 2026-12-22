@@ -1,21 +1,152 @@
 # Native desktop candidates
 
 The download for Apple Silicon Macs is the packaged baseline. Linux and
-Windows builds here are **experimental, unsigned local candidates**. Use a
-disposable desktop account, a local filesystem with hard links, and a copy
-of your vault. No Linux or Windows release, signing or automatic update
-channel is implied.
+Windows packages are **experimental and unsigned**, without automatic
+updates. Use a disposable desktop account, a local filesystem with hard
+links, and a copy of your vault. No release up to v0.7.0 includes them. A
+release that does names each package in its notes.
+
+- [Automated checks](#automated-checks), the [desktop check](#desktop-check-on-22-december-2026) and the [earlier records](#native-check-on-13-december-2026)
+- [Stage a package](#stage-a-package), then [install, update or remove it](#install-update-or-remove)
+- [Build on the target machine](#build-on-the-target-machine)
+- [Check the installed app](#check-the-installed-app) and [platform differences](#platform-differences)
+- [Publish verified packages](#publish-verified-packages)
 
 | Configuration | Evidence | Still to verify |
 | --- | --- | --- |
 | Apple Silicon macOS | The bundle declares macOS 13 as its minimum. [Earlier rendered checks](rendered-checks.md#screenshot-record) used macOS 27.0 and development revision `c9c762a`. | Other OS versions and regression checks for this change |
-| Ubuntu 24.04.5 x86_64, GNOME X11, Mesa lavapipe | [Earlier Linux report at `20c3b02`](https://github.com/henrikogaard/rista/issues/329#issuecomment-6203148076) covers launch, desktop entry, Ctrl shortcuts, notes, boards and preview. | Current .deb install and desktop checks, especially Norwegian input |
+| Ubuntu 24.04.5 x86_64, XFCE X11, software rendering | [Desktop check](#desktop-check-on-22-december-2026) of the .deb from `652ca2a`: install, use, Norwegian input, conflicts, links and removal. | A package with the fixes from that check, a graphics card, Orca |
+| Ubuntu 24.04.5 x86_64, GNOME X11, Mesa lavapipe | [Earlier Linux report at `20c3b02`](https://github.com/henrikogaard/rista/issues/329#issuecomment-6203148076) covers launch, desktop entry, Ctrl shortcuts, notes, boards and preview. | The current package |
 | Debian 12 x86_64 and ARM64 | The same report records builds, clippy and 356 tests. | Current package and interactive checks on each architecture |
-| Windows x64 MSVC | [Windows Server 2025](#windows-recheck) passed the build, CLI smoke test and 705 automated tests. | Installer, file and URL handlers, keyboard, rendering and recovery on Windows 11 |
+| Windows 11 LTSC x64, build 26100, software rendering | [Desktop check](#desktop-check-on-22-december-2026) of the installer from `652ca2a` and [recheck](#windows-recheck-the-same-day) of the one from `0373852`: install, use, Norwegian input, conflicts, links, file handlers and removal. | A package with the fixes from the recheck, a graphics card, other display scales, Narrator, the unknown publisher warning |
 
 Wayland, high DPI, Windows on ARM, network shares and other distributions
 remain unqualified. A headless CI result alone cannot verify a desktop.
 Track host-specific evidence on [#329](https://github.com/henrikogaard/rista/issues/329).
+
+## Automated checks
+
+[CI](../.github/workflows/ci.yml) runs these jobs on pull requests and on
+every push to main. Neither waits for the other or for macOS.
+
+| Check name | Runner |
+| --- | --- |
+| Linux x64 (Ubuntu 24.04) | `ubuntu-24.04` |
+| Windows x64 (MSVC) | `windows-2025`, which is Windows Server and not Windows 11 |
+
+Each job builds `rista` from the locked dependencies, runs the
+[headless check](#check-the-installed-app) on that executable and then runs
+the Rust tests. The tests still run if the headless check fails. The Windows
+job also checks that the executable needs no Visual C++ runtime. The build
+uses optimisation level 1 without LTO, so the tests can reuse it. It is not
+a package.
+
+The job summary and the `native-check-linux` and `native-check-windows`
+artifacts hold the commit, runner image, toolchain, executable digest, test
+counts and the name of each failed test. GitHub keeps them for 30 days. In
+a pull request `commit` is the merge GitHub tested and `head` is the branch.
+
+A pull request that changes only Markdown or screenshots skips both jobs.
+Fixtures and guides that the tests compile in still count as code. The jobs
+have read-only access, no secrets, a 40-minute limit, and stop when a newer
+push replaces them.
+
+GitHub doesn't charge for standard runners in a public repository. Without
+a cache the checks took 14 minutes on Linux and 18 on Windows on 22 December
+2026. The packages took 12 minutes on Linux and 20 on Windows.
+
+To run the same checks locally:
+
+```sh
+export CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
+  CARGO_PROFILE_RELEASE_OPT_LEVEL=1 CARGO_INCREMENTAL=0 PYTHONUTF8=1
+mkdir -p out/ci
+cargo build --release --locked --bin rista
+python3 scripts/native.py smoke target/release/rista --record out/ci/smoke.json
+cargo test --release --locked --no-fail-fast \
+  --config profile.release.package.gpui-pre.debug-assertions=true \
+  --config profile.release.package.gpui-pre-macros.debug-assertions=true \
+  2>&1 | tee out/ci/tests.log
+python3 scripts/native.py report out/ci
+```
+
+Without the two `--config` lines GPUI doesn't record where controls are, and
+the tests that click on one fail. The built app never has these assertions.
+
+On Windows use Git Bash, `python` and `target/release/rista.exe`, and add
+`python scripts/native.py runtime target/release/rista.exe`. Clone with
+`git clone -c core.autocrlf=false`, because tests compare fixtures byte for
+byte.
+
+## Desktop check on 22 December 2026
+
+The packages from [run 51040346614](https://github.com/henrikogaard/rista/actions/runs/51040346614)
+were installed, used and removed on two disposable desktops. They were built
+from [`652ca2a`](https://github.com/henrikogaard/rista/commit/652ca2aff0ab4289bcafe509deb634c9a2f1ca1c),
+a pull request, so the release workflow refuses them.
+
+| Desktop | SHA-256 of the package | SHA-256 of the installed executable |
+| --- | --- | --- |
+| Ubuntu 24.04.5, XFCE, X11, Mesa software rendering | `2b0ef9071b392eb86646247359b2577cbb5f4e9f03df9b85c40a393c08af8528` | `85328cec02c66fd61239847a32b97f03e33fa5dd861979410c62adb75900b7da` |
+| Windows 11 LTSC, build 26100, Direct3D 11 in software, 100% scale | `2c5e6deec405dd9c185190b065c297fbc6faed3ad225bec92dbd49db57736dc8` | `312daa1f0b65e111983390a7150db4cbf69df172184c81328c39597fb919eac3` |
+
+**Passed on both:** installation without administrator rights on Windows and
+through apt on Ubuntu, launch, the four views, search, saving, quitting and
+reopening, page history, trash, a conflict with another program, Settings in
+its own window, the keyboard in light and dark, **Open with**, and cancelling
+and accepting a proposed write. Removing the app left settings, history and
+notes unchanged by SHA-256: 48 files on Ubuntu and 82 on Windows. No Visual
+C++ runtime was installed on the Windows desktop.
+
+**Failed, and fixed after this check:**
+
+- In Live, typing after another program had changed the open note overwrote
+  other text. This affected macOS as well, and releases 0.6.0 and 0.7.0.
+- With a Norwegian layout on Ubuntu, `æ` and `å` typed quotes and brackets in
+  Source and Split.
+- No `rista:` link worked on Windows.
+- On Ubuntu the close button was cut off unless the window was maximized, a
+  right-click on a tab opened the window manager's menu over the tab's, and
+  each line of a file with CRLF line endings ended in a small box.
+- On Windows the app had no icon, version or proper name, **Open in default
+  app** did nothing for a PNG, and the first window began 4 pixels above the
+  screen.
+- On both, a wide image in Live ran past the text, **Saving paused** stayed
+  after the conflict was solved, and the question before a link adds text
+  didn't show the text.
+
+### Windows recheck the same day
+
+The Windows package from [run 51088070127](https://github.com/henrikogaard/rista/actions/runs/51088070127),
+built from [`0373852`](https://github.com/henrikogaard/rista/commit/0373852d8f1e710840dc9b923f9232a3252d82f4),
+was used on the same Windows desktop. Its SHA-256 is
+`07caf81038c3efd85a7892239cf56f67ce072d283661c201e6e5f68dd705a481`, and that
+of the installed executable
+`e966edec09e98be8bb4a45d0bde969bb50c44448a5fee9dc3ec168109734c16e`.
+
+The Windows and shared fixes above held. Notes that another program changed
+kept their text byte for byte, `rista:` links opened and appended after a
+question, and no note made Rísta contact a server, apart from the SVG
+pictures described [below](#platform-differences). Removing the app left all
+166 files of settings, history and notes unchanged by SHA-256.
+
+**Failed, and fixed after this recheck:**
+
+- In a note with CRLF line endings, every new line was written with LF, and
+  Enter in Live left two extra blank lines.
+- With a Norwegian layout, `~` or a grave accent followed by space was
+  written twice in Source and Split.
+- Dragging a board card by a link in it also opened the link.
+- Markdown files opened with Rísta had no icon in Explorer.
+
+The Ubuntu fixes have not been seen on a desktop yet, and neither have the
+fixes in this list.
+
+### Not checked on either desktop
+
+GNOME, Wayland, a graphics card, Orca, Narrator, display scales other than
+100%, the warning for an unknown publisher, links from a browser, and an
+update between two different versions.
 
 ## Native check on 13 December 2026
 
@@ -49,7 +180,96 @@ failed earlier all passed. Overall, 705 passed and none failed. Only the
 manual 5,000-note benchmark was ignored. Installation and graphical checks
 remain open.
 
+## Stage a package
+
+[Native candidates](../.github/workflows/native-candidates.yml) builds the
+Debian/Ubuntu amd64 package and the Windows x64 installer. It signs and
+publishes nothing. It runs in three ways:
+
+| Started by | Source | Artifact |
+| --- | --- | --- |
+| **Actions → Native candidates → Run workflow** on main | A tag `vX.Y.Z` or a full commit SHA on main | `rista-candidate-linux-x64`, `rista-candidate-windows-x64`, kept for 90 days |
+| A release tag | The tagged commit | The same names, in the Release run |
+| A pull request that changes packaging | The head of the pull request | `rista-unmerged-linux-x64`, `rista-unmerged-windows-x64`, kept for 14 days |
+
+Packages from a pull request are for testing the packaging. Their file names
+end in `-unmerged`, `candidate.json` names the pull request, and the release
+workflow refuses them.
+
+Each job installs its package on the runner and runs the headless check on
+the installed executable. It then writes a settings file and a note, installs
+the package again and checks that both files are unchanged and that the app
+reads the settings. Last it removes the app and checks that the files remain.
+It also checks the version, the architecture and the file and `rista:`
+handlers. A failed check leaves no artifact. No window is opened, and
+installing the same version twice doesn't replace a test between two
+versions.
+
+An artifact holds the package, `candidate.json` with the commit, toolchain
+and digests, `smoke.json` from the installed check, and `SHA256SUMS`. Each
+job makes a full release build without a cache and stops after 90 minutes.
+To stage again, start a new run instead of rerunning the old one.
+
+Download with a GitHub account, then verify before installing:
+
+```sh
+gh run download RUN_ID --name rista-candidate-linux-x64 --dir candidate
+(cd candidate && sha256sum -c SHA256SUMS)
+```
+
+```powershell
+gh run download RUN_ID --name rista-candidate-windows-x64 --dir candidate
+$meta = Get-Content -Raw -Encoding UTF8 candidate/candidate.json | ConvertFrom-Json
+$installer = Join-Path candidate $meta.package
+if ((Get-FileHash $installer).Hash -ne $meta.package_sha256) { throw 'Installer hash mismatch' }
+```
+
+## Install, update or remove
+
+Back up the vault and quit Rísta first. The vault, its history and your
+settings are separate from the app, and installing or removing leaves them.
+Settings are in `~/.config/rista` on Linux and
+`%APPDATA%\ogard\rista\config` on Windows.
+
+A checksum shows that a file is the one that was checked. It doesn't show
+who made it, and these packages have no signature that does. For a package
+from a release, compare it with the checksum file beside it. The names below
+use X.Y.Z for the version.
+
+### Debian and Ubuntu, amd64
+
+```sh
+sha256sum -c SHA256SUMS-linux-x64
+sudo apt install ./rista_X.Y.Z_amd64.deb
+```
+
+Install a newer package the same way. Add `--reinstall` for a package with
+the same version. Remove with `sudo apt remove rista`. Rísta needs a
+graphical session and a graphics driver with Vulkan or OpenGL ES.
+
+### Windows 11, x64
+
+```powershell
+$expected = (Get-Content SHA256SUMS-windows-x64).Split(' ')[0]
+if ((Get-FileHash rista-X.Y.Z-windows-x64.exe).Hash -ne $expected) { throw 'Installer hash mismatch' }
+./rista-X.Y.Z-windows-x64.exe
+```
+
+Windows may warn about an unknown publisher, because the installer is
+unsigned. It installs for your user only and needs no separate Visual C++
+runtime. Run a newer installer to update. Remove Rísta under **Installed
+apps**.
+
+The installer offers to open `rista:` links if no app does so already. The
+choice is off by default, and a silent install needs `/TASKS=protocol`. An
+update keeps the registration, and removing the app removes it.
+
 ## Build on the target machine
+
+Build locally to reproduce a package or to try a commit that isn't staged.
+Use the commit and the `rustc` version in `candidate.json`. Nobody has
+checked that two builds of a commit give the same digest, so compare
+behaviour and not digests.
 
 Use a clean checkout of the intended commit, Git, native stable Rust with
 rustfmt and clippy, CMake and Python 3.9 or newer. Keep Rísta closed during
@@ -116,33 +336,36 @@ $exe = Join-Path $env:LOCALAPPDATA 'Programs\Rista\rista.exe'
 python scripts/native.py smoke $exe --candidate $record
 ```
 
+[`.cargo/config.toml`](../.cargo/config.toml) links the C runtime into
+`rista.exe`. A `RUSTFLAGS` variable replaces that setting, and packaging then
+stops because the executable needs the Visual C++ runtime.
+
 Use the default per-user location or adapt `$exe`. The installer adds a
-Start menu shortcut and Markdown **Open with** entries. It offers optional
-`rista:` registration if no handler is already registered. It leaves PATH
+Start menu shortcut and Markdown **Open with** entries. It leaves PATH
 and the default Markdown editor alone. Close Rísta before opening another
 file or URL from Explorer. While it is open, use Ctrl+O or Ctrl+Shift+O.
 Windows writers and the app share a profile lock and cannot forward writes.
 [Read-only commands](cli.md) still see saved bytes.
 
-### Updating or removing a candidate
+### Updating a local candidate
 
-Back up the vault and quit Rísta. Build the desired commit on the same OS,
-check the new digest and reinstall the .deb or run the new per-user installer
-in the same location. Recheck the installed binary even if the version string
-hasn't changed. To uninstall, use `sudo apt remove rista` or Windows
-**Installed apps**. The vault, history and settings are separate user data.
+Build the desired commit on the same OS, check the new digest and
+[install it](#install-update-or-remove) over the old one. Recheck the
+installed binary even if the version string hasn't changed.
 
 ## Check the installed app
 
 The smoke command checks the installed binary's digest, version, machine and
-checkout against the candidate. It copies [Coast Journal](rendered-checks.md)
+checkout against the candidate, so check out the commit in `candidate.json`
+first. It copies [Coast Journal](rendered-checks.md)
 to a temporary folder, tests creation, duplicate rejection, exact UTF-8 and
 CRLF appends, history, search, links and backlinks, then writes `smoke.json`.
 It prints the folder, a launch command and two test URLs. For a build-only
 check, pass a binary directly without `--candidate`. That skips the installed
-identity comparison.
+identity comparison. Add `--record PATH` to keep a copy of the result.
 
-1. Launch from the app menu and check the icon, title, resize and close.
+1. Launch from the app menu and check the icon, title, resize and close. On
+   Windows note whether a console window opens as well.
    Quit, then run the printed `open` command (prefix the quoted executable
    with `&` in PowerShell). Confirm `Fjord/東京/Ære + 100%.md` opens. Compare
    the note to `before.md` in the temporary directory before editing.
@@ -161,18 +384,91 @@ identity comparison.
    Repeat with an unsaved edit and a second editor changing the disk copy.
    Verify saving stops for the conflict and neither version is silently lost.
    Test restoration from trash on a disposable note.
-5. Quit before each URL test. With the intended handler selected, pass the
-   printed open URL to `xdg-open` or `Start-Process` as one single-quoted
-   argument. Verify the note. Repeat with the append URL, cancel at the
+5. Leave two tabs open and quit before each URL test. With the intended
+   handler selected, pass the printed open URL to `xdg-open` or
+   `Start-Process` as one single-quoted argument. Verify the note, and that
+   both tabs and the window's size came back. On X11 the window manager
+   chooses the place. Repeat with the append URL, cancel at the
    confirmation prompt and compare the note bytes before and after. Opening
    the executable directly bypasses OS registration.
-
-Neither platform offers native spellcheck, in-app PDF viewing, PDF export,
-Quick Look, the macOS Share extension or Sparkle updates. Use a system PDF
-viewer. The earlier X11 check reported a garbled legacy `WM_NAME` and dropped
-synthetic Norwegian characters with a US layout. Check real input separately.
 
 Record the commit, OS build, architecture, display server, graphics driver,
 keyboard layout, toolchain, package and installed SHA-256 values. Keep
 `candidate.json`, `smoke.json`, command results and screenshots of the
 disposable fixture. Mark every skipped or failed check explicitly.
+
+## Platform differences
+
+Linux and Windows have no native spellcheck, in-app PDF viewing, PDF export,
+Quick Look, the macOS Share extension or Sparkle updates. Use a system PDF
+viewer. On X11 the old window title `WM_NAME` is garbled, and `_NET_WM_NAME`,
+which desktops show, is right. The window manager also chooses where windows
+open there, so a saved position isn't restored.
+
+On Windows a console window shows for a moment when Rísta starts from the
+Start menu, because the same program answers in a terminal. A screen reader
+there is told that Rísta has the keyboard, but not which text field. The
+library that draws the fields corrects that in a later version. An SVG picture
+can still make Windows contact a server that is named inside it. The library
+that draws pictures looks such a file up before Rísta can refuse it.
+
+| | macOS | Linux | Windows |
+| --- | --- | --- | --- |
+| Package | Signed and notarized | Unsigned .deb | Unsigned per-user installer |
+| Updates | Offered by the app | Install a newer package | Run a newer installer |
+| Shortcuts | Command | Ctrl | Ctrl |
+| Opening a file or link while Rísta runs | Opens in the running app | Opens in the running app | Refused with a message. Quit Rísta or open it from the app |
+| Rendering | Metal | Needs Vulkan or OpenGL ES | Direct3D |
+
+## Publish verified packages
+
+Only the owner starts this, once per release or once per platform. A tag
+publishes the macOS app and stages Linux and Windows. Nothing publishes the
+staged packages by itself.
+
+1. Stage the release commit. Either let the tag do it, or run **Native
+   candidates** with the commit SHA before tagging that commit.
+2. Download both artifacts and verify them. Install, update, use and remove
+   them on Ubuntu 24.04 and Windows 11 as described above. Record the results
+   and the SHA-256 of each package on
+   [#477](https://github.com/henrikogaard/rista/issues/477) or
+   [#329](https://github.com/henrikogaard/rista/issues/329).
+3. Wait until the macOS release is public.
+4. Choose **Actions → Release → Run workflow** on main. Enter the tag, the ID
+   of the staging run, the SHA-256 of each package that passed and a link to
+   the issue comment with the results. Leave a platform's SHA-256 empty to
+   leave it out.
+5. Open the release and check the files and notes.
+
+The workflow publishes the staged files and builds nothing. It refuses a
+package from another commit, version, name or digest, from a pull request, or
+from a run started on another branch. It uploads each package before its
+`SHA256SUMS-linux-x64` or `SHA256SUMS-windows-x64`, downloads every file
+again and compares it, and only then names the package in the notes. It
+never replaces a file and never touches the macOS files or the update feed.
+
+Anyone who can push to the repository can start the workflow. For a second
+approval, add a protected environment in this order:
+
+1. Under **Settings → Environments**, create `native-release`. Add yourself
+   as a required reviewer, leave **Prevent self-review** off if you work
+   alone, and allow only the `main` branch.
+2. Then add `environment: native-release` to the `publish-native` job in
+   [`release.yml`](../.github/workflows/release.yml) through a pull request.
+
+GitHub creates a missing environment without any protection when a workflow
+names it, so don't change the workflow first.
+
+### When one platform fails
+
+- **Staging.** Linux and Windows build separately, and neither can stop the
+  macOS release. The failed platform has no artifact, and the Release run is
+  marked as failed. Publish the other platform and leave this one empty. The
+  notes then name only the published package.
+- **Trying again.** For a runner fault, run **Native candidates** with the
+  same tag and publish from that run. A fault in the app or the packaging
+  needs a new version. Don't move the tag.
+- **Installed checks.** Leave out a platform that fails them, and record why.
+- **Publishing.** Start it again with the same values. Files that are already
+  public and identical are kept. If a public file differs, the workflow stops
+  before the notes change, and you decide what to do with that file.

@@ -415,6 +415,9 @@ fn local_target(value: &str, from_note: &Path, root: &Path) -> Option<PathBuf> {
         return None;
     }
     let decoded = decode_percent(path)?;
+    if crate::native_path::names_a_server(&decoded) {
+        return None;
+    }
     let candidate = if decoded.starts_with('/') {
         root.join(decoded.trim_start_matches('/'))
     } else {

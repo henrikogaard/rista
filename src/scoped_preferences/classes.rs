@@ -1,6 +1,9 @@
 //! Only replace the class field. Never serialize an entire frontmatter map.
-use crate::properties::{frontmatter_cssclasses, frontmatter_span};
-use serde_yaml::{Mapping, Value};
+use crate::properties::{
+    frontmatter_cssclasses, frontmatter_span, value_end, yaml_mapping as mapping,
+    yaml_range as body,
+};
+use serde_yaml::Value;
 use std::ops::Range;
 
 const WIDTHS: [&str; 3] = ["wide", "narrow", "readable"];
@@ -16,36 +19,17 @@ pub(super) fn toggle(classes: &mut Vec<String>, name: &str) {
     }
 }
 
-fn body(text: &str) -> Option<Range<usize>> {
-    let block = &text[frontmatter_span(text)?];
-    Some(block.find('\n')? + 1..block.trim_end().rfind('\n')? + 1)
-}
-
-fn mapping(raw: &str) -> Option<Mapping> {
-    match serde_yaml::from_str(raw).ok()? {
-        Value::Mapping(map) => Some(map),
-        Value::Null
-            if raw
-                .lines()
-                .all(|line| line.trim().is_empty() || line.trim_start().starts_with('#')) =>
-        {
-            Some(Mapping::new())
+/// Carry the choices that made `from` into `chosen` over to `written`.
+pub(super) fn rebase(from: &[String], chosen: &[String], written: &[String]) -> Vec<String> {
+    let mut classes = written.to_vec();
+    let removed = from.iter().filter(|class| !chosen.contains(class));
+    let added = chosen.iter().filter(|class| !from.contains(class));
+    for class in removed.chain(added) {
+        if classes.contains(class) != chosen.contains(class) {
+            toggle(&mut classes, class);
         }
-        _ => None,
     }
-}
-
-// A hash inside a quoted class is data. Only accept a trailing comment
-// when the complete preceding scalar/list parses as the expected value.
-fn value_end(raw: &str, value: &Value) -> Option<usize> {
-    raw.match_indices('#')
-        .map(|(i, _)| i)
-        .chain([raw.len()])
-        .find_map(|i| {
-            let prefix = raw[..i].trim_end();
-            (serde_yaml::from_str::<Value>(prefix).ok().as_ref() == Some(value))
-                .then_some(prefix.len())
-        })
+    classes
 }
 
 pub(super) fn edit(text: &str, classes: &[String]) -> Option<(Range<usize>, String)> {

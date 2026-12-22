@@ -161,6 +161,7 @@ fn bucket(profile: &Path, path: &Path) -> io::Result<PathBuf> {
 fn checkpoint_in(profile: &Path, path: &Path, text: &str) -> io::Result<PathBuf> {
     let dir = bucket(profile, path)?;
     fs::create_dir_all(profile)?;
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {

@@ -218,7 +218,7 @@ impl BaseView {
                             let fields = headers
                                 .iter()
                                 .zip(&row.cells)
-                                .map(|(h, c)| format!("{h}: {}", c.text))
+                                .map(|(h, c)| format!("{h}: {}", c.shown()))
                                 .collect::<Vec<_>>()
                                 .join(", ");
                             let label = format!("{title} · {fields}");
@@ -228,7 +228,7 @@ impl BaseView {
                                 .w_full()
                                 .accessibility_label(label.clone())
                                 .tooltip(label)
-                                .child(columns(row.cells.iter().map(|c| c.text.clone())))
+                                .child(columns(row.cells.iter().map(|c| c.shown())))
                                 .on_click(move |_, window, cx| {
                                     let _ = ws.update(cx, |ws, cx| {
                                         ws.navigate_search_result(path.clone(), line, window, cx)

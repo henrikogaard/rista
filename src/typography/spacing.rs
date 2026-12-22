@@ -156,6 +156,12 @@ impl PlatformTextSystem for SpacedText {
     }
 
     fn layout_line(&self, text: &str, size: Pixels, runs: &[FontRun]) -> LineLayout {
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        if let Some((shown, runs)) = without_line_end(text, runs) {
+            let mut line = self.layout_line(shown, size, &runs);
+            line.len = text.len();
+            return line;
+        }
         let Some(gap) = runs
             .iter()
             .map(|r| r.font_id.0 >> SHIFT)
@@ -215,6 +221,28 @@ impl PlatformTextSystem for SpacedText {
     }
 }
 
+/// A line of a CRLF note keeps its carriage return. CoreText and DirectWrite
+/// draw nothing for it. The shaper on Linux takes it for a letter, and shows
+/// the box for a missing one when the font has no glyph for it.
+#[cfg(any(target_os = "linux", target_os = "freebsd", test))]
+fn without_line_end<'a>(
+    text: &'a str,
+    runs: &[FontRun],
+) -> Option<(&'a str, SmallVec<[FontRun; 4]>)> {
+    let shown = text.strip_suffix('\r')?;
+    let mut left = shown.len();
+    let runs = runs
+        .iter()
+        .map(|run| {
+            let len = run.len.min(left);
+            left -= len;
+            FontRun { len, ..*run }
+        })
+        .filter(|run| run.len > 0)
+        .collect();
+    Some((shown, runs))
+}
+
 fn space_clusters(line: &mut LineLayout, text: &str, gap: Pixels) {
     let mut previous = None;
     let mut offset = px(0.);
@@ -250,7 +278,32 @@ fn space_clusters(line: &mut LineLayout, text: &str, gap: Pixels) {
 
 #[cfg(test)]
 mod tests {
-    use super::{point, px, space_clusters, FontId, GlyphId, LineLayout, ShapedGlyph, ShapedRun};
+    use super::{
+        point, px, space_clusters, without_line_end, FontId, FontRun, GlyphId, LineLayout,
+        ShapedGlyph, ShapedRun,
+    };
+
+    #[test]
+    fn a_carriage_return_is_not_shaped_as_a_letter() {
+        let run = |len, id| FontRun {
+            len,
+            font_id: FontId(id),
+        };
+        let shown = |text, runs: &[FontRun]| {
+            without_line_end(text, runs).map(|(text, runs)| (text, runs.to_vec()))
+        };
+        // The return can end a run of its own or the run of the last word.
+        assert_eq!(
+            shown("Blåbær\r", &[run(5, 1), run(4, 2)]),
+            Some(("Blåbær", vec![run(5, 1), run(3, 2)]))
+        );
+        assert_eq!(
+            shown("Blåbær\r", &[run(8, 1), run(1, 2)]),
+            Some(("Blåbær", vec![run(8, 1)]))
+        );
+        assert_eq!(shown("\r", &[run(1, 1)]), Some(("", vec![])));
+        assert_eq!(shown("Blåbær", &[run(8, 1)]), None);
+    }
 
     #[test]
     fn writing_typography_wraps_measured_prefixes_at_the_same_x_as_rendered_words() {

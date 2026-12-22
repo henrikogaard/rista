@@ -159,6 +159,7 @@ impl Workspace {
         let theme = cx.theme();
         let view = cx.entity();
         Button::new(id)
+            .debug_selector(move || id.into())
             .ghost()
             .accessibility_label(format!(
                 "{} · {name}",
@@ -189,6 +190,7 @@ impl Workspace {
                     .when(named, |row| {
                         row.child(
                             div()
+                                .debug_selector(|| "vault-name".into())
                                 .min_w_0()
                                 .max_w(px(220.))
                                 .truncate()
@@ -382,12 +384,7 @@ impl Workspace {
 /// Vault names for a menu. Two folders with the same name also say which
 /// folder they are in.
 fn vault_names(vaults: &[PathBuf]) -> Vec<String> {
-    let name = |path: &Path| {
-        path.file_name()
-            .unwrap_or(path.as_os_str())
-            .to_string_lossy()
-            .into_owned()
-    };
+    use crate::native_path::name;
     vaults
         .iter()
         .map(|vault| {
@@ -468,7 +465,7 @@ fn file_menu(
             view,
             IconName::ExternalLink,
             language.text("Open in default app", "Åpne i standardappen"),
-            move |_, _, cx| cx.open_with_system(crate::native_path::desktop(&path)),
+            move |_, _, cx| crate::native_path::open_in_default_app(&path, cx),
         )
     })
     .item({

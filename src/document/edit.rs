@@ -2,6 +2,7 @@
 //! A block editor is only a projection. For structural edits the range replaced
 //! by GPUI can differ from the writer's selection (e.g. joining paragraphs).
 use super::{ComposerHistoryDirection, Document};
+use crate::line_ends::LineEnds;
 use gpui_kit::{Context, EntityInputHandler, Window};
 use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -75,6 +76,7 @@ fn changed_range(old: &str, new: &str, selected: Range<usize>) -> (Range<usize>,
 }
 
 impl Document {
+    /// Write `replacement`, with the note's own line breaks, over `range`.
     pub(crate) fn replace_live_range(
         &mut self,
         range: Range<usize>,
@@ -89,6 +91,7 @@ impl Document {
         let Some(old) = value.get(range.clone()) else {
             return;
         };
+        let replacement = &*LineEnds::of(&value).write(replacement);
         if old == replacement {
             return;
         }

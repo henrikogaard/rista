@@ -31,15 +31,15 @@ pub fn filtered_tree(
     query: &str,
     filter: FileFilter,
 ) -> Vec<TreeItem> {
-    let words: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
+    let words: Vec<_> = query
+        .split_whitespace()
+        .map(|word| crate::native_path::portable(Path::new(word)).to_lowercase())
+        .collect();
     items
         .iter()
         .filter_map(|item| {
             let path = Path::new(item.id.as_str());
-            let relative = path
-                .strip_prefix(root)
-                .unwrap_or(path)
-                .to_string_lossy()
+            let relative = crate::native_path::portable(path.strip_prefix(root).unwrap_or(path))
                 .to_lowercase();
             let matches = words.iter().all(|word| relative.contains(word));
             let mut item = TreeItem::new(item.id.clone(), item.label.clone())
@@ -208,6 +208,14 @@ mod tests {
             filtered_tree(&items, &root, "folder note", FileFilter::Notes).len(),
             1
         );
+        // A path is typed as links write it, or as the system shows it.
+        let shown = format!("folder{}note", std::path::MAIN_SEPARATOR);
+        for query in ["folder/note", &shown] {
+            assert_eq!(
+                filtered_tree(&items, &root, query, FileFilter::Notes).len(),
+                1
+            );
+        }
         assert!(filtered_tree(&items, &root, "folder", FileFilter::Images).is_empty());
         std::fs::remove_dir_all(root).unwrap();
     }

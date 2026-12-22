@@ -28,6 +28,8 @@ mod filter_builder;
 mod menus;
 mod report_view;
 mod view_tabs;
+
+pub(crate) use cell_edit::{as_typed, fits_a_field, typed, typed_over, CellKind};
 pub use compatibility::base_diagnostics;
 use compatibility::Filter;
 pub use dataview::dataview_diagnostic;
@@ -656,6 +658,8 @@ struct RowData {
     /// Properties whose raw values were `[[wikilinks]]` — normalized to
     /// resolved paths for evaluation, rendered as links for display.
     link_props: std::collections::BTreeSet<String>,
+    /// Numbers the note writes another way than `props` shows them, as text.
+    written: BTreeMap<String, Lit>,
     file_meta: BTreeMap<String, Lit>,
 }
 
@@ -822,7 +826,13 @@ fn row_data(root: &Path, path: &Path) -> (RowData, Vec<String>, Vec<String>) {
         file_meta.insert("day".into(), Lit::Num(day.and_utc().timestamp() as f64));
     }
     let text = std::fs::read_to_string(path).unwrap_or_default();
-    let properties = properties::properties(&text);
+    let (properties, shown): (Vec<_>, Vec<_>) = properties::written(&text)
+        .into_iter()
+        .map(|(key, value)| {
+            let shown = lit_of(value.shown());
+            ((key, value.value), shown)
+        })
+        .unzip();
     // `file.tags` — the `#name`-shaped tag list (frontmatter +
     // inline `#tag`s, code-span and fence safe).
     file_meta.insert(
@@ -845,13 +855,19 @@ fn row_data(root: &Path, path: &Path) -> (RowData, Vec<String>, Vec<String>) {
         }
     }
     let mut link_props = std::collections::BTreeSet::new();
+    let mut written = BTreeMap::new();
     let props = properties
         .into_iter()
-        .map(|(k, v)| {
+        .zip(shown)
+        .map(|((k, v), shown)| {
             if prop_had_links(&v) {
                 link_props.insert(k.clone());
             }
-            (k, lit_of(&v))
+            let value = lit_of(&v);
+            if value.display() != shown.display() {
+                written.insert(k.clone(), shown);
+            }
+            (k, value)
         })
         .collect();
     (
@@ -859,6 +875,7 @@ fn row_data(root: &Path, path: &Path) -> (RowData, Vec<String>, Vec<String>) {
             path: path.to_path_buf(),
             props,
             link_props,
+            written,
             file_meta,
         },
         targets,
@@ -1005,6 +1022,7 @@ static SUMMARY_ROW: RowData = RowData {
     path: PathBuf::new(),
     props: BTreeMap::new(),
     link_props: std::collections::BTreeSet::new(),
+    written: BTreeMap::new(),
     file_meta: BTreeMap::new(),
 };
 
@@ -2061,6 +2079,19 @@ struct Cell {
     link: Option<PathBuf>,
     /// Raw value — interactive header sorting compares these, not text.
     lit: Lit,
+    /// The value with its numbers as the note writes them, where `text` has
+    /// them another way. Rows group on `text`: `1.10` and `1.1` are one group.
+    written: Option<Lit>,
+}
+
+impl Cell {
+    /// The text on screen.
+    fn shown(&self) -> String {
+        match &self.written {
+            Some(written) => written.display(),
+            None => self.text.clone(),
+        }
+    }
 }
 
 struct Row {
@@ -2108,7 +2139,9 @@ fn table_value(cell: &Cell, theme: &Palette) -> AnyElement {
             .into_any_element(),
         Lit::List(items) => {
             // A list of links shows names, so its text is not the values'.
-            let values: Vec<String> = if cell.text == cell.lit.display() {
+            let values: Vec<String> = if let Some(Lit::List(items)) = &cell.written {
+                items.iter().map(Lit::display).collect()
+            } else if cell.text == cell.lit.display() {
                 items.iter().map(Lit::display).collect()
             } else {
                 items
@@ -2131,7 +2164,7 @@ fn table_value(cell: &Cell, theme: &Palette) -> AnyElement {
                 }))
                 .into_any_element()
         }
-        _ => cell.text.clone().into_any_element(),
+        _ => cell.shown().into_any_element(),
     }
 }
 
@@ -2178,7 +2211,7 @@ fn prop_cell(header: &str, cell: &Cell, theme: &Palette) -> Div {
             _ => div()
                 .truncate()
                 .text_color(theme.foreground)
-                .child(cell.text.clone())
+                .child(cell.shown())
                 .into_any_element(),
         })
 }
@@ -2290,7 +2323,7 @@ fn search_term_match(row: &Row, computed: &Computed, term: &str, lang: Language)
             || row
                 .cells
                 .iter()
-                .any(|c| c.text.to_lowercase().contains(term));
+                .any(|c| c.shown().to_lowercase().contains(term));
     }
     let ix = computed
         .headers
@@ -2311,7 +2344,7 @@ fn search_term_match(row: &Row, computed: &Computed, term: &str, lang: Language)
     };
     let cell = &row.cells[ix];
     let eq = |val: &str| {
-        cell.text.trim().eq_ignore_ascii_case(val)
+        cell.shown().trim().eq_ignore_ascii_case(val)
             || serde_yaml::from_str::<serde_yaml::Value>(val)
                 .map(|v| lit_cmp(&cell.lit, &lit_of(&v)) == std::cmp::Ordering::Equal)
                 .unwrap_or(false)
@@ -2325,7 +2358,7 @@ fn search_term_match(row: &Row, computed: &Computed, term: &str, lang: Language)
             }
         }
         "!=" => !eq(val),
-        "~" => cell.text.to_lowercase().contains(val),
+        "~" => cell.shown().to_lowercase().contains(val),
         _ => false,
     }
 }
@@ -2475,6 +2508,9 @@ fn cover_of(
         .to_lowercase();
     if let Some(path) = images.get(&name) {
         return Some(format!("file://{}", path.display()));
+    }
+    if crate::native_path::names_a_server(raw) {
+        return None;
     }
     let candidate = root.join(raw);
     candidate
@@ -2871,6 +2907,7 @@ fn compute(
                                     text: human_size(*n),
                                     link: None,
                                     lit: cell.clone(),
+                                    written: None,
                                 };
                             }
                         }
@@ -2884,6 +2921,7 @@ fn compute(
                                         .unwrap_or_default(),
                                     link: None,
                                     lit: cell.clone(),
+                                    written: None,
                                 };
                             }
                             if *epoch > 0.0 {
@@ -2894,6 +2932,7 @@ fn compute(
                                         .collect(),
                                     link: None,
                                     lit: cell.clone(),
+                                    written: None,
                                 };
                             }
                         }
@@ -2918,11 +2957,13 @@ fn compute(
                                 text,
                                 link: None,
                                 lit: cell.clone(),
+                                written: None,
                             },
                             None => Cell {
                                 text: stem_of(s),
-                                link: Some(PathBuf::from(s)),
+                                link: crate::native_path::row_file(s),
                                 lit: cell.clone(),
+                                written: None,
                             },
                         },
                         (Lit::List(items), true) => Cell {
@@ -2933,11 +2974,16 @@ fn compute(
                                 .join(", "),
                             link: None,
                             lit: cell.clone(),
+                            written: None,
                         },
                         _ => Cell {
                             text: cell.display(),
                             link: None,
                             lit: cell.clone(),
+                            written: data
+                                .written
+                                .get(col.strip_prefix("note.").unwrap_or(col))
+                                .cloned(),
                         },
                     }
                 })
@@ -4414,6 +4460,9 @@ pub struct BaseView {
     rename_input: Entity<InputState>,
     /// The expression of a new formula, asked for beside its name.
     formula_input: Entity<InputState>,
+    /// What the file was when the open menu was made. A menu names a view by
+    /// its place, and another program can move the views meanwhile.
+    menu_revision: Option<u64>,
     /// How far a table wider than its pane is scrolled sideways.
     table_scroll: ScrollHandle,
     /// In-progress column drag-resize: (column ix, grab x, start
@@ -4611,6 +4660,7 @@ impl BaseView {
             search,
             rename_input: cx.new(|cx| InputState::new(window, cx)),
             formula_input: cx.new(|cx| InputState::new(window, cx)),
+            menu_revision: None,
             table_scroll: ScrollHandle::new(),
             col_resize: None,
             cell_edit: None,
@@ -4716,6 +4766,13 @@ impl BaseView {
         let result = self.cached.as_ref().expect("Base was not rendered");
         assert_eq!(result.error, None);
         result.rows.iter().map(|row| row.path.as_path()).collect()
+    }
+
+    /// What the note at `path` holds in `prop`: a link as it is written, and
+    /// not the file it leads to.
+    fn held(&self, path: &Path, prop: &str) -> Option<Lit> {
+        let (_, note, ..) = self.row_cache.get(path)?;
+        note.props.get(prop).cloned()
     }
 
     fn computed(&mut self, cx: &App) -> std::rc::Rc<Computed> {
@@ -5325,9 +5382,9 @@ fn row_title(computed: &Computed, row: &Row) -> String {
     let name = row
         .cells
         .first()
-        .map(|cell| cell.text.trim())
-        .filter(|text| !text.is_empty());
-    match name {
+        .map(Cell::shown)
+        .filter(|text| !text.trim().is_empty());
+    match name.as_deref().map(str::trim) {
         Some(name) if computed.columns.first().is_some_and(|c| c == "file.name") => {
             note_name(name).to_string()
         }
@@ -5530,6 +5587,7 @@ impl Render for BaseView {
                                 if !matches!(this.read(cx).spec_src, SpecSrc::Doc(_)) {
                                     return menu;
                                 }
+                                this.update(cx, |view, cx| view.menu_opened(cx));
                                 view_menu.build(menu, &this, lang, window, cx)
                             }
                         }),
@@ -5547,7 +5605,10 @@ impl Render for BaseView {
                 .icon(assets::IconName::Plus)
                 .label(lang.text("View", "Visning"))
                 .tooltip(lang.text("Add view", "Legg til visning"))
-                .dropdown_menu(move |menu, _, _| menus::add_view_menu(menu, &this, &names, lang))
+                .dropdown_menu(move |menu, _, cx| {
+                    this.update(cx, |view, cx| view.menu_opened(cx));
+                    menus::add_view_menu(menu, &this, &names, lang)
+                })
         });
 
         let vault_root = self.vault.read(cx).root.clone();
@@ -5805,7 +5866,10 @@ impl Render for BaseView {
                             column,
                         };
                         let this = this_menu.clone();
-                        move |menu, window, cx| column_menu.build(menu, &this, lang, window, cx)
+                        move |menu, window, cx| {
+                            this.update(cx, |view, cx| view.menu_opened(cx));
+                            column_menu.build(menu, &this, lang, window, cx)
+                        }
                     })
             }))
             // The columns that are not on show, and a formula to write.
@@ -5823,7 +5887,10 @@ impl Render for BaseView {
                         .flex_none()
                         .dropdown_menu_with_anchor(
                             gpui_kit::Anchor::TopRight,
-                            move |menu, _, _| menus::add_column_menu(menu, &this, &available, lang),
+                            move |menu, _, cx| {
+                                this.update(cx, |view, cx| view.menu_opened(cx));
+                                menus::add_column_menu(menu, &this, &available, lang)
+                            },
                         ),
                 )
             });
@@ -5879,11 +5946,18 @@ impl Render for BaseView {
             // anywhere under a column still lands on it.
             let mut board = h_flex().gap_3().p_3().h_full();
             for (gcol, (name, items)) in groups.into_iter().enumerate() {
-                let group_lit = items
-                    .first()
-                    .and_then(|row| row.cells.get(gix))
-                    .map(|cell| cell.lit.clone())
+                let group = items.first().and_then(|row| row.cells.get(gix));
+                let held = computed
+                    .group_prop
+                    .as_ref()
+                    .and_then(|prop| self.held(&items.first()?.path, prop));
+                let group_lit = held
+                    .or_else(|| group.map(|cell| cell.lit.clone()))
                     .unwrap_or(Lit::Null);
+                let written = group
+                    .and_then(|cell| cell.written.as_ref())
+                    .map(Lit::display);
+                let name = written.clone().unwrap_or(name);
                 let mut col = v_flex()
                     .id(("kanban-col", gcol))
                     .w(px(240.))
@@ -5899,17 +5973,24 @@ impl Render for BaseView {
                 // the note's frontmatter. "No value" clears it (Null).
                 if let Some(prop) = computed.group_prop.clone() {
                     let workspace = self.workspace.clone();
-                    let value = lit_to_value(&group_lit);
+                    let seen = group.map_or(Value::Null, |cell| lit_to_value(&cell.lit));
+                    let here: Vec<PathBuf> = items.iter().map(|row| row.path.clone()).collect();
                     col = col
                         .drag_over::<PathBuf>(|style, _, _, cx| {
                             style.border_color(cx.theme().primary)
                         })
                         .on_drop::<PathBuf>(move |path: &PathBuf, window, cx| {
+                            // A card that stands here already may write the
+                            // same number or link another way.
+                            if here.contains(path) {
+                                return;
+                            }
                             let _ = workspace.update(cx, |workspace, cx| {
+                                let held = workspace.note_property(&here[0], &prop, cx);
                                 workspace.set_note_property(
                                     path.clone(),
                                     &prop,
-                                    value.clone(),
+                                    held.unwrap_or_else(|| seen.clone().into()),
                                     window,
                                     cx,
                                 );
@@ -5941,6 +6022,7 @@ impl Render for BaseView {
                     let workspace = self.workspace.clone();
                     let mut card = v_flex()
                         .id(("kanban-card", gcol * 1000 + cix))
+                        .debug_selector(|| format!("card-{}", stem_of(&path.to_string_lossy())))
                         .gap_0p5()
                         .p_2()
                         .border_1()
@@ -6033,7 +6115,12 @@ impl Render for BaseView {
                     let workspace = self.workspace.clone();
                     let vault_root = self.vault.read(cx).root.clone();
                     let mut fm = computed.prefill.clone();
-                    if let Some(yaml) = lit_to_yaml(&group_lit) {
+                    let yaml = match (&group_lit, written) {
+                        (Lit::Num(_), Some(written)) => Some(written),
+                        (value, _) => lit_to_yaml(value),
+                    };
+                    if let Some(yaml) = yaml {
+                        fm.retain(|(key, _)| *key != prop);
                         fm.push((prop, yaml));
                     }
                     col = col.child(
@@ -6095,7 +6182,7 @@ impl Render for BaseView {
                         let label = if key.is_empty() {
                             no_value(computed.header(gix, lang), lang)
                         } else {
-                            key.to_string()
+                            row.cells[gix].shown()
                         };
                         grid = grid.child(
                             div()
@@ -6266,7 +6353,7 @@ impl Render for BaseView {
                         let label = if key.is_empty() {
                             no_value(computed.header(gix, lang), lang)
                         } else {
-                            key.to_string()
+                            row.cells[gix].shown()
                         };
                         items = items.child(
                             div()
@@ -6437,7 +6524,7 @@ impl Render for BaseView {
                     let label = if row.cells[gix].text.trim().is_empty() {
                         no_value(computed.header(gix, lang), lang)
                     } else {
-                        row.cells[gix].text.clone()
+                        row.cells[gix].shown()
                     };
                     let count = group_counts
                         .get(row.cells[gix].text.as_str())
@@ -6557,7 +6644,9 @@ impl Render for BaseView {
                                         };
                                         let this = this.clone();
                                         sized_cell(
-                                            div().id(("base-cell", ix * 4096 + cix)),
+                                            div()
+                                                .id(("base-cell", ix * 4096 + cix))
+                                                .debug_selector(|| format!("base-cell-{ix}-{cix}")),
                                             &eff_sizes,
                                             cix,
                                         )
@@ -6819,6 +6908,7 @@ impl Render for BaseView {
                                             .on_click(move |_, window, cx| {
                                                 this.update(cx, |view, cx| {
                                                     let view_ix = view.view_ix;
+                                                    view.menu_revision = None;
                                                     view.edit_spec(cx, |doc, cx| {
                                                         doc.remove_base_view_filter(
                                                             view_ix, tix, window, cx,
@@ -7200,6 +7290,7 @@ mod tests {
                 path: PathBuf::from("notes/x.md"),
                 props,
                 link_props: Default::default(),
+                written: Default::default(),
                 file_meta: BTreeMap::new(),
             }],
             BTreeMap::new(),
@@ -7320,12 +7411,14 @@ mod tests {
                 path: PathBuf::from("notes/x.md"),
                 props: x_props,
                 link_props: Default::default(),
+                written: Default::default(),
                 file_meta: BTreeMap::new(),
             },
             RowData {
                 path: PathBuf::from("notes/y.md"),
                 props: y_props,
                 link_props: Default::default(),
+                written: Default::default(),
                 file_meta: BTreeMap::new(),
             },
         ];

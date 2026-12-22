@@ -138,7 +138,7 @@ impl Workspace {
         let ui = Metrics::get(cx);
         let properties = self
             .active_doc()
-            .map(|doc| properties::properties(doc.read(cx).editor.read(cx).value().as_ref()))
+            .map(|doc| properties::written(doc.read(cx).editor.read(cx).value().as_ref()))
             .unwrap_or_default();
         v_flex()
             .w_full()
@@ -162,7 +162,7 @@ impl Workspace {
                     .into_iter()
                     .enumerate()
                     .map(|(ix, (key, value))| {
-                        let value = properties::display_value(&value);
+                        let value = properties::display_value(value.shown());
                         let detail = format!("{key} · {value}");
                         h_flex()
                             .id(("inspector-property", ix))
@@ -486,7 +486,7 @@ impl Workspace {
     }
 
     /// Both columns of panels, one after the other, with a way back to the start.
-    pub(crate) fn panels_page(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn panels_page(&self, cx: &mut Context<Self>) -> Div {
         let ui = Metrics::get(cx);
         v_flex()
             .w_full()
@@ -524,16 +524,16 @@ impl Workspace {
                             })),
                     ),
             )
-            .child(self.panel_section(false, window, cx))
+            .child(self.panel_section(false, cx))
             .child(
-                self.panel_section(true, window, cx)
+                self.panel_section(true, cx)
                     .border_t_1()
                     .border_color(cx.theme().border)
                     .pt_3(),
             )
     }
 
-    fn panel_section(&self, inspector: bool, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn panel_section(&self, inspector: bool, cx: &mut Context<Self>) -> Div {
         let ui = Metrics::get(cx);
         let layout = &self.settings.panel_layout;
         let width = if inspector {
@@ -551,7 +551,7 @@ impl Workspace {
         } else {
             (
                 self.tr("Sidebar", "Sidepanel"),
-                !self.sidebar_hidden(window),
+                !self.sidebar_hidden(),
                 self.tr("Show sidebar", "Vis sidepanel"),
                 self.tr("Sidebar width", "Sidepanelbredde"),
             )

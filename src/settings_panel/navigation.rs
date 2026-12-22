@@ -1,10 +1,13 @@
 //! Search and navigation are local to the settings window. Entries only
 //! identify destinations, so finding a shortcut never dispatches its command.
 use super::*;
-use crate::accessibility::{ActionExt, IconButtonExt};
+use crate::accessibility::ActionExt;
+use crate::actions::{CloseTab, OpenSettings};
+use crate::windows::leave_settings;
 use gpui_kit::assets::IconName;
+use gpui_kit::base::actions::Cancel;
 use gpui_kit::component::input::{Enter, MoveDown, MoveUp};
-use gpui_kit::component::Icon;
+use gpui_kit::component::{Icon, TitleBar};
 
 /// Width of the category column.
 const CATEGORIES: f32 = 200.;
@@ -17,13 +20,13 @@ pub(super) struct Navigation {
     last: Category,
     /// The search text that produced `results`.
     query: String,
-    results: Vec<Target>,
-    selected: usize,
+    pub(super) results: Vec<Target>,
+    pub(super) selected: usize,
     pub(super) scroll: ScrollHandle,
     results_scroll: ScrollHandle,
     focus_control: bool,
     /// Marks where the page begins in tab order.
-    pane: FocusHandle,
+    pub(super) pane: FocusHandle,
 }
 
 impl Navigation {
@@ -109,6 +112,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         self.app_defaults = false;
+        self.hotkey_notice = None;
         self.preview = Default::default();
         self.other_preview = Default::default();
         self.hosted.clear();
@@ -127,7 +131,7 @@ impl SettingsView {
 
     /// Edit the app defaults, or this vault's own choices. `effective` is
     /// what the window uses now.
-    pub(crate) fn set_scope(
+    fn set_scope(
         &mut self,
         app_defaults: bool,
         effective: &Settings,
@@ -150,17 +154,64 @@ impl SettingsView {
         }
     }
 
-    /// The window is already open, for example from a toolbar button.
-    pub(crate) fn go_to(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
-        self.clear_search(window, cx);
-        self.navigate(Some(target), window, cx);
+    /// Text that is still being typed is for the scope on screen.
+    pub(super) fn choose_scope(
+        &mut self,
+        app_defaults: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.app_defaults == app_defaults {
+            return;
+        }
+        self.commit_typed(window, cx);
+        self.focus_search(window, cx);
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let settings = workspace.read(cx).settings().clone();
+        self.set_scope(app_defaults, &settings, window, cx);
+    }
+
+    /// The window is already open. It keeps its scope and what can still be
+    /// cancelled, and without a target its page too.
+    pub(crate) fn reopen(
+        &mut self,
+        target: Option<Target>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match target {
+            Some(target) => {
+                self.clear_search(window, cx);
+                self.navigate(Some(target), window, cx);
+            }
+            None => {
+                self.focus_search(window, cx);
+                // What is typed next replaces an earlier search.
+                self.active_search()
+                    .update(cx, |input, cx| input.select_all(window, cx));
+            }
+        }
+    }
+
+    pub(crate) fn focus_search(&self, window: &mut Window, cx: &mut App) {
+        self.active_search()
+            .update(cx, |input, cx| input.focus(window, cx));
+    }
+
+    /// Bring the keyboard back to this page if it is nowhere on it.
+    pub(crate) fn keep_focus(&self, window: &mut Window, cx: &mut App) {
+        if !self.focus.contains_focused(window, cx) {
+            self.focus_search(window, cx);
+        }
     }
 
     fn searching(&self) -> bool {
         !self.nav.query.is_empty()
     }
 
-    fn categories(&self) -> Vec<Category> {
+    pub(super) fn categories(&self) -> Vec<Category> {
         Category::ALL
             .iter()
             .copied()
@@ -199,7 +250,7 @@ impl SettingsView {
     }
 
     /// Show a page and leave the keyboard where it is.
-    fn show(&mut self, page: Target, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show(&mut self, page: Target, window: &mut Window, cx: &mut Context<Self>) {
         self.set_page(Some(page), false, window, cx);
     }
 
@@ -476,7 +527,7 @@ impl SettingsView {
                 .text_color(cx.theme().muted_foreground)
                 .child(text)
         };
-        let bar = h_flex().flex_none().min_w_0().gap_2();
+        let bar = h_flex().flex_none().min_w_0().ml_auto().gap_2();
         let Some(root) = &self.settings_cache.last_vault else {
             return bar.child(caption(app.into()));
         };
@@ -492,30 +543,57 @@ impl SettingsView {
             name.to_string()
         };
         bar.child(caption(target).max_w(px(180.))).child(
-            scope_tabs(language, &name, self.app_defaults, cx).on_click(cx.listener(
-                |this, &ix: &usize, window, cx| {
-                    if this.app_defaults == (ix == 1) {
-                        return;
-                    }
-                    // Commit a focused folder field in its original scope before switching.
-                    this.active_search()
-                        .update(cx, |input, cx| input.focus(window, cx));
-                    cx.defer_in(window, move |this, window, cx| {
-                        let Some(ws) = this.workspace.upgrade() else {
-                            return;
-                        };
-                        let settings = ws.read(cx).settings().clone();
-                        this.set_scope(ix == 1, &settings, window, cx);
-                    });
-                },
-            )),
+            scope_tabs(language, &name, self.app_defaults, cx).on_click(
+                cx.listener(|this, &ix: &usize, window, cx| this.choose_scope(ix == 1, window, cx)),
+            ),
         )
     }
 
-    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let _ = self
+    /// The window is about to go, by any of its own controls.
+    pub(crate) fn prepare_to_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_typed(window, cx);
+        leave_settings(window, cx);
+    }
+
+    pub(super) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.prepare_to_close(window, cx);
+        window.remove_window();
+    }
+
+    /// Escape first takes off a palette that is tried on, then closes.
+    fn cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
+        let ended = self
             .workspace
-            .update(cx, |ws, cx| ws.close_settings(window, cx));
+            .update(cx, |ws, cx| ws.end_try_on(cx))
+            .unwrap_or_default();
+        if !ended {
+            self.close(window, cx);
+        }
+    }
+
+    /// Named by the vault, to tell the Settings of two workspaces apart.
+    fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let metrics = crate::workspace_design::Metrics::get(cx);
+        TitleBar::new()
+            // The bar's own background is a gradient.
+            .bg(cx.theme().title_bar)
+            .h(metrics.title_height())
+            .border_0()
+            .on_close_window({
+                let view = cx.entity();
+                move |_, window, cx| view.update(cx, |view, cx| view.close(window, cx))
+            })
+            .child(
+                div()
+                    .id("settings-title")
+                    .role(Role::Heading)
+                    .aria_label(self.title.clone())
+                    .min_w_0()
+                    .truncate()
+                    .text_label()
+                    .font_semibold()
+                    .child(self.title.clone()),
+            )
     }
 
     /// The left column: search on top, then every category.
@@ -533,17 +611,8 @@ impl SettingsView {
             .border_color(colors.border)
             .child(
                 div()
-                    .id("settings-title")
-                    .role(Role::Heading)
-                    .px_4()
-                    .pt_3()
-                    .pb_2()
-                    .font_semibold()
-                    .child(language.text("Settings", "Innstillinger")),
-            )
-            .child(
-                div()
                     .px_2()
+                    .pt_3()
                     .pb_2()
                     .capture_action(cx.listener(Self::open_selected))
                     .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
@@ -617,7 +686,7 @@ impl SettingsView {
             )
     }
 
-    /// Names the page, says whose values it edits and closes the window.
+    /// Names the page and says whose values it edits.
     fn header(
         &self,
         settings: &Settings,
@@ -626,7 +695,18 @@ impl SettingsView {
     ) -> impl IntoElement {
         let page = self.nav.page;
         let muted = cx.theme().muted_foreground;
-        let mut title = h_flex().flex_1().min_w_0().gap_1().items_center();
+        let heading = |label: SharedString| {
+            div()
+                .id("settings-page")
+                .debug_selector(|| "settings-page".into())
+                .role(Role::Heading)
+                .aria_label(label.clone())
+                .min_w_0()
+                .truncate()
+                .font_semibold()
+                .child(label)
+        };
+        let mut title = h_flex().flex_auto().min_w_0().gap_1().items_center();
         match page {
             None => {
                 title = title.child(
@@ -649,17 +729,9 @@ impl SettingsView {
                             ),
                     );
                 }
-                if matches!(page, Target::Category(_)) {
-                    title = title.child(
-                        div()
-                            .id("settings-page")
-                            .role(Role::Heading)
-                            .aria_label(category.label(language))
-                            .min_w_0()
-                            .truncate()
-                            .font_semibold()
-                            .child(category.label(language)),
-                    );
+                // Toolbars is a category with one page of the same name.
+                if page.label(language) == category.label(language) {
+                    title = title.child(heading(category.label(language).into()));
                 } else {
                     title = title
                         .child(
@@ -682,26 +754,21 @@ impl SettingsView {
                                 .size_3p5()
                                 .text_color(muted),
                         )
-                        .child(
-                            div()
-                                .id("settings-page")
-                                .role(Role::Heading)
-                                .aria_label(page.label(language))
-                                .min_w_0()
-                                .truncate()
-                                .font_semibold()
-                                .child(page.label(language)),
-                        );
+                        .child(heading(page.label(language).into()));
                 }
             }
         }
+        // The scope moves below the page's name when both do not fit.
         h_flex()
             .w_full()
-            .h(px(46.))
+            .min_h(px(46.))
             .flex_none()
+            .flex_wrap()
             .pl_5()
             .pr_3()
-            .gap_3()
+            .py_1()
+            .gap_x_3()
+            .gap_y_1()
             .items_center()
             .border_b_1()
             .border_color(cx.theme().border)
@@ -710,14 +777,23 @@ impl SettingsView {
                 page.is_none_or(|page| page.has_scope_selector(settings)),
                 |header| header.child(self.scope_bar(language, cx)),
             )
-            .child(
-                Button::new("close-settings")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Close)
-                    .named_icon(language.text("Close settings", "Lukk innstillinger"))
-                    .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
-            )
+    }
+
+    /// Take back what this visit changed that can be seen.
+    pub(super) fn cancel_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let (Some(root), Some(ws)) = (self.shortcut_root(), self.workspace.upgrade()) {
+            let mut app = cx.global::<WindowManager>().settings.clone();
+            if self.preview.restore_vault(&mut app, &root)
+                && !ws.update(cx, |ws, cx| ws.save_app_defaults(app, cx))
+            {
+                return;
+            }
+        }
+        let preview = std::mem::take(&mut self.preview);
+        self.apply_patch(cx, |s| preview.restore(s), window, false);
+        self.preview = Default::default();
+        self.focus_search(window, cx);
+        cx.notify();
     }
 
     fn preview_bar(&self, language: Language, cx: &mut Context<Self>) -> impl IntoElement {
@@ -735,24 +811,7 @@ impl SettingsView {
                     .small()
                     .ghost()
                     .label(language.text("Cancel preview", "Avbryt forhåndsvisning"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if let (Some(root), Some(ws)) =
-                            (this.shortcut_root(), this.workspace.upgrade())
-                        {
-                            let mut app = cx.global::<WindowManager>().settings.clone();
-                            if this.preview.restore_vault(&mut app, &root)
-                                && !ws.update(cx, |ws, cx| ws.save_app_defaults(app, cx))
-                            {
-                                return;
-                            }
-                        }
-                        let preview = std::mem::take(&mut this.preview);
-                        this.apply_patch(cx, |s| preview.restore(s), window, false);
-                        this.preview = Default::default();
-                        this.active_search()
-                            .update(cx, |input, cx| input.focus(window, cx));
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(|this, _, window, cx| this.cancel_preview(window, cx))),
             )
             .child(
                 Button::new("settings-keep")
@@ -770,7 +829,7 @@ impl SettingsView {
 
 /// Step from the edge of the page to its first control. A hosted page mounts
 /// a frame or two after it is asked for, and stepping past an empty page
-/// would land on the title bar behind the window. Hold the keyboard on the
+/// would wrap around to the categories. Hold the keyboard on the
 /// page until there is a control to give it to.
 fn enter_page(pane: FocusHandle, tries: u8, window: &mut Window, cx: &mut App) {
     pane.focus(window, cx);
@@ -793,6 +852,14 @@ impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = self.studio_settings(cx).unwrap_or_default();
         let language = settings.language;
+        // A segmented control marks its choice where the words were last time.
+        // When they change, draw once more. Nothing else would do it in a
+        // window that is not in front.
+        let words = (language, window.rem_size());
+        if self.words.replace(words).is_some_and(|last| last != words) {
+            let view = cx.entity_id();
+            window.on_next_frame(move |_, cx| cx.notify(view));
+        }
         if std::mem::take(&mut self.nav.focus_control) {
             // Wait until the page has mounted, then step from its edge to the
             // first control. The categories sit between the search and the page.
@@ -812,6 +879,12 @@ impl Render for SettingsView {
                 }
             });
         }
+        let page = self
+            .nav
+            .page
+            .map_or(language.text("Results", "Treff"), |page| {
+                page.label(language)
+            });
         let pane = v_flex()
             .flex_1()
             .min_w_0()
@@ -820,6 +893,9 @@ impl Render for SettingsView {
             .child(
                 v_flex()
                     .id("settings-pane")
+                    // It holds the keyboard until the page has a control.
+                    .role(Role::Group)
+                    .aria_label(page)
                     .track_focus(&self.nav.pane)
                     .flex_1()
                     .min_h_0()
@@ -854,10 +930,39 @@ impl Render for SettingsView {
             .when(self.preview.active(), |view| {
                 view.child(self.preview_bar(language, cx))
             });
-        h_flex()
+        // Behind this window the workspace may not be seen.
+        let problem = window
+            .is_window_active()
+            .then(|| self.workspace.update(cx, |ws, cx| ws.problem_card(cx)).ok())
+            .flatten()
+            .flatten();
+        v_flex()
+            .id("settings")
+            .role(Role::Group)
+            .aria_label(self.title.clone())
+            .relative()
             .size_full()
-            .items_start()
-            .child(self.sidebar(language, cx))
-            .child(pane)
+            .bg(cx.theme().background)
+            .track_focus(&self.focus)
+            .key_context("RistaSettings")
+            // A shortcut being recorded may be one of these.
+            .when(self.recording.is_none(), |root| {
+                root.on_action(cx.listener(Self::cancel))
+                    .on_action(cx.listener(|this, _: &CloseTab, window, cx| this.close(window, cx)))
+                    .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                        this.focus_search(window, cx)
+                    }))
+            })
+            .child(self.title_bar(cx))
+            .child(
+                h_flex()
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .items_start()
+                    .child(self.sidebar(language, cx))
+                    .child(pane),
+            )
+            .children(problem)
     }
 }

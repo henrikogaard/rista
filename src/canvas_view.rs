@@ -629,6 +629,10 @@ pub(crate) struct CanvasView {
     bounds: std::rc::Rc<Cell<Bounds<Pixels>>>,
     pinch_hitbox: std::rc::Rc<Cell<Option<gpui::HitboxId>>>,
     drag: Option<Drag>,
+    /// Where the button went down, and whether the drag has left that place.
+    /// Letting go then ends the drag, and is no click on what lies there.
+    pressed_at: Point<Pixels>,
+    dragged: bool,
     snap_drag: bool,
     context_position: Option<(i64, i64)>,
     /// The card under the last right-click, which the menu then acts on.
@@ -741,6 +745,8 @@ impl CanvasView {
             bounds: std::rc::Rc::new(Cell::new(Bounds::default())),
             pinch_hitbox: std::rc::Rc::new(Cell::new(None)),
             drag: None,
+            pressed_at: Point::default(),
+            dragged: false,
             snap_drag: true,
             context_position: None,
             context_card: None,
@@ -2692,6 +2698,11 @@ impl CanvasView {
                 }),
             )
     }
+    /// A hand that shakes moves a pixel or two and still clicks.
+    fn follow_drag(&mut self, position: Point<Pixels>) {
+        self.dragged |= self.drag.is_some() && (position - self.pressed_at).magnitude() > 2.;
+    }
+
     fn move_delta(&self, ids: &[String], dx: f64, dy: f64) -> (i64, i64) {
         if !self.snap_drag || (dx == 0. && dy == 0.) {
             return (dx.round() as i64, dy.round() as i64);
@@ -2767,6 +2778,7 @@ impl CanvasView {
         let selected = self.selected.contains(id);
         let mut card = div()
             .id(id.to_string())
+            .debug_selector(|| format!("card-{id}"))
             .absolute()
             .left(px(self.world_to_screen(geometry.x as f64)))
             .top(px(self.world_to_screen_y(geometry.y as f64)))
@@ -2811,6 +2823,7 @@ impl CanvasView {
                             Some(&self.preview_context),
                             false,
                         ))
+                        .on_link_click(crate::preview::follow_link(&self.workspace))
                         .selectable(true)
                         .scrollable(true),
                 );
@@ -2873,6 +2886,7 @@ impl CanvasView {
                             Some(&preview_context),
                             false,
                         ))
+                        .on_link_click(crate::preview::follow_link(&self.workspace))
                         .selectable(true)
                         .scrollable(true),
                 );
@@ -3735,7 +3749,12 @@ impl Render for CanvasView {
                     }
                 }),
             )
+            .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, _| {
+                this.pressed_at = event.position;
+                this.dragged = false;
+            }))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                this.follow_drag(event.position);
                 this.snap_drag = !event.modifiers.alt;
                 let Some(drag) = this.drag.clone() else {
                     return;
@@ -3796,9 +3815,13 @@ impl Render for CanvasView {
                     }
                 }),
             )
-            .on_mouse_up(
-                MouseButton::Left,
+            // Before a link in a card can keep the event to itself.
+            .capture_any_mouse_up(
                 cx.listener(|this, event: &MouseUpEvent, window, cx| {
+                    this.follow_drag(event.position);
+                    if event.button != MouseButton::Left {
+                        return;
+                    }
                     this.snap_drag = !event.modifiers.alt;
                     match take_finished_drag(&mut this.drag) {
                         Some(FinishedDrag::Edge { from_id }) => {
@@ -3896,6 +3919,7 @@ impl Render for CanvasView {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     this.drag = None;
+                    this.dragged = false;
                     cx.notify();
                 }),
             )
@@ -3903,6 +3927,7 @@ impl Render for CanvasView {
                 MouseButton::Middle,
                 cx.listener(|this, _, _, cx| {
                     this.drag = None;
+                    this.dragged = false;
                     cx.notify();
                 }),
             )
@@ -4040,6 +4065,32 @@ impl Render for CanvasView {
                             .border_color(theme.primary),
                     )
                 },
+            )
+            // Drawn last, so it hears of the release before the cards do.
+            .child(
+                gpui::canvas(|_, _, _| {}, {
+                    let view = cx.entity();
+                    move |_, _, window, _| {
+                        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                            if !phase.bubble() || event.button == MouseButton::Right {
+                                return;
+                            }
+                            let dragged = view.update(cx, |this, cx| {
+                                let dragged = std::mem::take(&mut this.dragged);
+                                if dragged {
+                                    // The middle button has not let go yet.
+                                    this.drag = None;
+                                    cx.notify();
+                                }
+                                dragged
+                            });
+                            if dragged {
+                                crate::preview::keep_click(window, cx);
+                            }
+                        });
+                    }
+                })
+                .absolute(),
             )
             // One menu for the whole board. A menu on each card as well would
             // open underneath this one.

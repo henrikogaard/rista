@@ -109,6 +109,51 @@ fn localized_name_keeps_saved_sort_keys_and_custom_headers() {
 }
 
 #[test]
+fn a_number_is_shown_as_written_and_sorted_as_a_number() {
+    use crate::settings::Language::English;
+    let mut f = Fixture::new("written-numbers");
+    f.write("A.md", "---\nversion: 1.10\n---\n");
+    f.write("B.md", "---\nversion: 1.9\nlist: [1.0, sea]\n---\n");
+    f.write("C.md", "---\nversion: 1.1\n---\n");
+    f.write("D.md", "---\nversion: 0x10\n---\n");
+    let shown = |table: &Computed| -> Vec<Vec<String>> {
+        let cells = |row: &super::Row| row.cells.iter().map(super::Cell::shown).collect();
+        table.rows.iter().map(cells).collect()
+    };
+    let table = f.run(&parse_spec(
+        "formulas: {twice: 'version * 2'}\nviews: [{order: [version, note.version, list, formula.twice], sort: [{property: version}, {property: file.name}]}]",
+    ));
+    assert_eq!(
+        shown(&table),
+        [
+            ["1.10", "1.10", "", "2.2"],
+            ["1.1", "1.1", "", "2.2"],
+            ["1.9", "1.9", "1.0, sea", "3.8"],
+            ["0x10", "0x10", "", "32"],
+        ]
+    );
+    // Both are found as they are written and as the number they are.
+    for (row, query) in [
+        (0, "1.10"),
+        (0, "version=1.1"),
+        (1, "version=1.10"),
+        (0, "version~1.10"),
+    ] {
+        let row = &table.rows[row];
+        assert!(
+            super::search_term_match(row, &table, query, English),
+            "{query}"
+        );
+    }
+    let table = f.run(&parse_spec(
+        "views: [{order: [version], filters: 'version == 1.1', sort: [{property: file.name}]}]",
+    ));
+    assert_eq!(shown(&table), [["1.10"], ["1.1"]]);
+    // One group for one number.
+    assert_eq!(table.rows[0].cells[0].text, table.rows[1].cells[0].text);
+}
+
+#[test]
 fn unsupported_definitions_never_show_partial_rows() {
     let mut f = Fixture::new("invalid");
     f.write("A.md", "---\nscore: 3\n---\n");

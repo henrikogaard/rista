@@ -207,17 +207,21 @@ fallback such as Menlo.
   `question` for confirmations, `picker_row` for choices, `switch_row` for
   on and off, `facts` for a command or a folder, and `empty_state` for
   nothing yet. Write paths with `~`.
-- **Settings** — one window in the middle of the workspace, at most 940 by
-  660, with the categories on the left and one page on the right. A feature
-  that needs preferences adds an entry to `src/settings_panel/catalog.rs` and
-  draws its rows on that page, never in a preferences dialog of its own.
-  Short prompts (a name, a confirmation) and the theme gallery and editor
-  open above Settings and hand the keyboard back to it. A row
+- **Settings** — a window of its own beside the workspace, 940 by 700 at
+  first and never under 680 by 440, with the categories on the left and one
+  page on the right. It wears the palette, density and text size of its
+  workspace and names the vault in its title. A feature that needs
+  preferences adds an entry to `src/settings_panel/catalog.rs` and draws its
+  rows on that page, never in a preferences dialog of its own. The page must
+  hold up while the workspace changes beside it. Never dim or block the
+  workspace. The theme gallery is a page. Short prompts (a name, a
+  confirmation) and the theme editor open above the page and hand the
+  keyboard back to it. A row
   reads name on the left and control on the right. Put a sentence of help
   under the name with `described`. A page too large for a row opens in place
   with `page_link`, and the header then shows its category in front. Scope
-  headings say who a choice applies to: this vault, this window, the active
-  pane or all vaults.
+  headings say who a choice applies to: this vault, the workspace window,
+  the active pane or all vaults.
 - **Dates** — `DateField` in `src/date_field.rs`: type a date in words or
   digits, or click a day. Never ask for a typed date alone.
 - **Menus** — build rows with `menu_row`: an icon, a short name and the
@@ -310,6 +314,7 @@ than an ornament. Warm paper and ink keep it legible in both app themes.
 |---|---|
 | [`public/icon.svg`](public/icon.svg) | Master app icon, warm paper tile |
 | [`public/icon.png`](public/icon.png) | 1024 × 1024 transparent PNG used by the macOS bundle |
+| [`windows/rista.ico`](windows/rista.ico) | The same icon at 16 to 256 px, for `rista.exe` and its installer |
 | [`rista-icon-dark.svg`](public/logos/rista-icon-dark.svg) | Alternate dark tile; not an automatic OS appearance switch |
 | [`rista-mark.svg`](public/logos/rista-mark.svg) | Ink mark on a light background |
 | [`rista-mark-light.svg`](public/logos/rista-mark-light.svg) | Paper mark on a dark background |
@@ -323,10 +328,12 @@ than an ornament. Warm paper and ink keep it legible in both app themes.
   extra runic details. The icon's small offset shadow is not UI chrome.
 - The original brand artwork is covered by the repository's [MIT license](LICENSE).
 
-After editing the master SVG, regenerate the committed app PNG on macOS:
+After editing the master SVG, regenerate the committed app PNG and the
+Windows icon on macOS:
 
 ```bash
 sips -s format png public/icon.svg --out public/icon.png
+python3 scripts/windows-icon.py
 ```
 
 The bundle script creates a full macOS iconset from that PNG. Inspect the

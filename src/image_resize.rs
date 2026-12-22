@@ -79,6 +79,11 @@ impl ImagePreview {
         true
     }
 
+    /// The widest an image may be drawn, once the text column is measured.
+    pub(crate) fn max_width(&self) -> Option<Pixels> {
+        self.max_width.lock().ok().and_then(|width| *width)
+    }
+
     pub(crate) fn anchor(&self, preview: Range<usize>, rendered: &str) -> Option<ResizeAnchor> {
         let index = self
             .spans
@@ -211,6 +216,7 @@ impl Render for ResizeImage {
             }
             _ => "Drag to resize. Shift: free resize. Double-click: reset.",
         };
+        let image = img(crate::preview::image_source(&self.url));
         div()
             .id("resizable-image")
             .track_focus(&self.focus)
@@ -232,7 +238,7 @@ impl Render for ResizeImage {
                 }
             }))
             .child(
-                img(crate::preview::image_source(&self.url))
+                crate::preview::with_image_note(image, &self.url, self.language, cx)
                     .max_w_full()
                     .when_some(max_width, |image, width| image.max_w(width))
                     .when_some(size, |image, (width, height)| {

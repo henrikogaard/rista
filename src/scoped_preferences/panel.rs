@@ -6,7 +6,7 @@ use crate::properties::frontmatter_cssclasses;
 use crate::settings::{Language, Settings};
 use crate::settings_panel::{field_page, Category, Target};
 use crate::style_snippets::StyleSnippetCatalog;
-use crate::windows::{save_preferences, WindowManager};
+use crate::windows::{save_preferences, workspace_window, WindowManager};
 use crate::workspace_design::TypeScale as _;
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -15,6 +15,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use std::ops::Range;
 use std::path::PathBuf;
 
 pub(super) struct Row {
@@ -31,9 +32,38 @@ struct Panel {
     original: Vec<String>,
     selected: Vec<String>,
     options: Vec<String>,
+    note_message: Option<NoteMessage>,
     show_app: bool,
     expanded: bool,
     error: Option<&'static str>,
+    _workspace: Option<Subscription>,
+    _document: Option<Subscription>,
+}
+
+/// How saving classes went, by the name of the note.
+#[derive(Clone, Debug, PartialEq)]
+enum NoteMessage {
+    Saved(String),
+    Changed(String),
+    Unsafe(String),
+}
+
+impl NoteMessage {
+    fn text(&self, language: Language) -> String {
+        match self {
+            Self::Saved(note) => {
+                language.pick(format!("Saved in {note}."), format!("Lagret i {note}."))
+            }
+            Self::Changed(note) => language.pick(
+                format!("The classes in {note} have changed. Check them and save again."),
+                format!("Klassene i {note} er endret. Se over og lagre på nytt."),
+            ),
+            Self::Unsafe(note) => language.pick(
+                format!("Cannot safely edit {note}. Check its frontmatter and any conflict."),
+                format!("Kan ikke endre {note} trygt. Sjekk metadataene og eventuelle konflikter."),
+            ),
+        }
+    }
 }
 
 fn root(workspace: &WeakEntity<Workspace>, cx: &App) -> Option<PathBuf> {
@@ -51,24 +81,40 @@ pub(crate) fn panel(workspace: WeakEntity<Workspace>, cx: &mut App) -> AnyView {
     cx.new(|cx| Panel::new(workspace, cx)).into()
 }
 
+/// The note in front, when its classes can be changed.
+fn note_in_front(workspace: &Workspace, cx: &App) -> Option<Entity<Document>> {
+    workspace
+        .active_doc()
+        .filter(|doc| {
+            let doc = doc.read(cx);
+            matches!(
+                crate::file_preview::extension(&doc.path).as_str(),
+                "md" | "markdown"
+            ) && !doc.is_read_only()
+                && !doc.conflict
+        })
+        .cloned()
+}
+
+fn note_name(doc: &Document) -> String {
+    let name = doc.path.file_name().unwrap_or_default();
+    name.to_string_lossy().into_owned()
+}
+
+/// Where an offset in the note ends up once `edited` holds `len` bytes.
+fn shifted(at: usize, edited: &Range<usize>, len: usize) -> usize {
+    if at < edited.start {
+        at
+    } else if at >= edited.end {
+        at - edited.len() + len
+    } else {
+        at.min(edited.start + len)
+    }
+}
+
 impl Panel {
     fn new(workspace: WeakEntity<Workspace>, cx: &mut Context<Self>) -> Self {
         let root = root(&workspace, cx);
-        let document = workspace
-            .upgrade()
-            .and_then(|ws| ws.read(cx).active_doc().cloned())
-            .filter(|doc| {
-                let doc = doc.read(cx);
-                matches!(
-                    crate::file_preview::extension(&doc.path).as_str(),
-                    "md" | "markdown"
-                ) && !doc.is_read_only()
-                    && !doc.conflict
-            });
-        let original = document
-            .as_ref()
-            .map(|doc| frontmatter_cssclasses(doc.read(cx).editor.read(cx).value().as_ref()))
-            .unwrap_or_default();
         let mut options = vec!["wide".into(), "narrow".into(), "readable".into()];
         options.extend(
             cx.global::<StyleSnippetCatalog>()
@@ -78,52 +124,157 @@ impl Panel {
                 .filter(|s| !s.contains([',', '\n']) && !s.contains(char::is_whitespace))
                 .cloned(),
         );
-        let show_app = workspace
-            .upgrade()
+        let owner = workspace.upgrade();
+        let show_app = owner
+            .as_ref()
             .is_some_and(|ws| ws.read(cx).editing_app_defaults(cx));
-        Self {
+        let mut panel = Self {
+            _workspace: owner.map(|ws| cx.observe(&ws, |this, _, cx| this.follow(cx))),
+            _document: None,
             workspace,
             show_app,
             expanded: false,
             root,
-            document,
-            selected: original.clone(),
-            original,
+            document: None,
+            selected: Vec::new(),
+            original: Vec::new(),
             options,
+            note_message: None,
             error: None,
+        };
+        panel.follow(cx);
+        panel
+    }
+
+    /// Classes chosen here and not saved in the note.
+    fn staged(&self) -> bool {
+        self.selected.len() != self.original.len()
+            || self.selected.iter().any(|c| !self.original.contains(c))
+    }
+
+    fn note_is_open(&self, cx: &App) -> bool {
+        let workspace = self.workspace.upgrade();
+        self.document
+            .as_ref()
+            .zip(workspace.as_ref())
+            .is_some_and(|(note, ws)| ws.read(cx).open_docs().any(|doc| doc == note))
+    }
+
+    /// Show the note in front. Staged classes stay with the note they were
+    /// chosen for, also when it is closed and opened again.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let workspace = workspace.read(cx);
+        let staged = self.staged();
+        let next = match self.document.as_ref().filter(|_| staged) {
+            Some(note) if workspace.open_docs().any(|doc| doc == note) => return,
+            Some(note) => {
+                let path = &note.read(cx).path;
+                let again = workspace
+                    .open_docs()
+                    .find(|doc| doc.read(cx).path == *path)
+                    .cloned();
+                if again.is_none() {
+                    return cx.notify();
+                }
+                again
+            }
+            None => note_in_front(workspace, cx),
+        };
+        if next == self.document {
+            return;
+        }
+        self._document = next.as_ref().map(|doc| {
+            cx.observe(doc, |this, _, cx| {
+                this.follow(cx);
+                this.read_classes(cx);
+            })
+        });
+        self.document = next;
+        if !staged {
+            self.note_message = None;
+            self.read_classes(cx);
+        }
+        cx.notify();
+    }
+
+    /// Keep up with classes written in the note until some are staged here.
+    fn read_classes(&mut self, cx: &mut Context<Self>) {
+        if self.staged() {
+            return;
+        }
+        let classes = self.document.as_ref().map(|doc| {
+            let text = doc.read(cx).editor.read(cx).value();
+            frontmatter_cssclasses(&text)
+        });
+        let classes = classes.unwrap_or_default();
+        if classes != self.original || classes != self.selected {
+            self.selected = classes.clone();
+            self.original = classes;
+            cx.notify();
         }
     }
 
-    fn save_style(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(doc) = &self.document else { return };
-        let Some(ws) = self.workspace.upgrade() else {
+    fn stage(&mut self, change: impl FnOnce(&mut Self), cx: &mut Context<Self>) {
+        change(self);
+        self.note_message = None;
+        // Nothing is staged when the last choice is taken back.
+        self.follow(cx);
+        cx.notify();
+    }
+
+    fn save_style(&mut self, cx: &mut Context<Self>) {
+        let Some(doc) = self.document.clone().filter(|_| self.note_is_open(cx)) else {
             return;
         };
-        let message = ws.read(cx).language().text(
-            "Cannot safely edit this note. Check the frontmatter and reopen preferences.",
-            "Kan ikke endre notatet trygt. Sjekk metadataene og åpne innstillingene på nytt.",
-        );
+        let name = note_name(doc.read(cx));
         let editor = doc.read(cx).editor.clone();
         let text = editor.read(cx).value();
-        let edit = classes::edit(&text, &self.selected).filter(|_| {
-            ws.read(cx).active_doc() == Some(doc)
-                && !doc.read(cx).conflict
-                && !doc.read(cx).is_read_only()
-                && self.original == frontmatter_cssclasses(&text)
-        });
-        if let Some((range, replacement)) = edit {
-            editor.update(cx, |editor, cx| {
-                editor.set_selected_range(range, cx);
-                editor.replace(replacement, window, cx);
-            });
-            // The page stays open and now matches the note.
-            self.original = self.selected.clone();
-            self.error = None;
-            cx.notify();
-        } else {
-            self.error = Some(message);
-            cx.notify();
+        let edit = classes::edit(&text, &self.selected)
+            .filter(|_| !doc.read(cx).conflict && !doc.read(cx).is_read_only());
+        let Some((range, replacement)) = edit else {
+            self.note_message = Some(NoteMessage::Unsafe(name));
+            return cx.notify();
+        };
+        let written = frontmatter_cssclasses(&text);
+        if written != self.original {
+            self.selected = classes::rebase(&self.original, &self.selected, &written);
+            self.original = written;
+            // The same classes may have been written there in the meantime.
+            self.follow(cx);
+            self.note_message = self.staged().then_some(NoteMessage::Changed(name));
+            return cx.notify();
         }
+        // The note is in the other window, and an edit there is made with it.
+        let edited = workspace_window(&self.workspace, cx).is_some_and(|window| {
+            window
+                .update(cx, |_, window, cx| {
+                    editor.update(cx, |editor, cx| {
+                        let selection = editor.selected_range();
+                        let moved = |at| shifted(at, &range, replacement.len());
+                        let selection = moved(selection.start)..moved(selection.end);
+                        editor.set_selected_range(range.clone(), cx);
+                        editor.replace(replacement, window, cx);
+                        // Writing goes on where it was, not in the metadata.
+                        editor.set_selected_range(selection, cx);
+                    })
+                })
+                .is_ok()
+        });
+        if !edited {
+            self.note_message = Some(NoteMessage::Unsafe(name));
+            return cx.notify();
+        }
+        // The page stays open and now matches the note.
+        self.original = self.selected.clone();
+        self.note_message = None;
+        self.follow(cx);
+        if self.document.as_ref() != Some(&doc) {
+            self.note_message = Some(NoteMessage::Saved(name));
+        }
+        cx.notify();
     }
 
     /// The page that changes a group of rows. This page gives way to it.
@@ -203,6 +354,7 @@ impl Panel {
     }
 
     fn style_section(&self, doc: &Document, language: Language, cx: &Context<Self>) -> Div {
+        let open = self.note_is_open(cx);
         let mut choices = h_flex().gap_1().flex_wrap();
         for (index, name) in self.options.iter().enumerate() {
             let selected = self.selected.contains(name);
@@ -217,8 +369,10 @@ impl Panel {
                     .label(label)
                     .selected(selected)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        classes::toggle(&mut this.selected, &this.options[index]);
-                        cx.notify();
+                        this.stage(
+                            |this| classes::toggle(&mut this.selected, &this.options[index]),
+                            cx,
+                        )
                     })),
             );
         }
@@ -249,13 +403,7 @@ impl Panel {
                             .min_w_0()
                             .truncate()
                             .text_color(cx.theme().muted_foreground)
-                            .child(
-                                doc.path
-                                    .file_name()
-                                    .unwrap_or_default()
-                                    .to_string_lossy()
-                                    .into_owned(),
-                            ),
+                            .child(note_name(doc)),
                     ),
             )
             .child(
@@ -275,21 +423,35 @@ impl Panel {
                             .ghost()
                             .label(language.text("Reset note style", "Tilbakestill notatstil"))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.selected.retain(|c| !this.options.contains(c));
-                                cx.notify();
+                                this.stage(
+                                    |this| this.selected.retain(|c| !this.options.contains(c)),
+                                    cx,
+                                )
                             })),
                     )
                     .child(
                         Button::new("save-note-style")
                             .small()
                             .primary()
-                            .disabled(self.selected == self.original)
+                            .disabled(!self.staged() || !open)
                             .label(language.text("Save classes to note", "Lagre klasser i notatet"))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.save_style(window, cx)),
-                            ),
+                            .on_click(cx.listener(|this, _, _, cx| this.save_style(cx))),
                     ),
             )
+            .when(!open, |section| {
+                let note = note_name(doc);
+                let text = language.pick(
+                    format!("Open {note} again to save its classes."),
+                    format!("Åpne {note} igjen for å lagre klassene."),
+                );
+                section.child(
+                    div()
+                        .id("note-closed")
+                        .role(Role::Status)
+                        .aria_label(text.clone())
+                        .child(text),
+                )
+            })
     }
 }
 
@@ -440,10 +602,8 @@ impl Render for Panel {
         let language = app.language;
         let mut view = v_flex().gap_3().flex_none().text_label();
         if root(&self.workspace, cx) != self.root {
-            return view.child(language.text(
-                "Vault changed. Reopen preferences.",
-                "Hvelvet er endret. Åpne innstillingene på nytt.",
-            ));
+            // Settings make the page again for the new vault.
+            return view;
         }
         let target = if self.show_app {
             None
@@ -594,10 +754,24 @@ impl Render for Panel {
                     .children(Self::grouped(vault_rows, "vault-page", app, cx)),
             );
         }
-        if !self.show_app || self.root.is_none() {
-            if let Some(doc) = &self.document {
-                view = view.child(section().child(self.style_section(doc.read(cx), language, cx)));
-            }
+        let note = self.document.as_ref();
+        let message = self.note_message.as_ref();
+        if (note.is_some() || message.is_some()) && (!self.show_app || self.root.is_none()) {
+            view = view.child(
+                section()
+                    .children(note.map(|doc| self.style_section(doc.read(cx), language, cx)))
+                    .children(message.map(|message| {
+                        let text = message.text(language);
+                        div()
+                            .id("note-style-message")
+                            .role(Role::Status)
+                            .aria_label(text.clone())
+                            .when(!matches!(message, NoteMessage::Saved(_)), |line| {
+                                line.text_color(cx.theme().danger)
+                            })
+                            .child(text)
+                    })),
+            );
         }
         if !app_rows.is_empty() {
             let label = if target.is_some() {
@@ -619,8 +793,252 @@ impl Render for Panel {
 
 #[cfg(test)]
 mod tests {
-    use super::{typography_summary, value_label, Language};
+    use super::{classes, note_name, shifted, typography_summary, value_label};
+    use super::{Language, NoteMessage, Panel};
+    use crate::actions::CloseTab;
+    use crate::app::Workspace;
+    use crate::document::Document;
+    use crate::headless::{open_note, open_settings, start};
+    use crate::settings::Settings;
+    use gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext};
     use serde_json::json;
+    use std::path::PathBuf;
+
+    /// The page in Settings, beside a vault with two notes and `Note.md` in front.
+    struct Beside {
+        folder: tempfile::TempDir,
+        root: PathBuf,
+        window: AnyWindowHandle,
+        workspace: Entity<Workspace>,
+        settings: AnyWindowHandle,
+        page: Entity<Panel>,
+    }
+
+    impl Beside {
+        fn new(note: &str, cx: &mut TestAppContext) -> Self {
+            let folder = tempfile::tempdir().unwrap();
+            let root = folder.path().canonicalize().unwrap();
+            std::fs::write(root.join("Note.md"), note).unwrap();
+            let other = "---\ncssclasses: [narrow]\n---\nTwo.\n";
+            std::fs::write(root.join("Other.md"), other).unwrap();
+            start(&Settings::default(), cx);
+            let record = open_note(&root, "Note.md", cx);
+            let settings = open_settings(record.id, cx);
+            let workspace = record.workspace.upgrade().unwrap();
+            let page = cx
+                .update_window(settings, |_, _, cx| {
+                    cx.new(|cx| Panel::new(workspace.downgrade(), cx))
+                })
+                .unwrap();
+            Self {
+                folder,
+                root,
+                window: record.window,
+                workspace,
+                settings,
+                page,
+            }
+        }
+
+        /// Bring a note to the front.
+        fn front(&self, note: &str, cx: &mut TestAppContext) -> Entity<Document> {
+            let path = self.root.join(note);
+            cx.update_window(self.window, |_, window, cx| {
+                self.workspace
+                    .update(cx, |ws, cx| ws.open_document_pub(path, window, cx))
+            })
+            .unwrap();
+            cx.run_until_parked();
+            self.note(cx)
+        }
+
+        fn note(&self, cx: &TestAppContext) -> Entity<Document> {
+            self.workspace
+                .read_with(cx, |ws, _| ws.active_doc().unwrap().clone())
+        }
+
+        fn write(&self, note: &Entity<Document>, text: &str, new: &str, cx: &mut TestAppContext) {
+            cx.update_window(self.window, |_, window, cx| {
+                let editor = note.read(cx).editor.clone();
+                editor.update(cx, |editor, cx| {
+                    let start = editor.value().find(text).unwrap();
+                    editor.set_selected_range(start..start + text.len(), cx);
+                    editor.replace(new.to_owned(), window, cx);
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+
+        fn choose(&self, class: &str, cx: &mut TestAppContext) {
+            self.page.update(cx, |page, cx| {
+                page.stage(|page| classes::toggle(&mut page.selected, class), cx)
+            });
+            cx.run_until_parked();
+        }
+
+        fn save(&self, cx: &mut TestAppContext) -> Option<NoteMessage> {
+            cx.update_window(self.settings, |_, _, cx| {
+                self.page.update(cx, |page, cx| page.save_style(cx))
+            })
+            .unwrap();
+            cx.run_until_parked();
+            self.page.read_with(cx, |page, _| page.note_message.clone())
+        }
+
+        /// The note the page is about, what it holds and what is chosen.
+        fn shown(&self, cx: &TestAppContext) -> (String, Vec<String>, Vec<String>) {
+            self.page.read_with(cx, |page, cx| {
+                let note = page.document.as_ref().map(|doc| note_name(doc.read(cx)));
+                (
+                    note.unwrap_or_default(),
+                    page.original.clone(),
+                    page.selected.clone(),
+                )
+            })
+        }
+    }
+
+    fn text(note: &Entity<Document>, cx: &TestAppContext) -> String {
+        note.read_with(cx, |doc, cx| doc.editor.read(cx).value().to_string())
+    }
+
+    fn of(note: &str, original: &[&str], selected: &[&str]) -> (String, Vec<String>, Vec<String>) {
+        let list = |classes: &[&str]| classes.iter().map(|class| class.to_string()).collect();
+        (note.to_owned(), list(original), list(selected))
+    }
+
+    #[gpui_kit::test]
+    fn a_note_gets_its_classes_from_the_page_in_settings(cx: &mut TestAppContext) {
+        let beside = Beside::new("One line.\n", cx);
+        let note = beside.note(cx);
+        beside.choose("wide", cx);
+        assert_eq!(beside.save(cx), None);
+        assert!(text(&note, cx).starts_with("---\n") && text(&note, cx).contains("wide"));
+        assert!(text(&note, cx).ends_with("One line.\n"));
+        assert!(note.read_with(cx, |doc, _| doc.dirty));
+        assert_eq!(beside.shown(cx), of("Note.md", &["wide"], &["wide"]));
+    }
+
+    #[gpui_kit::test]
+    fn note_style_follows_the_note_in_front(cx: &mut TestAppContext) {
+        let beside = Beside::new("One line.\n", cx);
+        assert_eq!(beside.shown(cx), of("Note.md", &[], &[]));
+        let other = beside.front("Other.md", cx);
+        assert_eq!(beside.shown(cx), of("Other.md", &["narrow"], &["narrow"]));
+        // Classes written in the note show here too.
+        beside.write(&other, "narrow", "readable", cx);
+        assert_eq!(
+            beside.shown(cx),
+            of("Other.md", &["readable"], &["readable"])
+        );
+        // A choice taken back leaves nothing to keep.
+        beside.choose("wide", cx);
+        beside.choose("readable", cx);
+        beside.front("Note.md", cx);
+        assert_eq!(beside.shown(cx), of("Note.md", &[], &[]));
+        cx.dispatch_action(beside.window, CloseTab);
+        cx.run_until_parked();
+        assert_eq!(beside.shown(cx).0, "Other.md");
+    }
+
+    #[gpui_kit::test]
+    fn staged_classes_stay_with_their_note(cx: &mut TestAppContext) {
+        let beside = Beside::new("One line.\n", cx);
+        let note = beside.note(cx);
+        beside.choose("wide", cx);
+        let other = beside.front("Other.md", cx);
+        let before = text(&other, cx);
+        assert_eq!(beside.shown(cx), of("Note.md", &[], &["wide"]));
+
+        // The note is open behind the other one, and gets its classes there.
+        assert_eq!(beside.save(cx), Some(NoteMessage::Saved("Note.md".into())));
+        assert!(text(&note, cx).contains("cssclasses: [\"wide\"]"));
+        assert_eq!(text(&other, cx), before);
+        assert_eq!(beside.note(cx), other);
+        assert_eq!(beside.shown(cx), of("Other.md", &["narrow"], &["narrow"]));
+    }
+
+    #[gpui_kit::test]
+    fn staged_classes_wait_for_a_closed_note(cx: &mut TestAppContext) {
+        let beside = Beside::new("One line.\n", cx);
+        beside.front("Other.md", cx);
+        beside.front("Note.md", cx);
+        beside.choose("wide", cx);
+        cx.dispatch_action(beside.window, CloseTab);
+        cx.run_until_parked();
+        assert_eq!(beside.shown(cx), of("Note.md", &[], &["wide"]));
+        assert!(!beside.page.read_with(cx, |page, cx| page.note_is_open(cx)));
+        beside.save(cx);
+        let file = beside.folder.path().join("Note.md");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "One line.\n");
+        assert_eq!(beside.shown(cx), of("Note.md", &[], &["wide"]));
+
+        let again = beside.front("Note.md", cx);
+        assert!(beside.page.read_with(cx, |page, cx| page.note_is_open(cx)));
+        assert_eq!(beside.save(cx), None);
+        assert!(text(&again, cx).contains("wide"));
+    }
+
+    #[gpui_kit::test]
+    fn classes_written_in_the_note_are_not_written_over(cx: &mut TestAppContext) {
+        let beside = Beside::new("---\ncssclasses: [wide, paper]\n---\nOne line.\n", cx);
+        let note = beside.note(cx);
+        beside.choose("readable", cx);
+        beside.write(&note, "[wide, paper]", "[narrow, paper, ink]", cx);
+        let written = text(&note, cx);
+        assert_eq!(
+            beside.save(cx),
+            Some(NoteMessage::Changed("Note.md".into()))
+        );
+        assert_eq!(text(&note, cx), written);
+        // The choice stands, on top of what the note holds now.
+        assert_eq!(
+            beside.shown(cx),
+            of(
+                "Note.md",
+                &["narrow", "paper", "ink"],
+                &["paper", "ink", "readable"]
+            )
+        );
+        assert_eq!(beside.save(cx), None);
+        assert!(text(&note, cx).contains("[\"paper\",\"ink\",\"readable\"]"));
+
+        // Written by hand and chosen here come to the same.
+        beside.choose("mark", cx);
+        beside.write(&note, "\"readable\"]", "\"readable\",\"mark\"]", cx);
+        let written = text(&note, cx);
+        assert_eq!(beside.save(cx), None);
+        assert_eq!(text(&note, cx), written);
+
+        // Metadata that cannot be read is left alone.
+        beside.choose("wide", cx);
+        beside.write(&note, "---\ncss", "---\n: [\ncss", cx);
+        let broken = text(&note, cx);
+        assert_eq!(beside.save(cx), Some(NoteMessage::Unsafe("Note.md".into())));
+        assert_eq!(text(&note, cx), broken);
+    }
+
+    #[gpui_kit::test]
+    fn writing_goes_on_where_it_was_after_classes_are_saved(cx: &mut TestAppContext) {
+        let beside = Beside::new("One line.\n", cx);
+        let note = beside.note(cx);
+        beside.write(&note, "line", "row", cx);
+        let editor = note.read_with(cx, |doc, _| doc.editor.clone());
+        cx.update_window(beside.window, |_, _, cx| {
+            editor.update(cx, |editor, cx| editor.set_selected_range(4..7, cx))
+        })
+        .unwrap();
+        for class in ["wide", "readable"] {
+            beside.choose(class, cx);
+            assert_eq!(beside.save(cx), None);
+            let selection = editor.read_with(cx, |editor, _| editor.selected_range());
+            assert_eq!(&text(&note, cx)[selection], "row");
+        }
+        assert_eq!(shifted(2, &(4..9), 3), 2);
+        assert_eq!(shifted(8, &(4..9), 3), 7);
+        assert_eq!(shifted(9, &(4..9), 3), 7);
+    }
 
     #[test]
     fn preferences_describe_inheritance_without_dumping_internal_keys() {

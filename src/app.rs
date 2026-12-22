@@ -27,8 +27,9 @@ use crate::settings::{Appearance, Language, Period, Settings, TreeSort, ViewMode
 use crate::settings_panel::SettingsView;
 use crate::theme;
 use crate::vault::{Vault, VaultEvent, IMAGE_EXTS};
-use crate::workspace_design::Metrics;
+use crate::windows::subscribe_here;
 use crate::workspace_design::TypeScale as _;
+use crate::workspace_design::{content_bounds, Metrics};
 use chrono::NaiveDate;
 use gpui_kit::assets;
 use gpui_kit::base::ElementExt;
@@ -37,7 +38,7 @@ use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
 use gpui_kit::component::date_picker::{DatePicker, DatePickerEvent, DatePickerState, DateTime};
-use gpui_kit::component::dialog::{DialogClose, DialogFooter};
+use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{self, Editor, Input, InputState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::list::ListItem;
@@ -136,6 +137,9 @@ mod vault_care;
 mod web_clip_panel;
 #[path = "welcome.rs"]
 mod welcome;
+#[cfg(test)]
+#[path = "window_tests.rs"]
+mod window_tests;
 #[path = "workspace_menus.rs"]
 mod workspace_menus;
 #[path = "writing_focus.rs"]
@@ -315,6 +319,9 @@ struct TabViewport {
 
 pub struct Workspace {
     window_id: u64,
+    /// The size of this workspace's window. Its pages can be shown in another
+    /// window, so what depends on the workspace's width reads it here.
+    viewport: Size<Pixels>,
     vault: Entity<Vault>,
     search_service: SearchService,
     note_find: Option<note_find::NoteFind>,
@@ -331,6 +338,8 @@ pub struct Workspace {
     folder_search: Entity<InputState>,
     explorer_search: Entity<InputState>,
     explorer_search_open: bool,
+    /// What the key being handled types, for [`Self::typed_pair`].
+    typed: Option<String>,
     move_undo: Vec<Rc<crate::vault_move::MovePlan>>,
     external_moves: Vec<crate::vault::ExternalMove>,
     inbox_undo: Vec<crate::inbox::InboxUndo>,
@@ -345,10 +354,6 @@ pub struct Workspace {
     palette_state: Entity<CommandState>,
     palette_sections: Vec<Vec<PaletteEntry>>,
     plugin_listing: Option<plugin_panel::Listing>,
-    settings_view: Entity<SettingsView>,
-    settings_sheet: Option<(FocusHandle, WeakFocusHandle)>,
-    /// The gallery palette and side to choose again after a preview on the note.
-    pub(crate) gallery_return: Option<(String, usize)>,
     rename_input: Entity<InputState>,
     /// The file or folder being renamed in its row of the tree.
     tree_rename: Option<PathBuf>,
@@ -356,6 +361,8 @@ pub struct Workspace {
     tree_rename_input: Entity<InputState>,
     /// The field a table cell of a rendered note is typed in.
     table_input: Entity<InputState>,
+    /// The database a cell was last opened in.
+    pub(crate) base_cell: Option<WeakEntity<bases::BaseView>>,
     /// Input backing the base-cell edit dialog.
     cell_input: Entity<InputState>,
     /// Name input for the tag-rename dialog (Tags pane context menu).
@@ -425,6 +432,9 @@ pub struct Workspace {
     cal_month: (i32, u32),
     /// Shared by tree rows, wikilinks, footnotes and base rows.
     peek: Option<(PeekKind, gpui::Point<gpui::Pixels>)>,
+    /// The page was left, and the next one is not drawn yet. Its links still
+    /// hear the pointer, but never that it left them.
+    peek_waits: bool,
     /// The pane whose document tools the pointer is over.
     tools_under_pointer: Option<GroupId>,
     file_menu: Option<(Entity<PopupMenu>, gpui::Point<gpui::Pixels>)>,
@@ -2040,7 +2050,7 @@ impl Workspace {
             let _ = workspace.update(cx, |this, cx| {
                 if this.settings.appearance == Appearance::System {
                     this.window_theme = theme::Snapshot::capture(&this.settings, cx);
-                    this.retheme_previews(cx);
+                    this.retheme_notes(cx);
                     cx.notify();
                 }
             });
@@ -2069,9 +2079,7 @@ impl Workspace {
                     this.apply_settings_inner(settings, window, cx, false);
                 } else {
                     // A default can change behind an explicit vault override.
-                    this.settings_view.update(cx, |view, cx| {
-                        view.sync_external_settings(&this.settings, window, cx)
-                    });
+                    this.sync_settings_window(cx);
                     cx.notify();
                 }
             },
@@ -2080,21 +2088,15 @@ impl Workspace {
         // Rebuild each window from its own vault preferences in that case too.
         let refresh_theme = |this: &mut Self, cx: &mut Context<Self>| {
             this.window_theme = theme::Snapshot::capture(&this.settings, cx);
-            this.retheme_previews(cx);
-            this.settings_view.update(cx, |_, cx| cx.notify());
+            this.retheme_notes(cx);
             cx.notify();
         };
         let theme_catalog_sub = cx.observe_global::<theme::ThemeCatalog>(refresh_theme);
         let style_catalog_sub =
             cx.observe_global::<crate::style_snippets::StyleSnippetCatalog>(refresh_theme);
-        let window_id_for_activation = window_id;
-        let activation_sub = cx.observe_window_activation(window, move |this, window, cx| {
-            crate::windows::activate_window(window_id_for_activation, window, cx);
+        let activation_sub = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
-                this.window_theme.install(cx);
-                let root = this.vault.read(cx).root.clone();
-                crate::hotkeys::activate(root.as_deref(), cx);
-                this.sync_hotkey_warning(cx);
+                this.activated(cx);
             }
         });
         let vault = cx.new(Vault::new);
@@ -2150,9 +2152,10 @@ impl Workspace {
             },
         );
         let tree_rename_input = cx.new(|cx| InputState::new(window, cx));
-        let tree_rename_sub = cx.subscribe_in(
+        let tree_rename_sub = subscribe_here(
             &tree_rename_input,
             window,
+            cx,
             |this, _, event: &input::InputEvent, window, cx| {
                 // A click elsewhere keeps the name, as a file manager does.
                 if matches!(event, input::InputEvent::Blur) {
@@ -2161,8 +2164,6 @@ impl Workspace {
             },
         );
         let (table_input, table_sub) = Self::table_parts(window, cx);
-        let weak = cx.weak_entity();
-        let settings_view = cx.new(|cx| SettingsView::new(weak, &settings, window, cx));
         let panel_workspace = cx.weak_entity();
         let agent_panel = cx
             .new(|cx| agent_panel::AgentPanel::new(panel_workspace, settings.language, window, cx));
@@ -2170,9 +2171,10 @@ impl Workspace {
         focus_handle.focus(window, cx);
 
         Self::start_reminder_clock(cx);
-        let vault_sub = cx.subscribe_in(
+        let vault_sub = subscribe_here(
             &vault,
             window,
+            cx,
             |this, _v, event: &VaultEvent, window, cx| {
                 this.on_vault_event(event, window, cx);
             },
@@ -2180,6 +2182,7 @@ impl Workspace {
 
         let mut this = Self {
             window_id,
+            viewport: window.viewport_size(),
             vault,
             search_service: SearchService::new(),
             note_find: None,
@@ -2195,6 +2198,7 @@ impl Workspace {
             folder_search,
             explorer_search,
             explorer_search_open: false,
+            typed: None,
             move_undo: Vec::new(),
             external_moves: Vec::new(),
             inbox_undo: Vec::new(),
@@ -2206,13 +2210,11 @@ impl Workspace {
             palette_state,
             palette_sections: Vec::new(),
             plugin_listing: None,
-            settings_view,
-            settings_sheet: None,
-            gallery_return: None,
             rename_input,
             tree_rename: None,
             tree_rename_input,
             table_input,
+            base_cell: None,
             cell_input,
             tag_input,
             prop_name_input,
@@ -2257,6 +2259,7 @@ impl Workspace {
                 )
             },
             peek: None,
+            peek_waits: false,
             tools_under_pointer: None,
             file_menu: None,
             file_menu_sub: None,
@@ -2292,6 +2295,11 @@ impl Workspace {
                 activation_sub,
                 theme_catalog_sub,
                 style_catalog_sub,
+                // What had the keyboard before a dialog can be gone after it.
+                cx.on_focus_lost(window, |this, window, cx| {
+                    this.focus_workspace(window, cx);
+                }),
+                Self::observe_typed(cx),
                 Self::observe_punctuation(cx),
             ],
         };
@@ -2443,9 +2451,13 @@ impl Workspace {
     /// before the window goes away. False (with a status note) keeps the
     /// window open when a save fails. Shared by the window manager's close
     /// and the Linux title bar's own close button, which bypasses it.
-    fn prepare_to_close(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+    fn prepare_to_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.write_open_cells(window, cx) {
+            return false;
+        }
         match self.save_all(cx) {
             Ok(()) => {
+                self.commit_settings_text(window, cx);
                 self.persist_tabs(cx);
                 let bounds = window.window_bounds().get_bounds();
                 crate::windows::save_geometry(
@@ -2532,6 +2544,9 @@ impl Workspace {
                 return false;
             }
         };
+        if !self.write_open_cells(window, cx) {
+            return false;
+        }
         if self.save_all(cx).is_err() {
             self.note_problem(
                 self.tr(
@@ -2558,6 +2573,7 @@ impl Workspace {
                 return false;
             }
         }
+        self.commit_settings_text(window, cx);
         let previous = self.vault.read(cx).root.clone();
         self.agent_panel.update(cx, |panel, cx| {
             panel.vault_changed(previous, Some(root.clone()), window, cx)
@@ -2619,6 +2635,9 @@ impl Workspace {
     }
 
     fn close_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.write_open_cells(window, cx) {
+            return false;
+        }
         if let Err(err) = self.save_all(cx) {
             self.note_problem(
                 self.settings.language.pick(
@@ -2629,6 +2648,7 @@ impl Workspace {
             );
             return false;
         }
+        self.commit_settings_text(window, cx);
         let previous = self.vault.read(cx).root.clone();
         self.agent_panel.update(cx, |panel, cx| {
             panel.vault_changed(previous, None, window, cx)
@@ -2704,6 +2724,18 @@ impl Workspace {
             .is_some_and(|current| same_canonical_path(current, root))
     }
 
+    /// The start page, with no note, and not kept for another vault than
+    /// `root`, such as one on a disk that is not connected.
+    pub(crate) fn is_free_for(&self, root: &Path, cx: &Context<Self>) -> bool {
+        self.vault.read(cx).root.is_none()
+            && self.docs.is_empty()
+            && self
+                .settings
+                .last_vault
+                .as_ref()
+                .is_none_or(|last| last == root)
+    }
+
     pub(crate) fn cli_guard_destination(
         &self,
         destination: &Path,
@@ -2777,12 +2809,24 @@ impl Workspace {
             ),
             _ => return,
         };
-        let destination_display = format!("{}{detail}", destination.display());
+        let destination_display = format!(
+            "{}{detail}",
+            crate::native_path::desktop(&destination).display()
+        );
         let description = if language == crate::settings::Language::Norwegian {
             format!("Den forespurte handlingen påvirker:\n{destination_display}")
         } else {
             format!("The requested action will affect:\n{destination_display}")
         };
+        // It comes from another program, so all of it is shown, as plain text.
+        let added = match &request.command {
+            crate::cli::Command::Append { text, .. } | crate::cli::Command::Inbox { text, .. } => {
+                text.clone()
+            }
+            _ => None,
+        }
+        .filter(|text| !text.is_empty());
+        let scroll = ScrollHandle::new();
         let view = cx.entity();
         window.open_alert_dialog(cx, move |dialog, _window, cx| {
             let request = request.clone();
@@ -2793,16 +2837,28 @@ impl Workspace {
             dialog
                 .question(title, action, ButtonVariant::Primary, language, cx)
                 .description(description.clone())
+                .when_some(added.as_deref(), |dialog, text| {
+                    dialog.child(crate::dialogs::outside_text(
+                        "cli-write-text",
+                        language,
+                        text,
+                        &scroll,
+                        cx,
+                    ))
+                })
                 .on_ok(|_, _, _| true)
                 .footer(
                     DialogFooter::new()
-                        .child(DialogClose::new().trigger(|button| {
-                            button
+                        .child(
+                            Button::new("cancel-cli-write")
+                                .debug_selector(|| "cancel-cli-write".into())
                                 .label(language.text("Cancel", "Avbryt"))
                                 .with_variant(ButtonVariant::Primary)
-                        }))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
                         .child(
                             Button::new("confirm-cli-write")
+                                .debug_selector(|| "confirm-cli-write".into())
                                 .label(action)
                                 .with_variant(ButtonVariant::Secondary)
                                 .on_click(move |_, window, cx| {
@@ -2820,22 +2876,32 @@ impl Workspace {
                                             now,
                                             cx,
                                         );
-                                        view.update(cx, |workspace, cx| match result {
-                                            Ok(paths) => {
-                                                let paths = paths.join(", ");
-                                                let message = if language
-                                                    == crate::settings::Language::Norwegian
-                                                {
-                                                    format!("Lagret {paths}")
-                                                } else {
-                                                    format!("Saved {paths}")
-                                                };
-                                                workspace.note_status(message, cx)
-                                            }
-                                            Err(error) => workspace.note_problem(
-                                                error.message(language).to_owned(),
-                                                cx,
-                                            ),
+                                        // The save is news of its own, and puts a message away.
+                                        cx.defer(move |cx| {
+                                            view.update(cx, |workspace, cx| match result {
+                                                Ok(paths) => {
+                                                    let paths = paths
+                                                        .iter()
+                                                        .map(|path| {
+                                                            workspace
+                                                                .shown_path(Path::new(path), cx)
+                                                        })
+                                                        .collect::<Vec<_>>()
+                                                        .join(", ");
+                                                    let message = if language
+                                                        == crate::settings::Language::Norwegian
+                                                    {
+                                                        format!("Lagret {paths}")
+                                                    } else {
+                                                        format!("Saved {paths}")
+                                                    };
+                                                    workspace.note_status(message, cx)
+                                                }
+                                                Err(error) => workspace.note_problem(
+                                                    error.message(language).to_owned(),
+                                                    cx,
+                                                ),
+                                            });
                                         });
                                     });
                                 }),
@@ -2896,17 +2962,9 @@ impl Workspace {
     ) {
         for tab in &self.docs {
             if same_canonical_path(&tab.entity.read(cx).path, destination) {
-                tab.entity.update(cx, |document, cx| {
-                    let selection = document.editor.read(cx).selected_range();
-                    document.check_external(window, cx);
-                    document.editor.update(cx, |editor, cx| {
-                        if editor.selected_range() != selection
-                            && editor.value().get(selection.clone()).is_some()
-                        {
-                            editor.set_selected_range(selection, cx);
-                        }
-                    });
-                });
+                // The note finds the caret's place in the new text itself.
+                tab.entity
+                    .update(cx, |document, cx| document.check_external(window, cx));
             }
         }
     }
@@ -2924,7 +2982,8 @@ impl Workspace {
     /// Put keyboard focus back where it belongs after a dialog or sheet
     /// closes: the active editor when a note is open, else the workspace.
     pub(crate) fn refocus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.focus_settings(window, cx) {
+        if let Some(settings) = self.settings_in(window, cx) {
+            settings.update(cx, |view, cx| view.focus_search(window, cx));
             return;
         }
         if let Some(graph) = &self.graph {
@@ -2978,12 +3037,10 @@ impl Workspace {
     }
 
     fn focus_active_pane_after_mount(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((focus, _)) = &self.settings_sheet {
-            // A choice made in Settings can remount the pane behind it. The
-            // keyboard stays on that control; a closing prompt hands it back.
-            if !focus.contains_focused(window, cx) {
-                self.focus_settings(window, cx);
-            }
+        if let Some(settings) = self.settings_in(window, cx) {
+            // A prompt in Settings hands the keyboard back as it closes. It
+            // stays there when it already is on one of the controls.
+            settings.update(cx, |view, cx| view.keep_focus(window, cx));
             return;
         }
         self.focus_handle.focus(window, cx);
@@ -3139,6 +3196,10 @@ impl Workspace {
             .map(|d| &d.entity)
     }
 
+    pub(crate) fn open_docs(&self) -> impl Iterator<Item = &Entity<Document>> {
+        self.docs.iter().map(|open| &open.entity)
+    }
+
     pub(crate) fn active_document_path(&self, cx: &App) -> Option<PathBuf> {
         self.active_doc()
             .filter(|doc| !doc.read(cx).is_untitled())
@@ -3148,7 +3209,7 @@ impl Workspace {
     pub(crate) fn prepare_tab_window_move(
         &mut self,
         token: Option<TabToken>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<crate::windows::TabWindowMove> {
         let token = token.or_else(|| {
@@ -3157,6 +3218,9 @@ impl Workspace {
         })?;
         let index = self.doc_index_for_token(token)?;
         let doc = self.docs[index].entity.clone();
+        if !self.write_open_cells(window, cx) {
+            return None;
+        }
         if doc.update(cx, |doc, cx| doc.flush_and_save(cx)).is_err() {
             self.note_problem(
                 self.tr("Save failed; tab kept.", "Lagring feilet; fane beholdt."),
@@ -3244,9 +3308,37 @@ impl Workspace {
         true
     }
 
+    fn observe_typed(cx: &mut Context<Self>) -> Subscription {
+        let workspace = cx.weak_entity();
+        cx.intercept_keystrokes(move |event, _, cx| {
+            let typed = typed_sign(&event.keystroke, cfg!(target_os = "windows"));
+            #[cfg(target_os = "macos")]
+            let typed = typed.filter(|_| !dead_key());
+            let _ = workspace.update(cx, |ws, _| ws.typed = typed);
+        })
+    }
+
+    /// Whether the key types a character of `pair`. Linux names a key that
+    /// types no ASCII after the US key in that place, so with a Norwegian
+    /// layout `æ` matches the shortcut for `'`. Such a key types itself, and a
+    /// dead key such as `¨` nothing yet.
+    fn typed_pair(&mut self, pair: &str, cx: &mut Context<Self>) -> bool {
+        let types_it = self
+            .typed
+            .take()
+            .is_some_and(|typed| !typed.is_empty() && pair.contains(&typed));
+        if !types_it {
+            cx.propagate();
+        }
+        types_it
+    }
+
     /// `(`/`[`/`{`/quotes/etc. — insert the pair, wrap the selection, or
     /// skip the matching closer (Document::insert_pair).
     fn on_pair_insert(&mut self, action: &PairInsert, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.typed_pair(action.pair, cx) {
+            return;
+        }
         if let Some(doc) = self.active_doc().cloned() {
             doc.update(cx, |doc, cx| doc.insert_pair(action.pair, window, cx));
         }
@@ -3268,6 +3360,9 @@ impl Workspace {
     /// `)`/`]`/`}` — skip over the closer, wrap the selection, or insert the
     /// closer plainly (Document::close_pair).
     fn on_pair_close(&mut self, action: &PairClose, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.typed_pair(action.pair, cx) {
+            return;
+        }
         if let Some(doc) = self.active_doc().cloned() {
             doc.update(cx, |doc, cx| doc.close_pair(action.pair, window, cx));
         }
@@ -3391,6 +3486,9 @@ impl Workspace {
     }
 
     pub fn peek_at(&mut self, kind: PeekKind, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if self.peek_waits {
+            return;
+        }
         if update_hover_preview(&mut self.peek, kind, event, cx.has_active_drag()) {
             cx.notify();
         }
@@ -3473,7 +3571,10 @@ impl Workspace {
     }
 
     fn preview_document(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_document_impl(path, false, true, window, cx);
+        // The note takes the tab of one that has no changes.
+        if self.write_open_cells(window, cx) {
+            self.open_document_impl(path, false, true, window, cx);
+        }
     }
 
     pub(crate) fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -3747,10 +3848,8 @@ impl Workspace {
             });
             doc.update(cx, |doc, _| doc.canvas_view = Some(canvas_view));
         }
-        let sub = cx.subscribe_in(
-            &doc,
-            window,
-            |this, changed_doc, event, window, cx| match event {
+        let sub = subscribe_here(&doc, window, cx, |this, changed_doc, event, window, cx| {
+            match event {
                 DocumentEvent::Saved | DocumentEvent::Changed => {
                     if matches!(event, DocumentEvent::Saved) {
                         for moved in &mut this.external_moves {
@@ -3766,10 +3865,15 @@ impl Workspace {
                             tab.preview = false;
                         }
                     }
+                    this.follow_table_cell(changed_doc, window, cx);
+                    if !changed_doc.read(cx).conflict {
+                        this.saving_resumed(changed_doc.entity_id());
+                    }
                     this.settle_note();
                     cx.notify();
                 }
                 DocumentEvent::Selection => this.source_position(changed_doc, false, cx),
+                DocumentEvent::Reloaded { from_top: _ } => {}
                 DocumentEvent::Statistics => cx.notify(),
                 DocumentEvent::ComposerHistoryConflict => {
                     this.note_problem(
@@ -3820,8 +3924,8 @@ impl Workspace {
                         });
                     }
                 }
-            },
-        );
+            }
+        });
         let editor_focus = doc
             .read(cx)
             .canvas_view
@@ -4025,6 +4129,22 @@ impl Workspace {
         self.nav_back(window, cx);
     }
 
+    /// Hands a link someone followed to the system, unless it would make
+    /// Windows contact a server or start a program from one.
+    pub(crate) fn open_link_outside(&mut self, url: &str, cx: &mut Context<Self>) {
+        if crate::native_path::link_names_a_server(url) {
+            self.note_problem(
+                self.tr(
+                    "Rísta doesn't open files on a server from a link.",
+                    "Rísta åpner ikke filer på en tjener fra en lenke.",
+                ),
+                cx,
+            );
+            return;
+        }
+        cx.open_url(url);
+    }
+
     /// ⌥⏎ — open the `[[wikilink]]`, `[..](..)`, or bare URL the caret
     /// sits on. Note links route through the vault resolver (records
     /// nav history); URLs go to the system browser.
@@ -4033,7 +4153,7 @@ impl Workspace {
             return;
         };
         match doc.update(cx, |doc, cx| doc.link_at_cursor(cx)) {
-            Some(crate::document::LinkTarget::Url(url)) => cx.open_url(&url),
+            Some(crate::document::LinkTarget::Url(url)) => self.open_link_outside(&url, cx),
             Some(crate::document::LinkTarget::Note(name)) => {
                 // Resolution, `#anchor` jump, and create-on-click all
                 // live in open_wikilink now.
@@ -4227,6 +4347,7 @@ impl Workspace {
     /// halo in step — this runs after every tab mutation.
     pub(crate) fn persist_tabs(&mut self, cx: &mut Context<Self>) {
         self.peek = None;
+        self.peek_waits = true;
         self.sync_active_facade();
         // A tool page is not a folder to come back to.
         self.settings.active_folder = self
@@ -4521,6 +4642,9 @@ impl Workspace {
             self.note_status(self.tr("Tab is pinned", "Fanen er festet"), cx);
             return;
         }
+        if !self.write_open_cells(window, cx) {
+            return;
+        }
         let save_result = self.docs[ix]
             .entity
             .update(cx, |doc, cx| doc.flush_and_save(cx));
@@ -4690,10 +4814,12 @@ impl Workspace {
     }
 
     pub(crate) fn save_all(&mut self, cx: &mut Context<Self>) -> std::io::Result<()> {
+        // One that can't be saved does not keep the others from it.
+        let mut saved = Ok(());
         for doc in &self.docs {
-            doc.entity.update(cx, |doc, cx| doc.flush_and_save(cx))?;
+            saved = saved.and(doc.entity.update(cx, |doc, cx| doc.flush_and_save(cx)));
         }
-        Ok(())
+        saved
     }
 
     fn composer_change_conflicts(&self, changes: &[(PathBuf, Vec<u8>, Vec<u8>)], cx: &App) -> bool {
@@ -4927,9 +5053,10 @@ impl Workspace {
     pub(crate) fn flush_path_for_new_window(
         &mut self,
         path: &Path,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> std::io::Result<()> {
+        self.write_open_cells(window, cx);
         for doc in &self.docs {
             let document_path = doc.entity.read(cx).path.clone();
             if document_path.canonicalize().unwrap_or(document_path) == path {
@@ -5241,10 +5368,7 @@ impl Workspace {
                 ));
             }
             for (index, vault) in vaults.iter().enumerate() {
-                let name = vault
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| vault.display().to_string());
+                let name = crate::native_path::name(vault);
                 let view = view.clone();
                 let chosen = vault.clone();
                 list = list.child(
@@ -6047,11 +6171,11 @@ impl Workspace {
             doc.update(cx, |doc, cx| doc.append_line(&line, window, cx));
         } else {
             let mut body = std::fs::read_to_string(path).unwrap_or_default();
+            let ends = crate::line_ends::LineEnds::of(&body);
             if !body.ends_with('\n') && !body.is_empty() {
-                body.push('\n');
+                body.push_str(&ends.write("\n"));
             }
-            body.push_str(&line);
-            body.push('\n');
+            body.push_str(&ends.write(&format!("{line}\n")));
             if std::fs::write(path, body).is_err() {
                 self.note_problem(
                     self.tr("Could not append", "Kunne ikke legge til teksten"),
@@ -6072,6 +6196,7 @@ impl Workspace {
     }
 
     fn on_save(&mut self, _: &SaveFile, window: &mut Window, cx: &mut Context<Self>) {
+        self.write_open_cells(window, cx);
         if let Some(doc) = self.active_doc().cloned() {
             if doc.read(cx).is_untitled() {
                 self.on_save_as(&SaveFileAs, window, cx);
@@ -6088,16 +6213,17 @@ impl Workspace {
                 return;
             }
             if let Err(err) = doc.update(cx, |doc, cx| doc.save(cx)) {
-                let message = if doc.read(cx).conflict {
-                    self.tr(
+                if doc.read(cx).conflict {
+                    let message = self.tr(
                         "Saving paused. Check the file or save a copy.",
                         "Lagring satt på pause. Kontroller filen eller lagre en kopi.",
-                    )
-                    .to_string()
+                    );
+                    self.note_paused(doc.entity_id(), message, cx);
                 } else {
-                    format!("{}: {err}", self.tr("Could not save", "Kunne ikke lagre"))
-                };
-                self.note_problem(message, cx);
+                    let message =
+                        format!("{}: {err}", self.tr("Could not save", "Kunne ikke lagre"));
+                    self.note_problem(message, cx);
+                }
             }
         }
     }
@@ -6131,7 +6257,7 @@ impl Workspace {
         let receiver = cx.prompt_for_new_path(&dir, Some(&name));
         cx.spawn_in(window, async move |view, window| {
             if let Ok(Ok(Some(path))) = receiver.await {
-                let _ = window.update(|_window, cx| {
+                let _ = window.update(|window, cx| {
                     view.update(cx, |this, cx| {
                         if !this.docs.iter().any(|tab| tab.entity == doc) || first_save != doc.read(cx).is_untitled() {
                             return;
@@ -6151,6 +6277,9 @@ impl Workspace {
                             );
                             return;
                         }
+                        // An open cell knows its note by the path it has now.
+                        this.write_open_cells(window, cx);
+                        this.write_table_cell(window, cx);
                         match doc.update(cx, |doc, cx| doc.save_as(path, cx)) {
                             Err(err) if first_save => {
                                 let message = match err.kind() {
@@ -6525,7 +6654,7 @@ impl Workspace {
             })
             .collect::<Vec<_>>();
         let targets = Rc::new(targets);
-        let refresh = cx.subscribe_in(&input, window, |_, _, event, window, _| {
+        let refresh = subscribe_here(&input, window, cx, |_: &mut Self, _, event, window, _| {
             if matches!(event, input::InputEvent::Change) {
                 window.refresh();
             }
@@ -7445,10 +7574,14 @@ impl Workspace {
                 return false;
             }
         };
+        // The definitions are put together with "\n".
+        let ends = crate::line_ends::LineEnds::of(&source);
+        let mut source_after = ends.read(&source).into_owned();
+        let part = ends.range_read(&source, &range);
         let (body, source_definitions) = match crate::note_composer::extract_reference_definitions(
-            &source,
-            range.clone(),
-            &body,
+            &source_after,
+            part.clone(),
+            &ends.read(&body),
         ) {
             Ok(result) => result,
             Err(error) => {
@@ -7459,6 +7592,7 @@ impl Workspace {
                 return false;
             }
         };
+        let body = ends.write(&body);
         let body =
             match crate::note_composer::rebase_markdown_links(&body, &source_path, &path, &root)
                 .and_then(|body| {
@@ -7489,8 +7623,7 @@ impl Workspace {
             .unwrap_or_else(|| name.to_string());
         let link_target = self.wikilink_target(&path, &source_path, cx);
         let replacement = self.settings.extract_behavior.replacement(&link_target);
-        let mut source_after = source.clone();
-        source_after.replace_range(range.clone(), &replacement);
+        source_after.replace_range(part, &replacement);
         if !source_definitions.is_empty() {
             if !source_after.ends_with("\n\n") {
                 if source_after.ends_with('\n') {
@@ -7501,6 +7634,7 @@ impl Workspace {
             }
             source_after.push_str(&source_definitions);
         }
+        source_after = ends.write(&source_after).into_owned();
         source_after = match snapshot.rewrite_extraction_links(
             &source_after,
             &source_path,
@@ -7864,12 +7998,10 @@ impl Workspace {
         }
     }
 
-    fn set_note_size(&mut self, size: f32, window: &mut Window, cx: &mut Context<Self>) {
+    fn set_note_size(&mut self, size: f32, cx: &mut Context<Self>) {
         let size = size.clamp(10., 28.);
         self.settings.editor_font_size = size;
-        self.settings_view.update(cx, |view, cx| {
-            view.sync_external_settings(&self.settings, window, cx)
-        });
+        self.sync_settings_window(cx);
         self.persist_settings(cx);
         let pinned = self
             .active_doc()
@@ -7884,21 +8016,21 @@ impl Workspace {
     }
 
     // With a picture in view the zoom keys zoom the picture, not the notes.
-    fn on_zoom_in(&mut self, _: &ZoomIn, w: &mut Window, cx: &mut Context<Self>) {
+    fn on_zoom_in(&mut self, _: &ZoomIn, _: &mut Window, cx: &mut Context<Self>) {
         if !self.zoom_picture(image_view::PictureZoom::Step(true), cx) {
-            self.set_note_size(self.settings.editor_font_size + 1., w, cx);
+            self.set_note_size(self.settings.editor_font_size + 1., cx);
         }
     }
 
-    fn on_zoom_out(&mut self, _: &ZoomOut, w: &mut Window, cx: &mut Context<Self>) {
+    fn on_zoom_out(&mut self, _: &ZoomOut, _: &mut Window, cx: &mut Context<Self>) {
         if !self.zoom_picture(image_view::PictureZoom::Step(false), cx) {
-            self.set_note_size(self.settings.editor_font_size - 1., w, cx);
+            self.set_note_size(self.settings.editor_font_size - 1., cx);
         }
     }
 
-    fn on_zoom_reset(&mut self, _: &ZoomReset, w: &mut Window, cx: &mut Context<Self>) {
+    fn on_zoom_reset(&mut self, _: &ZoomReset, _: &mut Window, cx: &mut Context<Self>) {
         if !self.zoom_picture(image_view::PictureZoom::Fit, cx) {
-            self.set_note_size(crate::settings::DEFAULT_NOTE_SIZE, w, cx);
+            self.set_note_size(crate::settings::DEFAULT_NOTE_SIZE, cx);
         }
     }
 
@@ -8019,8 +8151,8 @@ impl Workspace {
         self.cycle_pane(-1, window, cx);
     }
 
-    fn should_fold_sidebar(&self, window: &Window) -> bool {
-        let width = f32::from(window.viewport_size().width);
+    fn should_fold_sidebar(&self) -> bool {
+        let width = f32::from(self.viewport.width);
         let dock = self.settings.inspector_open
             || self.settings.graph_dock_open
             || (self.settings.toolbar_layout.show_developer_tools && self.settings.agent_open);
@@ -8045,24 +8177,19 @@ impl Workspace {
         columns > 1 && width - self.effective_sidebar_width() - right < minimum * columns as f32
     }
 
-    fn sidebar_hidden(&self, window: &Window) -> bool {
+    fn sidebar_hidden(&self) -> bool {
         self.settings.sidebar_collapsed
-            || (self.should_fold_sidebar(window) && !self.narrow_sidebar_requested)
+            || (self.should_fold_sidebar() && !self.narrow_sidebar_requested)
     }
 
-    fn on_toggle_sidebar(
-        &mut self,
-        _: &ToggleSidebar,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn on_toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
         self.peek = None;
         // A manual reveal during automatic folding lasts until the layout has room.
-        if self.should_fold_sidebar(window) && !self.settings.sidebar_collapsed {
+        if self.should_fold_sidebar() && !self.settings.sidebar_collapsed {
             self.narrow_sidebar_requested = !self.narrow_sidebar_requested;
         } else {
             self.settings.sidebar_collapsed = !self.settings.sidebar_collapsed;
-            self.narrow_sidebar_requested = self.should_fold_sidebar(window);
+            self.narrow_sidebar_requested = self.should_fold_sidebar();
             self.persist_settings(cx);
         }
         cx.notify();
@@ -8322,7 +8449,13 @@ impl Workspace {
             PaneMode::Preview => ViewMode::Preview,
         };
         self.persist_tabs(cx);
-        self.focus_active_pane_after_mount(window, cx);
+        if window.is_window_active() || !window.has_active_dialog(cx) {
+            self.focus_active_pane_after_mount(window, cx);
+        } else {
+            // A preset applied in Settings. The dialog that waits here keeps
+            // the keyboard, and `on_focus_lost` finds the editor after it.
+            cx.notify();
+        }
     }
 
     fn on_view_live(&mut self, _: &ViewLive, w: &mut Window, cx: &mut Context<Self>) {
@@ -8360,7 +8493,7 @@ impl Workspace {
             _ => Appearance::Dark,
         };
         self.window_theme = theme::Snapshot::capture(&self.settings, cx);
-        self.retheme_previews(cx);
+        self.retheme_notes(cx);
         self.persist_settings(cx);
         cx.notify();
     }
@@ -8405,14 +8538,26 @@ impl Workspace {
         });
     }
 
-    /// Re-render open previews after a theme change — colored highlights
-    /// bake theme colors into the preview markup.
-    pub(crate) fn retheme_previews(&self, cx: &mut Context<Self>) {
+    /// Recolour the open notes after a theme change — highlights bake theme
+    /// colors into the editor's decorations and the preview markup.
+    pub(crate) fn retheme_notes(&self, cx: &mut Context<Self>) {
         for doc in &self.docs {
-            doc.entity.update(cx, |doc, cx| {
-                doc.refresh_preview_style(cx);
-            });
+            doc.entity.update(cx, |doc, cx| doc.retheme(cx));
+            if let Some(live) = &doc.live {
+                live.update(cx, |live, cx| live.retheme(cx));
+            }
         }
+    }
+
+    /// Take off a palette the gallery is trying on. False when there is none.
+    pub(crate) fn end_try_on(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.window_theme.previewing() {
+            return false;
+        }
+        self.window_theme = theme::Snapshot::capture(&self.settings, cx);
+        self.retheme_notes(cx);
+        cx.notify();
+        true
     }
 
     pub(crate) fn reload_style_snippets(&mut self, cx: &mut Context<Self>) {
@@ -9220,109 +9365,92 @@ impl Workspace {
         self.open_settings_at(None, window, cx);
     }
 
+    /// Bring up this workspace's Settings, on `target` when there is one.
     pub(crate) fn open_settings_at(
         &mut self,
         target: Option<crate::settings_panel::Target>,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.settings_sheet.is_some() {
-            if let Some(target) = target {
-                self.settings_view
-                    .update(cx, |view, cx| view.go_to(target, window, cx));
-            }
+        if self.settings_window(cx).is_none() {
+            // Read the plugins again each time the window opens.
+            self.plugin_listing = None;
+        }
+        let id = self.window_id;
+        cx.defer(move |cx| crate::windows::open_settings(id, target, cx));
+    }
+
+    fn settings_window<'a>(&self, cx: &'a App) -> Option<&'a crate::windows::SettingsWindow> {
+        cx.global::<crate::windows::WindowManager>()
+            .settings_window(self.window_id)
+    }
+
+    /// This workspace's Settings, when `window` is the one they are in. A
+    /// prompt opened from a page there closes in that window.
+    fn settings_in(&self, window: &Window, cx: &App) -> Option<Entity<SettingsView>> {
+        self.settings_window(cx)
+            .filter(|settings| settings.window == window.window_handle())?
+            .view
+            .upgrade()
+    }
+
+    /// Show what is chosen now in the Settings window. It waits for the
+    /// caller to let go of both: a change often starts there.
+    pub(crate) fn sync_settings_window(&self, cx: &mut Context<Self>) {
+        let Some(settings) = self.settings_window(cx).cloned() else {
             return;
-        }
-        let origin = window
-            .focused(cx)
-            .unwrap_or_else(|| self.focus_handle.clone());
-        let focus = cx.focus_handle();
-        focus.focus(window, cx);
-        // Read the plugins again each time the window opens.
-        self.plugin_listing = None;
-        self.settings_sheet = Some((focus, origin.downgrade()));
-        self.settings_view
-            .update(cx, |view, cx| view.open(target, &self.settings, window, cx));
-        cx.notify();
-    }
-
-    /// Keep the keyboard in the settings window when something it opened closes.
-    fn focus_settings(&self, window: &mut Window, cx: &mut App) -> bool {
-        if self.settings_sheet.is_none() {
-            return false;
-        }
-        self.settings_view
-            .read(cx)
-            .active_search()
-            .clone()
-            .update(cx, |input, cx| input.focus(window, cx));
-        true
-    }
-
-    pub(crate) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((_, origin)) = self.settings_sheet.take() {
-            if let Some(origin) = origin
-                .upgrade()
-                .filter(|h| self.focus_handle.contains(h, window))
-            {
-                origin.focus(window, cx);
-            } else {
-                self.refocus(window, cx);
-            }
-            cx.notify();
-        }
-    }
-
-    /// The most room the settings window takes. It shrinks with the window.
-    const SETTINGS_SIZE: (f32, f32) = (940., 660.);
-
-    // One centred window: categories on the left, the chosen page on the
-    // right. The base sheet supplies the focus trap, Escape and the backdrop.
-    fn render_settings_sheet(
-        &self,
-        focus: FocusHandle,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let title = self.tr("Settings", "Innstillinger");
-        let viewport = window.viewport_size();
-        let top = if self.zen {
-            px(0.)
-        } else {
-            Metrics::get(cx).title_height()
         };
-        let margin = px(16.);
-        let width = (viewport.width - margin * 2.)
-            .min(px(Self::SETTINGS_SIZE.0))
-            .max(px(320.));
-        let height = (viewport.height - top - margin * 2.)
-            .min(px(Self::SETTINGS_SIZE.1))
-            .max(px(240.));
-        let surface = div()
-            .id("settings-dialog")
-            .role(Role::Dialog)
-            .aria_label(title)
-            .absolute()
-            .occlude()
-            .left(((viewport.width - width) / 2.).max(px(0.)))
-            .top(top + ((viewport.height - top - height) / 2.).max(px(0.)))
-            .w(width)
-            .h(height)
-            .bg(cx.theme().background)
-            .border_1()
-            .border_color(cx.theme().border)
-            .rounded(cx.theme().radius_lg)
-            .overflow_hidden()
-            .shadow_lg()
-            .child(self.settings_view.clone());
-        let handle = cx.entity();
-        gpui_kit::base::Sheet::new(cx)
-            .focus_handle(focus)
-            .request_close(move |window, cx| {
-                handle.update(cx, |this, cx| this.close_settings(window, cx))
-            })
-            .overlay(div().size_full().occlude().bg(cx.theme().overlay))
-            .surface(surface)
+        let workspace = cx.weak_entity();
+        cx.defer(move |cx| {
+            let Some(workspace) = workspace.upgrade() else {
+                return;
+            };
+            let values = workspace.read(cx).settings.clone();
+            let _ = settings.window.update(cx, |_, window, cx| {
+                settings.view.update(cx, |view, cx| {
+                    view.sync_external_settings(&values, window, cx)
+                })
+            });
+        });
+    }
+
+    /// Save what is still being typed in Settings, for the vault and the scope
+    /// it was typed in. Call it before the vault changes or the window goes.
+    pub(crate) fn commit_settings_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(settings) = self.settings_window(cx).cloned() else {
+            return;
+        };
+        let typed = settings.window.update(cx, |_, window, cx| {
+            settings.view.upgrade()?.read(cx).typed(window, cx)
+        });
+        let Ok(Some((field, text))) = typed else {
+            return;
+        };
+        if let Some(settings) = field.edit(self.preference_settings(cx), &text) {
+            self.apply_preference_settings(settings, window, cx);
+        }
+    }
+
+    /// This window or its Settings came to the front. Colours, shortcuts and
+    /// menus are shared by the app, so they now follow this vault.
+    pub(crate) fn activated(&mut self, cx: &mut Context<Self>) {
+        crate::windows::activate_window(self.window_id, cx);
+        self.window_theme.install(cx);
+        let root = self.vault.read(cx).root.clone();
+        crate::hotkeys::activate(root.as_deref(), cx);
+        self.sync_hotkey_warning(cx);
+    }
+
+    /// Settings were in front and have closed. The keyboard is where it was
+    /// in this window, unless what had it is gone.
+    pub(crate) fn settings_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let kept = window
+            .focused(cx)
+            .is_some_and(|focused| self.focus_handle.contains(&focused, window));
+        if !kept && !window.has_active_dialog(cx) {
+            self.refocus(window, cx);
+        }
+        window.activate_window();
     }
 
     fn queue_vault_settings_offer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -9861,23 +9989,10 @@ impl Workspace {
 
     pub(crate) fn editing_app_defaults(&self, cx: &App) -> bool {
         self.vault.read(cx).root.is_none()
-            || (self.settings_sheet.is_some() && self.settings_view.read(cx).app_defaults)
-    }
-
-    /// The settings window is open on the app defaults, not on this vault.
-    pub(crate) fn settings_on_app_defaults(&self, cx: &App) -> bool {
-        self.settings_sheet.is_some() && self.settings_view.read(cx).app_defaults
-    }
-
-    /// Put the open settings window on the app defaults, as it was before
-    /// something closed it for a moment.
-    pub(crate) fn edit_app_defaults(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings_sheet.is_none() || self.vault.read(cx).root.is_none() {
-            return;
-        }
-        let settings = self.settings.clone();
-        self.settings_view
-            .update(cx, |view, cx| view.set_scope(true, &settings, window, cx));
+            || self
+                .settings_window(cx)
+                .and_then(|settings| settings.view.upgrade())
+                .is_some_and(|view| view.read(cx).app_defaults)
     }
 
     pub(crate) fn preference_settings<'a>(&'a self, cx: &'a App) -> &'a Settings {
@@ -9912,10 +10027,8 @@ impl Workspace {
             self.save_app_defaults(settings, cx);
             return;
         }
-        self.settings_view.update(cx, |view, cx| {
-            view.sync_external_settings(&settings, window, cx)
-        });
         self.apply_settings(settings, window, cx);
+        self.sync_settings_window(cx);
     }
 
     fn apply_settings_inner(
@@ -10002,7 +10115,7 @@ impl Workspace {
         if writing_changed {
             self.apply_writing_modes(window, cx);
         }
-        self.retheme_previews(cx);
+        self.retheme_notes(cx);
         // The agent panel is a cached view that reads settings such as the
         // language, so it must be redrawn alongside the workspace.
         self.agent_panel.update(cx, |_, cx| cx.notify());
@@ -10014,10 +10127,7 @@ impl Workspace {
         if publish {
             self.persist_settings(cx);
         } else {
-            let settings = self.settings.clone();
-            self.settings_view.update(cx, |view, cx| {
-                view.sync_external_settings(&settings, window, cx)
-            });
+            self.sync_settings_window(cx);
         }
         cx.notify();
     }
@@ -10211,11 +10321,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match current.trim() {
-            "true" => {
-                self.set_note_property(path, &prop, serde_yaml::Value::Bool(false), window, cx)
-            }
-            "false" => {
-                self.set_note_property(path, &prop, serde_yaml::Value::Bool(true), window, cx)
+            on @ ("true" | "false") => {
+                let other = serde_yaml::Value::from(on == "false");
+                self.set_note_property(path, &prop, other.into(), window, cx)
             }
             _ if is_iso_date(&current).is_some() => {
                 self.show_date_dialog(path, prop, current, window, cx)
@@ -10240,17 +10348,28 @@ impl Workspace {
         };
         let date_state = cx.new(|cx| DatePickerState::new(window, cx));
         date_state.update(cx, |s, cx| s.set_date(date, window, cx));
-        self.date_sub = Some(cx.subscribe_in(&date_state, window, {
+        let before = self.note_property(&path, &prop, cx);
+        self.date_sub = Some(subscribe_here(&date_state, window, cx, {
             let prop = prop.clone();
             move |this, _state, ev: &DatePickerEvent, window, cx| {
                 if let DatePickerEvent::Change(DateTime::Single(Some(dt))) = ev {
-                    this.set_note_property(
-                        path.clone(),
-                        &prop,
-                        serde_yaml::Value::String(dt.date().format("%Y-%m-%d").to_string()),
-                        window,
-                        cx,
-                    );
+                    if this.note_property(&path, &prop, cx) == before {
+                        this.set_note_property(
+                            path.clone(),
+                            &prop,
+                            dt.date().format("%Y-%m-%d").to_string().as_str().into(),
+                            window,
+                            cx,
+                        );
+                    } else {
+                        this.note_problem(
+                            this.tr(
+                                "This property changed in the note. Open it again.",
+                                "Egenskapen ble endret i notatet. Åpne den på nytt.",
+                            ),
+                            cx,
+                        );
+                    }
                     window.close_dialog(cx);
                 }
             }
@@ -10274,8 +10393,32 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let before = self.note_property(&path, &prop, cx);
+        let shown = match &before {
+            None => Some(current),
+            Some(value) if crate::bases::fits_a_field(&value.value) => {
+                Some(properties::display_value(value.shown()))
+            }
+            // In brackets a list can hold a comma, or a number in quotes.
+            Some(value) => Some(preview::prop_edit_text(value)).filter(|text| {
+                let value = &value.value;
+                let read = crate::bases::typed_over(Some(value), text);
+                value.is_sequence() && !text.contains('\n') && read == *value
+            }),
+        };
+        let Some(shown) = shown else {
+            self.note_status(
+                self.settings.language.pick(
+                    format!("{prop} has several lines or parts. Change it in the note."),
+                    format!("{prop} har flere linjer eller deler. Endre det i notatet."),
+                ),
+                cx,
+            );
+            return;
+        };
         let input = self.cell_input.clone();
-        input.update(cx, |input, cx| input.set_value(current, window, cx));
+        input.update(cx, |input, cx| input.set_value(shown, window, cx));
+        let opened = input.read(cx).value().trim().to_string();
         let view = cx.entity();
         let title = format!("{} {prop}", self.tr("Edit", "Rediger"));
 
@@ -10292,28 +10435,63 @@ impl Workspace {
         }
         .open(window, cx, move |window, cx| {
             view.update(cx, |this, cx| {
-                this.commit_cell_edit(path.clone(), prop.clone(), window, cx);
+                this.commit_cell_edit(
+                    path.clone(),
+                    prop.clone(),
+                    &opened,
+                    before.as_ref(),
+                    window,
+                    cx,
+                )?;
                 this.refocus(window, cx);
-            });
-            Ok(())
+                Ok(())
+            })
         });
     }
 
+    pub(crate) fn note_property(
+        &self,
+        path: &Path,
+        key: &str,
+        cx: &App,
+    ) -> Option<properties::Written> {
+        properties::written(&self.note_text(path, cx)?)
+            .into_iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value)
+    }
+
+    /// `opened` is the text the field began with, and `before` the value the
+    /// note had then.
     fn commit_cell_edit(
         &mut self,
         path: PathBuf,
         prop: String,
+        opened: &str,
+        before: Option<&properties::Written>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Result<(), SharedString> {
         let text = self.cell_input.read(cx).value().to_string();
         let text = text.trim();
-        // Parse as YAML so `2`, `true`, `[a, b]` land with their real
-        // types; anything else (incl. `a, b`) stays a plain string.
-        // Empty input clears the property.
-        let value = serde_yaml::from_str::<serde_yaml::Value>(text)
-            .unwrap_or_else(|_| serde_yaml::Value::String(text.to_string()));
+        if text == opened {
+            return Ok(());
+        }
+        if self.note_property(&path, &prop, cx).as_ref() != before {
+            return Err(self
+                .tr(
+                    "This property changed in the note. Cancel and open it again.",
+                    "Egenskapen ble endret i notatet. Avbryt og åpne den på nytt.",
+                )
+                .into());
+        }
+        // `2`, `true` and `[a, b]` get their own types, and a list is typed
+        // with commas. All else is text, as in a database cell. An empty
+        // field clears the property.
+        let value = crate::bases::typed_over(before.map(|before| &before.value), text);
+        let value = crate::bases::as_typed(value, text, before);
         self.set_note_property(path, &prop, value, window, cx);
+        Ok(())
     }
 
     /// Tags pane context menu → "Rename tag…" dialog.
@@ -10449,7 +10627,9 @@ impl Workspace {
     /// The Properties strip's "+ Add property" footer — name + value
     /// on the active document. Same YAML-typed commit as cell edits.
     pub fn show_add_property_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.active_doc().is_none() {
+        let Some(doc) = self.active_doc() else { return };
+        if let Some(problem) = self.no_properties(&doc.read(cx).path, cx) {
+            self.note_problem(problem, cx);
             return;
         }
         let name_input = self.prop_name_input.clone();
@@ -10498,15 +10678,14 @@ impl Workspace {
         }
         let text = self.cell_input.read(cx).value().to_string();
         let text = text.trim();
-        // Empty writes a blank `key:` value — `body_with` treats
-        // YAML-null as "remove", which would make "add" a no-op.
+        // Null takes a property away, so one without a value is empty text.
         let value = if text.is_empty() {
             serde_yaml::Value::String(String::new())
         } else {
-            serde_yaml::from_str::<serde_yaml::Value>(text)
-                .unwrap_or_else(|_| serde_yaml::Value::String(text.to_string()))
+            crate::bases::typed(crate::bases::CellKind::Open, text)
         };
         if let Some(path) = self.active_doc().map(|d| d.read(cx).path.clone()) {
+            let value = crate::bases::as_typed(value, text, None);
             self.set_note_property(path, &name, value, window, cx);
         }
         Ok(())
@@ -10518,7 +10697,6 @@ impl Workspace {
         menu: PopupMenu,
         workspace: &WeakEntity<Self>,
         key: &str,
-        edit: &str,
         current: assets::IconName,
         language: Language,
     ) -> PopupMenu {
@@ -10538,17 +10716,24 @@ impl Workspace {
         // The tick goes on the right, so every type keeps its own mark.
         let menu = menu.check_side(gpui_kit::component::Side::Right);
         types.into_iter().fold(menu, |menu, (en, nb, kind, icon)| {
-            let (workspace, key, edit) = (workspace.clone(), key.to_string(), edit.to_string());
+            let (workspace, key) = (workspace.clone(), key.to_string());
             menu.item(
                 PopupMenuItem::new(language.text(en, nb))
                     .icon(icon)
                     .checked(icon == current)
                     .on_click(move |_, window, cx| {
-                        let value = coerce_property_value(&edit, kind);
                         let _ = workspace.update(cx, |this, cx| {
-                            if let Some(path) = this.active_doc().map(|d| d.read(cx).path.clone()) {
-                                this.set_note_property(path, &key, value, window, cx);
-                            }
+                            // A new note without a file has properties too.
+                            let Some(path) = this.active_doc().map(|d| d.read(cx).path.clone())
+                            else {
+                                return;
+                            };
+                            // The value as the note has it now, not as drawn.
+                            let Some(value) = this.note_property(&path, &key, cx) else {
+                                return;
+                            };
+                            let value = with_type(value, kind);
+                            this.set_note_property(path, &key, value, window, cx);
                         });
                     }),
             )
@@ -11006,13 +11191,32 @@ impl Workspace {
                 .map(|(s, _)| s)
                 .unwrap_or_default(),
         };
+        let selected = job.selection.clone();
         self.fill_template(
             job,
             move |this, expanded, window, cx| {
-                doc.update(cx, |doc, cx| {
+                // The template takes the place of the selected text. Another
+                // program can have changed that while a question was open.
+                let now = doc.read(cx).selected_text(cx);
+                if now.is_some_and(|(now, _)| now != selected) {
+                    this.note_problem(
+                        this.tr(
+                            "The selected text changed. Insert the template again.",
+                            "Den markerte teksten ble endret. Sett inn malen på nytt.",
+                        ),
+                        cx,
+                    );
+                    return;
+                }
+                let inserted = doc.update(cx, |doc, cx| {
                     doc.insert_template(&expanded.text, expanded.cursor, window, cx)
                 });
-                this.warn_unsupported(&expanded, cx);
+                if inserted {
+                    this.warn_unsupported(&expanded, cx);
+                } else {
+                    let language = this.settings.language;
+                    this.note_problem(properties::unreadable_message(language), cx);
+                }
             },
             window,
             cx,
@@ -11265,14 +11469,7 @@ impl Workspace {
         event: &MouseMoveEvent,
         cx: &mut Context<Self>,
     ) {
-        if update_hover_preview(
-            &mut self.peek,
-            PeekKind::Wikilink(path),
-            event,
-            cx.has_active_drag(),
-        ) {
-            cx.notify();
-        }
+        self.peek_at(PeekKind::Wikilink(path), event, cx);
     }
 
     /// Public hook used by preview plugins (wikilinks, transclusion
@@ -11455,7 +11652,8 @@ impl Workspace {
                         crate::document::linked_block_id_edit(&target_text, &id)
                     {
                         let mut new_text = target_text.clone();
-                        new_text.insert_str(at, &ins);
+                        let ends = crate::line_ends::LineEnds::of(&target_text);
+                        new_text.insert_str(at, &ends.write(&ins));
                         if let Some(root) = self.vault.read(cx).root.clone() {
                             crate::history::snapshot_before_write(&root, &target, &new_text);
                         }
@@ -11611,12 +11809,21 @@ impl Workspace {
         &mut self,
         path: PathBuf,
         key: &str,
-        value: serde_yaml::Value,
+        value: properties::Written,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let closed = !self.docs.iter().any(|d| d.entity.read(cx).path == path);
-        if self.write_note_property(path, key, value, window, cx) && closed {
+        let closed = self.doc_at(&path, cx).is_none();
+        if !self.write_note_property(path.clone(), key, value, window, cx) {
+            let problem = match self.no_properties(&path, cx) {
+                Some(problem) => problem.to_owned(),
+                None => self.settings.language.pick(
+                    format!("Could not change {key}"),
+                    format!("Kunne ikke endre {key}"),
+                ),
+            };
+            self.note_problem(problem, cx);
+        } else if closed {
             self.note_status(
                 self.settings
                     .language
@@ -11626,42 +11833,65 @@ impl Workspace {
         }
     }
 
+    /// Why no property can be set in the note at `path`, when the reason is
+    /// the note itself.
+    pub(crate) fn no_properties(&self, path: &Path, cx: &App) -> Option<&'static str> {
+        let language = self.settings.language;
+        if !path.as_os_str().is_empty() && !crate::folder::home::is_note(path) {
+            return Some(
+                language.text("Only notes have properties", "Bare notater har egenskaper"),
+            );
+        }
+        let text = self.note_text(path, cx)?;
+        crate::properties::unreadable(&text)
+            .then(|| crate::properties::unreadable_message(language))
+    }
+
     /// Sets `key` in the note's frontmatter without a word about it: an
     /// open note in its editor, any other on disk. `false` when the file
-    /// could not be read or written.
+    /// could not be read or written, or its properties could not be read.
     pub(crate) fn write_note_property(
         &mut self,
         path: PathBuf,
         key: &str,
-        value: serde_yaml::Value,
+        value: properties::Written,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if let Some(doc) = self
-            .docs
-            .iter()
-            .find(|d| d.entity.read(cx).path == path)
-            .map(|d| d.entity.clone())
-        {
-            doc.update(cx, |doc, cx| {
-                let text = doc.editor.read(cx).value().to_string();
-                let body = crate::properties::body_with(&text, key, value);
-                doc.set_properties(body, window, cx);
-            });
-            return true;
+        // A board lists canvases and databases too. They have no properties.
+        if !path.as_os_str().is_empty() && !crate::folder::home::is_note(&path) {
+            return false;
         }
-        let Ok(text) = std::fs::read_to_string(&path) else {
+        let Some(mut text) = self.note_text(&path, cx) else {
             return false;
         };
-        let body = crate::properties::body_with(&text, key, value);
-        std::fs::write(&path, crate::properties::splice_frontmatter(&text, body)).is_ok()
+        let to = (!value.value.is_null()).then_some((key, &value));
+        let Some((range, new)) = crate::properties::property_edit(&text, key, to) else {
+            return false;
+        };
+        text.replace_range(range, &new);
+        if let Some(doc) = self.doc_at(&path, cx) {
+            doc.update(cx, |doc, cx| doc.change_properties(&text, window, cx));
+            return true;
+        }
+        std::fs::write(&path, text).is_ok()
+    }
+
+    /// The open note at `path`. Notes without a file all have the same empty
+    /// path, and then it is the one in front.
+    pub(crate) fn doc_at(&self, path: &Path, cx: &App) -> Option<Entity<Document>> {
+        if path.as_os_str().is_empty() {
+            return self.active_doc().cloned();
+        }
+        let tab = self.docs.iter().find(|d| d.entity.read(cx).path == path)?;
+        Some(tab.entity.clone())
     }
 
     /// A note's text as it stands: the editor's when the note is open,
     /// the file's otherwise.
     pub(crate) fn note_text(&self, path: &Path, cx: &App) -> Option<String> {
-        match self.docs.iter().find(|d| d.entity.read(cx).path == path) {
-            Some(doc) => Some(doc.entity.read(cx).editor.read(cx).value().to_string()),
+        match self.doc_at(path, cx) {
+            Some(doc) => Some(doc.read(cx).editor.read(cx).value().to_string()),
             None => std::fs::read_to_string(path).ok(),
         }
     }
@@ -11950,6 +12180,7 @@ impl Workspace {
             // flush against the window corner.
             .pl_2()
             .pr_3()
+            .debug_selector(|| "workspace-tools".into())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(self.workspace_tools(width, cx))
             .child(
@@ -11964,11 +12195,8 @@ impl Workspace {
             );
 
         let workspace = cx.entity();
-        // The Settings sheet starts below this bar. Only the editor and
-        // status bar should give up width to the sheet.
         TitleBar::new()
             .bg(theme.title_bar)
-            .w(width)
             .h(ui.title_height())
             .border_0()
             // Linux client-side decorations: the title bar's close button would
@@ -13250,6 +13478,7 @@ impl Workspace {
             // ── Vault Identity Header (aligned flush with sidebar sections; drop zone for vault root) ──
             .child(
                 ui.header()
+                    .justify_between()
                     .gap_0p5()
                     .pr(ui.inset / 2.)
                     .drag_over::<PathBuf>(|style, _, _, cx| {
@@ -13282,18 +13511,15 @@ impl Workspace {
                         }
                     })
                     .child(
-                        // The name takes the room that is left, so search stays in view.
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .ml(px(-4.))
-                            .child(self.vault_switcher(
-                                "sidebar-vault-switcher",
-                                &vault_name,
-                                true,
-                                ui,
-                                cx,
-                            )),
+                        // A long name is cut off, so its arrow and search keep their room.
+                        // In a column: the menu's own box does not shrink in a row.
+                        v_flex().min_w_0().ml(px(-4.)).child(self.vault_switcher(
+                            "sidebar-vault-switcher",
+                            &vault_name,
+                            true,
+                            ui,
+                            cx,
+                        )),
                     )
                     .child(
                         ui.tool(
@@ -13305,6 +13531,7 @@ impl Workspace {
                                 self.tr("Search vault contents", "Søk i hvelvets innhold"),
                             ),
                         )
+                        .debug_selector(|| "sidebar-search".into())
                         .flex_none()
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.on_open_project_search(&OpenProjectSearch, window, cx)
@@ -14001,38 +14228,12 @@ impl Workspace {
                             .on_link_click({
                                 let view = view.clone();
                                 move |link, _event, window, cx| {
-                                    let url = link.to_string();
-                                    if let Some(target) = url.strip_prefix("wiki:") {
-                                        let target = target.to_string();
-                                        view.update(cx, |this, cx| {
-                                            this.open_wikilink(&target, window, cx);
-                                        });
-                                    } else if let Some(target) = url.strip_prefix("missing:") {
-                                        // Unresolved `![[file]]` embed — not a note.
-                                        let target = target.to_string();
-                                        view.update(cx, |this, cx| {
-                                            this.note_status(
-                                                this.settings.language.pick(
-                                                    format!("No file named “{target}”"),
-                                                    format!("Ingen filer heter «{target}»"),
-                                                ),
-                                                cx,
-                                            );
-                                        });
-                                    } else if let Some(tag) = url.strip_prefix("tag:") {
-                                        // `#tag` in the note — project search for it,
-                                        // same as the sidebar tag pane.
-                                        let query = format!("#{tag}");
-                                        let view = view.clone();
-                                        crate::search::open_project_search_for(
-                                            view,
-                                            Some(query.as_str()),
-                                            window,
-                                            cx,
-                                        );
-                                    } else {
-                                        cx.open_url(&url);
-                                    }
+                                    crate::live_editor::LiveView::handle_link_click(
+                                        view.downgrade(),
+                                        link.clone(),
+                                        window,
+                                        cx,
+                                    );
                                 }
                             })
                             .w_full()
@@ -14236,6 +14437,7 @@ impl Workspace {
         };
         let crowded = crowded_tabs(viewport.width, tabs.len(), ui);
         let mut entries = Vec::new();
+        let tab_row = viewport.scroll.clone();
         let tab_items = tabs.into_iter().enumerate().map(|(index, (token, ix))| {
             let tab_title = &titles[ix];
             let title = tab_title.label();
@@ -14490,6 +14692,8 @@ impl Workspace {
                     .items_center()
                     .overflow_x_scroll()
                     .track_scroll(&viewport.scroll)
+                    // The title bar on Linux answers with the window's menu.
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                     .children(tab_items),
             )
             .when_some(crowded, |strip, (_, width)| {
@@ -14542,7 +14746,18 @@ impl Workspace {
             })
             .context_menu({
                 let view = view.clone();
-                move |menu, _, cx| Self::tab_menu(menu, &view, group, cx)
+                move |menu, window, cx| {
+                    // Beside the tabs, that title bar opens the window's menu.
+                    let window_menu = floating_in_title_bar
+                        && matches!(
+                            window.window_decorations(),
+                            gpui::Decorations::Client { .. }
+                        );
+                    if window_menu && !tab_row.bounds().contains(&window.mouse_position()) {
+                        return menu;
+                    }
+                    Self::tab_menu(menu, &view, group, cx)
+                }
             })
             .into_any_element()
     }
@@ -14901,7 +15116,7 @@ impl Workspace {
                     .label(self.tr("Open in default app", "Åpne i standardappen"))
                     .on_click({
                         let path = path.clone();
-                        move |_, _, cx| cx.open_with_system(crate::native_path::desktop(&path))
+                        move |_, _, cx| crate::native_path::open_in_default_app(&path, cx)
                     }),
             );
         if let Some(text) = &text {
@@ -14945,7 +15160,7 @@ impl Workspace {
                     .overflow_y_scroll()
                     .p_4()
                     .text_label()
-                    .font_family("monospace")
+                    .font_family(cx.theme().mono_font_family.clone())
                     .child(text.unwrap_or_else(|| message.into())),
             )
             .into_any_element()
@@ -15115,7 +15330,7 @@ impl Workspace {
                         let target = doc.update(cx, |doc, cx| doc.link_at_cursor(cx));
                         if let Some(target) = target {
                             view.update(cx, |ws, cx| match target {
-                                crate::document::LinkTarget::Url(url) => cx.open_url(&url),
+                                crate::document::LinkTarget::Url(url) => ws.open_link_outside(&url, cx),
                                 crate::document::LinkTarget::Note(name) => {
                                     ws.open_wikilink(&name, window, cx);
                                 }
@@ -15223,7 +15438,12 @@ impl Workspace {
                 let handled = this
                     .active_doc()
                     .cloned()
-                    .map(|doc| doc.update(cx, |doc, cx| doc.continue_list(window, cx)))
+                    .map(|doc| {
+                        let tab_size = this.settings.tab_size;
+                        doc.update(cx, |doc, cx| {
+                            doc.continue_list(window, cx) || doc.break_line(tab_size, window, cx)
+                        })
+                    })
                     .unwrap_or(false);
                 if handled {
                     cx.stop_propagation();
@@ -15488,7 +15708,8 @@ impl Workspace {
 
     /// Paste with images/files on the clipboard → import into the attachments
     /// folder and insert `![[name]]`. Plain-text paste falls through to the
-    /// editor's own handler (propagation continues).
+    /// editor's own handler (propagation continues), unless the note has other
+    /// line breaks than the text.
     fn on_editor_paste_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else {
             return;
@@ -15523,6 +15744,9 @@ impl Workspace {
                     }
                 }
             }
+        }
+        if let (false, Some(text), Some(doc)) = (handled, item.text(), self.active_doc().cloned()) {
+            handled = doc.update(cx, |doc, cx| doc.paste_lines(&text, window, cx));
         }
         if handled {
             cx.stop_propagation();
@@ -15780,11 +16004,16 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.viewport = content_bounds(window).size;
+        self.peek_waits = false;
         // Follow GPUI's hover suppression even if the target disappeared.
         // Escape and typing stay with the focused editor.
         if window.last_input_was_keyboard() || cx.has_active_drag() {
             self.peek = None;
             self.close_heading_lists();
+        }
+        if window.is_window_active() {
+            self.note_seen();
         }
         // Zen takes the tools away without a word that the pointer left them.
         if self.zen {
@@ -15942,10 +16171,10 @@ impl Render for Workspace {
             && (self.settings.graph_dock_open
                 || (self.settings.toolbar_layout.show_developer_tools && self.settings.agent_open)
                 || self.settings.inspector_open);
-        if !self.should_fold_sidebar(window) {
+        if !self.should_fold_sidebar() {
             self.narrow_sidebar_requested = false;
         }
-        let sidebar_visible = vault_open && !self.sidebar_hidden(window) && !self.zen;
+        let sidebar_visible = vault_open && !self.sidebar_hidden() && !self.zen;
         let background = cx.theme().background;
 
         let root = v_flex()
@@ -16113,12 +16342,7 @@ impl Render for Workspace {
         let workspace = root
             .on_action(cx.listener(Self::on_check_for_updates))
             .when(!self.zen || self.hotkey_warning.is_some(), |this| {
-                this.child(self.render_title_bar(
-                    window.viewport_size().width,
-                    sidebar_visible,
-                    window,
-                    cx,
-                ))
+                this.child(self.render_title_bar(self.viewport.width, sidebar_visible, window, cx))
             })
             // The macOS window buttons remain visible when Zen hides the tabs.
             .when(
@@ -16165,7 +16389,7 @@ impl Render for Workspace {
                     .unwrap_or(320.);
                 let (left, right) = if sidebar_visible && dock_visible {
                     crate::panel_layout::fit_widths(
-                        f32::from(window.viewport_size().width),
+                        f32::from(self.viewport.width),
                         sidebar_width,
                         dock_width,
                     )
@@ -16191,7 +16415,7 @@ impl Render for Workspace {
                                             .rounded(cx.theme().radius_lg)
                                             .overflow_hidden()
                                             .child(self.render_sidebar(
-                                                window.viewport_size().height < px(710.),
+                                                self.viewport.height < px(710.),
                                                 cx,
                                             )),
                                     ),
@@ -16379,10 +16603,10 @@ impl Render for Workspace {
                 this.child(self.render_external_move(moved, cx))
             })
             .when(!self.zen && has_workspace, |this| {
-                this.child(self.render_status_bar(window.viewport_size().width, cx))
+                this.child(self.render_status_bar(self.viewport.width, cx))
             })
             .when(self.zen && has_workspace, |this| {
-                this.children(self.render_zen_figures(window.viewport_size().width, cx))
+                this.children(self.render_zen_figures(self.viewport.width, cx))
             })
             .when_some(self.peek.as_ref(), |this, (kind, pos)| {
                 this.capture_any_mouse_down(cx.listener(|this, _, _, cx| this.dismiss_peek(cx)))
@@ -16404,9 +16628,6 @@ impl Render for Workspace {
             .relative()
             .size_full()
             .child(workspace)
-            .when_some(self.settings_sheet.as_ref(), |root, (focus, _)| {
-                root.child(self.render_settings_sheet(focus.clone(), window, cx))
-            })
             .when_some(self.status_note.clone(), |root, message| {
                 root.child(self.render_message(message, cx))
             })
@@ -16449,7 +16670,9 @@ impl Workspace {
                 (assets::IconName::FileText, title, place, excerpt)
             }
         };
-        let viewport = window.bounds().size;
+        // The card is placed in the workspace and the pointer in the window.
+        let content = content_bounds(window);
+        let (viewport, pos) = (content.size, pos - content.origin);
         let w = px(PEEK_WIDTH).min(viewport.width - px(16.));
         let left = (pos.x + px(12.))
             .min(viewport.width - w - px(8.))
@@ -16765,6 +16988,9 @@ fn vault_rel(root: &Path, path: &Path) -> String {
 /// the exact path first, then the first basename match, skipping
 /// hidden folders like `.rista`.
 fn find_vault_file(root: &Path, name: &str) -> Option<PathBuf> {
+    if crate::native_path::names_a_server(name) {
+        return None;
+    }
     let exact = root.join(name);
     if exact.is_file() {
         return Some(exact);
@@ -17016,6 +17242,40 @@ fn reading_time(message: &str) -> std::time::Duration {
     std::time::Duration::from_secs(seconds.clamp(4, 12))
 }
 
+/// The sign a key types, or nothing when the system has to type it. On
+/// Windows a dead key such as `~` waits until the system handles a key. The
+/// space after it carries its sign, and the same key again carries it twice.
+/// Handled here, the sign would be written and the dead key still be waiting.
+fn typed_sign(key: &gpui::Keystroke, windows: bool) -> Option<String> {
+    let typed = key.key_char.clone()?;
+    let ends_dead_key = windows && key.key == "space" && typed != " ";
+    (!ends_dead_key && typed.chars().count() == 1).then_some(typed)
+}
+
+/// Whether the key being pressed is a dead key, such as `´` before `e`. GPUI
+/// reports the character it would give before a space.
+#[cfg(target_os = "macos")]
+fn dead_key() -> bool {
+    use objc2::{msg_send, rc::Retained, runtime::AnyObject, MainThreadMarker};
+    const KEY_DOWN: usize = 10;
+    let Some(main) = MainThreadMarker::new() else {
+        return false;
+    };
+    let app = objc2_app_kit::NSApplication::sharedApplication(main);
+    // SAFETY: on the main thread, and only a key event is asked for its text.
+    unsafe {
+        let event: Option<Retained<AnyObject>> = msg_send![&app, currentEvent];
+        event.is_some_and(|event| {
+            let kind: usize = msg_send![&event, type];
+            kind == KEY_DOWN && {
+                let typed: Option<Retained<objc2_foundation::NSString>> =
+                    msg_send![&event, characters];
+                typed.is_some_and(|typed| typed.is_empty())
+            }
+        })
+    }
+}
+
 fn is_note(path: &Path) -> bool {
     path.extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
@@ -17024,6 +17284,7 @@ fn is_note(path: &Path) -> bool {
 /// The name or path someone typed to rename `path`, with `.md` back on a
 /// note. `None` when it can't be a file name or would leave the vault.
 fn renamed(path: &Path, typed: &str) -> Option<String> {
+    let typed = crate::native_path::portable(Path::new(typed));
     let name = typed.trim();
     let refused = name.is_empty()
         || name.starts_with('/')
@@ -17041,11 +17302,22 @@ fn renamed(path: &Path, typed: &str) -> Option<String> {
     Some(name.to_owned())
 }
 
+/// A property as another type. A number stays as it is written: `1.10` as
+/// text is not `1.1`.
+fn with_type(was: properties::Written, kind: &str) -> properties::Written {
+    let text = properties::display_value(was.shown());
+    let value = if kind == "text" {
+        was.shown().clone()
+    } else {
+        was.value
+    };
+    crate::bases::as_typed(coerce_property_value(value, kind), &text, None)
+}
+
 /// The Properties strip type picker's coercion — the reference editor writes a
 /// typed YAML value when a property's type changes.
-fn coerce_property_value(edit: &str, kind: &str) -> serde_yaml::Value {
+fn coerce_property_value(v: serde_yaml::Value, kind: &str) -> serde_yaml::Value {
     use serde_yaml::Value as V;
-    let v = serde_yaml::from_str::<V>(edit).unwrap_or_else(|_| V::String(edit.to_string()));
     fn text_of(v: &V) -> String {
         match v {
             V::String(s) => s.clone(),
@@ -17080,15 +17352,15 @@ fn coerce_property_value(edit: &str, kind: &str) -> serde_yaml::Value {
         "list" => match v {
             V::Sequence(_) => v,
             V::Null => V::Sequence(Vec::new()),
+            V::String(text) if text.trim().is_empty() => V::Sequence(Vec::new()),
             other => V::Sequence(vec![other]),
         },
         "number" => match &v {
             V::Number(_) => v,
-            V::String(s) => s
-                .trim()
-                .parse::<f64>()
-                .map(serde_yaml::Value::from)
-                .unwrap_or_else(|_| V::from(0)),
+            V::String(s) => match crate::bases::typed(crate::bases::CellKind::Number, s) {
+                number @ V::Number(_) => number,
+                _ => s.trim().parse::<f64>().map_or(V::from(0), V::from),
+            },
             _ => V::from(0),
         },
         "checkbox" => match &v {
@@ -17307,6 +17579,13 @@ mod preview_tab_tests {
         ] {
             assert_eq!(renamed(note, typed).as_deref(), saved, "{typed}");
         }
+        // A backslash names a folder on Windows and is a letter elsewhere.
+        let expected = if cfg!(windows) {
+            "Music/AC/DC.md"
+        } else {
+            r"Music/AC\DC.md"
+        };
+        assert_eq!(renamed(note, r"Music/AC\DC").as_deref(), Some(expected));
         let image = std::path::Path::new("/vault/coast.png");
         assert_eq!(renamed(image, "shore.png").as_deref(), Some("shore.png"));
         assert_eq!(renamed(image, "shore").as_deref(), Some("shore"));

@@ -1,7 +1,6 @@
 //! The gallery is a page of the settings window. The sample is isolated.
-//! Trying a palette switches only this window's snapshot, so an unrelated save
-//! cannot accidentally persist the preview. The settings window covers the
-//! note, so a preview leaves it and keeps a strip at the bottom instead.
+//! Trying a palette switches only the workspace's snapshot, so an unrelated
+//! save cannot accidentally persist the preview.
 use super::store::{Failure, Gallery};
 use super::{browse, change, pair, theme, Change, Item, Language, Style, BASES, MODES};
 use crate::accessibility::ActionExt;
@@ -13,7 +12,7 @@ use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Sizable, Theme, WindowExt};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Sizable, Theme};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::rc::Rc;
@@ -29,23 +28,16 @@ struct Browser {
     selected: usize,
     side: usize,
     scroll: ScrollHandle,
+    /// A palette from this page is on the workspace, unless something else
+    /// has set its colours since.
     preview: bool,
-    /// The preview strip is up, and the settings window is closed.
-    strip: bool,
-    /// The settings window was on the app defaults when the strip took over.
-    app_defaults: bool,
-    preview_focus: FocusHandle,
     confirm_remove: bool,
     status: Option<&'static str>,
 }
 
 impl Focusable for Browser {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        if self.strip {
-            self.preview_focus.clone()
-        } else {
-            self.search.read(cx).focus_handle(cx)
-        }
+        self.search.read(cx).focus_handle(cx)
     }
 }
 
@@ -57,8 +49,6 @@ pub(crate) fn page(
 ) -> AnyView {
     let lang = ws.language();
     let workspace = cx.weak_entity();
-    // Coming back from a preview, the palette that was tried is still chosen.
-    let back = ws.gallery_return.take();
     let search = cx.new(|cx| {
         InputState::new(window, cx).placeholder(lang.text(
             "Search themes, creators or licences…",
@@ -66,9 +56,9 @@ pub(crate) fn page(
         ))
     });
     cx.new(|cx: &mut Context<Browser>| {
-        cx.subscribe_in(&search, window, |view, _, event, window, cx| match event {
+        cx.subscribe(&search, |view, _, event, cx| match event {
             InputEvent::Change => view.filter(None, cx),
-            InputEvent::PressEnter { .. } => view.try_on(window, cx),
+            InputEvent::PressEnter { .. } => view.try_on(cx),
             _ => {}
         })
         .detach();
@@ -85,23 +75,10 @@ pub(crate) fn page(
             side: usize::from(!cx.theme().is_dark()),
             scroll: ScrollHandle::new(),
             preview: false,
-            strip: false,
-            app_defaults: false,
-            preview_focus: cx.focus_handle(),
             confirm_remove: false,
             status: None,
         };
-        let (keep, side) = match &back {
-            Some((id, side)) => (id.as_str(), Some(*side)),
-            None => ("tidepool", None),
-        };
-        view.filter(Some(keep), cx);
-        if let Some(side) = side.filter(|&side| {
-            view.current()
-                .is_some_and(|item| item.entry.variant(MODES[side]).is_some())
-        }) {
-            view.side = side;
-        }
+        view.filter(Some("tidepool"), cx);
         view
     })
     .into()
@@ -146,16 +123,32 @@ impl Browser {
             }
             self.scroll.scroll_to_item(index);
         }
+        self.follow(cx);
         cx.notify();
     }
 
-    fn try_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn previewing(&self, cx: &App) -> bool {
+        self.preview
+            && self
+                .workspace
+                .upgrade()
+                .is_some_and(|ws| ws.read(cx).window_theme.previewing())
+    }
+
+    /// A preview shows the palette that is chosen here, and ends without one.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        if self.previewing(cx) {
+            self.try_on(cx);
+        }
+    }
+
+    fn try_on(&mut self, cx: &mut Context<Self>) {
         let Some(v) = self
             .current()
             .and_then(|i| i.entry.variant(MODES[self.side]))
             .cloned()
         else {
-            return;
+            return self.cancel(cx);
         };
         let Ok(mut config) = serde_json::from_value::<theme::ThemeConfig>(v.clone()) else {
             return;
@@ -175,77 +168,21 @@ impl Browser {
             Theme::update(cx, |t| t.apply_config(&Rc::new(config)));
             crate::apply_ui_settings(ws.settings(), cx);
             ws.window_theme = theme::Snapshot::current(Some(v), ws.settings(), cx);
-            ws.retheme_previews(cx);
+            ws.retheme_notes(cx);
             cx.notify();
         });
         self.confirm_remove = false;
         self.preview = true;
-        if !std::mem::replace(&mut self.strip, true) {
-            self.open_strip(&ws, window, cx);
-        }
-        let focus = self.preview_focus.clone();
-        window.on_next_frame(move |window, cx| focus.focus(window, cx));
         cx.notify();
-    }
-
-    /// Leave the settings window, which covers the note, and keep only a
-    /// strip along the bottom while the palette is tried on.
-    fn open_strip(&mut self, ws: &Entity<Workspace>, window: &mut Window, cx: &mut Context<Self>) {
-        self.app_defaults = ws.update(cx, |ws, cx| {
-            let app_defaults = ws.settings_on_app_defaults(cx);
-            ws.close_settings(window, cx);
-            app_defaults
-        });
-        let browser = cx.entity();
-        window.open_dialog(cx, move |dialog, window, _| {
-            let size = window.viewport_size();
-            let view = browser.clone();
-            dialog
-                .on_ok(|_, _, _| false)
-                .on_close(move |_, _, cx| {
-                    view.update(cx, |view, cx| view.cancel(cx));
-                })
-                .child(browser.clone())
-                .overlay(false)
-                .close_button(false)
-                .overlay_closable(false)
-                .margin_top((size.height - px(150.)).max(px(12.)))
-                .w(px(554.))
-        });
-    }
-
-    /// Back to the gallery page, with the palette that was tried still chosen
-    /// and the settings still on the app defaults or the vault, as they were.
-    fn back_to_gallery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.cancel(cx);
-        let back = self
-            .current()
-            .map(|item| (item.entry.id.clone(), self.side));
-        let app_defaults = self.app_defaults;
-        let workspace = self.workspace.clone();
-        window.close_dialog(cx);
-        window.defer(cx, move |window, cx| {
-            let _ = workspace.update(cx, |ws, cx| {
-                ws.gallery_return = back;
-                ws.open_settings_at(Some(crate::settings_panel::Target::GALLERY), window, cx);
-                if app_defaults {
-                    ws.edit_app_defaults(window, cx);
-                }
-            });
-        });
     }
 
     fn cancel(&mut self, cx: &mut App) {
         if std::mem::take(&mut self.preview) {
-            let _ = self.workspace.update(cx, |ws, cx| {
-                ws.window_theme = theme::Snapshot::capture(ws.settings(), cx);
-                ws.retheme_previews(cx);
-                cx.notify();
-            });
+            let _ = self.workspace.update(cx, |ws, cx| ws.end_try_on(cx));
         }
     }
 
-    fn apply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn apply(&mut self, cx: &mut Context<Self>) {
         let Some(item) = self.current() else { return };
         let Some(variant) = item.entry.variant(MODES[self.side]) else {
             return;
@@ -261,8 +198,9 @@ impl Browser {
             cx.notify();
             return;
         }
+        self.cancel(cx);
         cx.set_global(catalog);
-        let _ = self.workspace.update(cx, |ws, cx| {
+        crate::windows::in_workspace(&self.workspace, cx, |ws, window, cx| {
             let mut settings = ws.preference_settings(cx).clone();
             if self.side == 0 {
                 settings.dark_theme = name;
@@ -294,6 +232,7 @@ impl Browser {
             .is_some_and(|i| i.entry.variant(MODES[side]).is_some())
         {
             self.side = side;
+            self.follow(cx);
         }
         self.status = Some(match result {
             Ok(()) => {
@@ -418,12 +357,10 @@ impl Browser {
                             .ghost()
                             .label(side_name(i, self.lang))
                             .accessibility_label(variant["name"].as_str().unwrap().to_owned())
-                            .on_click(cx.listener(move |view, _, w, cx| {
+                            .on_click(cx.listener(move |view, _, _, cx| {
                                 view.side = i;
                                 view.confirm_remove = false;
-                                if view.preview {
-                                    view.try_on(w, cx);
-                                }
+                                view.follow(cx);
                                 cx.notify();
                             })),
                         i == self.side,
@@ -534,16 +471,26 @@ impl Browser {
                 doc.is_untitled() || doc.path.extension().is_some_and(|e| e == "md")
             })
         });
+        let previewing = self.previewing(cx);
         let row = row
             .child(
                 Button::new("preview-gallery")
                     .small()
-                    .label(if has_note {
+                    .label(if previewing {
+                        l.text("Stop preview", "Stopp forhåndsvisning")
+                    } else if has_note {
                         l.text("Preview on note", "Vis i notatet")
                     } else {
-                        l.text("Preview in window", "Vis i vinduet")
+                        l.text("Preview in workspace", "Vis i arbeidsområdet")
                     })
-                    .on_click(cx.listener(|view, _, w, cx| view.try_on(w, cx))),
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        if view.previewing(cx) {
+                            view.cancel(cx);
+                            cx.notify();
+                        } else {
+                            view.try_on(cx);
+                        }
+                    })),
             )
             .child(
                 div()
@@ -602,7 +549,7 @@ impl Browser {
                         l.text("Use", "Bruk"),
                         side_name(self.side, l)
                     ))
-                    .on_click(cx.listener(|view, _, w, cx| view.apply(w, cx))),
+                    .on_click(cx.listener(|view, _, _, cx| view.apply(cx))),
             )
         }
     }
@@ -612,56 +559,13 @@ impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l = self.lang;
         let base = v_flex().w_full().gap_2().text_size(Metrics::get(cx).label);
-        // The strip keeps its shape while it closes, after the preview has ended.
-        if self.strip {
-            let Some(item) = self.current() else {
-                return base;
-            };
-            return base
-                .track_focus(&self.preview_focus)
-                .key_context("ThemePreview")
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .flex_wrap()
-                        .justify_between()
-                        .child(div().font_semibold().child(item.entry.name.clone()))
-                        .child(self.variants(item, cx))
-                        .child(
-                            Button::new("back-gallery")
-                                .small()
-                                .label(l.text("Back to gallery", "Til galleriet"))
-                                .on_click(
-                                    cx.listener(|view, _, w, cx| view.back_to_gallery(w, cx)),
-                                ),
-                        )
-                        .child(
-                            Button::new("cancel-preview")
-                                .small()
-                                .label(l.text("Cancel", "Avbryt"))
-                                .on_click(cx.listener(|view, _, w, cx| {
-                                    view.cancel(cx);
-                                    w.close_dialog(cx);
-                                })),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_caption()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(l.text(
-                            "Temporary preview · Esc to cancel",
-                            "Midlertidig forhåndsvisning · Esc for å avbryte",
-                        )),
-                );
-        }
         // The page shares the settings window with the categories and a header.
-        let viewport = window.viewport_size();
+        let viewport = crate::workspace_design::content_bounds(window).size;
         let compact = viewport.width < px(880.);
         // The filters share the search row unless the window is narrow.
         let chrome = if compact { 270. } else { 240. };
-        let height =
-            ((viewport.height - px(72.)).min(px(660.)) - px(chrome)).clamp(px(230.), px(424.));
+        let height = (viewport.height - Metrics::get(cx).title_height() - px(chrome))
+            .clamp(px(230.), px(424.));
         let search = Input::new(&self.search)
             .small()
             .aria_label(l.text("Search themes", "Søk etter tema"));
@@ -801,5 +705,77 @@ impl Render for Browser {
                     .border_color(cx.theme().border)
                     .child(self.actions(item, status, cx)),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{page, Browser};
+    use crate::headless::{open_note, start};
+    use crate::settings::Settings;
+    use gpui_kit::component::ActiveTheme;
+    use gpui_kit::{AppContext, TestAppContext};
+
+    #[gpui_kit::test]
+    fn a_palette_is_tried_on_from_its_page(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        std::fs::write(root.join("Note.md"), "One line.\n").unwrap();
+        start(&Settings::default(), cx);
+        let record = open_note(&root, "Note.md", cx);
+        let ws = record.workspace.upgrade().unwrap();
+        let open = |cx: &mut TestAppContext| {
+            cx.update_window(record.window, |_, window, cx| {
+                ws.update(cx, |ws, cx| page(ws, window, cx))
+                    .downcast::<Browser>()
+                    .unwrap()
+            })
+            .unwrap()
+        };
+        let colors = |cx: &mut TestAppContext| {
+            cx.run_until_parked();
+            cx.read(|cx| (cx.theme().background, ws.read(cx).window_theme.previewing()))
+        };
+        let saved = |cx: &mut TestAppContext| {
+            ws.read_with(cx, |ws, _| serde_json::to_value(ws.settings()).unwrap())
+        };
+        let before = saved(cx);
+        let browser = open(cx);
+        let (own, _) = colors(cx);
+
+        browser.update(cx, |view, cx| view.try_on(cx));
+        let (first, previewing) = colors(cx);
+        assert!(previewing);
+        assert_ne!(first, own);
+        // The next card is shown at once, and the search that finds none ends it.
+        browser.update(cx, |view, cx| {
+            let next = usize::from(view.selected == 0);
+            view.select(next, cx);
+        });
+        let (second, previewing) = colors(cx);
+        assert!(previewing);
+        assert_ne!(second, first);
+        browser.update(cx, |view, cx| {
+            view.matches.clear();
+            view.select(0, cx);
+        });
+        assert_eq!(colors(cx), (own, false));
+
+        // New colours from elsewhere end it too. The next card stays a card.
+        browser.update(cx, |view, cx| {
+            view.filter(Some("tidepool"), cx);
+            view.try_on(cx);
+        });
+        assert!(colors(cx).1);
+        assert!(ws.update(cx, |ws, cx| ws.end_try_on(cx)));
+        browser.update(cx, |view, cx| view.select(1, cx));
+        assert_eq!(colors(cx), (own, false));
+
+        // Leaving the page takes the palette off.
+        browser.update(cx, |view, cx| view.try_on(cx));
+        assert!(colors(cx).1);
+        cx.update(|_| drop(browser));
+        assert_eq!(colors(cx), (own, false));
+        assert_eq!(saved(cx), before);
     }
 }

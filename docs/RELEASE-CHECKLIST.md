@@ -5,6 +5,8 @@ Use this checklist for each release candidate. It is a procedure, not a record t
 ## Local build and package
 
 - [ ] Confirm the intended source commit and tag `vX.Y.Z`; the crate and bundle versions use numeric `X.Y.Z`.
+- [ ] Set `MARKETING_VERSION` in `ios/Rista.xcodeproj` to the version in `Cargo.toml`. CI fails until they match.
+- [ ] If a saved type in `ios/` changed, add a fixture folder for this version and keep the older ones unchanged.
 - [ ] Run `cargo fmt --check`.
 - [ ] Run `cargo clippy` and review warnings without broadening scope into unrelated cleanup.
 - [ ] Run `cargo test`.
@@ -59,8 +61,25 @@ The v0.1.0 and v0.1.1 releases remain ad-hoc signed and not notarized. The publi
 - [ ] Verify the downloaded app and DMG signatures, stapled tickets, Gatekeeper assessments, and the appcast signature using the embedded public key, without accessing or exposing private keys.
 - [ ] Install and exercise the downloaded app on macOS 13+ Apple Silicon using the manual cases in [TEST-CASES.md](TEST-CASES.md).
 - [ ] Confirm `.md` and `.markdown` Finder opens and Dock/Finder reopen work after the final app window closes.
+- [ ] Run the [Finder check](physical-checks.md#finder-in-a-temporary-account) in a temporary account, and the [Canvas check](physical-checks.md#canvas-on-a-trackpad) when Canvas drawing or input has changed.
+- [ ] Open Settings from the menu, the toolbar and **⌘,**. Move and resize it, edit the note beside it, and close it with Escape, **⌘W** and the close button. The keyboard returns to the note.
+- [ ] Leave two windows idle with a note in each: CPU use falls to near zero. Change the palette in one: both keep their own colours.
 - [ ] Confirm the appcast and package URLs are reachable by intended users.
 - [ ] Exercise the published update end-to-end: offer, download, Install and Relaunch, old PID exit, new PID/version, and unchanged vault/settings. Do not count replacement of the on-disk bundle alone as success.
 - [ ] For v0.1.0–v0.1.2 installs, document the one-time quit and outer-bundle rename to `Rista.app` (or fresh DMG installation and removal of the old copy). New package bytes cannot repair the old running updater's host-path matching. Keep ordinary-name and renamed-bundle test results distinct; unattended scheduling is a separate check.
 
-Linux and Windows are intended targets, but there are no verified packages or platform-specific release checks yet.
+## Linux and Windows packages
+
+Optional for each release. Follow [Publish verified packages](native-desktop.md#publish-verified-packages).
+
+- [ ] Stage both packages from the release commit and verify their checksums.
+- [ ] Install, update, use and remove each on Ubuntu 24.04 and Windows 11. Record the results and digests on #477 or #329.
+- [ ] Publish only the platforms that passed, by digest, after the macOS release is public.
+- [ ] Confirm the notes name only packages that can be downloaded, marked experimental and unsigned.
+
+## Mobile betas
+
+Optional and separate from the desktop release. Follow [TestFlight](testflight.md) and [Google Play](play-testing.md). Signing, upload and distribution each need their own approval.
+
+- [ ] Confirm **Android build** and **Android emulator** passed on the exact commit.
+- [ ] Install and update each build on physical devices with the [physical checks](physical-checks.md).

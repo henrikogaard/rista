@@ -1956,7 +1956,8 @@ fn repeat_text(value: &str, count: usize, limit: usize) -> String {
     value.repeat(count)
 }
 
-fn diff_range(before: &str, after: &str) -> Option<(Range<usize>, String)> {
+/// The one range that makes `before` into `after`, with its new text.
+pub(crate) fn diff_range(before: &str, after: &str) -> Option<(Range<usize>, String)> {
     let mut prefix = 0;
     for (left, right) in before.chars().zip(after.chars()) {
         if left != right {

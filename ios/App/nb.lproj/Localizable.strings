@@ -104,6 +104,7 @@
 "Daily Note" = "Dagsnotat";
 
 "Choose a vault to continue. Shared text stays in Pending captures." = "Velg et hvelv for å fortsette. Delt tekst ligger under Venter på gjennomgang.";
+"Rísta couldn’t read the saved workspace and opened a new one. The old file is kept on this device. Choose your vault again. Unsaved edits are under Recover drafts." = "Rísta kunne ikke lese det lagrede arbeidsområdet og åpnet et nytt. Den gamle filen er beholdt på denne enheten. Velg hvelvet på nytt. Ulagrede endringer ligger under Gjenopprett utkast.";
 "Folder access changed. Choose the folder again in Files or recover a copy locally." = "Tilgangen til mappen er endret. Velg mappen på nytt i Filer eller gjenopprett en lokal kopi.";
 "Choose a visible file inside this vault. Symbolic links aren’t followed." = "Velg en synlig fil i hvelvet. Symbolske lenker følges ikke.";
 "The file changed outside this editor. Compare it with your draft or save a separate copy." = "Filen er endret et annet sted. Sammenlign den med utkastet eller lagre en egen kopi.";

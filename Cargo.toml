@@ -72,6 +72,10 @@ merman = { version = "=0.8.0", default-features = false, features = [
 ] }
 resvg = { version = "0.45", default-features = false, features = ["text", "system-fonts"] }
 
+# Headless windows for tests. The normal build does not see this feature.
+[dev-dependencies]
+gpui-kit = { version = "0.7.1", features = ["test-support"] }
+
 [features]
 # Opt-in native window regression run, driven by scripts/dev/performance.py.
 perf-probe = []
@@ -98,6 +102,10 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "objc2-core-foundation",
 ] }
 block2 = "0.6.2"
+
+[build-dependencies]
+# Already built for GPUI, which embeds its Windows manifest with it.
+embed-resource = "3"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

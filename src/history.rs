@@ -480,18 +480,24 @@ fn move_to_trash_at(root: &Path, path: &Path, stamp: u64) -> io::Result<String> 
     Ok(trashed)
 }
 
-/// Trash contents in deletion order, oldest first.
 /// Where a deleted file waits. `trashed` is its name in the trash index.
 pub fn trashed_path(root: &Path, trashed: &str) -> PathBuf {
     trash_dir(root).join(trashed)
 }
 
+/// The index travels with the vault, so a name in it may point elsewhere.
+fn is_in_trash(trashed: &str) -> bool {
+    let mut parts = Path::new(trashed).components();
+    matches!(parts.next(), Some(std::path::Component::Normal(_))) && parts.next().is_none()
+}
+
+/// Trash contents in deletion order, oldest first.
 pub fn trash_entries(root: &Path) -> Vec<TrashEntry> {
     read_index(root)
         .unwrap_or_default()
         .0
         .into_iter()
-        .filter(|e| trash_dir(root).join(&e.trashed).exists())
+        .filter(|e| is_in_trash(&e.trashed) && trashed_path(root, &e.trashed).exists())
         .collect()
 }
 
@@ -647,6 +653,34 @@ mod tests {
         );
         assert_eq!(trash_entries(&root).len(), 1);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The index comes with the vault. It must not send Rísta elsewhere.
+    #[test]
+    fn a_trash_index_lists_only_files_in_the_trash() {
+        let root = temp_vault();
+        std::fs::create_dir_all(trash_dir(&root).join("deep")).unwrap();
+        let outside = root.join("Outside.md");
+        for file in ["1--Log.md", "deep/2--Log.md"] {
+            std::fs::write(trash_dir(&root).join(file), "x").unwrap();
+        }
+        std::fs::write(&outside, "x").unwrap();
+        let entry = |trashed: &str| TrashEntry {
+            trashed: trashed.into(),
+            original: "Log.md".into(),
+        };
+        let entries = [
+            "1--Log.md",
+            "gone.md",
+            "..",
+            "../../Outside.md",
+            "deep/2--Log.md",
+            outside.to_str().unwrap(),
+        ]
+        .map(entry);
+        write_index(&root, None, &entries).unwrap();
+        assert_eq!(trash_entries(&root), [entry("1--Log.md")]);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

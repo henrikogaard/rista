@@ -1,9 +1,12 @@
 //! The settings window: categories on the left, their options on the right.
 //! Every change applies at once.
 mod catalog;
+mod fields;
 mod navigation;
 mod preview;
 mod toolbars;
+#[cfg(test)]
+mod window_tests;
 
 pub(crate) use catalog::{entries, field_page, key_label, Category, Target};
 use catalog::{Scope, Setting};
@@ -20,7 +23,7 @@ use crate::settings::{
 };
 use crate::spellcheck;
 use crate::theme;
-use crate::windows::WindowManager;
+use crate::windows::{in_workspace, subscribe_here, WindowManager};
 use crate::workspace_design::TypeScale as _;
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -38,6 +41,9 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 pub struct SettingsView {
+    /// The whole window, below its title bar controls.
+    focus: FocusHandle,
+    title: SharedString,
     nav: Navigation,
     pub(crate) app_defaults: bool,
     preview: Preview,
@@ -50,6 +56,8 @@ pub struct SettingsView {
     spell_language_search: Entity<InputState>,
     choosing_spell_languages: bool,
     spell_system_focus: FocusHandle,
+    /// The language and text size of the last draw.
+    words: Option<(Language, Pixels)>,
     installed_spell_languages: Vec<String>,
     capture_focus: FocusHandle,
     recording: Option<String>,
@@ -79,6 +87,12 @@ pub struct SettingsView {
     _subscriptions: Vec<Subscription>,
 }
 
+/// What an empty shell field starts.
+const DEFAULT_SHELL: &str = if cfg!(windows) {
+    "powershell.exe"
+} else {
+    "$SHELL"
+};
 const FONT_SIZES: &[&str] = &[
     "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25",
     "26", "27", "28",
@@ -121,7 +135,7 @@ impl SettingsView {
             input
         });
         let terminal_shell_input = cx.new(|cx| {
-            let mut input = InputState::new(window, cx).placeholder("$SHELL");
+            let mut input = InputState::new(window, cx).placeholder(DEFAULT_SHELL);
             input.set_value(settings.terminal_shell.clone(), window, cx);
             input
         });
@@ -257,80 +271,31 @@ impl SettingsView {
         // A pair created in another window is available here too, even if
         // this vault keeps its own light and dark selections.
         subs.push(cx.observe_global::<theme::ThemeCatalog>(|_, cx| cx.notify()));
-        for (period, dir_input, format_input) in &periodic_inputs {
-            let period = *period;
-            subs.push(cx.subscribe_in(
-                dir_input,
-                window,
-                move |this, state, event: &InputEvent, window, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        cx.notify();
-                    }
-                    if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                        return;
-                    }
-                    let dir = state.read(cx).value().trim().to_string();
-                    if !valid_folder(&dir, false) {
-                        return;
-                    }
-                    this.update_setting(cx, |s| *s.period_mut(period).0 = dir, window);
-                },
-            ));
-            subs.push(cx.subscribe_in(
-                format_input,
-                window,
-                move |this, state, event: &InputEvent, window, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        cx.notify();
-                    }
-                    if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                        return;
-                    }
-                    let format = state.read(cx).value().trim().to_string();
-                    if format.is_empty() {
-                        return;
-                    }
-                    this.update_setting(cx, |s| *s.period_mut(period).1 = format, window);
-                },
-            ));
-        }
-        for (input, kind) in [
-            (&terminal_font_input, 0),
-            (&terminal_size_input, 1),
-            (&terminal_shell_input, 2),
-        ] {
-            subs.push(cx.subscribe_in(
-                input,
-                window,
-                move |this, input, event: &InputEvent, window, cx| {
-                    if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                        return;
-                    }
-                    let value = input.read(cx).value().trim().to_string();
-                    this.update_setting(
-                        cx,
-                        |s| match kind {
-                            0 => {
-                                s.terminal_font = if value.is_empty() {
-                                    Settings::default().terminal_font
-                                } else {
-                                    value
-                                }
-                            }
-                            1 => {
-                                if let Ok(size) = value.parse::<f32>() {
-                                    if size.is_finite() {
-                                        s.terminal_font_size = size.clamp(10., 24.);
-                                    }
-                                }
-                            }
-                            _ => s.terminal_shell = value,
-                        },
-                        window,
-                    );
-                },
-            ));
-        }
+        subs.push(
+            cx.observe_global::<crate::style_snippets::StyleSnippetCatalog>(|_, cx| cx.notify()),
+        );
+        subs.push(cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                let _ = this.workspace.update(cx, |ws, cx| ws.activated(cx));
+            } else if this.recording.is_some() {
+                // The keys now go to another window.
+                this.stop_recording(window, cx);
+            }
+            // A problem shows in the window that is in front.
+            cx.notify();
+        }));
+        subs.push(cx.observe_window_bounds(window, |_, window, cx| {
+            let bounds = window.window_bounds().get_bounds();
+            if let Some(display) = window.display(cx) {
+                cx.global_mut::<WindowManager>().settings_bounds = Some((display.id(), bounds));
+            }
+        }));
+        // The control that had the keyboard is gone, and Escape with it.
+        subs.push(cx.on_focus_lost(window, |this, window, cx| {
+            if !window.has_active_dialog(cx) {
+                this.focus_search(window, cx);
+            }
+        }));
         subs.push(cx.subscribe_in(
             &font_select,
             window,
@@ -373,111 +338,9 @@ impl SettingsView {
                 }
             },
         ));
-        subs.push(cx.subscribe_in(
-            &attachments_input,
-            window,
-            |this, state, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-                if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                    return;
-                }
-                let dir = state.read(cx).value().trim().to_string();
-                // Vault-relative only: no absolute paths or traversal.
-                if !valid_folder(&dir, true) {
-                    return;
-                }
-                this.update_setting(cx, |s| s.attachments_dir = dir, window);
-            },
-        ));
-        subs.push(cx.subscribe_in(
-            &templates_input,
-            window,
-            |this, state, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-                if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                    return;
-                }
-                let dir = state.read(cx).value().trim().to_string();
-                if !valid_folder(&dir, true) {
-                    return;
-                }
-                this.update_setting(cx, |s| s.templates_dir = dir, window);
-            },
-        ));
-        subs.push(cx.subscribe_in(
-            &daily_dir_input,
-            window,
-            |this, state, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-                if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                    return;
-                }
-                let dir = state.read(cx).value().trim().to_string();
-                if !valid_folder(&dir, false) {
-                    return;
-                }
-                this.update_setting(cx, |s| s.daily_dir = dir, window);
-            },
-        ));
-        subs.push(cx.subscribe_in(
-            &daily_format_input,
-            window,
-            |this, state, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-                if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                    return;
-                }
-                let fmt = state.read(cx).value().trim().to_string();
-                if fmt.is_empty() {
-                    return;
-                }
-                this.update_setting(cx, |s| s.daily_format = fmt, window);
-            },
-        ));
-        subs.push(cx.subscribe_in(
-            &unique_dir_input,
-            window,
-            |this, state, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-                if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                    return;
-                }
-                let dir = state.read(cx).value().trim().to_string();
-                if !valid_folder(&dir, false) {
-                    return;
-                }
-                this.update_setting(cx, |s| s.unique_note_dir = dir, window);
-            },
-        ));
-        subs.push(cx.subscribe_in(
-            &unique_format_input,
-            window,
-            |this, state, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-                if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                    return;
-                }
-                let fmt = state.read(cx).value().trim().to_string();
-                if fmt.is_empty() {
-                    return;
-                }
-                this.update_setting(cx, |s| s.unique_note_format = fmt, window);
-            },
-        ));
-
-        Self {
+        let mut view = Self {
+            focus: cx.focus_handle(),
+            title: SharedString::default(),
             nav: Navigation::new(search, cx.focus_handle()),
             app_defaults: false,
             preview: Preview::default(),
@@ -489,7 +352,8 @@ impl SettingsView {
             hotkey_search,
             spell_language_search,
             choosing_spell_languages: false,
-            spell_system_focus: cx.focus_handle(),
+            spell_system_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            words: None,
             installed_spell_languages,
             capture_focus,
             recording: None,
@@ -513,7 +377,28 @@ impl SettingsView {
             settings_cache: settings.clone(),
             hosted: Vec::new(),
             _subscriptions: subs,
-        }
+        };
+        let typed = view
+            .fields()
+            .map(|(field, input)| {
+                subscribe_here(
+                    input,
+                    window,
+                    cx,
+                    move |this, input, event: &InputEvent, window, cx| match event {
+                        // An error or an example follows the text.
+                        InputEvent::Change => cx.notify(),
+                        InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                            let text = input.read(cx).value();
+                            this.commit(field, &text, window, cx);
+                        }
+                        _ => {}
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
+        view._subscriptions.extend(typed);
+        view
     }
 
     pub(crate) fn sync_external_settings(
@@ -522,6 +407,14 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.settings_cache.last_vault != settings.last_vault {
+            // Nothing here belongs to the new vault: not the scope, not what
+            // can be cancelled and not a prompt that is open.
+            window.close_all_dialogs(cx);
+            let page = self.nav.page.filter(|page| page.available(settings));
+            self.open(page, settings, window, cx);
+            return;
+        }
         let app = &cx.global::<WindowManager>().settings;
         let defaults = app_controls(app, settings);
         let (active, other) = if self.app_defaults {
@@ -547,77 +440,25 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         self.preview.reconcile(settings);
+        let title = window_title(settings);
+        if self.title != title {
+            window.set_window_title(&title);
+            self.title = title;
+        }
         let previous = &self.settings_cache;
         if previous.spellcheck_languages != settings.spellcheck_languages {
             self.choosing_spell_languages = false;
         }
-        for (input, old, new) in [
-            (
-                &self.terminal_font_input,
-                previous.terminal_font.as_str(),
-                settings.terminal_font.as_str(),
-            ),
-            (
-                &self.terminal_shell_input,
-                previous.terminal_shell.as_str(),
-                settings.terminal_shell.as_str(),
-            ),
-            (
-                &self.attachments_input,
-                previous.attachments_dir.as_str(),
-                settings.attachments_dir.as_str(),
-            ),
-            (
-                &self.templates_input,
-                previous.templates_dir.as_str(),
-                settings.templates_dir.as_str(),
-            ),
-            (
-                &self.daily_dir_input,
-                previous.daily_dir.as_str(),
-                settings.daily_dir.as_str(),
-            ),
-            (
-                &self.daily_format_input,
-                previous.daily_format.as_str(),
-                settings.daily_format.as_str(),
-            ),
-            (
-                &self.unique_dir_input,
-                previous.unique_note_dir.as_str(),
-                settings.unique_note_dir.as_str(),
-            ),
-            (
-                &self.unique_format_input,
-                previous.unique_note_format.as_str(),
-                settings.unique_note_format.as_str(),
-            ),
-        ] {
-            if refresh.sync_text(old, new, input.read(cx).value().as_ref()) {
-                input.update(cx, |input, cx| input.set_value(new.to_string(), window, cx));
-            }
+        if previous.language != settings.language {
+            // Most of these pages take their words when they are made. The two
+            // that keep up by themselves may hold choices not yet used.
+            self.hosted
+                .retain(|(id, _)| matches!(id, Setting::Vault | Setting::Transfer));
         }
-        let old_terminal_size = previous.terminal_font_size.to_string();
-        let new_terminal_size = settings.terminal_font_size.to_string();
-        if refresh.sync_text(
-            &old_terminal_size,
-            &new_terminal_size,
-            self.terminal_size_input.read(cx).value().as_ref(),
-        ) {
-            self.terminal_size_input.update(cx, |input, cx| {
-                input.set_value(new_terminal_size, window, cx)
-            });
-        }
-        for (period, directory, format) in &self.periodic_inputs {
-            let (old_directory, old_format) = previous.period(*period);
-            let (new_directory, new_format) = settings.period(*period);
-            for (input, old, new) in [
-                (directory, old_directory, new_directory),
-                (format, old_format, new_format),
-            ] {
-                if refresh.sync_text(old, new, input.read(cx).value().as_ref()) {
-                    input.update(cx, |input, cx| input.set_value(new.to_string(), window, cx));
-                }
+        for (field, input) in self.fields() {
+            let (old, new) = (field.text(previous), field.text(settings));
+            if refresh.sync_text(&old, &new, input.read(cx).value().as_ref()) {
+                input.update(cx, |input, cx| input.set_value(new, window, cx));
             }
         }
         if previous.language != settings.language {
@@ -772,8 +613,9 @@ impl SettingsView {
     }
 
     fn apply_hotkey_result(&mut self, result: Result<(), HotkeyNotice>, cx: &mut Context<Self>) {
-        if result.is_ok() && self.app_defaults {
-            // Editing the app keymap must not switch dispatch away from this vault.
+        if result.is_ok() {
+            // The keymap in force is the vault's, over the app's own. Its
+            // workspace only renews it while that window is in front.
             hotkeys::activate(self.settings_cache.last_vault.as_deref(), cx);
         }
         self.hotkey_notice = result.err();
@@ -791,6 +633,12 @@ impl SettingsView {
         self.recording = Some(id);
         self.hotkey_notice = None;
         self.capture_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn stop_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.recording = None;
+        self.focus_search(window, cx);
         cx.notify();
     }
 
@@ -838,11 +686,8 @@ impl SettingsView {
             return;
         }
         if matches!(key.as_str(), "escape" | "esc") {
-            self.recording = None;
             self.hotkey_notice = None;
-            self.active_search()
-                .update(cx, |input, cx| input.focus(window, cx));
-            cx.notify();
+            self.stop_recording(window, cx);
             return;
         }
         let shortcut = event.keystroke.unparse();
@@ -958,18 +803,6 @@ impl SettingsView {
         div()
             .id("hotkeys-capture-root")
             .track_focus(&self.capture_focus)
-            .when(self.recording.is_some(), |capture| {
-                // The sheet handles Escape as an action before raw key events.
-                capture.on_action(cx.listener(
-                    |this, _: &gpui_kit::base::actions::Cancel, window, cx| {
-                        this.recording = None;
-                        this.active_search()
-                            .update(cx, |input, cx| input.focus(window, cx));
-                        cx.stop_propagation();
-                        cx.notify();
-                    },
-                ))
-            })
             .capture_key_down(
                 cx.listener(|this, event, window, cx| this.capture_hotkey(event, window, cx)),
             )
@@ -1315,13 +1148,16 @@ impl SettingsView {
             } else {
                 settings
             };
-            ws.update(cx, |ws, cx| {
+            let applied = in_workspace(&self.workspace, cx, |ws, window, cx| {
                 if preserve_edits && before.toolbar_layout != values.toolbar_layout {
                     ws.apply_toolbar_layout(values.toolbar_layout, cx);
                 } else {
                     ws.apply_settings(values, window, cx);
                 }
             });
+            if applied.is_none() {
+                return;
+            }
         }
         let applied = self.control_values(ws.read(cx).settings(), cx);
         self.preview.record(&before, &applied);
@@ -2424,7 +2260,7 @@ impl SettingsView {
                 ),
                 Setting::Panels => v_flex().children(
                     self.workspace
-                        .update(cx, |ws, cx| ws.panels_page(window, cx))
+                        .update(cx, |ws, cx| ws.panels_page(cx))
                         .ok(),
                 ),
                 Setting::PluginAccess => v_flex().children(
@@ -2806,8 +2642,12 @@ impl SettingsView {
                     Button::new("agent-setup").small()
                         .label(language.text("Set up…", "Sett opp…"))
                         .accessibility_label(label)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            let _ = this.workspace.update(cx, |ws, cx| ws.show_agent_setup(window, cx));
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            // Agents are set up beside their conversation.
+                            in_workspace(&this.workspace, cx, |ws, window, cx| {
+                                window.activate_window();
+                                ws.show_agent_setup(window, cx);
+                            });
                         })),
                 )),
                 Setting::Plugins | Setting::Config => {
@@ -2969,6 +2809,19 @@ fn spell_language_name(code: &str, language: Language) -> String {
         }
     }
     crate::prose::language_name(code, language)
+}
+
+/// Two workspaces can have their Settings open, so the vault is in the name.
+fn window_title(settings: &Settings) -> SharedString {
+    let name = settings.language.text("Settings", "Innstillinger");
+    match settings
+        .last_vault
+        .as_deref()
+        .and_then(|root| root.file_name())
+    {
+        Some(vault) => format!("{name} – {}", vault.to_string_lossy()).into(),
+        None => name.into(),
+    }
 }
 
 // Editing defaults must never replace the active pane, panel or toolbar layout.

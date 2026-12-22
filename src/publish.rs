@@ -228,6 +228,7 @@ impl Review<'_> {
                 .inventory
                 .root
                 .or_else(|| self.path.parent())
+                .map(crate::native_path::desktop)
                 .and_then(Path::to_str)
                 .is_some_and(|root| root.len() > 1 && text.contains(root))
         {

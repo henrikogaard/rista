@@ -177,6 +177,31 @@ pub(crate) fn done_style(ctx: &PreviewCtx, cx: &App) -> gpui_kit::base::TextView
     style.with_foreground(muted)
 }
 
+/// A link outside the paragraphs of a note, such as in a callout, a table, a
+/// card or an answer, goes where the same link in a paragraph goes.
+pub(crate) fn follow_link(
+    workspace: &WeakEntity<crate::app::Workspace>,
+) -> impl Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + 'static {
+    let workspace = workspace.clone();
+    move |link, event, window, cx| {
+        if !event.is_right_click() {
+            crate::live_editor::LiveView::handle_link_click(
+                workspace.clone(),
+                link.clone(),
+                window,
+                cx,
+            )
+        }
+    }
+}
+
+/// A click on a link does nothing else. The selection that the press began
+/// ends here, since the view around it doesn't hear of the release.
+pub(crate) fn keep_click(window: &mut Window, cx: &mut App) {
+    gpui_kit::base::TextSelection::end(window, cx);
+    cx.stop_propagation();
+}
+
 pub fn styled_text_view(
     id: impl Into<ElementId>,
     markdown: impl Into<SharedString>,
@@ -188,6 +213,7 @@ pub fn styled_text_view(
             .style(text_style(ctx, cx))
             .map(|view| ctx.style.typography.spaced(view))
             .selectable(!ctx.live_mode)
+            .on_link_click(follow_link(&ctx.workspace))
             .when_some(ctx.style.typography.body_font.clone(), |view, font| {
                 view.font_family(font)
             })
@@ -219,6 +245,7 @@ pub fn extensions(
         })
         .plugin(LocalImagePlugin {
             ctx: doc_anchored.then(|| ctx.cloned()).flatten(),
+            language: ctx.map(|ctx| ctx.language).unwrap_or_default(),
         })
         .plugin(NoteIconPlugin)
         .plugin(CalloutPlugin::new(folds.clone(), ctx.cloned()))
@@ -599,23 +626,52 @@ mod navigation_tests {
     }
 
     #[test]
+    fn a_picture_that_is_not_shown_says_why_with_its_name() {
+        use crate::settings::Language::{English, Norwegian};
+        for url in [
+            "missing.png",
+            "//192.0.2.1/x.png",
+            "C:\\x.png",
+            "a/b: c.png",
+        ] {
+            assert!(super::names_a_file(url), "{url}");
+        }
+        for url in [
+            "",
+            "data:image/png;base64,AA",
+            "https://a.no/x.png",
+            "wiki:x",
+        ] {
+            assert!(!super::names_a_file(url), "{url}");
+        }
+        let broken = std::env::temp_dir().join("Low tide.png");
+        let broken = url::Url::from_file_path(broken).unwrap();
+        for (url, english, norwegian) in [
+            (
+                "img/Low%20tide.png",
+                "File not found: img/Low tide.png",
+                "Fant ikke filen: img/Low tide.png",
+            ),
+            (
+                "file://192.0.2.1/share/y.png",
+                "File not found: file://192.0.2.1/share/y.png",
+                "Fant ikke filen: file://192.0.2.1/share/y.png",
+            ),
+            (
+                broken.as_str(),
+                "Can't show this picture: Low tide.png",
+                "Kan ikke vise bildet: Low tide.png",
+            ),
+        ] {
+            assert_eq!(super::image_problem(url, English), english);
+            assert_eq!(super::image_problem(url, Norwegian), norwegian);
+        }
+    }
+
+    #[test]
     fn folded_properties_show_values_and_skip_the_ones_seen_elsewhere() {
-        let yaml = "title: The last ferry\ncover: coast.svg\nstatus: draft\ntags: [fieldwork, '#islands']\nrelated: ['[[Places/Herføl]]']\npinned: true\ndone: false\nrating: 4\nempty: ''\ndue: 2026-12-03\nsailed: 2025-06-14T07:40:00\nversion: 2026-12\n";
-        let map: serde_yaml::Mapping = serde_yaml::from_str(yaml).unwrap();
-        let entries: Vec<_> = map
-            .iter()
-            .map(|(k, v)| {
-                let key = k.as_str().unwrap();
-                let links = super::prop_links(v);
-                (
-                    key.to_owned(),
-                    super::prop_edit_text(v),
-                    super::prop_display(v),
-                    links.clone(),
-                    super::prop_kind(key, v, links.is_some()),
-                )
-            })
-            .collect();
+        let yaml = "title: The last ferry\ncover: coast.svg\nstatus: draft\ntags: [fieldwork, '#islands']\nrelated: ['[[Places/Herføl]]']\npinned: true\ndone: false\nrating: 4.50\nempty: ''\ndue: 2026-12-03\nsailed: 2025-06-14T07:40:00\nversion: 2026-12\n";
+        let entries = super::prop_entries(yaml);
         let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
         let english = crate::settings::Language::English;
         let tags = super::property_tags(&entries, today, english, None);
@@ -628,7 +684,7 @@ mod navigation_tests {
                 "islands",
                 "Herføl",
                 "pinned",
-                "rating 4",
+                "rating 4.50",
                 "due tomorrow",
                 "sailed 14 Jun 2025 07:40",
                 "version 2026-12",
@@ -670,8 +726,20 @@ mod navigation_tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(read(own), ["due tomorrow", "Created yesterday"]);
+        // A tag has one line. The rest of the value is one hover away.
+        let long = super::prop_entries("summary: |\n  First line\n\n  Second\tline\n");
+        let tags = super::property_tags(&long, today, english, None);
+        assert_eq!(tags[0].text(), "summary First line Second line");
+        let whole = "First line\n\nSecond\tline\n";
+        assert_eq!(tags[0].written.as_deref(), Some(whole));
+        assert_eq!(tags[0].edit, whole);
         assert_eq!(read(None).len(), 3);
         assert_eq!(super::note_day(std::path::Path::new("Plan.md")), None);
+        // A click on a tag looks for it in the index, which has the value.
+        assert_eq!(super::prop_entries("tags: [1.10, sea]")[0].2, "1.1, sea");
+        assert_eq!(super::prop_entries("list: [1.10, sea]")[0].2, "1.10, sea");
+        // Nearly a day, and the last of its ten bytes is half a letter.
+        assert_eq!(super::prop_entries("due: 2026-12-1å")[0].1, "2026-12-1å");
         // Thirteen is no month, so the value stays as written.
         assert_eq!(super::prop_date("2026-13-01", today, english), None);
         // What follows the day is a time, or the value is not only a date.
@@ -821,6 +889,14 @@ mod navigation_tests {
             "[chart](missing:chart.png)"
         );
         assert_eq!(render_embed("Plan", dir, &none), "![](<transclude:Plan>)");
+        // Windows would connect to the server to find these.
+        #[cfg(windows)]
+        for target in ["//server/share/chart.png", r"\\server\share\chart.png"] {
+            let looked = |_: &str| -> Option<PathBuf> { panic!("looked for {target}") };
+            let rendered = render_embed(target, dir, &looked);
+            assert!(rendered.contains("missing:"), "{rendered}");
+            assert!(super::resolve_banner_value(target, dir, &looked).is_none());
+        }
     }
 
     #[test]
@@ -1389,11 +1465,15 @@ fn render_embed(
     } else {
         caption.to_string()
     };
-    let resolved = image_resolver(target).or_else(|| {
-        // Try a path relative to the document before giving up.
-        let local = doc_dir.join(target);
-        local.exists().then_some(local)
-    });
+    let resolved = if crate::native_path::names_a_server(target) {
+        None
+    } else {
+        image_resolver(target).or_else(|| {
+            // Try a path relative to the document before giving up.
+            let local = doc_dir.join(target);
+            local.exists().then_some(local)
+        })
+    };
     match resolved {
         Some(path) => {
             // The size rides on the title so SizedImagePlugin can pick it up
@@ -1537,6 +1617,9 @@ fn rewrite_link_dest<'a>(
         None => (raw, None),
     };
     let decoded = percent_decode(target.split('?').next()?);
+    if crate::native_path::names_a_server(&decoded) {
+        return None;
+    }
     // `[x](#heading)` — same-document heading link.
     if target.is_empty() {
         let anchor = anchor.as_deref().filter(|a| !a.is_empty())?;
@@ -1598,6 +1681,7 @@ fn percent_decode(s: &str) -> String {
 // Local images: gpui's default image node only loads http(s) URIs, so every
 // `file://` image is rendered here via `Resource::Path`. A `rista:` title
 // marker (from `![[img|300]]` / `|300x200` embeds) sets explicit dimensions.
+// A file that was not found keeps the address it has in the note.
 // ------------------------------------------------------------------
 
 struct LocalImage {
@@ -1608,6 +1692,71 @@ struct LocalImage {
 
 pub struct LocalImagePlugin {
     ctx: Option<PreviewCtx>,
+    language: crate::settings::Language,
+}
+
+fn on_the_web(url: &str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://")
+}
+
+/// Whether a picture's address names a file. A longer word than the `C` of a
+/// disk before the colon is a scheme, such as `data:` or one of our own.
+fn names_a_file(url: &str) -> bool {
+    let head = url.split(['/', '\\', '?', '#']).next().unwrap_or(url);
+    url.starts_with("file://") || !url.is_empty() && head.find(':').is_none_or(|at| at == 1)
+}
+
+/// The file a picture is read from. Never one on a server.
+fn image_file(url: &str) -> Option<PathBuf> {
+    crate::native_path::local_file(&url::Url::parse(url).ok()?)
+}
+
+/// Why a picture on this computer is not on the page.
+fn image_problem(url: &str, language: crate::settings::Language) -> String {
+    let (problem, name) = match image_file(url) {
+        Some(file) => (
+            language.text("Can't show this picture", "Kan ikke vise bildet"),
+            crate::native_path::name(&file),
+        ),
+        None => (
+            language.text("File not found", "Fant ikke filen"),
+            percent_decode(url),
+        ),
+    };
+    format!("{problem}: {name}")
+}
+
+/// The quiet line in place of a picture that was not found, or can't be read
+/// as one.
+fn image_note(
+    url: &str,
+    language: crate::settings::Language,
+    cx: &App,
+) -> impl Fn() -> Div + 'static {
+    let (text, color) = (image_problem(url, language), cx.theme().muted_foreground);
+    move || {
+        div()
+            .debug_selector(|| "image-note".into())
+            .max_w(px(480.))
+            .text_label()
+            .text_color(color)
+            .child(text.clone())
+    }
+}
+
+/// A picture with a line of text to show if it can't be read. One on the web
+/// may only be out of reach for now, and stays empty.
+pub(crate) fn with_image_note(
+    image: Img,
+    url: &str,
+    language: crate::settings::Language,
+    cx: &App,
+) -> Img {
+    if on_the_web(url) {
+        return image;
+    }
+    let note = image_note(url, language, cx);
+    image.with_fallback(move || note().px_2().py_1().line_clamp(2).into_any_element())
 }
 
 struct NoteIconPlugin;
@@ -1668,10 +1817,7 @@ impl MarkdownPlugin for LocalImagePlugin {
                 let source = context.node_source(node)?;
                 crate::image_resize::ImageSyntax::parse(source)?.size(source)
             });
-        if !image.url.starts_with("file://")
-            && !image.url.starts_with("https://")
-            && !image.url.starts_with("http://")
-        {
+        if !on_the_web(&image.url) && !names_a_file(&image.url) {
             return None;
         }
         Some(
@@ -1694,6 +1840,18 @@ impl MarkdownPlugin for LocalImagePlugin {
         cx: &mut App,
     ) -> Option<InlineElement> {
         let image = node.data::<LocalImage>()?;
+        // Inline content is measured without the column, so a share of its
+        // width means nothing here. The view gives the width it has.
+        let column = self
+            .ctx
+            .as_ref()
+            .and_then(|context| context.images.as_ref()?.max_width());
+        if !on_the_web(&image.url) && image_file(&image.url).is_none() {
+            let note = image_note(&image.url, self.language, cx)();
+            return Some(InlineElement::new(
+                note.when_some(column, |note, width| note.max_w(width)),
+            ));
+        }
         if let Some(context) = self.ctx.as_ref() {
             if let Some(view) = context.images.as_ref().and_then(|images| {
                 let anchor = images.anchor(node.source_range()?, node.as_markdown())?;
@@ -1702,20 +1860,22 @@ impl MarkdownPlugin for LocalImagePlugin {
                 return Some(InlineElement::new(view));
             }
         }
-        let mut element = img(image_source(&image.url));
-        match image.size {
-            Some((width, Some(height))) => {
-                element = element
-                    .w(px(width))
-                    .h(px(height))
-                    .object_fit(ObjectFit::Cover);
-            }
-            Some((width, None)) => element = element.w(px(width)),
-            // Unsized: natural dimensions, capped at the column width.
-            None => element = element.max_w_full(),
-        }
+        let element = img(image_source(&image.url));
+        let element = with_image_note(element, &image.url, self.language, cx)
+            .max_w_full()
+            // The border takes a pixel on each side.
+            .when_some(column, |image, width| image.max_w(width - px(2.)))
+            .when_some(image.size, |image, (width, height)| {
+                image.w(px(width)).when_some(height, |image, height| {
+                    image
+                        .h(px(height))
+                        .aspect_ratio(width / height)
+                        .object_fit(ObjectFit::Cover)
+                })
+            });
         Some(InlineElement::new(
             div()
+                .debug_selector(|| "local-image".into())
                 .rounded(px(8.))
                 .border_1()
                 .border_color(cx.theme().border.opacity(0.45))
@@ -1727,13 +1887,9 @@ impl MarkdownPlugin for LocalImagePlugin {
 
 pub(crate) fn image_source(url: &str) -> ImageSource {
     if url.starts_with("file://") {
-        return url::Url::parse(url)
-            .ok()
-            .and_then(|url| crate::native_path::local_file(&url))
-            .unwrap_or_default()
-            .into();
+        return image_file(url).unwrap_or_default().into();
     }
-    if url.starts_with("http://") || url.starts_with("https://") {
+    if on_the_web(url) {
         return url.to_string().into();
     }
     PathBuf::from(url).into()
@@ -1835,7 +1991,7 @@ fn resolve_banner_value(
         .next()
         .unwrap_or(value)
         .trim();
-    if name.is_empty() {
+    if name.is_empty() || crate::native_path::names_a_server(name) {
         return None;
     }
     image_resolver(name)
@@ -1927,6 +2083,20 @@ type PropEntry = (
     assets::IconName,
 );
 
+fn prop_entries(yaml: &str) -> Vec<PropEntry> {
+    crate::properties::written_yaml(yaml)
+        .into_iter()
+        .map(|(key, v)| {
+            let links = prop_links(&v.value);
+            let kind = prop_kind(&key, &v.value, links.is_some());
+            // A click on a tag searches for it, and the index has the value.
+            let shown = if key == "tags" { &v.value } else { v.shown() };
+            let shown = prop_display(shown);
+            (key, prop_edit_text(&v), shown, links, kind)
+        })
+        .collect()
+}
+
 /// Frontmatter rendered the reference-editor style: a compact, collapsible
 /// "Properties" strip instead of a raw YAML table. Properties are the
 /// data behind bases, so they stay visible — just not noisy.
@@ -1948,25 +2118,7 @@ impl MarkdownPlugin for PropertiesPlugin {
         let mdast::Node::Yaml(yaml) = node else {
             return None;
         };
-        let entries = serde_yaml::from_str::<serde_yaml::Value>(&yaml.value)
-            .ok()
-            .and_then(|v| v.as_mapping().cloned())
-            .map(|map| {
-                map.iter()
-                    .filter_map(|(k, v)| {
-                        let key = k.as_str()?.to_string();
-                        let links = prop_links(v);
-                        Some((
-                            key.clone(),
-                            prop_edit_text(v),
-                            prop_display(v),
-                            links.clone(),
-                            prop_kind(&key, v, links.is_some()),
-                        ))
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+        let entries = prop_entries(&yaml.value);
         Some(
             MarkdownNode::new("properties", (entries, PROPERTIES_FOLD))
                 .text("properties")
@@ -2044,7 +2196,7 @@ impl MarkdownPlugin for PropertiesPlugin {
                             .text_color(theme.muted_foreground);
                         match edit_ctx.clone() {
                             Some(workspace) => {
-                                let (k, edit, kind) = (k.clone(), edit.clone(), *kind);
+                                let (k, kind) = (k.clone(), *kind);
                                 Button::new(("property-type", ix))
                                     .ghost()
                                     .xsmall()
@@ -2055,7 +2207,7 @@ impl MarkdownPlugin for PropertiesPlugin {
                                     ))
                                     .dropdown_menu(move |menu, _, _| {
                                         crate::app::Workspace::property_type_menu(
-                                            menu, &workspace, &k, &edit, kind, language,
+                                            menu, &workspace, &k, kind, language,
                                         )
                                     })
                                     .into_any_element()
@@ -2070,11 +2222,12 @@ impl MarkdownPlugin for PropertiesPlugin {
                     // the note — the key cell keeps the edit click.
                     Some(targets) => {
                         let workspace = edit_ctx.clone();
-                        let mut chips = h_flex().flex_1().flex_wrap().gap_1().items_center();
+                        let mut chips = h_flex().w_full().flex_wrap().gap_1().items_center();
                         for (jx, target) in targets.iter().enumerate() {
                             let label = target.rsplit('/').next().unwrap_or(target).to_string();
                             let mut chip = div()
                                 .id(("property-link", ix * 100 + jx))
+                                .debug_selector(|| format!("property-link-{jx}"))
                                 .text_color(theme.info)
                                 .child(label);
                             if let Some(workspace) = workspace.clone() {
@@ -2148,13 +2301,22 @@ impl MarkdownPlugin for PropertiesPlugin {
                                         }
                                     });
                             }
-                            chips = chips.child(chip);
-                            if jx + 1 < targets.len() {
-                                chips = chips
-                                    .child(div().text_color(theme.muted_foreground).child(","));
-                            }
+                            // The comma stands close to the link before it.
+                            let comma = (jx + 1 < targets.len())
+                                .then(|| div().text_color(theme.muted_foreground).child(","))
+                                .map(|comma| comma.debug_selector(|| "property-comma".into()));
+                            chips = chips.child(
+                                h_flex()
+                                    .max_w_full()
+                                    .child(chip.min_w_0().truncate())
+                                    .children(comma),
+                            );
                         }
-                        value_cell = div().flex_1().text_size(px(PROPERTY_TEXT)).child(chips);
+                        value_cell = div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(PROPERTY_TEXT))
+                            .child(chips);
                         if let Some(workspace) = edit_ctx.clone() {
                             let k = k.clone();
                             let edit = edit.clone();
@@ -2465,6 +2627,8 @@ fn property_tags(
             continue;
         }
         let mut push = |label: String, link: Option<String>, named: bool| {
+            // A tag is one line high.
+            let label = crate::properties::one_line(&label);
             if !label.is_empty() {
                 tags.push(PropTag {
                     key: key.clone(),
@@ -2552,6 +2716,7 @@ impl PropertiesPlugin {
                 };
                 let chip = div()
                     .id(("property-tag", ix))
+                    .debug_selector(|| format!("property-tag-{ix}"))
                     .max_w(px(240.))
                     .h(px(24.))
                     .flex()
@@ -2587,7 +2752,18 @@ impl PropertiesPlugin {
                     .aria_value(tag.label.clone())
                     .when(is_tag || tag.link.is_some(), |chip| chip.role(Role::Link))
                     .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                        // A quick click opens the dialog before this is due,
+                        // and the pointer is still over the tag behind it.
+                        if gpui_kit::component::WindowExt::has_active_dialog(window, cx) {
+                            return cx.new(|_| EmptyView).into();
+                        }
+                        let tip = tip.clone();
+                        gpui_kit::component::tooltip::Tooltip::element(move |_, _| {
+                            div()
+                                .debug_selector(|| "property-tip".into())
+                                .child(tip.clone())
+                        })
+                        .build(window, cx)
                     })
                     .cursor_pointer()
                     .hover(|chip| chip.underline())
@@ -2666,17 +2842,21 @@ impl PropertiesPlugin {
 
 /// Edit-box text for a frontmatter property — scalars as-is, lists in
 /// YAML flow form (`[a, b]`) so committing parses back to a sequence.
-fn prop_edit_text(v: &serde_yaml::Value) -> String {
-    match v {
+pub(crate) fn prop_edit_text(v: &crate::properties::Written) -> String {
+    match v.shown() {
         serde_yaml::Value::String(s) => s.clone(),
-        serde_yaml::Value::Sequence(items) => {
+        serde_yaml::Value::Sequence(shown) => {
+            let items = v.value.as_sequence().into_iter().flatten();
             let items = items
-                .iter()
-                .map(|item| match item {
-                    serde_yaml::Value::String(s) if s.contains(',') => {
-                        format!("{:?}", s)
+                .zip(shown)
+                .map(|(item, shown)| match (item, shown) {
+                    (serde_yaml::Value::String(s), _)
+                        if s.contains([',', '[', ']', '{', '}'])
+                            || serde_yaml::from_str(s).ok().as_ref() != Some(item) =>
+                    {
+                        serde_json::to_string(s).unwrap_or_default()
                     }
-                    other => prop_edit_text(other),
+                    (_, shown) => prop_edit_text(&shown.clone().into()),
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
@@ -2730,9 +2910,9 @@ fn prop_kind(key: &str, v: &serde_yaml::Value, has_links: bool) -> assets::IconN
             let date = s.len() >= 10
                 && b[4] == b'-'
                 && b[7] == b'-'
-                && s[..4].bytes().all(|c| c.is_ascii_digit())
-                && s[5..7].bytes().all(|c| c.is_ascii_digit())
-                && s[8..10].bytes().all(|c| c.is_ascii_digit());
+                && [&b[..4], &b[5..7], &b[8..10]]
+                    .into_iter()
+                    .all(|digits| digits.iter().all(u8::is_ascii_digit));
             if !date {
                 I::Type
             } else if s.len() == 10 {
@@ -3804,6 +3984,9 @@ struct MediaEmbedPlugin {
 /// be written. A target that leaves the vault, by `..`, from the root of the
 /// disk or through a link, names nothing.
 fn beside_in_vault(root: &Path, note: &Path, target: &str) -> Option<PathBuf> {
+    if crate::native_path::names_a_server(target) {
+        return None;
+    }
     let root = root.canonicalize().ok()?;
     let file = note.parent()?.join(target).canonicalize().ok()?;
     (file.starts_with(&root) && file.is_file()).then_some(file)
@@ -3895,7 +4078,7 @@ impl MarkdownPlugin for MediaEmbedPlugin {
                     .on_click(move |_, _, cx| {
                         // In Live the row would take the click to edit the line.
                         cx.stop_propagation();
-                        cx.open_with_system(crate::native_path::desktop(&path));
+                        crate::native_path::open_in_default_app(&path, cx);
                     }),
             )
             .into_any_element()
@@ -4817,6 +5000,7 @@ impl MarkdownPlugin for TranscludePlugin {
                     .cursor_pointer()
                     .child(embed.target.clone())
                     .on_click(move |ev, window, cx| {
+                        keep_click(window, cx);
                         let target = target.clone();
                         let _ = workspace.update(cx, |ws, cx| {
                             if ev.modifiers().secondary() {
@@ -4883,6 +5067,8 @@ impl MarkdownPlugin for TagLinkPlugin {
             .hover(|element| element.underline())
             .child(label)
             .on_click(move |_, window, cx| {
+                // Or the cell or callout around it would open to be edited.
+                keep_click(window, cx);
                 if let Some(workspace) = workspace.upgrade() {
                     crate::search::open_project_search_for(workspace, Some(&query), window, cx);
                 }
@@ -5005,6 +5191,7 @@ impl MarkdownPlugin for WikiLinkPlugin {
         let color = if resolved { color } else { color.opacity(0.45) };
         let mut el = div()
             .id(("wiki-link", key))
+            .debug_selector(|| "wiki-link".into())
             .text_color(color)
             .underline()
             .text_decoration_color(color.opacity(0.35))
@@ -5012,6 +5199,7 @@ impl MarkdownPlugin for WikiLinkPlugin {
             .hover(move |d| d.text_decoration_color(color))
             .child(link.label.clone())
             .on_click(move |ev, window, cx| {
+                keep_click(window, cx);
                 let target = target.clone();
                 let source_path = source_path.clone();
                 let _ = workspace.update(cx, |ws, cx| {
@@ -5858,17 +6046,6 @@ impl MarkdownPlugin for TaskListPlugin {
                                         .with_paragraph_gap(rems(gap / f32::from(theme.font_size)));
                                 }
                                 view.style(style)
-                            })
-                            .when_some(self.ctx.as_ref(), |view, ctx| {
-                                let workspace = ctx.workspace.clone();
-                                view.on_link_click(move |link, _, window, cx| {
-                                    crate::live_editor::LiveView::handle_link_click(
-                                        workspace.clone(),
-                                        link.clone(),
-                                        window,
-                                        cx,
-                                    );
-                                })
                             })
                             .markdown_extensions(extensions(&self.folds, self.ctx.as_ref(), false)),
                         ),

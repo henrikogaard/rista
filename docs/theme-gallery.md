@@ -11,11 +11,11 @@ examples. There is no account, network request, upload or automatic update.
    to reach filters, variants and actions.
 2. Compare prose, links, controls, code and contrast in the sample.
    Press **Enter** in search or choose **Preview on note** to try the
-   palette across all open notes in the window. Settings steps aside and a
-   small bar stays under the note. Switch variants in the bar.
-   **Back to gallery** restores your colours and returns to the same theme
-   in Settings. **Escape** or **Cancel** restores your colours and closes
-   the bar.
+   palette on the workspace and all notes open in it. The gallery stays open
+   beside them. While the preview is on, the next theme or variant you
+   choose shows at once. **Stop preview** or **Escape** restores your
+   colours. Press **Escape** again to close Settings. Leaving the gallery
+   ends the preview too.
    Preview leaves the note and saved preferences alone. Enabled
    [style snippets](style-snippets.md) still apply.
 3. **Install** adds all supported variants to Settings. **Use Day** or

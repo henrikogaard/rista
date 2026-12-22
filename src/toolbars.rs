@@ -70,7 +70,7 @@ fn status_path(path: &Path, root: Option<&Path>, language: Language) -> String {
         return language.text("Not saved", "Ikke lagret").to_owned();
     }
     root.and_then(|root| path.strip_prefix(root).ok())
-        .unwrap_or(path)
+        .unwrap_or_else(|| crate::native_path::desktop(path))
         .to_string_lossy()
         .into_owned()
 }

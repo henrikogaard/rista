@@ -10,7 +10,7 @@ use gpui_kit::component::{
     dialog::{AlertDialog, Dialog, DialogClose, DialogFooter},
     h_flex,
     input::{Input, InputState},
-    scroll::ScrollableElement as _,
+    scroll::{ScrollableElement as _, Scrollbar, ScrollbarMode},
     switch::Switch,
     v_flex, ActiveTheme, Disableable, Icon, Sizable, WindowExt as _,
 };
@@ -499,6 +499,7 @@ pub(crate) fn problem(id: &'static str, text: impl Into<SharedString>, cx: &App)
         .id(id)
         .role(Role::Alert)
         .aria_label(text.clone())
+        .debug_selector(|| id.into())
         .text_size(Metrics::get(cx).label)
         .text_color(cx.theme().danger)
         .child(text)
@@ -585,7 +586,10 @@ pub(crate) fn result_lines(
 
 /// Named values someone should read before agreeing, such as the command and
 /// the folder it runs in.
-pub(crate) fn facts(rows: impl IntoIterator<Item = (&'static str, String)>, cx: &App) -> Div {
+pub(crate) fn facts<N: Into<SharedString>>(
+    rows: impl IntoIterator<Item = (N, String)>,
+    cx: &App,
+) -> Div {
     let ui = Metrics::get(cx);
     let theme = cx.theme();
     v_flex()
@@ -601,7 +605,7 @@ pub(crate) fn facts(rows: impl IntoIterator<Item = (&'static str, String)>, cx: 
                     div()
                         .text_size(ui.caption)
                         .text_color(theme.muted_foreground)
-                        .child(name),
+                        .child(name.into()),
                 )
                 .child(
                     div()
@@ -611,6 +615,80 @@ pub(crate) fn facts(rows: impl IntoIterator<Item = (&'static str, String)>, cx: 
                         .child(value),
                 )
         }))
+}
+
+/// `text` with a name for each character that would hide, or turn around what
+/// stands beside it.
+fn with_hidden_named(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut before = ' ';
+    for c in text.chars() {
+        // A sign that chooses the form of the letter before it.
+        let form = match c {
+            '\u{180b}'..='\u{180f}' => matches!(before, '\u{1820}'..='\u{18aa}'),
+            '\u{e0100}'..='\u{e01ef}' => matches!(
+                before,
+                '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{3ffff}'
+            ),
+            _ => false,
+        };
+        before = c;
+        let hidden = c.is_control() && !matches!(c, '\n' | '\t')
+            || matches!(
+                c,
+                '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}'
+                    | '\u{180b}'..='\u{180f}' | '\u{200b}' | '\u{200e}' | '\u{200f}'
+                    | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}'
+                    | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}'
+                    | '\u{e0000}'..='\u{e0fff}'
+            );
+        if hidden && !form {
+            out.push_str(&format!("[U+{:04X}]", u32::from(c)));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Text from outside the app before someone agrees to it. All of it is there:
+/// a long one says how many lines it has and shows its scrollbar at once.
+pub(crate) fn outside_text(
+    id: &'static str,
+    language: Language,
+    text: &str,
+    scroll: &ScrollHandle,
+    cx: &App,
+) -> Div {
+    let text = with_hidden_named(&text.replace("\r\n", "\n"));
+    let name = language.text("Text to add", "Tekst som legges til");
+    let name = match text.lines().count() {
+        0 | 1 => name.to_owned(),
+        lines => language.pick(
+            format!("{name} · {lines} lines"),
+            format!("{name} · {lines} linjer"),
+        ),
+    };
+    div()
+        .relative()
+        .w_full()
+        .child(
+            div()
+                .id(id)
+                .debug_selector(|| "outside-text".into())
+                .w_full()
+                .max_h(px(200.))
+                .track_scroll(scroll)
+                .overflow_y_scroll()
+                .child(facts([(name, text)], cx)),
+        )
+        .child(
+            div().absolute().inset_0().child(
+                Scrollbar::vertical(scroll)
+                    .mode(ScrollbarMode::Always)
+                    .viewport_from_layout(),
+            ),
+        )
 }
 
 /// A program and its arguments as one line someone could type in a terminal.
@@ -636,7 +714,7 @@ pub(crate) fn command_line<'a>(parts: impl IntoIterator<Item = &'a str>) -> Stri
 /// A path the way people write it, with `~` for their own folder.
 pub(crate) fn home_path(path: &std::path::Path) -> String {
     let home = directories::UserDirs::new().map(|dirs| dirs.home_dir().to_owned());
-    tilde(path, home.as_deref())
+    tilde(crate::native_path::desktop(path), home.as_deref())
 }
 
 /// A path to read, not to type: from the vault's own folder when it is
@@ -650,11 +728,13 @@ pub(crate) fn shown_path(path: &std::path::Path, vault: Option<&std::path::Path>
 
 /// As [`shown_path`], with every folder kept.
 pub(crate) fn whole_path(path: &std::path::Path, vault: Option<&std::path::Path>) -> String {
+    use crate::native_path::{desktop, portable};
+    // Windows opens a vault as `\\?\C:\…`. A folder someone picks or types is `C:\…`.
     let inside = vault
-        .and_then(|root| path.strip_prefix(root).ok())
+        .and_then(|root| desktop(path).strip_prefix(desktop(root)).ok())
         .filter(|rest| !rest.as_os_str().is_empty());
     match inside {
-        Some(rest) => rest.display().to_string(),
+        Some(rest) => portable(rest),
         None => home_path(path),
     }
 }
@@ -663,16 +743,23 @@ pub(crate) fn whole_path(path: &std::path::Path, vault: Option<&std::path::Path>
 const PATH_LENGTH: usize = 48;
 
 fn shortened(path: &str) -> String {
-    if path.chars().count() <= PATH_LENGTH {
+    // A network share is known by its whole start.
+    if path.chars().count() <= PATH_LENGTH || cfg!(windows) && path.starts_with(r"\\") {
         return path.to_owned();
     }
-    let parts: Vec<&str> = path.split('/').collect();
+    // Only a Windows path outside the vault and the home folder has `\`.
+    let slash = if cfg!(windows) && !path.contains('/') {
+        "\\"
+    } else {
+        "/"
+    };
+    let parts: Vec<&str> = path.split(slash).collect();
     // `/Volumes/…` keeps its first folder, `~/…` its tilde.
     let lead = if parts[0].is_empty() { 2 } else { 1 };
     if parts.len() <= lead + 1 {
         return path.to_owned();
     }
-    let head = parts[..lead].join("/");
+    let head = parts[..lead].join(slash);
     let mut used = head.chars().count() + 2;
     let mut kept = 0;
     for part in parts[lead..].iter().rev() {
@@ -686,13 +773,17 @@ fn shortened(path: &str) -> String {
     if kept == parts.len() - lead {
         return path.to_owned();
     }
-    format!("{head}/…/{}", parts[parts.len() - kept..].join("/"))
+    let end = parts[parts.len() - kept..].join(slash);
+    format!("{head}{slash}…{slash}{end}")
 }
 
 /// The path someone wrote, with `~` read as their own folder.
 pub(crate) fn from_home_path(text: &str) -> std::path::PathBuf {
     let text = text.trim();
-    let rest = (text == "~").then_some("").or(text.strip_prefix("~/"));
+    let rest = (text == "~")
+        .then_some("")
+        .or(text.strip_prefix("~/"))
+        .or(text.strip_prefix("~\\").filter(|_| cfg!(windows)));
     match rest.zip(directories::UserDirs::new()) {
         Some(("", dirs)) => dirs.home_dir().to_owned(),
         Some((rest, dirs)) => dirs.home_dir().join(rest),
@@ -703,14 +794,18 @@ pub(crate) fn from_home_path(text: &str) -> std::path::PathBuf {
 fn tilde(path: &std::path::Path, home: Option<&std::path::Path>) -> String {
     match home.and_then(|home| path.strip_prefix(home).ok()) {
         Some(rest) if rest.as_os_str().is_empty() => "~".into(),
-        Some(rest) => format!("~/{}", rest.display()),
+        Some(rest) => format!("~/{}", crate::native_path::portable(rest)),
         None => path.display().to_string(),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{command_line, shortened, shown_path, tilde, whole_path, DialogSize};
+    use super::{
+        command_line, shortened, shown_path, tilde, whole_path, with_hidden_named, DialogSize,
+    };
+    #[cfg(windows)]
+    use super::{from_home_path, home_path};
     use std::path::Path;
 
     #[test]
@@ -719,6 +814,16 @@ mod tests {
         assert_eq!(
             command_line(["run", "two words", "", "it's; rm"]),
             "run 'two words' '' 'it'\\''s; rm'"
+        );
+    }
+
+    #[test]
+    fn text_from_outside_hides_nothing() {
+        let plain = "Blå øy 東京 👩‍👩‍👧 葛\u{e0100}城 ᠪᠠᠢᠨ\u{180e}ᠠ\n\t- [ ] *One*";
+        assert_eq!(with_hidden_named(plain), plain);
+        assert_eq!(
+            with_hidden_named("a\u{202e}b\u{200b}c\rd\u{1b}e\u{e0041}f\u{e0149}"),
+            "a[U+202E]b[U+200B]c[U+000D]d[U+001B]e[U+E0041]f[U+E0149]"
         );
     }
 
@@ -779,6 +884,28 @@ mod tests {
         // Nothing to drop between the two ends.
         let flat = format!("~/{name}");
         assert_eq!(shortened(&flat), flat);
+    }
+
+    /// A vault opened on Windows has a `\\?\` path, and home has not.
+    #[cfg(windows)]
+    #[test]
+    fn windows_paths_read_like_any_other() {
+        let home = directories::UserDirs::new().unwrap().home_dir().to_owned();
+        let vault = std::path::PathBuf::from(format!(r"\\?\{}\Notes", home.display()));
+        assert_eq!(home_path(&vault), "~/Notes");
+        assert_eq!(from_home_path(r"~\Notes"), home.join("Notes"));
+        assert_eq!(
+            shown_path(
+                &vault.join("Inbox").join("Clip.md"),
+                Some(&home.join("Notes"))
+            ),
+            "Inbox/Clip.md"
+        );
+        assert_eq!(
+            shortened(r"D:\Archive\2024\Field recordings\Outer islands\Herføl.md"),
+            r"D:\…\Field recordings\Outer islands\Herføl.md"
+        );
+        assert_eq!(home_path(Path::new(r"\\?\D:\Notes")), r"D:\Notes");
     }
 
     #[test]

@@ -16,12 +16,9 @@ pub(crate) fn folder_label(label: &'static str, path: &Path, editable: bool, cx:
     if path.as_os_str().is_empty() {
         return row;
     }
-    let full = path.display().to_string();
+    let full = crate::native_path::desktop(path).display().to_string();
     let visible = if editable {
-        path.file_name()
-            .unwrap_or(path.as_os_str())
-            .to_string_lossy()
-            .into_owned()
+        crate::native_path::name(path)
     } else {
         crate::dialogs::shown_path(path, None)
     };

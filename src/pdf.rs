@@ -93,6 +93,11 @@ impl PdfTarget {
         root: Option<&Path>,
         files: &[PathBuf],
     ) -> Option<PathBuf> {
+        // A vault on a server may name its own files in full.
+        let in_vault = root.is_some_and(|root| Path::new(&self.file).starts_with(root));
+        if !in_vault && crate::native_path::names_a_server(&self.file) {
+            return None;
+        }
         if let Some(path) = document
             .and_then(Path::parent)
             .map(|parent| parent.join(&self.file))
@@ -853,7 +858,7 @@ impl Render for PdfView {
                                 .on_click({
                                     let path = self.path.clone();
                                     move |_, _, cx| {
-                                        cx.open_with_system(crate::native_path::desktop(&path))
+                                        crate::native_path::open_in_default_app(&path, cx)
                                     }
                                 }),
                         ),
@@ -1064,7 +1069,19 @@ mod tests {
             Some(local.clone())
         );
         std::fs::remove_file(&local).unwrap();
-        assert_eq!(target.resolve(Some(&doc), Some(&root), &[]), Some(at_root));
+        assert_eq!(
+            target.resolve(Some(&doc), Some(&root), &[]),
+            Some(at_root.clone())
+        );
+        // This machine answers as a server, where an administrator can reach it.
+        #[cfg(windows)]
+        {
+            let local = at_root.canonicalize().unwrap();
+            let local = local.to_str().unwrap().trim_start_matches(r"\\?\");
+            let shared = format!("//localhost/{}", local.replacen(':', "$", 1));
+            let target = PdfTarget::parse(&shared).unwrap();
+            assert_eq!(target.resolve(Some(&doc), Some(&root), &[]), None);
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 }

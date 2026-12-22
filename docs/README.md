@@ -34,7 +34,7 @@ records what shipped in each release, including the four modes in 0.4.0.
 - [Android](../android/README.md) — document access, offline drafts, sharing and recovery.
 - [JSON Canvas](canvas.md) — native boards, supported controls, preservation, and current limitations.
 - [Writing goals and statistics / Skrivemål og statistikk](writing-goals.md) — local document and session targets, selections and Zen mode.
-- [Settings](settings.md) — search preferences and shortcuts, preview changes and restore defaults.
+- [Settings](settings.md) — a window beside the note: search preferences and shortcuts, preview changes and restore defaults.
 - [Transfer preferences](personal-profile.md) — review app and vault settings before applying or restoring a profile.
 - [Task agenda](task-agenda.md) — checkbox dates, priorities, repeats, reminders, moves and Undo.
 - [Folder pages](folder-pages.md) — personal views, shared introductions, pins, filters and the [attachment browser](folder-pages.md#browse-attachments).
@@ -51,8 +51,11 @@ records what shipped in each release, including the four modes in 0.4.0.
 - [Release checklist](RELEASE-CHECKLIST.md) — per-candidate release checks; items are intentionally not marked complete.
 - [Performance checks](performance.md) — synthetic vaults, native editor measurements and regression limits.
 - [Test cases](TEST-CASES.md) — manual regression checklist; items are intentionally not marked complete.
+- [Physical checks](physical-checks.md) — trackpad, Finder, two Macs, iPhone, iPad and Android: what to do, what is recorded and when it passes.
 - [Product roadmap](PRODUCT-ROADMAP.md) — the six milestones, their scope and remaining verification.
-- [Linux and Windows](native-desktop.md) — build evidence, experimental packages and desktop checks.
+- [Linux and Windows](native-desktop.md) — automated checks, experimental packages, installation, publishing and desktop checks.
+- [iPhone and iPad beta](testflight.md) — scope, one-time setup, approvals, tester notes and withdrawal for TestFlight.
+- [Android beta](play-testing.md) — scope, one-time setup, approvals, privacy answers and recovery for Google Play.
 
 For UI changes, [run the rendered checks](rendered-checks.md#start-a-repeatable-check)
 and keep the results with the tested revision. See the

@@ -255,7 +255,7 @@ impl TemplateJob {
         };
         let ctx = templater::TemplateCtx {
             rel_path: &vault_rel(root, &self.path),
-            abs_path: &self.path.to_string_lossy(),
+            abs_path: &crate::native_path::desktop(&self.path).to_string_lossy(),
             frontmatter: self.frontmatter.as_deref().unwrap_or(&self.template),
             clipboard,
             selection: &self.selection,

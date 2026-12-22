@@ -549,7 +549,7 @@ impl AgentPanel {
             .label(self.tr(cx, "Open extensions folder", "Åpne utvidelsesmappen"))
             .on_click(move |_, _, cx| {
                 if std::fs::create_dir_all(&dir).is_ok() {
-                    cx.reveal_path(&dir);
+                    cx.reveal_path(crate::native_path::desktop(&dir));
                 }
             })
     }
@@ -1574,7 +1574,6 @@ impl AgentPanel {
 
 impl Workspace {
     pub(crate) fn show_agent_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_settings(window, cx);
         let panel = self.agent_panel.clone();
         window.defer(cx, move |window, cx| {
             panel.update(cx, |panel, cx| {
@@ -2287,6 +2286,9 @@ impl Render for AgentPanel {
                                                             text.clone(),
                                                         )
                                                         .style(md_style)
+                                                        .on_link_click(crate::preview::follow_link(
+                                                            &self.workspace,
+                                                        ))
                                                         .text_prose()
                                                         .line_height(relative(1.5))
                                                         .selectable(true),

@@ -236,6 +236,7 @@ pub(super) fn task_rows(notes: Vec<Row>, tasks: &[VaultTask], limit: Option<usiz
                     text: task.text.clone(),
                     lit: Lit::Null,
                     link: None,
+                    written: None,
                 });
                 rows.push(Row {
                     path: note.path.clone(),

@@ -105,6 +105,7 @@ impl BaseView {
             return;
         };
         let (prop, value, view_ix) = (prop.to_string(), value.to_string(), self.view_ix);
+        self.menu_revision = None;
         self.edit_spec(cx, |doc, cx| {
             doc.add_base_view_filter(view_ix, &prop, op, &value, window, cx)
         });

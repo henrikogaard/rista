@@ -6,11 +6,13 @@ use crate::actions::{SpellCorrection, SpellIgnore, SpellLearn};
 use crate::canvas_history::CanvasHistory;
 use crate::external_file::{self, Reconcile, State as FileState};
 use crate::history;
+use crate::line_ends::{place_with_any, LineEditor, LineEnds};
 use crate::preview;
 use crate::sentence_focus::{Dimming, FocusLayer, Typewriter};
 use crate::settings::Settings;
 use crate::spellcheck::{self, Analysis, Projection, SpellChecker};
 use crate::vim::{Effect as VimEffect, Key as VimKey, Outcome as VimOutcome, VimState};
+use crate::windows::{observe_here, subscribe_here};
 use crate::writing::{word_stats, SessionGoal};
 use gpui_kit::component::input::{
     EditorState, InputEvent, RopeExt, TabSize, TextDecoration, TextDecorationCollection,
@@ -151,6 +153,12 @@ pub enum DocumentEvent {
     Changed,
     /// Saved to disk.
     Saved,
+    /// The text is another program's version. A view that keeps places in
+    /// the text must find them again before it writes. `from_top` says that
+    /// the caret stood before all text, where a note opens.
+    Reloaded {
+        from_top: bool,
+    },
     /// A companion-file undo/redo could not be applied without overwriting
     /// changes made outside the composer.
     ComposerHistoryConflict,
@@ -667,7 +675,7 @@ impl Document {
         this._subscriptions = vec![
             vim_subscription,
             vim_blur_subscription,
-            cx.subscribe_in(&this.editor, window, |this, _editor, event, window, cx| {
+            subscribe_here(&this.editor, window, cx, |this, _, event, window, cx| {
                 if matches!(event, InputEvent::Change) {
                     let is_vim_edit = if this.vim_enabled {
                         let current = this.editor.read(cx).value().to_string();
@@ -691,7 +699,7 @@ impl Document {
             // gpui-base never clears `completion.trigger_start_offset`, so a
             // later '/' at an earlier offset would be ignored. While the menu
             // is closed, keep the trigger anchor pinned to the cursor instead.
-            cx.observe_in(&this.editor, window, |this, editor, window, cx| {
+            observe_here(&this.editor, window, cx, |this, editor, window, cx| {
                 let offset = editor.read(cx).scroll_offset();
                 if this.source_scroll_offset != offset {
                     this.source_scroll_offset = offset;
@@ -732,13 +740,6 @@ impl Document {
                     this.schedule_spellcheck(cx);
                 }
             }),
-            cx.observe_global::<gpui_kit::component::Theme>(|this, cx| {
-                let raw = this.editor.read(cx).value();
-                this.refresh_decorations(&raw, cx);
-                this.refresh_spell_decorations(cx);
-                this.schedule_spellcheck(cx);
-                cx.notify();
-            }),
         ];
 
         this.refresh_style(cx);
@@ -755,22 +756,31 @@ impl Document {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> VimOutcome {
-        let text = self.editor.read(cx).value().to_string();
-        let cursor = self.editor.read(cx).cursor();
-        let selection = self.editor.read(cx).selected_range();
-        let outcome = self.vim.handle(&text, cursor, selection, key, clipboard);
+        let (ends, text, cursor, selection) = self.edit_lines(cx, |editor, _| {
+            (
+                editor.ends,
+                editor.value().to_string(),
+                editor.cursor(),
+                editor.selected_range(),
+            )
+        });
+        let clipboard = clipboard.map(|text| ends.read(text));
+        let outcome = self
+            .vim
+            .handle(&text, cursor, selection, key, clipboard.as_deref());
         let mut expected = text;
         for effect in &outcome.effects {
             match effect {
                 VimEffect::Move { selection, .. } => {
                     self.editor.update(cx, |editor, cx| {
-                        editor.set_selected_range(selection.clone(), cx);
+                        LineEditor::new(editor, ends).set_selected_range(selection.clone(), cx);
                     });
                 }
                 VimEffect::Replace(edit) => {
                     expected.replace_range(edit.range.clone(), &edit.replacement);
-                    self.vim_internal_text = Some(expected.clone());
+                    self.vim_internal_text = Some(ends.write(&expected).into_owned());
                     self.editor.update(cx, |editor, cx| {
+                        let mut editor = LineEditor::new(editor, ends);
                         editor.set_selected_range(edit.range.clone(), cx);
                         editor.replace(edit.replacement.clone(), window, cx);
                         editor.set_selected_range(edit.cursor..edit.cursor, cx);
@@ -787,6 +797,11 @@ impl Document {
             cx.notify();
         }
         outcome
+    }
+
+    fn reset_vim(&mut self, cx: &mut Context<Self>) {
+        let cursor = self.edit_lines(cx, |editor, _| editor.cursor());
+        self.vim.reset(cursor);
     }
 
     pub fn vim_status(&self, language: crate::settings::Language) -> Option<String> {
@@ -860,6 +875,12 @@ impl Document {
         self.disk_stamp = None;
     }
 
+    /// Autosave waits on a real clock, which a slow test can run past.
+    #[cfg(test)]
+    pub(crate) fn hold_autosave(&mut self) {
+        self.save_task.take();
+    }
+
     pub fn file_name(&self) -> String {
         if self.is_untitled() {
             return format!("{}.md", self.title());
@@ -871,7 +892,7 @@ impl Document {
             .to_string()
     }
 
-    fn on_edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn on_edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.reloading || self.is_read_only() {
             return;
         }
@@ -1511,6 +1532,18 @@ impl Document {
         self.sync_preview(cx);
     }
 
+    /// Take the palette its window was just given. The theme is one global
+    /// that every window swaps as it paints, so a note that followed the
+    /// global would repaint its window for each paint of another one.
+    pub(crate) fn retheme(&mut self, cx: &mut Context<Self>) {
+        let raw = self.editor.read(cx).value();
+        self.refresh_decorations(&raw, cx);
+        self.refresh_spell_decorations(cx);
+        self.schedule_spellcheck(cx);
+        self.refresh_preview_style(cx);
+        cx.notify();
+    }
+
     /// Notes that `[[link]]` here — drives the preview's mentions footer.
     /// Only runs on open/vault events, not the typing debounce. Uses
     /// cached targets because inbound links only change elsewhere.
@@ -1576,6 +1609,25 @@ impl Document {
         }
     }
 
+    /// Change the text as if every line break in it is "\n", also in a note
+    /// from Windows.
+    fn edit_lines<R>(
+        &self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut LineEditor, &mut Context<EditorState>) -> R,
+    ) -> R {
+        self.editor.update(cx, |editor, cx| {
+            let ends = LineEnds::of(&editor.value());
+            change(&mut LineEditor::new(editor, ends), cx)
+        })
+    }
+
+    /// The text as `edit_lines` gives it.
+    fn lines_text(&self, cx: &App) -> String {
+        let note = self.editor.read(cx).value();
+        LineEnds::of(&note).read(&note).into_owned()
+    }
+
     /// Append `line` at end of buffer (a leading newline is inserted
     /// when the file doesn't end with one). The caret lands after the
     /// inserted line; autosave persists it.
@@ -1583,7 +1635,7 @@ impl Document {
         if self.is_canvas {
             return;
         }
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             let text = editor.value();
             let len = text.len();
             editor.set_selected_range(len..len, cx);
@@ -1608,7 +1660,7 @@ impl Document {
         if self.is_canvas {
             return;
         }
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             let text = editor.value().to_string();
             let mut start = 0usize;
             for (ix, l) in text.split_inclusive('\n').enumerate() {
@@ -1720,7 +1772,7 @@ impl Document {
         if self.is_canvas {
             return false;
         }
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             let text = editor.value().to_string();
             let caret = editor.selected_range().start.min(text.len());
             let Some((start, end, out)) = format_table_md(&text, caret) else {
@@ -2034,20 +2086,31 @@ impl Document {
     /// Template frontmatter merges into the note's (see
     /// `templater::merge_into`) and only the body goes in at the caret;
     /// `cursor` (an offset into `expanded`) marks where the caret lands.
+    /// `false`, with nothing inserted, when the note's own properties can't
+    /// take more.
     pub fn insert_template(
         &mut self,
         expanded: &str,
         cursor: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if self.is_canvas {
-            return;
+            return true;
         }
         self.caret_into_body(cx);
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             let doc = editor.value().to_string();
+            // The template is a file too, with line breaks of its own.
+            let cursor = cursor.map(|at| editor.ends.place_read(expanded, at));
+            let expanded = &*editor.ends.read(expanded);
             let (frontmatter, body) = crate::templater::merge_into(&doc, expanded);
+            if frontmatter
+                .as_ref()
+                .is_some_and(|edit| !crate::properties::keeps_properties(&doc, edit))
+            {
+                return false;
+            }
             // `body` is a suffix of `expanded`.
             let skipped = expanded.len() - body.len();
             let sel = editor.selected_range();
@@ -2065,7 +2128,8 @@ impl Document {
             if let Some(at) = cursor.and_then(|c| c.checked_sub(skipped)) {
                 editor.set_selected_range(start + at..start + at, cx);
             }
-        });
+            true
+        })
     }
 
     /// Replace the note's YAML frontmatter block. `body` is YAML source
@@ -2080,29 +2144,40 @@ impl Document {
         if self.is_canvas {
             return;
         }
-        let text = self.editor.read(cx).value().to_string();
-        let span = crate::properties::frontmatter_span(&text);
-        self.editor.update(cx, |editor, cx| match (span, body) {
-            (Some(span), Some(body)) => {
-                let block = format!("---\n{}\n---\n", body.trim_end_matches('\n'));
-                editor.set_selected_range(span, cx);
-                editor.replace(block, window, cx);
-            }
-            (Some(mut span), None) => {
-                // Removing everything — also swallow a following blank line
-                // so the note doesn't gain a leading empty line.
-                if text[span.end..].starts_with('\n') {
-                    span.end += 1;
+        self.edit_lines(cx, |editor, cx| {
+            let (range, block) = crate::properties::block_edit(&editor.value(), body.as_deref());
+            editor.set_selected_range(range, cx);
+            editor.replace(block, window, cx);
+        });
+    }
+
+    /// Makes the note `now`, which differs only in its properties. One undo
+    /// step, and the caret stays in its text.
+    pub(crate) fn change_properties(
+        &mut self,
+        now: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_canvas {
+            return;
+        }
+        self.editor.update(cx, |editor, cx| {
+            let Some((range, new)) = crate::vim::diff_range(&editor.value(), now) else {
+                return;
+            };
+            let moved = |at: usize| {
+                if at >= range.end {
+                    at - range.len() + new.len()
+                } else {
+                    at.min(range.start)
                 }
-                editor.set_selected_range(span, cx);
-                editor.replace("", window, cx);
-            }
-            (None, Some(body)) => {
-                let block = format!("---\n{}\n---\n\n", body.trim_end_matches('\n'));
-                editor.set_selected_range(0..0, cx);
-                editor.replace(block, window, cx);
-            }
-            (None, None) => {}
+            };
+            let selection = editor.selected_range();
+            let (start, end) = (moved(selection.start), moved(selection.end));
+            editor.set_selected_range(range.clone(), cx);
+            editor.replace(new.clone(), window, cx);
+            editor.set_selected_range(start..end, cx);
         });
     }
 
@@ -2116,11 +2191,11 @@ impl Document {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let text = self.editor.read(cx).value().to_string();
+        let text = self.lines_text(cx);
         let Some((start, end, insert)) = crate::bases::splice_order(&text, view_ix, prop) else {
             return false;
         };
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             editor.set_selected_range(start..end, cx);
             editor.replace(&insert, window, cx);
         });
@@ -2140,13 +2215,13 @@ impl Document {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let text = self.editor.read(cx).value().to_string();
+        let text = self.lines_text(cx);
         let Some((start, end, insert)) =
             crate::bases::splice_order_at(&text, view_ix, prop, anchor, after)
         else {
             return false;
         };
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             editor.set_selected_range(start..end, cx);
             editor.replace(&insert, window, cx);
         });
@@ -2167,13 +2242,13 @@ impl Document {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let text = self.editor.read(cx).value().to_string();
+        let text = self.lines_text(cx);
         let Some((start, end, insert)) =
             crate::bases::splice_view_map_entry(&text, view_ix, map_key, entry_key, value)
         else {
             return false;
         };
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             editor.set_selected_range(start..end, cx);
             editor.replace(&insert, window, cx);
         });
@@ -2191,12 +2266,12 @@ impl Document {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let text = self.editor.read(cx).value().to_string();
+        let text = self.lines_text(cx);
         let Some((start, end, insert)) = crate::bases::splice_root_display_name(&text, prop, value)
         else {
             return false;
         };
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             editor.set_selected_range(start..end, cx);
             editor.replace(&insert, window, cx);
         });
@@ -2214,14 +2289,14 @@ impl Document {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let text = self.editor.read(cx).value().to_string();
+        let text = self.lines_text(cx);
         let value = expr.map(|e| format!("'{}'", crate::bases::yaml_squote(e)));
         let Some((start, end, insert)) =
             crate::bases::splice_root_map_entry(&text, "formulas", name, value.as_deref())
         else {
             return false;
         };
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             editor.set_selected_range(start..end, cx);
             editor.replace(&insert, window, cx);
         });
@@ -2241,13 +2316,13 @@ impl Document {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let text = self.editor.read(cx).value().to_string();
+        let text = self.lines_text(cx);
         let Some((start, end, insert)) =
             crate::bases::drop_order(&text, view_ix, prop, current_cols)
         else {
             return false;
         };
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             editor.set_selected_range(start..end, cx);
             editor.replace(&insert, window, cx);
         });
@@ -2264,11 +2339,11 @@ impl Document {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let text = self.editor.read(cx).value().to_string();
+        let text = self.lines_text(cx);
         let Some((start, end, insert)) = crate::bases::reorder_order(&text, view_ix, cols) else {
             return false;
         };
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             editor.set_selected_range(start..end, cx);
             editor.replace(&insert, window, cx);
         });
@@ -2285,11 +2360,11 @@ impl Document {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let text = self.editor.read(cx).value().to_string();
+        let text = self.lines_text(cx);
         let Some((start, end, insert)) = crate::bases::splice_view(&text, name, kind) else {
             return false;
         };
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             editor.set_selected_range(start..end, cx);
             editor.replace(&insert, window, cx);
         });
@@ -2305,11 +2380,11 @@ impl Document {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let text = self.editor.read(cx).value().to_string();
+        let text = self.lines_text(cx);
         let Some((start, end, insert)) = crate::bases::splice_name(&text, view_ix, name) else {
             return false;
         };
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             editor.set_selected_range(start..end, cx);
             editor.replace(&insert, window, cx);
         });
@@ -2327,12 +2402,12 @@ impl Document {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let text = self.editor.read(cx).value().to_string();
+        let text = self.lines_text(cx);
         let Some((start, end, insert)) = crate::bases::splice_view_key(&text, view_ix, key, value)
         else {
             return false;
         };
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             editor.set_selected_range(start..end, cx);
             editor.replace(&insert, window, cx);
         });
@@ -2371,12 +2446,12 @@ impl Document {
             "is not empty" => format!("!{prop}.isEmpty()"),
             _ => format!("{prop} == {lit}"),
         };
-        let text = self.editor.read(cx).value().to_string();
+        let text = self.lines_text(cx);
         let Some((start, end, insert)) = crate::bases::splice_view_filter(&text, view_ix, &expr)
         else {
             return false;
         };
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             editor.set_selected_range(start..end, cx);
             editor.replace(&insert, window, cx);
         });
@@ -2393,13 +2468,13 @@ impl Document {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let text = self.editor.read(cx).value().to_string();
+        let text = self.lines_text(cx);
         let Some((start, end, insert)) =
             crate::bases::splice_view_filter_remove(&text, view_ix, term_ix)
         else {
             return false;
         };
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             editor.set_selected_range(start..end, cx);
             editor.replace(&insert, window, cx);
         });
@@ -2415,11 +2490,11 @@ impl Document {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let text = self.editor.read(cx).value().to_string();
+        let text = self.lines_text(cx);
         let Some((start, end, insert)) = crate::bases::drop_view(&text, view_ix) else {
             return false;
         };
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             editor.set_selected_range(start..end, cx);
             editor.replace(&insert, window, cx);
         });
@@ -2436,11 +2511,11 @@ impl Document {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let text = self.editor.read(cx).value().to_string();
+        let text = self.lines_text(cx);
         let Some((start, end, insert)) = crate::bases::duplicate_view(&text, view_ix, name) else {
             return false;
         };
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             editor.set_selected_range(start..end, cx);
             editor.replace(&insert, window, cx);
         });
@@ -2457,11 +2532,11 @@ impl Document {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let text = self.editor.read(cx).value().to_string();
+        let text = self.lines_text(cx);
         let Some((start, end, insert)) = crate::bases::reorder_views(&text, from, to) else {
             return false;
         };
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             editor.set_selected_range(start..end, cx);
             editor.replace(&insert, window, cx);
         });
@@ -2787,10 +2862,33 @@ impl Document {
         self.reloading = true;
         self.vim_internal_text = None;
         self.vim_insert_keystroke_pending = false;
-        self.editor.update(cx, |editor, cx| {
+        let from_top = self.editor.update(cx, |editor, cx| {
+            // The editor starts over with a new text. Stay where the writer was.
+            let selection = editor.selected_range();
+            let old = editor.value();
+            // A line is the same line with another kind of break.
+            let (before, after) = (LineEnds::ANY.read(&old), LineEnds::ANY.read(&content));
+            let selected = LineEnds::ANY.range_read(&old, &selection);
+            let start = same_place(&before, &after, selected.start);
+            let end = match selection.is_empty() {
+                true => start,
+                false => same_place(&before, &after, selected.end),
+            };
+            // The next key replaces what is selected, so it must be the same.
+            let same = start <= end && after[start..end] == before[selected];
+            let [start, end] = [start, end].map(|at| place_with_any(&content, at));
+            let scroll = editor.scroll_offset();
             editor.set_value(content, window, cx);
+            editor.set_selected_range(start..if same { end } else { start }, cx);
+            editor.set_scroll_offset(scroll, cx);
+            selection == (0..0)
         });
-        self.vim.reset(self.editor.read(cx).cursor());
+        self.reset_vim(cx);
+        // Its rows name places in the text that was.
+        self.completion_menu.update(cx, |menu, cx| {
+            menu.dismiss(cx);
+        });
+        cx.emit(DocumentEvent::Reloaded { from_top });
         cx.emit(DocumentEvent::Selection);
         self.reloading = false;
         self.disk_bytes = Some(bytes);
@@ -2892,7 +2990,7 @@ impl Document {
         if self.is_canvas {
             return;
         }
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             let text = editor.value().to_string();
             let sel = editor.selected_range();
             let line_start = |i: usize| {
@@ -2967,7 +3065,7 @@ impl Document {
         if self.is_canvas {
             return false;
         }
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             let sel = editor.selected_range();
             if !sel.is_empty() {
                 return false;
@@ -3063,6 +3161,87 @@ impl Document {
         })
     }
 
+    /// The keys go to the text, and not to the search field in the editor.
+    fn is_writing(&self, window: &Window, cx: &App) -> bool {
+        !self.is_canvas
+            && !self.is_read_only()
+            && self.editor.read(cx).focus_handle(cx).is_focused(window)
+    }
+
+    /// Enter in a note from Windows. The editor would add a lone "\n", so this
+    /// adds the note's own line break and the editor's indentation. False in
+    /// every other note, where the editor does it.
+    pub fn break_line(
+        &mut self,
+        tab_size: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.is_writing(window, cx) {
+            return false;
+        }
+        let editor = self.editor.read(cx);
+        let note = editor.value();
+        let ends = LineEnds::of(&note);
+        if !ends.is_crlf() {
+            return false;
+        }
+        let caret = editor.cursor();
+        let start = note[..caret].rfind('\n').map_or(0, |at| at + 1);
+        let (before, after) = (&note[start..caret], &note[caret..]);
+        // Inside a later row of a wrapped line the editor does not indent.
+        let row = |at: usize| editor.range_to_bounds(&(at..at)).map(|place| place.top());
+        let previous = before.char_indices().next_back();
+        let later_row = previous
+            .is_some_and(|(at, _)| row(start + at) == row(caret) && row(start) < row(caret));
+        let indent: String = note[start..]
+            .chars()
+            .take_while(|c| !later_row && c.is_whitespace() && !matches!(c, '\r' | '\n'))
+            .collect();
+        let mut text = format!("\n{indent}");
+        if before.trim_end().ends_with(['(', '[', '{']) {
+            text.push_str(&" ".repeat(tab_size));
+        }
+        let between_brackets = editor.selected_range().is_empty()
+            && ["()", "[]", "{}"]
+                .iter()
+                .any(|pair| before.ends_with(&pair[..1]) && after.starts_with(&pair[1..]));
+        if between_brackets {
+            // The closing bracket goes on a line of its own, below the caret.
+            let at = caret + ends.write(&text).len();
+            text.push('\n');
+            text.push_str(&indent);
+            self.replace_live_range(caret..caret, &text, window, cx);
+            self.editor
+                .update(cx, |editor, cx| editor.set_selected_range(at..at, cx));
+            self.finish_projected_edit(cx);
+        } else {
+            self.insert_at_carets(&ends.write(&text), window, cx);
+        }
+        true
+    }
+
+    /// Paste `text` in a note from Windows with the note's own line breaks.
+    /// False when the editor's own paste would do the same.
+    pub fn paste_lines(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.is_writing(window, cx) {
+            return false;
+        }
+        let own = LineEnds::of(&self.editor.read(cx).value()).write(text);
+        if own == text {
+            return false;
+        }
+        self.insert_at_carets(&own, window, cx);
+        true
+    }
+
+    /// As the editor's own Enter and paste: at every caret, as one undo step.
+    fn insert_at_carets(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.update(cx, |editor, cx| {
+            editor.replace_text_in_range(None, text, window, cx)
+        });
+    }
+
     /// Insert `text` at byte `at` as one undo step, keeping the
     /// selection where it was.
     pub fn insert_at(
@@ -3076,6 +3255,7 @@ impl Document {
             return;
         }
         self.editor.update(cx, |editor, cx| {
+            let text = LineEnds::of(&editor.value()).write(text);
             let sel = editor.selected_range();
             let shift = |b: usize| if b > at { b + text.len() } else { b };
             let (start, end) = (shift(sel.start), shift(sel.end));
@@ -3096,7 +3276,7 @@ impl Document {
         if self.is_canvas {
             return None;
         }
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             let text = editor.value().to_string();
             let cursor = editor.cursor().min(text.len());
             let (id, insert) = block_anchor(&text, cursor, &new_block_id(&text))?;
@@ -3193,7 +3373,7 @@ impl Document {
             return;
         }
         self.caret_into_body(cx);
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             let sel = editor.selected_range();
             let text = editor.value().to_string();
             let nl = if sel.start > 0 && !text[..sel.start].ends_with('\n') {
@@ -3217,7 +3397,7 @@ impl Document {
             return;
         }
         self.caret_into_body(cx);
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             let sel = editor.selected_range();
             let text = editor.value().to_string();
             let nl = if sel.start > 0 && !text[..sel.start].ends_with('\n') {
@@ -3242,7 +3422,7 @@ impl Document {
             return;
         }
         self.caret_into_body(cx);
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             let text = editor.value().to_string();
             let mut n = 1usize;
             while text.contains(&format!("[^{n}]")) {
@@ -3272,7 +3452,7 @@ impl Document {
             return;
         }
         self.caret_into_body(cx);
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             let sel = editor.selected_range();
             let text = editor.value().to_string();
             let mut ls = text[..sel.start].rfind('\n').map(|j| j + 1).unwrap_or(0);
@@ -3350,7 +3530,7 @@ impl Document {
         if self.is_canvas {
             return;
         }
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             let text = editor.value().to_string();
             let sel = editor.selected_range();
             let line_start = |i: usize| {
@@ -3449,9 +3629,16 @@ impl Document {
             return;
         }
         self.caret_into_body(cx);
-        let text = text.into();
-        self.editor
-            .update(cx, |editor, cx| editor.insert(text, window, cx));
+        let mut text = text.into();
+        self.edit_lines(cx, |editor, cx| {
+            let selection = editor.selected_range();
+            if selection.is_empty()
+                && crate::properties::ends_properties(&editor.value(), selection.start)
+            {
+                text = format!("\n{text}").into();
+            }
+            editor.insert(text, window, cx)
+        });
     }
 
     /// Move an untouched caret from above the properties to the first line of
@@ -3477,11 +3664,12 @@ impl Document {
         self.caret_into_body(cx);
         let editor = self.editor.read(cx);
         let text = editor.value();
-        let sel = editor.selected_range();
-        let (updated, selection) = crate::live_editor::toggle_wrap_selection(&text, sel, marker);
+        let ends = LineEnds::of(&text);
+        let sel = ends.range_read(&text, &editor.selected_range());
+        let (updated, selection) =
+            crate::live_editor::toggle_wrap_selection(&ends.read(&text), sel, marker);
         self.replace_live_range(0..text.len(), &updated, window, cx);
-        self.editor
-            .update(cx, |ed, cx| ed.set_selected_range(selection, cx));
+        self.edit_lines(cx, |ed, cx| ed.set_selected_range(selection, cx));
         self.finish_projected_edit(cx);
     }
 
@@ -3497,7 +3685,7 @@ impl Document {
             return;
         }
         self.caret_into_body(cx);
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             let sel = editor.selected_range();
             let text = editor.value().to_string();
             let ls = text[..sel.start.min(text.len())]
@@ -3543,7 +3731,7 @@ impl Document {
             return;
         }
         self.caret_into_body(cx);
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             let sel = editor.selected_range();
             let text = editor.value().to_string();
             let ls = text[..sel.start.min(text.len())]
@@ -3616,7 +3804,7 @@ impl Document {
             return;
         }
         self.caret_into_body(cx);
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             let sel = editor.selected_range();
             let text = editor.value().to_string();
             let ls = text[..sel.start.min(text.len())]
@@ -3707,7 +3895,7 @@ impl Document {
             return;
         }
         self.caret_into_body(cx);
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             let sel = editor.selected_range();
             let text = editor.value().to_string();
             let ls = text[..sel.start.min(text.len())]
@@ -3767,7 +3955,7 @@ impl Document {
         if self.is_canvas {
             return;
         }
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             let sel = editor.selected_range();
             let text = editor.value().to_string();
             if text.is_empty() {
@@ -3926,7 +4114,7 @@ impl Document {
     /// cell. Only fires when the caret sits on a table
     /// line; the separator row and other text fall through.
     pub fn table_cell_nav(&mut self, backward: bool, cx: &mut Context<Self>) -> bool {
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             let sel = editor.selected_range();
             if !sel.is_empty() {
                 return false;
@@ -4437,7 +4625,7 @@ impl Document {
         let vim_enabled = settings.vim_mode && !self.is_canvas;
         if self.vim_enabled != vim_enabled {
             self.vim_enabled = vim_enabled;
-            self.vim.reset(self.editor.read(cx).cursor());
+            self.reset_vim(cx);
             self.vim_internal_text = None;
             self.vim_insert_keystroke_pending = false;
             cx.emit(DocumentEvent::Selection);
@@ -5136,6 +5324,216 @@ pub fn build_conflict_diff(label: &str, disk: &str, local: &str) -> ConflictDiff
     }
 }
 
+/// Where a place in `old` is in `new`, another program's version of the note.
+/// It stays in its line. If that line is not there any more, or can't be told
+/// from others like it, the place goes with the text above it.
+fn same_place(old: &str, new: &str, at: usize) -> usize {
+    let (place, certain) = found_place(old, new, at);
+    if certain {
+        return place;
+    }
+    let line_start = |at: usize| old[..at].rfind('\n').map_or(0, |end| end + 1);
+    let line_at = |start: usize| old[start..].split('\n').next().unwrap_or_default();
+    let start = line_start(at);
+    // The line changed before this place, and goes on as it did.
+    let ends = shared_length(old.bytes().rev(), new.bytes().rev());
+    if ends >= old.len() - at {
+        let kept = line_at(old.ceil_char_boundary(old.len() - ends).max(start));
+        if kept.chars().filter(|c| c.is_alphanumeric()).count() > 2 {
+            return new.len() - (old.len() - at);
+        }
+    }
+
+    // How often each line stands in both, and where in the new one.
+    let mut lines = std::collections::HashMap::<&str, [usize; 3]>::new();
+    for line in old.split('\n') {
+        lines.entry(line).or_default()[0] += 1;
+    }
+    let mut next = 0;
+    for line in new.split('\n') {
+        let known = lines.entry(line).or_default();
+        known[1] += 1;
+        known[2] = next;
+        next += line.len() + 1;
+    }
+    let head = shared_length(old.bytes(), new.bytes());
+    let mut above = start;
+    let anchor = (1..=20).find_map(|count| {
+        above = line_start(above.checked_sub(1)?);
+        let line = line_at(above);
+        if line.trim().is_empty() {
+            return None;
+        }
+        match lines.get(line) {
+            Some([1, 1, place]) => Some((*place, count)),
+            _ => (above + line.len() < head).then_some((above, count)),
+        }
+    });
+    let Some((mut beside, count)) = anchor else {
+        return place;
+    };
+    for _ in 0..count {
+        match new[beside..].find('\n') {
+            Some(end) => beside += end + 1,
+            None => return place,
+        }
+    }
+    let length = new[beside..].find('\n').unwrap_or(new.len() - beside);
+    if (beside..=beside + length).contains(&place) {
+        return place;
+    }
+    new.floor_char_boundary(beside + (at - start).min(length))
+}
+
+/// How many bytes two texts have in common before the first that differs.
+fn shared_length(a: impl Iterator<Item = u8>, b: impl Iterator<Item = u8>) -> usize {
+    a.zip(b).take_while(|(a, b)| a == b).count()
+}
+
+/// As [`same_place`], and whether it is that place for certain.
+fn found_place(old: &str, new: &str, at: usize) -> (usize, bool) {
+    let begins_line = |text: &str| text.is_empty() || text.ends_with('\n');
+    let head = old.floor_char_boundary(shared_length(old.bytes(), new.bytes()));
+    let (old_rest, new_rest) = (&old[head..], &new[head..]);
+    let tail = shared_length(old_rest.bytes().rev(), new_rest.bytes().rev());
+    let tail_start = old.ceil_char_boundary(old.len() - tail);
+    let from_end = |at: usize| new.len() - (old.len() - at);
+    let start = old[..at].rfind('\n').map_or(0, |end| end + 1);
+
+    // Whole lines first: a line can begin or end as its new neighbour does.
+    let whole_head = old[..head].rfind('\n').map_or(0, |end| end + 1);
+    if at < whole_head {
+        // An entry like the first one, added above it, shares its start with
+        // it and leaves it at the end.
+        let ends = shared_length(old.bytes().rev(), new.bytes().rev());
+        let either = old.len() != new.len()
+            && start >= old.len() - ends
+            && begins_line(&new[..from_end(start)])
+            && !new.starts_with(old)
+            && {
+                // Among rows that all read the same it can be any of them.
+                let there = from_end(start);
+                let line = new[start..].split('\n').next();
+                let mut between = new[start.min(there)..start.max(there)].lines();
+                between.any(|other| Some(other) != line)
+            };
+        return (at, !either);
+    }
+    let whole_tail = if begins_line(&old[..tail_start]) && begins_line(&new[..from_end(tail_start)])
+    {
+        tail_start
+    } else {
+        let line = old[tail_start..].find('\n');
+        line.map_or(old.len(), |end| tail_start + end + 1)
+    };
+    if at >= whole_tail && whole_tail < old.len() {
+        return (from_end(at), true);
+    }
+
+    let line = old[start..].split('\n').next().unwrap_or_default();
+    let (before, now) = like_lines(old, new, line);
+    // Equal lines are told apart by the text around them, and then by order.
+    let in_order = before
+        .iter()
+        .find(|(place, _)| *place == start)
+        .and_then(|(_, beside)| {
+            let alike = |places: &[(usize, _)]| -> Vec<usize> {
+                let alike = places.iter().filter(|(_, other)| other == beside);
+                alike.map(|(place, _)| *place).collect()
+            };
+            let (before, now) = (alike(&before), alike(&now));
+            let order = before.iter().position(|&place| place == start)?;
+            (before.len() == now.len()).then(|| now[order])
+        });
+    // Order alone is not enough where rows traded places.
+    fn next_to(text: &str, place: usize) -> [Option<&str>; 2] {
+        let full = |line: &&str| !line.trim().is_empty();
+        [
+            text[..place].lines().rev().find(full),
+            text[place..].lines().skip(1).find(full),
+        ]
+    }
+    let in_order = in_order.filter(|&place| {
+        let (was, is) = (next_to(old, start), next_to(new, place));
+        now.len() == 1 || was[0] == is[0] || was[1] == is[1]
+    });
+    if let Some(place) = in_order {
+        return (place + (at - start), true);
+    }
+    let nearest = now
+        .iter()
+        .map(|(place, _)| *place)
+        .min_by_key(|place| place.abs_diff(start));
+    let place = if at <= head {
+        at
+    } else if at >= tail_start {
+        from_end(at)
+    } else if let Some(place) = nearest {
+        place + (at - start)
+    } else {
+        new.floor_char_boundary(at.min(new.len() - tail))
+    };
+    (place, false)
+}
+
+/// Where a line stands, and the nearest lines above and below it that both
+/// texts have once.
+type LinePlace<'a> = (usize, [Option<&'a str>; 2]);
+
+/// Every line in both texts that reads as `line`. None for an empty line.
+fn like_lines<'a>(
+    old: &'a str,
+    new: &'a str,
+    line: &str,
+) -> (Vec<LinePlace<'a>>, Vec<LinePlace<'a>>) {
+    if line.trim().is_empty() {
+        return Default::default();
+    }
+    let mut times = std::collections::HashMap::<&str, [usize; 2]>::new();
+    for (ix, text) in [old, new].into_iter().enumerate() {
+        for line in text.split('\n') {
+            times.entry(line).or_default()[ix] += 1;
+        }
+    }
+    let once = |line: &str| !line.trim().is_empty() && times.get(line) == Some(&[1, 1]);
+    let alone = once(line);
+    let places = |text: &'a str| {
+        let mut found: Vec<LinePlace<'a>> = Vec::new();
+        let (mut next, mut above, mut open) = (0, None, 0);
+        for candidate in text.split('\n') {
+            let start = next;
+            next += candidate.len() + 1;
+            if candidate == line {
+                found.push((start, [above, None]));
+            } else if !alone && once(candidate) {
+                above = Some(candidate);
+                for (_, beside) in &mut found[open..] {
+                    beside[1] = above;
+                }
+                open = found.len();
+            }
+        }
+        found
+    };
+    (places(old), places(new))
+}
+
+/// The number of the line in `new` that is line `line` of `old`, counted
+/// from 1. `None` when that line is not the same any more, or when it can't
+/// be told from others like it.
+pub(crate) fn same_line(old: &str, new: &str, line: usize) -> Option<usize> {
+    let text = old.split('\n').nth(line.checked_sub(1)?)?;
+    let end = old
+        .split('\n')
+        .take(line)
+        .map(|line| line.len() + 1)
+        .sum::<usize>()
+        - 1;
+    let (at, certain) = found_place(old, new, end);
+    let number = new[..at].matches('\n').count() + 1;
+    (certain && new.split('\n').nth(number - 1) == Some(text)).then_some(number)
+}
+
 fn markdown_heading_level(line: &str) -> Option<usize> {
     let trimmed = line.trim_start();
     let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
@@ -5301,7 +5699,7 @@ mod tests {
         block_anchor, block_candidates, block_link_targets, composer_history_boundary_matches,
         composer_history_buffer_conflicts, file_stamp, format_table_md, guarded_write,
         highlight_color_edit, is_embed_source_path, is_note_like_path, linked_block_id_edit,
-        new_block_id, ComposerHistoryDirection,
+        new_block_id, same_line, same_place, ComposerHistoryDirection,
     };
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -5378,6 +5776,170 @@ mod tests {
         assert!(link.is_symlink());
         assert_eq!(std::fs::read(&target).unwrap(), b"original");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_place_follows_its_text_into_another_version() {
+        let old = "Ås\n\nFirst.\n\nSecond.\n\nThird.\n";
+        let place = |new: &str, text: &str| {
+            let at = old.find(text).unwrap() + 2;
+            let moved = same_place(old, new, at);
+            new[moved..].to_owned()
+        };
+        assert_eq!(place(old, "Second"), "cond.\n\nThird.\n");
+        // Text before it, after it, and on both sides.
+        assert_eq!(place(&format!("New.\n{old}"), "Third"), "ird.\n");
+        assert_eq!(place(&format!("{old}New.\n"), "Third"), "ird.\nNew.\n");
+        assert_eq!(
+            place("Øs\n\nLonger first.\n\nSecond.\n\nLast.\n", "Second"),
+            "cond.\n\nLast.\n"
+        );
+        // Its own line is gone: near it, and never inside a letter.
+        for new in [
+            "",
+            "Æ",
+            "Ås\n\nÆØÅæøåÆØÅæøå\n\nThird.\n",
+            "ÅÅÅÅÅÅÅÅÅÅÅÅÅÅÅÅÅÅÅ",
+        ] {
+            for (at, _) in old.char_indices().chain([(old.len(), ' ')]) {
+                assert!(new.is_char_boundary(same_place(old, new, at)), "{new} {at}");
+            }
+        }
+        assert_eq!(same_place(old, "Ås\n", old.len()), "Ås\n".len());
+        assert_eq!(same_place("", "New.", 0), 0);
+    }
+
+    #[test]
+    fn equal_lines_are_not_mixed_up() {
+        let table = "| A |\n| --- |\n|  |\n";
+        let old = format!("# One\n{table}# Two\n{table}# Three\n{table}End.\n");
+        let around = |old: &str| format!("New.\nNew.\nNew.\nNew.\n{old}New.\n");
+        for line in 1..=13 {
+            assert_eq!(same_line(&old, &around(&old), line), Some(line + 4));
+        }
+        // The caret stays in its own table too.
+        let two = old.find("# Two").unwrap() + "# Two\n| A".len();
+        let moved = same_place(&old, &around(&old), two);
+        assert_eq!(moved, two + "New.\n".len() * 4);
+
+        // Lines that begin or end as the new ones beside them do.
+        let list = "- one\n- two\nLast.\n";
+        let longer = "- zero\n- one\n- two\nLast.\nNew.\n";
+        for (at, expected) in [(2, 9), (5, 12), (list.len() - 1, longer.len() - 6)] {
+            assert_eq!(same_place(list, longer, at), expected);
+        }
+        // Whatever goes and comes, a line that is still there is found.
+        let lines = ["- one.", "- two.", "Three.", "- one, too."];
+        let before = lines.join("\n") + "\n";
+        for kept in 0..16 {
+            for added in 0..32 {
+                let mut new = Vec::new();
+                for at in 0..5 {
+                    if added >> at & 1 == 1 {
+                        new.push("- on.");
+                    }
+                    if at < 4 && kept >> at & 1 == 1 {
+                        new.push(lines[at]);
+                    }
+                }
+                let text = new.join("\n") + "\n";
+                for (at, line) in lines.iter().enumerate() {
+                    let place = new.iter().position(|other| other == line);
+                    let found = same_line(&before, &text, at + 1);
+                    assert_eq!(found, place.map(|at| at + 1), "{line} in {text:?}");
+                }
+            }
+        }
+        // A line that grew where it stands, beside one like it.
+        assert_eq!(
+            same_place("Notes\n\nNotes\n", "Notes more\n\nNotes\n", 5),
+            5
+        );
+
+        // A blank row more: nobody can say which one it was.
+        let more = around(&old.replacen("# Two\n", "# Two\n|  |\n", 1));
+        assert_eq!(same_line(&old, &more, 8), None);
+        assert_eq!(same_line(&old, &more, 5), Some(9));
+
+        // As many as before, but one went and another came.
+        let old = "Mon\n- Notes:\nTue\n- Notes:\nWed\n";
+        let new = "Mon.\nTue\n- Notes:\nWed\n- Notes:\nThu\n";
+        assert_eq!(same_line(old, new, 4), Some(3));
+        assert_eq!(same_line(old, new, 3), Some(2));
+        let day = |day: &str, rows: &[&str]| {
+            let rows: String = rows.iter().map(|row| format!("| {row} |\n")).collect();
+            format!("## {day}\n### Tasks\n| Task |\n| --- |\n|  |\n{rows}")
+        };
+        let (tue, wed) = (day("Tue", &["a", "b", "c", "d"]), day("Wed", &["e"]));
+        let old = day("Mon", &["f"]) + &tue + &wed;
+        let new = tue + &wed + &day("Thu", &["g"]);
+        for line in 7..=15 {
+            assert_eq!(same_line(&old, &new, line), Some(line - 6), "{line}");
+        }
+
+        // The same template again above it: this row, or the new one?
+        let entry = |text: &str| format!("## Meeting\n\n| Who |\n| --- |\n|  |\n\n{text}\n");
+        let old = format!("# Log\n\n{}", entry("Al called."));
+        let new = format!("# Log\n\n{}\n{}", entry("Bo called."), entry("Al called."));
+        assert_eq!(same_line(&old, &new, 7), None);
+        let below = format!("{old}\n{}", entry("Bo called."));
+        assert_eq!(same_line(&old, &below, 7), Some(7));
+
+        // Rows that traded places among weeks with the same tasks.
+        let old = "# W1\n| rope |\n|  |\n| sail |\n# W2\n| rope |\n|  |\n| sail |\n";
+        let new = "# W1\n| rope |\n| sail |\n|  |\n# W2\n| rope |\n|  |\n| sail |\n";
+        assert_ne!(same_line(old, new, 4), Some(4));
+        let rows =
+            |rows: &[&str]| -> String { rows.iter().map(|row| format!("| {row} |\n")).collect() };
+        let two = format!("# W2\n{}", rows(&["rope", "sail", "oar"]));
+        let old = format!("# W1\n{}{two}", rows(&["rope", "", "sail", "", "oar"]));
+        let new = format!("# W1\n{}{two}", rows(&["rope", "sail", "", "oar", ""]));
+        assert_eq!(same_line(&old, &new, 3), None);
+        // One more empty row beside the others: any of them will do.
+        let old = format!("{}Text.\n", rows(&["rope", "", ""]));
+        let new = format!("{}Text.\n", rows(&["rope", "", "", ""]));
+        assert_eq!(same_line(&old, &new, 2), Some(2));
+    }
+
+    #[test]
+    fn a_place_in_a_line_that_is_gone_goes_with_the_text_above() {
+        let moved = |old: &str, new: &str| {
+            let at = old.find('|').unwrap();
+            let mut shown = new.to_owned();
+            shown.insert(same_place(&old.replace('|', ""), new, at), '|');
+            shown
+        };
+        // An empty line, with lines added on both sides.
+        assert_eq!(
+            moved(
+                "# Day\n\nIdea one.\n\n|\n\n## Log\n- a\n",
+                "# Day\n\nSome idea added.\n\nIdea one.\n\n\n\n## Log\n- a\n- b\n"
+            ),
+            "# Day\n\nSome idea added.\n\nIdea one.\n\n|\n\n## Log\n- a\n- b\n"
+        );
+        // A line that changed before the caret, below a new one like it.
+        assert_eq!(
+            moved(
+                "# Log\n\n- [ ] buy rope|\n- [ ] call Al\n",
+                "# Log\n\n- [ ] new one\n- [x] buy rope\n- [ ] call Al\n"
+            ),
+            "# Log\n\n- [ ] new one\n- [x] buy rope|\n- [ ] call Al\n"
+        );
+        assert_eq!(
+            moved(
+                "Intro.\n\nAlpha beta |gamma.\n\nEnd.\n",
+                "Intro.\n\nNew paragraph.\n\nAlpha two beta gamma.\n\nEnd.\n"
+            ),
+            "Intro.\n\nNew paragraph.\n\nAlpha two beta |gamma.\n\nEnd.\n"
+        );
+        // A line that changed itself.
+        assert_eq!(
+            moved(
+                "Intro.\n\nAlpha |beta gamma.\n\nEnd.\n",
+                "Another program.\n\nIntro.\n\nAlpha beta delta.\n\nEnd.\n\nMore.\n"
+            ),
+            "Another program.\n\nIntro.\n\nAlpha |beta delta.\n\nEnd.\n\nMore.\n"
+        );
     }
 
     #[test]

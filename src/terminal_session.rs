@@ -79,7 +79,8 @@ impl Session {
 
         let mut command = CommandBuilder::new(program);
         command.args(args);
-        command.cwd(cwd);
+        // cmd.exe refuses a `\\?\` folder and starts in the Windows folder instead.
+        command.cwd(crate::native_path::desktop(cwd));
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
         #[cfg(target_os = "macos")]
@@ -563,8 +564,11 @@ pub(crate) fn build_macos_path(
 #[cfg(test)]
 mod tests {
     use super::{DeviceQuery, DeviceQueryScanner};
+    #[cfg(unix)]
     use std::path::Path;
+    #[cfg(unix)]
     use std::thread;
+    #[cfg(unix)]
     use std::time::{Duration, Instant};
 
     #[cfg(target_os = "macos")]

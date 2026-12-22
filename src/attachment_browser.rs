@@ -251,12 +251,7 @@ impl Browser {
     fn begin_move(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(file) = self.current() else { return };
         let Some(stamp) = file.stamp else { return };
-        let value = file
-            .path
-            .strip_prefix(&self.root)
-            .unwrap()
-            .to_string_lossy()
-            .into_owned();
+        let value = crate::native_path::portable(file.path.strip_prefix(&self.root).unwrap());
         self.moving = Some((file.path.clone(), stamp));
         self.review = None;
         self.destination
@@ -281,7 +276,7 @@ impl Browser {
         let dest = attachments::destination(
             &self.root,
             source,
-            &self.destination.read(cx).value(),
+            &crate::native_path::portable(Path::new(&*self.destination.read(cx).value())),
             &filters,
         );
         let mut moved = false;

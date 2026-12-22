@@ -527,7 +527,8 @@ impl SiteDialog {
 
     fn confirm(&self, site: &Site, plan: &Destination, height: Pixels, cx: &Context<Self>) -> Div {
         let l = self.language;
-        let path = plan.folder.join("index.html");
+        let folder = crate::native_path::desktop(&plan.folder);
+        let path = folder.join("index.html");
         if self.exported {
             let done = l.text("Site exported locally", "Nettstedet er eksportert lokalt");
             return v_flex()
@@ -574,7 +575,7 @@ impl SiteDialog {
             )
         };
         v_flex().gap_3()
-            .child(div().font_semibold().child(plan.folder.display().to_string()))
+            .child(div().font_semibold().child(folder.display().to_string()))
             .child(l.text("Write the reviewed snapshot here. Only previous, unchanged exports from this vault can be replaced or removed. Nothing is uploaded.",
                 "Skriv den gjennomgåtte kopien her. Bare uendrede filer eksportert fra dette hvelvet kan erstattes eller fjernes. Ingenting lastes opp."))
             .child(self.review_list(rows, title, height, cx))

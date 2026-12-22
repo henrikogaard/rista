@@ -1,11 +1,15 @@
 # Find and change settings
 
-Open **Settings** with ⌘, on macOS. Settings is one window in the middle
-of the workspace. The categories are on the left and the options of the
-chosen category are on the right. The search field has focus. You can type
-either English or Norwegian, even if the menus use the other language. Try
-`soft wrap`, `tekstbryting`, `innrykk` or `zoom`. A search can combine a
-category with a keyword, such as `editor wrap`.
+Open **Settings** with ⌘, on macOS, from the app menu, with the Settings
+button in the toolbar or from the command palette. Settings has a window of
+its own, so you can keep reading and writing while it is open. See
+[beside the note](#beside-the-note).
+
+The categories are on the left and the options of the chosen category are
+on the right. The search field has focus. You can type either English or
+Norwegian, even if the menus use the other language. Try `soft wrap`,
+`tekstbryting`, `innrykk` or `zoom`. A search can combine a category with a
+keyword, such as `editor wrap`.
 
 With the field empty, ↑ and ↓ walk the categories and Return moves to the
 first control on the page. While you search, ↑ and ↓ select a result and
@@ -14,7 +18,7 @@ move between controls. Choose **Results** above an opened result to return
 to your search and selected row. Clear the field to return to the category
 you came from.
 
-Pages that used to be separate dialogs are part of the window:
+Longer pages and tools have a place there too:
 
 | Page | Where | Also opened by |
 |---|---|---|
@@ -35,6 +39,39 @@ its binding editor.
 The command palette (⌘K) also has a **Settings** group. Choose a setting
 there to go straight to its control. For example, **Editor · Soft wrap**
 opens the switch.
+
+## Beside the note
+
+The window opens to the right of the workspace when there is room, then to
+the left. In front of a workspace that fills the display it keeps to the
+right, so part of the note stays visible. Move it and resize it as you like.
+It opens in the same place again until you quit Rísta. On Linux the window
+manager can choose another place. The workspace keeps its size, panes, side
+panels, scroll position and selection, and unsaved text stays where it is.
+
+- Press ⌘, again, or choose a setting in the command palette, to bring the
+  same window forward. It goes to the setting you asked for and keeps the
+  scope and what you can still cancel. If it is asking you something, it
+  stays on that question. Answer it and ask again.
+- **Escape**, ⌘W and the close button close it. Your choices are kept and
+  the keyboard returns to where it was in the workspace. If another window
+  is in front, that one stays in front.
+- Escape ends one thing at a time: a prompt, a shortcut being recorded or
+  a theme preview goes before the window does.
+- Text you are still typing in a field is saved when you leave the field,
+  close the window, switch vault or scope, or quit. A folder that is not
+  valid is dropped and the last valid one stays.
+- Settings never opens by itself when Rísta starts.
+
+Each workspace window has its own Settings. The title names the vault, as in
+**Settings – Work**, and the window uses the colours and text size of that
+workspace. With two vaults open, each Settings window changes its own. Open
+another vault in the workspace and Settings follows: the title changes, the
+scope goes back to **This vault**, and what you changed for the first vault
+stays there. Close the workspace and its Settings close too. If the
+workspace has to stay open because a note could not be saved, so does
+Settings. A message about a problem shows in whichever of the two is in
+front.
 
 ## Choose where changes apply
 
@@ -57,9 +94,9 @@ With no vault open, Settings edits app defaults directly.
 Choose **Appearance** to pick a light or dark palette. Each palette is a
 small card drawn in its own colours, and the chosen one carries a tick.
 **Typography** shows a sample page beside the font and size controls, and
-**Workspace** sets the density. The window dims the workspace while it is
-open, so close Settings to see a change in your own note. A note with its
-own [style snippet](style-snippets.md) can override an app font or text size.
+**Workspace** sets the density. Keep a note open beside Settings to see each
+change on your own page as you make it. A note with its own
+[style snippet](style-snippets.md) can override an app font or text size.
 
 Changes save immediately. When a control differs from its built-in default,
 **Reset** in App defaults shows the value it will restore. **Cancel preview**
@@ -68,12 +105,12 @@ choosing **Keep changes** there. Each scope has its own preview. Cancelling
 a vault change restores inheritance if the value originally came from the
 app, even if that default has since changed. It leaves other changes,
 such as a new shortcut or attachment folder, in place. Closing Settings
-with Escape or the close button keeps your choices and returns focus to
-the workspace.
+keeps your choices.
 
-**Active pane** covers the note view. **This window** covers toolbars and
-panel layout, including how properties are displayed. Rísta remembers the
-panel layout for this vault. **All vaults** covers language, Vim mode,
+**Active pane** covers the note view in the pane you used last.
+**Workspace window** covers toolbars and panel layout in the window that
+Settings belongs to, including how properties are displayed. Rísta remembers
+the panel layout for this vault. **All vaults** covers language, Vim mode,
 spelling, extraction and terminal settings. Search spell-check languages by the name shown in
 your interface language or the language code, such as `en_CA`.
 Changes to app shortcuts preserve active vault bindings.
@@ -128,7 +165,8 @@ key combination as text, `open_project_search` or `Søk i prosjektet`.
 In the palette, choose the **Keyboard shortcuts** result to edit the
 binding. Choosing the command itself runs it.
 
-**Record** waits for the next shortcut. Escape cancels recording.
+**Record** waits for the next shortcut. Escape cancels recording, and so
+does going to another window.
 **Unbind** removes the current shortcut. **Reset** removes a custom binding,
 restoring the app shortcut in a vault or the built-in shortcut in app defaults.
 

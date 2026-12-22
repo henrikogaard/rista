@@ -39,11 +39,14 @@ mod file_preview;
 mod folder;
 mod graph;
 mod graph_layout;
+#[cfg(test)]
+mod headless;
 mod history;
 mod hotkeys;
 mod http;
 mod image_resize;
 mod inbox;
+mod line_ends;
 mod link_health;
 mod live_editor;
 mod math;
@@ -221,6 +224,105 @@ pub(crate) fn startup_phase(name: &str) {
     }
 }
 
+/// Explorer opens a console window for a console program. Let go of it when no
+/// shell shares it. A shell still waits for the command and gets its output,
+/// exit code and pipes.
+#[cfg(windows)]
+fn release_own_console() -> bool {
+    use std::io::IsTerminal;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetConsoleProcessList(ids: *mut u32, count: u32) -> u32;
+        fn FreeConsole() -> i32;
+        fn SetStdHandle(id: u32, handle: *mut std::ffi::c_void) -> i32;
+    }
+    // Standard input, output and error. A redirected stream keeps its handle.
+    let streams = [
+        (-10_i32 as u32, std::io::stdin().is_terminal()),
+        (-11_i32 as u32, std::io::stdout().is_terminal()),
+        (-12_i32 as u32, std::io::stderr().is_terminal()),
+    ];
+    let mut ids = [0; 2];
+    // One is this process alone. Zero means there is no console.
+    if unsafe { GetConsoleProcessList(ids.as_mut_ptr(), 2) } != 1 || unsafe { FreeConsole() } == 0 {
+        return false;
+    }
+    for (id, console) in streams {
+        if console {
+            // Writes to a null handle do nothing. A stale one could come to
+            // name another file.
+            unsafe { SetStdHandle(id, std::ptr::null_mut()) };
+        }
+    }
+    true
+}
+
+/// Say why the app stops when Explorer started it and nobody can read stderr.
+#[cfg(windows)]
+fn show_startup_error(message: &str) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn MessageBoxW(
+            owner: *mut std::ffi::c_void,
+            text: *const u16,
+            title: *const u16,
+            kind: u32,
+        ) -> i32;
+    }
+    const MB_ICONINFORMATION: u32 = 0x40;
+    const MB_SETFOREGROUND: u32 = 0x1_0000;
+    let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<_>>();
+    let (text, title) = (wide(message), wide("Rísta"));
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text.as_ptr(),
+            title.as_ptr(),
+            MB_ICONINFORMATION | MB_SETFOREGROUND,
+        );
+    }
+}
+
+/// What every window needs before the first one opens. Tests start here too.
+fn install(cx: &mut App) {
+    theme::register_window_theme(cx);
+    gpui_kit::init(cx);
+    pdf::init(cx);
+    theme::install_themes(cx);
+    #[cfg(feature = "perf-probe")]
+    startup_phase("kit");
+
+    let settings = settings::Settings::load();
+    install_style_snippet_runtime(cx);
+    windows::install(settings.clone(), cx);
+    windows::observe_window_closed(cx);
+    windows::save_at_exit(cx);
+    // Menus and key equivalents belong to the active window. Rebuild only
+    // when switching between layouts with different availability or language.
+    let mut previous = (
+        settings.language,
+        settings.toolbar_layout.show_developer_tools,
+    );
+    let subscription = cx.observe_global::<windows::WindowManager>(move |cx| {
+        let settings = &cx.global::<windows::WindowManager>().settings;
+        let current = (
+            settings.language,
+            settings.toolbar_layout.show_developer_tools,
+        );
+        if current != previous {
+            previous = current;
+            hotkeys::refresh(cx);
+        }
+    });
+    cx.set_global(MenuSubscription {
+        _subscription: subscription,
+    });
+    theme::apply(&settings, cx);
+    apply_ui_settings(&settings, cx);
+
+    hotkeys::initialize(cx, internal_keymap());
+}
+
 fn main() {
     #[cfg(feature = "perf-probe")]
     startup_phase("main");
@@ -250,6 +352,8 @@ fn main() {
             error.report(cli::settings_language(&settings), json, 2);
         }
     };
+    #[cfg(windows)]
+    let no_console;
     let startup = match startup {
         cli::Startup::Help => {
             let settings = settings::Settings::load();
@@ -281,6 +385,10 @@ fn main() {
             return;
         }
         cli::Startup::Gui(requests) => {
+            #[cfg(windows)]
+            {
+                no_console = release_own_console();
+            }
             if let Err(error) = cli::validate_gui_startup(&requests) {
                 let settings = settings::Settings::load();
                 eprintln!("{}", error.message(cli::settings_language(&settings)));
@@ -294,7 +402,11 @@ fn main() {
     #[cfg(windows)]
     let _profile_lock = cli_ipc::lock_profile(&settings::config_path()).unwrap_or_else(|error| {
         let settings = settings::Settings::load();
-        eprintln!("{}", error.message(cli::settings_language(&settings)));
+        let message = error.message(cli::settings_language(&settings));
+        eprintln!("{message}");
+        if no_console {
+            show_startup_error(message);
+        }
         std::process::exit(1);
     });
     #[cfg(unix)]
@@ -372,41 +484,7 @@ fn main() {
     app.run(move |cx| {
         #[cfg(feature = "perf-probe")]
         startup_phase("loop");
-        theme::register_window_theme(cx);
-        gpui_kit::init(cx);
-        pdf::init(cx);
-        theme::install_themes(cx);
-        #[cfg(feature = "perf-probe")]
-        startup_phase("kit");
-
-        let settings = settings::Settings::load();
-        install_style_snippet_runtime(cx);
-        windows::install(settings.clone(), cx);
-        windows::observe_window_closed(cx);
-        // Menus and key equivalents belong to the active window. Rebuild only
-        // when switching between layouts with different availability or language.
-        let mut previous = (
-            settings.language,
-            settings.toolbar_layout.show_developer_tools,
-        );
-        let subscription = cx.observe_global::<windows::WindowManager>(move |cx| {
-            let settings = &cx.global::<windows::WindowManager>().settings;
-            let current = (
-                settings.language,
-                settings.toolbar_layout.show_developer_tools,
-            );
-            if current != previous {
-                previous = current;
-                hotkeys::refresh(cx);
-            }
-        });
-        cx.set_global(MenuSubscription {
-            _subscription: subscription,
-        });
-        theme::apply(&settings, cx);
-        apply_ui_settings(&settings, cx);
-
-        hotkeys::initialize(cx, internal_keymap());
+        install(cx);
         #[cfg(feature = "perf-probe")]
         startup_phase("settings");
         #[cfg(target_os = "macos")]
@@ -523,6 +601,10 @@ fn dispatch_cli_requests(requests: Vec<cli::CliRequest>, cx: &mut App) -> cli::C
         let result = (|| -> Result<Vec<String>, cli::CliError> {
             match &request.command {
                 cli::Command::Open { vault, note } => {
+                    if note.is_none() && request.origin == cli::RequestOrigin::Terminal {
+                        // A folder is opened instead of the saved windows.
+                        cx.global_mut::<windows::WindowManager>().starting = false;
+                    }
                     windows::open_cli_vault(vault, note.as_deref(), cx)?;
                     Ok(Vec::new())
                 }
@@ -618,6 +700,11 @@ pub(crate) fn internal_keymap() -> Vec<KeyBinding> {
         KeyBinding::new("enter", OpenTreeEntry, Some("Tree")),
         KeyBinding::new("f2", RenameTreeEntry, Some("Tree")),
         KeyBinding::new("escape", FocusEditor, Some("Tree")),
+        KeyBinding::new(
+            "escape",
+            gpui_kit::base::actions::Cancel,
+            Some("RistaSettings"),
+        ),
         KeyBinding::new(undo_key, input::Undo, Some("RistaPreview")),
         KeyBinding::new(redo_key, input::Redo, Some("RistaPreview")),
         KeyBinding::new(undo_key, input::Undo, Some("RistaLivePreview")),

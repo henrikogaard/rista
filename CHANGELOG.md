@@ -2,7 +2,64 @@
 
 ## Unreleased
 
-- For development: `design/tokens.css` starts with the default palette. A web page that sets `data-rista-theme` on its root element now gets the palette it names. Before, Graphite replaced every palette written before it in the file, and only Mono came after.
+### Your text is safe
+
+- Fixed: in Live, typing could overwrite other text in the note after a sync service or another program had changed the open file. Rísta wrote the paragraph back where it used to be. This was also in 0.6.0 and 0.7.0. If a note lost text this way, open **Page history** and restore the version before it.
+- The insertion point and the selection follow their text when the open note is reloaded, and the page no longer jumps to the top. The text in view can still move when lines were added above it.
+- A table cell you are writing in goes with its row when a row is added above it. If the row itself changed, what you typed is not written over it, and a message says so.
+- Fixed: text in an open table cell was lost if you closed the tab or window, quit or switched vault before leaving the cell, and **⌘S** did not save it. A database cell had the same fault when you closed the window, quit or pressed **⌘S**. The cell is now saved first, and after **⌘S** you go on writing in it. If it can't be saved because another program changed it, a message names the note and the window stays open.
+- Fixed: when macOS ended Rísta, from the Dock, at logout or for an update, an open cell and the last second of typing in every note were lost. They are saved first, as with **⌘Q**. A new note that has no file yet is still not kept this way.
+- Notes with Windows line endings keep them. Enter, paste, lists, commands, templates, Vim, and merging or extracting notes add the same kind of line ending as the rest of the note, and Enter in Live no longer leaves extra blank lines.
+- Editing a property, a database cell or all properties no longer replaces what another program wrote to them meanwhile. A menu on a table or a database asks you to try again when the rows or views have moved since it opened.
+- Setting a property changes only the lines of that property. Before, all of them were written anew: comments were lost, `1.10` became `1.1`, and a template with `{{date}}` could lose its whole block. When the properties can't be read, for example because of a merge conflict, nothing is written, and **Edit properties**, **Add property** or a click on a database cell says so at once.
+- What you type in a property stays as typed. `Sprint #3` was cut to `Sprint`, and a link in brackets became a list. Numbers are shown and saved the way you write them, in properties and in databases, so version 1.10 stays 1.10 and a search for `[version:1.10]` finds it. A canvas or a database no longer gets a property written into its file.
+- Fixed: a card dropped on a board column of links got the full path of the file on your computer. It gets the link, as the other notes in the column have it, and so does a note made with **New** in that column.
+- Fixed: renaming a tag that is written in quotes, as in `tags: ["#work"]`, could damage the properties of every note that used it.
+- **Saving paused** goes away once you have chosen a version. When a `rista:` link asks to add text to a note, you see the text before you agree, and the question comes in front of your other windows.
+
+### Settings beside the note
+
+- Settings opens in its own window. Move it, resize it and keep writing while it is open. Each vault has its own, named in the title, and it closes with its workspace. Escape, **⌘W** and the close button keep what you have chosen.
+- **Note style** in **Vault preferences** follows the open note. Classes you have chosen but not saved stay with their note, and saving keeps your place in the text.
+- **Preview on note** in the **Theme gallery** keeps the gallery open, and the next theme you pick shows at once. **Stop preview** or Escape takes it off.
+- The scope for toolbars and panels is now called **Workspace window**.
+- Fixed: a folder or date format still being typed in Settings was lost when the window closed, when Rísta quit, or when the vault or scope changed.
+
+### iPhone, iPad and Android
+
+- iPhone and iPad: if a saved workspace can't be read after an update, Rísta keeps the old file, says so and opens a new workspace. Unsaved edits stay under **Recover drafts**.
+- iPhone and iPad: the app icon fills its shape, and iOS can ask for permission when you save a picture from a preview.
+- Android: the launcher icon is the carved R, with a themed version on Android 13 and later. The navigation buttons on Android 8.0 are visible in the light appearance.
+- Android: drafts, history and copies of opened notes are left out of backup and of transfer to a new phone. Save your drafts before you change phones.
+
+### Linux and Windows
+
+- Linux: `æ`, `ø`, `å` and other letters outside ASCII type themselves in Source and Split. With a Norwegian layout they came out as quotes and brackets.
+- Linux: the close button is whole when the window does not fill the screen. A right-click on a tab opens only the tab's menu, and lines from a file with Windows line endings no longer end in a small box.
+- Windows: `rista://` links open the note they name. Before, every such link was refused without a word.
+- Windows: Rísta needs no separate Visual C++ runtime, and starting it from the Start menu does not leave a console window open. Opening a note from Explorer while Rísta already runs says why it cannot.
+- Windows: a note, board or plugin in a vault can no longer make Rísta connect to a server with your login by naming a file there, such as `//server/share/tide.mp3`. The file is shown as not found, and a link to it is not opened. An SVG picture is an exception for now: text inside it can still name such a file.
+- Windows: search, the file filter, the agenda filter, the quick switcher and `rista query` find a note by its folder when you type `/`. A folder typed with `\` in Settings, a template or a rename is understood, and attachments in folders can be renamed.
+- Windows: paths on a drive are shown without `\\?\`, and your own folder as `~`. **Show in folder** works after a site export, and so does **Open extensions folder** with a vault open.
+- Windows: a terminal tab with Git Bash or cmd.exe starts, in the vault. Agents installed with npm start. The terminal uses Consolas by default.
+- Windows: publishing also stops when text names the vault's own folder in quotes or brackets, as on a Mac. Web page names for notes in folders are the same on every system.
+- Windows: Rísta has its icon and name in the Start menu, the taskbar, **Open with** and **Installed apps**, and Markdown files that open with it have its icon. **Open in default app** works for pictures, and a new window no longer begins above the screen.
+- Linux and Windows: when a link or a note from the file manager starts Rísta, your tabs and the window's size and place come back first, and the note opens beside them. Before, they were forgotten.
+- The Linux package says how much space it needs, and removing Rísta on Windows leaves no empty registry keys.
+- Mac: `à`, `è` and other letters that start with a dead key can be typed in Source and Split. The key wrote a pair of backticks. On Windows, a dead key such as `~` followed by space writes its sign once.
+- Fixed on every system: a wide picture in Live fits the text column, and links in the paragraph you are writing take the colours of a theme you switch to.
+- Fixed on every system: text files other than notes open in the fixed-width font. A link to a note on a board card opens the note, and a tag in a folder's introduction searches for it.
+- Fixed on every system: dragging a card on a board by a link in it only moves the card. Drawing an edge, resizing or panning over a web link no longer opens it.
+- A picture that is missing or can't be read says so with its name. Before, there was an empty space. A property with several lines is shown on one line above the note and in **Edit properties**.
+- The preview of a link goes away when you open the link, the tooltip of a property no longer covers its window, and a long vault name is cut off in the sidebar so its arrow and search stay in view. Settings shows only problems you have not seen yet.
+
+### For development
+
+- Pull requests and main build and test Rísta on Ubuntu 24.04 and Windows as well as macOS, and the Android app on Android 8.0 and 16.
+- Linux and Windows packages are built, installed, updated and removed on a runner before anyone can publish them. They are experimental and unsigned, and publishing them takes a separate approval.
+- Local scripts check, sign and send an exact commit on `main` to TestFlight and to internal testing on Google Play, with separate approval for upload and distribution. No build has been sent yet.
+- `scripts/dev/acceptance.py` guides the checks that need a trackpad, a temporary macOS account or two Macs with a sync provider. See [physical checks](docs/physical-checks.md).
+- `design/tokens.css` starts with the default palette. A web page that sets `data-rista-theme` on its root element now gets the palette it names. Before, Graphite replaced every palette written before it in the file, and only Mono came after.
 
 ## v0.7.0 — 2026-12-19
 

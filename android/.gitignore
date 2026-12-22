@@ -5,5 +5,8 @@ local.properties
 *.iml
 *.jks
 *.keystore
+*.p12
+keystore.properties
+*service-account*.json
 *.apk
 *.aab

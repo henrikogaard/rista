@@ -1,3 +1,9 @@
+mod settings_window;
+
+pub(crate) use settings_window::{
+    in_workspace, leave_settings, open_settings, workspace_window, SettingsWindow,
+};
+
 use crate::app::Workspace;
 use crate::editor_layout::{PaneMode, TabToken};
 use crate::settings::{Settings, WindowSession};
@@ -39,6 +45,18 @@ pub(crate) struct WindowRecord {
     pub(crate) id: u64,
     pub(crate) window: AnyWindowHandle,
     pub(crate) workspace: WeakEntity<Workspace>,
+    pub(crate) settings: Option<SettingsWindow>,
+}
+
+impl WindowRecord {
+    /// The workspace's own window, or its Settings.
+    pub(crate) fn owns(&self, id: WindowId) -> bool {
+        self.window.window_id() == id
+            || self
+                .settings
+                .as_ref()
+                .is_some_and(|settings| settings.window.window_id() == id)
+    }
 }
 
 pub(crate) struct TabWindowMove {
@@ -113,8 +131,13 @@ pub(crate) struct WindowManager {
     pub(crate) settings: Settings,
     pub(crate) records: Vec<WindowRecord>,
     pub(crate) next_id: u64,
+    /// No window has been open in this run yet.
+    pub(crate) starting: bool,
     pub(crate) restoring: bool,
     pub(crate) quitting: bool,
+    /// Where a Settings window was last put, and on which display. Kept for
+    /// this run only.
+    pub(crate) settings_bounds: Option<(DisplayId, Bounds<Pixels>)>,
 }
 
 impl Global for WindowManager {}
@@ -142,8 +165,10 @@ impl WindowManager {
             settings,
             records: Vec::new(),
             next_id,
+            starting: true,
             restoring: false,
             quitting: false,
+            settings_bounds: None,
         }
     }
 
@@ -167,11 +192,21 @@ impl WindowManager {
         window: AnyWindowHandle,
         workspace: WeakEntity<Workspace>,
     ) {
+        self.starting = false;
         self.records.push(WindowRecord {
             id,
             window,
             workspace,
+            settings: None,
         });
+    }
+
+    pub(crate) fn settings_window(&self, id: u64) -> Option<&SettingsWindow> {
+        self.records
+            .iter()
+            .find(|record| record.id == id)?
+            .settings
+            .as_ref()
     }
 
     pub(crate) fn active(&self) -> Option<WindowRecord> {
@@ -250,14 +285,15 @@ pub(crate) fn open_paths_checked(
         open_paths(paths, cx);
         return Ok(());
     }
-    // An incoming clip is a review dialog in the existing session. Preserve
-    // the last vault and tabs on cold launch, including when the user cancels.
-    if paths
-        .iter()
-        .any(|path| crate::web_clip::is_clip(path) && path.is_file())
-        && cx.global::<WindowManager>().records.is_empty()
-    {
-        restore_startup(cx);
+    // A clip is a review dialog in the last vault and tabs, so they come back
+    // for it. A note that starts the app joins them, and a folder is opened
+    // instead of them.
+    if paths.iter().any(|path| crate::web_clip::is_clip(path)) {
+        if cx.global::<WindowManager>().records.is_empty() {
+            restore_startup(cx);
+        }
+    } else if !paths.iter().any(|path| path.is_dir()) {
+        restore_before_opening(cx);
     }
     let record = {
         let manager = cx.global::<WindowManager>();
@@ -369,6 +405,7 @@ pub(crate) fn show_cli_results(
         let result = record.workspace.update(cx, |workspace, cx| {
             workspace.show_cli_results(title, lines, window, cx);
         });
+        window.activate_window();
         result.is_ok()
     });
     if matches!(shown, Ok(true)) {
@@ -416,6 +453,7 @@ pub(crate) fn confirm_cli_write(
     let opened = record.window.update(cx, |_, window, cx| {
         record.workspace.update(cx, |workspace, cx| {
             workspace.confirm_cli_write(request, settings, now, destination, window, cx);
+            window.activate_window();
         })
     });
     if matches!(opened, Ok(Ok(()))) {
@@ -568,10 +606,26 @@ fn cli_vault_record(root: &Path, cx: &mut App) -> Result<WindowRecord, crate::cl
             })
             .cloned()
     };
+    restore_before_opening(cx);
     if let Some(record) = find(cx) {
         return Ok(record);
     }
-    open_workspace(vec![root.to_path_buf()], false, cx);
+    // A window with nothing in it yet takes the vault.
+    let active = cx.global::<WindowManager>().active();
+    let taken = active.is_some_and(|record| {
+        let opened = record.window.update(cx, |_, window, cx| {
+            record.workspace.update(cx, |workspace, cx| {
+                workspace.is_free_for(root, cx)
+                    && workspace
+                        .cli_open_path(root.to_path_buf(), window, cx)
+                        .is_ok()
+            })
+        });
+        matches!(opened, Ok(Ok(true)))
+    });
+    if !taken {
+        open_workspace(vec![root.to_path_buf()], false, cx);
+    }
     find(cx).ok_or_else(cli_window_unavailable)
 }
 
@@ -694,6 +748,14 @@ fn prepare_new_window_session(mut session: WindowSession, paths: &[PathBuf]) -> 
     session
 }
 
+/// The saved windows come back before the link or the note that starts Rísta
+/// is opened, so that it doesn't take their place.
+fn restore_before_opening(cx: &mut App) {
+    if cx.global::<WindowManager>().starting {
+        restore_startup(cx);
+    }
+}
+
 fn restore_startup(cx: &mut App) {
     let active_window = {
         let manager = cx.global_mut::<WindowManager>();
@@ -771,6 +833,60 @@ fn restore_startup(cx: &mut App) {
     }
 }
 
+/// GPUI 0.3.8 puts a window with its own title bar half a resize frame above
+/// the place it is given on Windows. Keep the title bar on the screen. A window
+/// left at the top edge is saved this much below it, so it stays where it was.
+fn keep_title_bar_on_screen(
+    mut bounds: Bounds<Pixels>,
+    screens: &[Bounds<Pixels>],
+) -> Bounds<Pixels> {
+    const HALF_FRAME: f32 = 4.;
+    if let Some(screen) = screens
+        .iter()
+        .find(|screen| screen.contains(&bounds.center()))
+    {
+        bounds.origin.y = bounds.origin.y.max(screen.top() + px(HALF_FRAME));
+    }
+    bounds
+}
+
+/// What the windows of the app have in common.
+fn window_options(bounds: WindowBounds, min_size: Size<Pixels>, cx: &App) -> WindowOptions {
+    let bounds = if cfg!(windows) {
+        let screens = cx
+            .displays()
+            .iter()
+            .map(|display| display.visible_bounds())
+            .collect::<Vec<_>>();
+        let place = |bounds| keep_title_bar_on_screen(bounds, &screens);
+        match bounds {
+            WindowBounds::Windowed(bounds) => WindowBounds::Windowed(place(bounds)),
+            WindowBounds::Maximized(bounds) => WindowBounds::Maximized(place(bounds)),
+            WindowBounds::Fullscreen(bounds) => WindowBounds::Fullscreen(place(bounds)),
+        }
+    } else {
+        bounds
+    };
+    let linux = cfg!(any(target_os = "linux", target_os = "freebsd"));
+    WindowOptions {
+        window_bounds: Some(bounds),
+        window_min_size: Some(min_size),
+        kind: WindowKind::Normal,
+        // Linux window managers name and group windows by title and app id
+        // (WM_CLASS / xdg app_id); macOS takes both from the bundle.
+        app_id: Some("no.ogard.rista".to_string()),
+        titlebar: Some(TitlebarOptions {
+            title: (linux || cfg!(windows)).then(|| "Rísta".into()),
+            traffic_light_position: Some(point(px(12.), px(13.))),
+            ..TitleBar::title_bar_options()
+        }),
+        // Rísta draws its own title bar with window controls; without this
+        // GNOME adds an empty server-side bar above it.
+        window_decorations: linux.then_some(WindowDecorations::Client),
+        ..TitleBar::window_options()
+    }
+}
+
 fn create_workspace(
     id: u64,
     session: Option<WindowSession>,
@@ -822,25 +938,18 @@ fn create_workspace(
             }
         })
         .unwrap_or(WindowBounds::Windowed(bounds));
-    let linux = cfg!(any(target_os = "linux", target_os = "freebsd"));
-    let options = WindowOptions {
-        window_bounds: Some(window_bounds),
-        window_min_size: Some(size(px(720.), px(480.))),
-        kind: WindowKind::Normal,
-        // Linux window managers name and group windows by title and app id
-        // (WM_CLASS / xdg app_id); macOS takes both from the bundle.
-        app_id: Some("no.ogard.rista".to_string()),
-        titlebar: Some(TitlebarOptions {
-            title: (linux || cfg!(windows)).then(|| "Rísta".into()),
-            traffic_light_position: Some(point(px(12.), px(13.))),
-            ..TitleBar::title_bar_options()
-        }),
-        // Rísta draws its own title bar with window controls; without this
-        // GNOME adds an empty server-side bar above it.
-        window_decorations: linux.then_some(WindowDecorations::Client),
-        ..TitleBar::window_options()
-    };
+    let options = window_options(window_bounds, size(px(720.), px(480.)), cx);
     let result = gpui_kit::open_window(options, cx, move |window, cx| {
+        // GPUI asks for this before the window is on screen, and X11 window
+        // managers do not hear it then.
+        // The request is a toggle, so first let the manager say what it did.
+        if cfg!(target_os = "linux") && matches!(window_bounds, WindowBounds::Maximized(_)) {
+            window.on_next_frame(|window, _| {
+                if !window.is_maximized() {
+                    window.zoom_window();
+                }
+            });
+        }
         cx.new(|cx| {
             Workspace::new(
                 window,
@@ -921,6 +1030,7 @@ fn create_workspace(
         id,
         window,
         workspace: workspace.downgrade(),
+        settings: None,
     })
 }
 
@@ -971,10 +1081,8 @@ fn visible_on_display(geometry: &crate::settings::WindowGeometry, cx: &App) -> b
     })
 }
 
-pub(crate) fn activate_window(id: u64, window: &Window, cx: &mut Context<Workspace>) {
-    if !window.is_window_active() {
-        return;
-    }
+/// The workspace, or its Settings, is in front.
+pub(crate) fn activate_window(id: u64, cx: &mut Context<Workspace>) {
     cx.update_global::<WindowManager, _>(|manager, _cx| {
         if manager.restoring || manager.quitting {
             return;
@@ -985,40 +1093,104 @@ pub(crate) fn activate_window(id: u64, window: &Window, cx: &mut Context<Workspa
     });
 }
 
+/// `Context::subscribe_in`, kept to the window it is given. GPUI's own hands
+/// the callback the window that last drew the subscriber, and skips it once
+/// that window has closed, so another window that only reads a workspace or a
+/// note would take over their events.
+pub(crate) fn subscribe_here<T: 'static, E: EventEmitter<V>, V: 'static>(
+    emitter: &Entity<E>,
+    window: &mut Window,
+    cx: &mut Context<T>,
+    mut on_event: impl FnMut(&mut T, &Entity<E>, &V, &mut Window, &mut Context<T>) + 'static,
+) -> Subscription {
+    let subscriber = cx.weak_entity();
+    window.subscribe(emitter, cx, move |emitter, event, window, cx| {
+        let _ = subscriber.update(cx, |this, cx| on_event(this, &emitter, event, window, cx));
+    })
+}
+
+/// `Context::observe_in`, kept to the window it is given.
+pub(crate) fn observe_here<T: 'static, E: 'static>(
+    observed: &Entity<E>,
+    window: &mut Window,
+    cx: &mut Context<T>,
+    mut on_notify: impl FnMut(&mut T, Entity<E>, &mut Window, &mut Context<T>) + 'static,
+) -> Subscription {
+    let observer = cx.weak_entity();
+    window.observe(observed, cx, move |observed, window, cx| {
+        let _ = observer.update(cx, |this, cx| on_notify(this, observed, window, cx));
+    })
+}
+
 pub(crate) fn observe_window_closed(cx: &mut App) {
     cx.on_window_closed(|cx, closed_id| {
-        let settings = {
-            let manager = cx.global_mut::<WindowManager>();
-            let id = manager
-                .records
-                .iter()
-                .find(|record| record.window.window_id() == closed_id)
-                .map(|record| record.id);
-            manager
-                .records
-                .retain(|record| record.window.window_id() != closed_id);
-            if !manager.restoring && !manager.quitting {
-                if let Some(id) = id {
-                    let active_is_live = manager.settings.active_window_id.is_some_and(|active| {
-                        manager.records.iter().any(|record| record.id == active)
-                    });
-                    if !active_is_live {
-                        manager.settings.active_window_id =
-                            manager.records.last().map(|record| record.id).or(Some(id));
-                    }
-                    let next_active = manager
-                        .settings
-                        .active_window_id
-                        .filter(|active| manager.records.iter().any(|record| record.id == *active));
-                    remove_closed_session(&mut manager.settings, id, next_active);
-                    sync_compatibility_facade(&mut manager.settings);
-                }
-            }
-            (!manager.restoring && !manager.quitting).then(|| manager.settings.clone())
+        let manager = cx.global_mut::<WindowManager>();
+        let Some(ix) = manager
+            .records
+            .iter()
+            .position(|record| record.owns(closed_id))
+        else {
+            return;
         };
-        if let Some(settings) = settings {
-            settings.save();
+        if manager.records[ix].window.window_id() != closed_id {
+            // Settings are no session, so the saved ones stay as they are.
+            let settings = manager.records[ix].settings.take();
+            let workspace = manager.records[ix].workspace.clone();
+            if settings.is_some_and(|settings| settings.hand_back) {
+                cx.defer(move |cx| {
+                    in_workspace(&workspace, cx, |workspace, window, cx| {
+                        workspace.settings_closed(window, cx)
+                    });
+                });
+            }
+            return;
         }
+        let WindowRecord { id, settings, .. } = manager.records.remove(ix);
+        let live = !manager.restoring && !manager.quitting;
+        if live {
+            let active_is_live = manager
+                .settings
+                .active_window_id
+                .is_some_and(|active| manager.records.iter().any(|record| record.id == active));
+            if !active_is_live {
+                manager.settings.active_window_id =
+                    manager.records.last().map(|record| record.id).or(Some(id));
+            }
+            let next_active = manager
+                .settings
+                .active_window_id
+                .filter(|active| manager.records.iter().any(|record| record.id == *active));
+            remove_closed_session(&mut manager.settings, id, next_active);
+            sync_compatibility_facade(&mut manager.settings);
+            manager.settings.save();
+        }
+        if let Some(settings) = settings {
+            // Alone it would edit nothing, and keep the app running where the
+            // last window ends it.
+            cx.defer(move |cx| {
+                let _ = settings
+                    .window
+                    .update(cx, |_, window, _| window.remove_window());
+            });
+        }
+    })
+    .detach();
+}
+
+/// The system can end the app without `quit`: from the Dock, at a logout and for an update.
+pub(crate) fn save_at_exit(cx: &mut App) {
+    cx.on_app_quit(|cx| {
+        let records = cx.global::<WindowManager>().records.clone();
+        for record in records {
+            let _ = record.window.update(cx, |_, window, cx| {
+                record.workspace.update(cx, |workspace, cx| {
+                    workspace.commit_settings_text(window, cx);
+                    workspace.write_open_cells(window, cx);
+                    let _ = workspace.save_all(cx);
+                })
+            });
+        }
+        async {}
     })
     .detach();
 }
@@ -1028,20 +1200,33 @@ pub(crate) fn quit(cx: &mut App) {
         .try_global::<WindowManager>()
         .map(|manager| manager.records.clone())
         .unwrap_or_default();
+    // No preference is saved once the windows are being put away.
+    for record in &records {
+        let _ = record.window.update(cx, |_, window, cx| {
+            record.workspace.update(cx, |workspace, cx| {
+                workspace.commit_settings_text(window, cx)
+            })
+        });
+    }
     cx.global_mut::<WindowManager>().restoring = true;
     for record in &records {
         let result = record.window.update(cx, |_, window, cx| {
             record.workspace.update(cx, |workspace, cx| {
-                let saved = workspace.save_all(cx).is_ok();
+                let written = workspace.write_open_cells(window, cx);
+                let saved = written && workspace.save_all(cx).is_ok();
                 if !saved {
-                    workspace.note_problem(
-                        workspace.tr(
-                            "Could not save before quitting.",
-                            "Kunne ikke lagre før avslutning.",
-                        ),
-                        cx,
-                    );
-                    workspace.focus_workspace(window, cx);
+                    // A cell that could not be written has said why, and
+                    // keeps the keyboard and its text.
+                    if written {
+                        workspace.note_problem(
+                            workspace.tr(
+                                "Could not save before quitting.",
+                                "Kunne ikke lagre før avslutning.",
+                            ),
+                            cx,
+                        );
+                        workspace.focus_workspace(window, cx);
+                    }
                     window.activate_window();
                 } else {
                     workspace.persist_tabs(cx);
@@ -1891,5 +2076,19 @@ mod tests {
             persisted.window_sessions[1].last_vault,
             Some(PathBuf::from("/vault/b"))
         );
+    }
+
+    #[test]
+    fn the_title_bar_stays_on_the_screen() {
+        use gpui_kit::{point, px, size, Bounds};
+        let area = |x: f32, y: f32, width: f32, height: f32| {
+            Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
+        };
+        let screens = [area(0., 0., 1280., 752.), area(0., -1080., 1920., 1040.)];
+        let top = |bounds| super::keep_title_bar_on_screen(bounds, &screens).origin.y;
+        assert_eq!(top(area(0., 0., 1280., 752.)), px(4.));
+        assert_eq!(top(area(0., 4., 1280., 748.)), px(4.));
+        assert_eq!(top(area(100., 30., 800., 600.)), px(30.));
+        assert_eq!(top(area(0., -1080., 1280., 752.)), px(-1076.));
     }
 }

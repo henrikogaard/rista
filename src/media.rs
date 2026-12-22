@@ -293,7 +293,7 @@ impl Render for Player {
                         // In Live the row would take the click to edit the line.
                         cx.stop_propagation();
                         if this.failed {
-                            cx.open_with_system(crate::native_path::desktop(&this.path));
+                            crate::native_path::open_in_default_app(&this.path, cx);
                         } else {
                             this.toggle(cx);
                         }

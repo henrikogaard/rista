@@ -16,6 +16,7 @@ jobs:
   rust:
     name: fmt, clippy, test
     runs-on: macos-15
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
@@ -31,6 +32,8 @@ jobs:
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Formatting
         run: cargo fmt --check
@@ -51,3 +54,263 @@ jobs:
 
       - name: Tests
         run: cargo test
+
+      - name: iOS release checks
+        run: scripts/test-ios-release.sh
+
+      - name: Physical check scripts
+        run: python3 scripts/dev/test_acceptance.py
+
+  # A path filter on the workflow would leave required checks pending. A job
+  # skipped here reports success instead.
+  changes:
+    name: Native changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      native: ${{ steps.paths.outputs.native }}
+      android: ${{ steps.android.outputs.android }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Look for changes beyond documentation
+        id: paths
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          # Always check main. A documentation push can cancel the run of the
+          # code push before it.
+          native=true
+          if [[ "$EVENT" == pull_request ]]; then
+            # HEAD is the merge commit GitHub made, and HEAD^1 the base.
+            changed="$(git -c core.quotePath=false diff --name-only --no-renames HEAD^1 HEAD)"
+            [[ -z "$changed" ]] || native=false
+            while IFS= read -r path; do
+              case "$path" in
+                docs/fixtures/*) ;; # Compiled into the app and its tests.
+                *.md | docs/screenshots/* | public/screenshots/*)
+                  # Tests include some guides, such as docs/plugin-api.md.
+                  git grep -qF -e "../$path" -- src || continue
+                  ;;
+              esac
+              [[ -z "$path" ]] || echo "Native checks run for $path"
+              native=true
+              break
+            done <<<"$changed"
+          fi
+          echo "native=$native" >>"$GITHUB_OUTPUT"
+          echo "Linux and Windows checks run: $native" >>"$GITHUB_STEP_SUMMARY"
+      - name: Look for Android changes
+        id: android
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          # Always check main. A release needs both jobs on its own commit.
+          android=true
+          # HEAD is the merge commit GitHub made, and HEAD^1 the base. Cargo.toml
+          # holds the version the app shows.
+          if [[ "$EVENT" == pull_request ]] && git diff --quiet HEAD^1 HEAD -- \
+            android Cargo.toml .github/workflows/ci.yml scripts/play-publish.mjs \
+            scripts/release-android-beta.sh scripts/test-android-release.sh ':(exclude)*.md'; then
+            android=false
+          fi
+          echo "android=$android" >>"$GITHUB_OUTPUT"
+          echo "Android checks run: $android" >>"$GITHUB_STEP_SUMMARY"
+
+  linux:
+    name: Linux x64 (Ubuntu 24.04)
+    needs: changes
+    # Run when the path check itself fails.
+    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      BINARY: target/release/rista
+      # One optimised profile for the build and tests. Not a release binary.
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: "1"
+      CARGO_INCREMENTAL: "0"
+      PYTHONUTF8: "1"
+    steps:
+      - &checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+        env:
+          # Fixtures are compared byte for byte. Keep LF on Windows.
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: "false"
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang libclang-dev pkg-config \
+            libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev \
+            libssl-dev libzstd-dev libvulkan1
+      - &toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - &cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - &build
+        name: Build the desktop app
+        id: build
+        shell: bash
+        run: cargo build --release --locked --bin rista
+      - &smoke
+        name: Check the app against a disposable vault
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: python scripts/native.py smoke "$BINARY" --record out/ci/smoke.json
+      - &test
+        name: Tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        # GPUI only tells tests where a control is when it has debug assertions.
+        run: |
+          mkdir -p out/ci
+          cargo test --release --locked --no-fail-fast \
+            --config profile.release.package.gpui-pre.debug-assertions=true \
+            --config profile.release.package.gpui-pre-macros.debug-assertions=true \
+            2>&1 | tee out/ci/tests.log
+      - &report
+        name: Record the result
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python scripts/native.py report out/ci
+      - &upload
+        uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: native-check-${{ github.job }}
+          path: out/ci/
+          retention-days: 30
+
+  windows:
+    name: Windows x64 (MSVC)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.native != 'false' }}
+    runs-on: windows-2025
+    timeout-minutes: 40
+    env:
+      BINARY: target/release/rista.exe
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: "1"
+      CARGO_INCREMENTAL: "0"
+      PYTHONUTF8: "1"
+    steps:
+      - *checkout
+      - *toolchain
+      - *cache
+      - *build
+      - name: Check that the app needs no Visual C++ runtime
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: python scripts/native.py runtime "$BINARY"
+      - *smoke
+      - *test
+      - *report
+      - *upload
+
+  # Release scripts look for "Android build" and "Android emulator" by name.
+  # Keep those names. Both jobs have read-only access and no secrets.
+  android:
+    name: Android build
+    needs: changes
+    # Run when the path check itself fails.
+    if: ${{ !cancelled() && needs.changes.outputs.android != 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Compare the Gradle wrapper with the published checksum
+        run: echo "7d3a4ac4de1c32b59bc6a4eb8ecb8e612ccd0cf1ae1e99f66902da64df296172  android/gradle/wrapper/gradle-wrapper.jar" | sha256sum --check
+      - name: Test the release script against fake tools
+        run: scripts/test-android-release.sh
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+      - name: JVM tests, lint and unsigned release bundle
+        working-directory: android
+        run: |
+          ./gradlew --no-daemon testDebugUnitTest testReleaseUnitTest lintRelease \
+            bundleRelease assembleDebugAndroidTest dumpBundleManifest
+      - name: Check that the bundle asks for no permission
+        working-directory: android
+        run: |
+          grep -F 'package="no.ogard.rista"' build/bundle-manifest.xml
+          if grep -n 'uses-permission' build/bundle-manifest.xml; then exit 1; fi
+      - uses: actions/upload-artifact@v7
+        if: ${{ failure() }}
+        with:
+          name: android-build-reports
+          path: android/build/reports/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  android-emulator:
+    name: Android emulator (API ${{ matrix.api }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.android != 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest supported version and the target version.
+        api: [26, 36]
+    env:
+      IMAGE: system-images;android-${{ matrix.api }};default;x86_64
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+      - name: Allow hardware acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Start the emulator
+        run: |
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          yes | "$tools/sdkmanager" --install emulator platform-tools "$IMAGE" >/dev/null
+          echo no | "$tools/avdmanager" create avd --name ci --package "$IMAGE"
+          nohup "$ANDROID_HOME/emulator/emulator" -avd ci -no-window -no-audio -no-boot-anim \
+            -no-snapshot -gpu swiftshader_indirect >"$RUNNER_TEMP/emulator.log" 2>&1 &
+          # shellcheck disable=SC2016
+          timeout 600 "$ANDROID_HOME/platform-tools/adb" wait-for-device shell \
+            'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
+      - name: Tests on the emulator
+        working-directory: android
+        run: ./gradlew --no-daemon connectedDebugAndroidTest
+      - uses: actions/upload-artifact@v7
+        if: ${{ failure() }}
+        with:
+          name: android-emulator-${{ matrix.api }}
+          path: |
+            android/build/reports/androidTests/
+            android/build/outputs/androidTest-results/
+            ${{ runner.temp }}/emulator.log
+          if-no-files-found: ignore
+          retention-days: 14

@@ -706,17 +706,9 @@ fn frontmatter_value(text: &str, key: &str) -> Option<String> {
 
 /// `(yaml, body)` when `text` opens with a `---` frontmatter block.
 pub fn split_frontmatter(text: &str) -> Option<(&str, &str)> {
-    let rest = text
-        .strip_prefix("---\n")
-        .or_else(|| text.strip_prefix("---\r\n"))?;
-    let mut at = 0;
-    for line in rest.split_inclusive('\n') {
-        if line.trim_end() == "---" {
-            return Some((&rest[..at], &rest[at + line.len()..]));
-        }
-        at += line.len();
-    }
-    None
+    let yaml = crate::properties::yaml_range(text)?;
+    let end = crate::properties::frontmatter_span(text)?.end;
+    Some((&text[yaml], &text[end..]))
 }
 
 /// Top-level `key:` blocks of a YAML frontmatter body, each with its

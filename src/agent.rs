@@ -475,6 +475,10 @@ const LAUNCHERS: &[&str] = &["npx", "bunx", "pnpx", "uvx"];
 /// Finds `program` with stat calls only: an absolute path must be an
 /// executable file, and a bare name must be one in a `search_path` directory.
 pub fn resolve_program(program: &str, search_path: &std::ffi::OsStr) -> Option<PathBuf> {
+    // A manifest that came with the vault is looked up before anyone chooses it.
+    if crate::native_path::names_a_server(program) {
+        return None;
+    }
     let program_path = Path::new(program);
     if program_path.is_absolute() {
         return is_executable_file(program_path).then(|| program_path.to_path_buf());
@@ -482,9 +486,20 @@ pub fn resolve_program(program: &str, search_path: &std::ffi::OsStr) -> Option<P
     if program_path.components().count() != 1 {
         return None;
     }
+    // Windows runs `name.exe`, or the `name.cmd` that npm installs. The file
+    // beside it without an ending is for other shells.
+    let endings: &[&str] = if cfg!(windows) && program_path.extension().is_none() {
+        &[".exe", ".cmd", ".bat"]
+    } else {
+        &[""]
+    };
     std::env::split_paths(search_path)
         .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(program))
+        .flat_map(|dir| {
+            endings
+                .iter()
+                .map(move |ending| dir.join(format!("{program}{ending}")))
+        })
         .find(|candidate| is_executable_file(candidate))
 }
 
@@ -510,8 +525,18 @@ fn is_executable_file(path: &Path) -> bool {
 }
 
 fn agent_command(program: &str, args: &[String], cwd: &Path, path: Option<OsString>) -> Command {
+    // By name alone Windows finds only .exe files.
+    #[cfg(windows)]
+    let found = path
+        .as_deref()
+        .and_then(|path| resolve_program(program, path));
+    #[cfg(windows)]
+    let program = found.as_deref().unwrap_or(Path::new(program));
     let mut command = Command::new(program);
     command.args(args).current_dir(cwd);
+    // Windows opens a console window for each agent when the app has none.
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000); // CREATE_NO_WINDOW
     if let Some(path) = path {
         command.env("PATH", path);
     }
@@ -564,7 +589,7 @@ pub fn initialize_params() -> Value {
 }
 
 pub fn session_new_params(cwd: &Path) -> Value {
-    json!({"cwd":cwd,"mcpServers":[]})
+    json!({"cwd":crate::native_path::desktop(cwd),"mcpServers":[]})
 }
 
 pub fn prompt_content(text: &str, paths: &[PathBuf]) -> Vec<Value> {
@@ -1319,6 +1344,33 @@ mod tests {
                 child_path.to_string_lossy()
             )
         );
+    }
+
+    /// npm puts a script for other shells beside the .cmd file Windows runs.
+    #[cfg(windows)]
+    #[test]
+    fn an_agent_installed_with_npm_starts() {
+        let temp = TempDir::new();
+        fs::write(temp.0.join("coast-acp"), "#!/bin/sh\n").unwrap();
+        let search_path = std::env::join_paths([&temp.0]).unwrap();
+        assert!(!preset_installed("coast-acp", &search_path));
+
+        fs::write(temp.0.join("coast-acp.cmd"), "@echo %~1\r\n@cd\r\n").unwrap();
+        assert!(preset_installed("coast-acp", &search_path));
+        let folder = temp.0.canonicalize().unwrap();
+        let output = agent_command(
+            "coast-acp",
+            &["two words".into()],
+            &folder,
+            Some(search_path),
+        )
+        .output()
+        .unwrap();
+        let output = String::from_utf8(output.stdout).unwrap();
+        let mut lines = output.lines();
+        assert_eq!(lines.next(), Some("two words"));
+        let started_in = Path::new(lines.next().unwrap());
+        assert_eq!(started_in.canonicalize().unwrap(), folder);
     }
 
     #[cfg(unix)]

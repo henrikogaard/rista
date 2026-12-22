@@ -95,6 +95,11 @@ HOME="$run/home" CFFIXED_USER_HOME="$run/home" TMPDIR="$run/tmp/" \
   "${CARGO_TARGET_DIR:-target}/debug/rista" "$vault" "$note" >"$run/app.log" 2>&1 &
 ```
 
+The two home variables move Rísta's own files. macOS keeps preferences per
+account whatever they say, so the file dialog's size, the last update check and
+the choice about automatic updates are still shared with an installed copy. Use
+a Mac or an account where that is fine.
+
 1. In Source (⌘2), move the file aside with `mv "$note" "$run/original"`
    and create a synthetic marker with `printf pending > "$marker"`.
    Wait for **Download pending**. Append `LOCAL` and wait past 800 ms.
@@ -121,10 +126,112 @@ HOME="$run/home" CFFIXED_USER_HOME="$run/home" TMPDIR="$run/tmp/" \
    VoiceOver names and status announcements. Repeat with an inactive split
    pane, a standalone note and a Canvas. Compare indexing, save and watcher
    timings against the same base and hardware using [the probe](performance.md).
-5. Separately use two authorized test Macs and a fresh fixture for each of
-   iCloud Drive and Dropbox. Start with identical downloaded bytes. Edit
-   offline on both, reconnect A then B, repeat B then A. Include a linked
-   move and a real eviction followed by download. Compare both clients'
-   recovered bytes, links, attachment checksums and provider conflict copies.
-   Record versions, order, delays and unsupported operations. Local simulations
-   do not qualify these providers.
+5. Local simulations do not qualify a provider. Run the next section for that.
+
+## Two Macs and a provider
+
+[acceptance.py](../scripts/dev/acceptance.py) scripts what it can. Each step
+prints one line of JSON, asks nothing and ends with an error if something needs
+a look, so it works over SSH. It only changes a shared folder named
+`rista-recovery-…` that it made itself, and keeps the signed app, a separate
+profile and the evidence in `~/rista-recovery-local`.
+
+Use a checkout on two authorized Macs, called A and B here. Sign in to the same
+provider on both, and log in at the screen as the user you connect as. Use a
+new run name for each provider and reconnect order.
+
+```sh
+kit() { python3 scripts/dev/acceptance.py sync "$@"; }
+run=rista-recovery-icloud-ab
+kit check --provider icloud                         # A and B
+kit prepare $run --client A --provider icloud       # A, copies the sample
+kit prepare $run --client B --provider icloud       # B, waits for it to arrive
+kit exclude $run                                    # A and B, Dropbox only
+kit snap $run --label start                         # A and B
+kit open $run                                       # A and B
+```
+
+If `check` reports **Operation not permitted**, SSH lacks access to the
+provider's folder. The owner can allow full disk access for remote users under
+**System Settings → General → Sharing → Remote Login**. `exclude` marks
+`.rista/` with the attribute from
+[Dropbox's guide](https://help.dropbox.com/sync/ignored-files). iCloud Drive
+has no such choice, so record that `.rista/` travels.
+
+Marks such as `EDIT-A` name the Mac that wrote them. `snap` lists every file's
+checksum, where each mark is, backlinks and a search. It never opens a
+placeholder. Copy the snapshots from both Macs to one folder to compare them.
+
+| Scenario | Scripted | At the screen |
+| --- | --- | --- |
+| Offline on both | `edit` and `snap` at a set time | Network off and on |
+| Unsaved text meets a change | `repeat $run REPEAT-A` on A | Type `TYPED-B` and keep typing on B. **Compare changes…**, then **Keep both** |
+| Linked move | `move $run Logbook/Route.md Voyage.md` on A, `wait $run --gone Logbook/Route.md --file Voyage.md` on B | **Update links** on one Mac |
+| Evicted file | `evict $run --file Logbook/Route.md`, `snap`, then `download` with the same file | Open the note while it is evicted. Read the state, then **Retry** |
+| Interrupted save | `interrupt $run SAVE-A`, then `open $run` | Restore the draft from **Page history** |
+| Delayed and repeated changes | `repeat $run REPEAT-B --count 10`, then `wait $run --mark REPEAT-B-10` on A | – |
+
+**Offline on both.** Choose one time and use the same number on both Macs. The
+steps run on their own, also when the connection drops.
+
+```sh
+at=$(($(date +%s) + 300))
+kit edit $run EDIT-A --at $at                       # A, and EDIT-B on B
+kit snap $run --label apart --at $((at + 30))       # A and B
+```
+
+Turn the network off on both before that time. Afterwards turn it on for A, wait
+two minutes, then B. For the other run, turn it on for B first. On Dropbox,
+`pause` and `resume` stop and start the Dropbox app instead. That stops syncing
+for every Dropbox folder on the Mac until you resume, and `clean` refuses while
+it is stopped. Record it as a paused client, not as a lost network. This comparison shows that neither edit
+had travelled before the reconnect.
+
+```sh
+kit compare --apart apart-A.json apart-B.json
+```
+
+`edit` writes through the open editor. Add `--how append` or `--how replace` to
+write as another app would. `interrupt` stops Rísta while it saves, after the
+draft is stored and before it is removed. If it reports that the save finished
+first, try again with a new mark.
+
+**These steps need the screen**, by hand or through screen control.
+
+- Turning the network off and on. iCloud Drive cannot be paused.
+- Typing text that is not saved yet, such as `TYPED-B`.
+- Reading **Download pending**, **File unavailable** and **Changed on disk**,
+  and choosing **Compare changes…**, **Keep both**, **Update links**, **Retry**
+  and **Restore this version**.
+- Making a Dropbox file online-only in Finder. Then use `snap` and `download`.
+- Quitting Rísta with ⌘Q.
+- A macOS question about folder access. The owner answers it.
+
+**Finish.** Wait until both Macs show the same `digest`, then compare.
+
+```sh
+kit wait $run --digest 0123456789ab                 # the digest from the other Mac
+kit snap $run --label end                           # A and B
+kit compare end-A.json end-B.json --start start-A.json --expect TYPED-B
+kit report A/steps.jsonl B/steps.jsonl
+kit clean $run                                      # A, then B, after quitting Rísta
+```
+
+A run passes when the comparison does: the same files and bytes on both Macs,
+every mark in a file in the folder, attachments unchanged, links that still
+lead to the moved note, and equal backlinks and search. A command that failed
+on both Macs is not a result. A mark that is only in
+history or a local draft has to be restored first. Provider conflict copies are
+listed as new files. Record their names, the delays, whether **Moved outside
+Rísta** appeared on B, and anything the provider would not do. A provider that
+delivers a move as a removal and a new file gives B nothing to suggest.
+
+`clean` removes the shared folder and the test profile, and tells macOS to
+forget the test copy of the app. The evidence and that copy stay in
+`~/rista-recovery-local` until you delete them. Post the comparisons and the
+report on #407.
+
+On 22 December 2026 the steps that need neither a window nor a provider were
+tried with Rísta 0.7.0 in a plain folder on one Mac. No provider has been
+tested this way yet. `open`, `interrupt`, `evict`, `download`, `exclude`,
+`pause`, `resume` and editing through the app have not been run.

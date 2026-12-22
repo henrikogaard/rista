@@ -16,9 +16,10 @@ use gpui_kit::component::input::{EditorState, InputEvent};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use lsp_types::CompletionItem;
+use lsp_types::{CompletionItem, CompletionTextEdit};
 use serde::{Deserialize, Serialize};
 
+use crate::line_ends::LineEnds;
 use crate::settings::Language;
 use crate::workspace_design::{Metrics, TypeScale};
 
@@ -318,12 +319,16 @@ impl CompletionMenu {
     }
 
     fn confirm(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(item) = self.rows.get(ix).map(|row| row.item.clone()) else {
+        let Some(mut item) = self.rows.get(ix).map(|row| row.item.clone()) else {
             return;
         };
         let at = self.cursor;
         self.close(cx);
         self.editor.update(cx, |editor, cx| {
+            if let Some(CompletionTextEdit::Edit(edit)) = &mut item.text_edit {
+                let ends = LineEnds::of(&editor.value());
+                edit.new_text = ends.write(&edit.new_text).into_owned();
+            }
             editor.insert_completion(&item, at..at, window, cx);
         });
     }
@@ -509,9 +514,9 @@ impl Render for CompletionMenu {
             + px(10.)
             + px(if hidden > 0 { 26. } else { 0. })
             + px(if preview.is_some() { 46. } else { 0. });
-        let viewport = window.viewport_size();
-        let below = origin.y + line_height + px(GAP) + needed <= viewport.height - px(8.)
-            || origin.y < needed + px(8.);
+        let content = crate::workspace_design::content_bounds(window);
+        let below = origin.y + line_height + px(GAP) + needed <= content.bottom() - px(8.)
+            || origin.y - content.top() < needed + px(8.);
         let (position, corner) = if below {
             (
                 point(origin.x - px(GAP), origin.y + line_height + px(GAP)),
@@ -529,7 +534,7 @@ impl Render for CompletionMenu {
             .role(Role::ListBox)
             .aria_label(language.text("Suggestions", "Forslag"))
             .occlude()
-            .w(px(WIDTH).min(viewport.width - px(16.)))
+            .w(px(WIDTH).min(content.size.width - px(16.)))
             .p(px(4.))
             .rounded(theme.radius_lg)
             .bg(theme.popover)

@@ -25,8 +25,8 @@ fn revision(mut state: DefaultHasher, line: Option<usize>) -> String {
 fn relative(root: &Path, path: &Path) -> Result<String, CliError> {
     path.strip_prefix(root)
         .ok()
-        .and_then(Path::to_str)
-        .map(str::to_owned)
+        .filter(|path| path.to_str().is_some())
+        .map(crate::native_path::portable)
         .ok_or_else(|| {
             CliError::new(
                 format!(
@@ -94,12 +94,13 @@ struct Task {
 pub(super) fn tasks(vault: &Path, filter: &str, json: bool) -> Result<Vec<String>, CliError> {
     let root = canonical_vault(vault)?;
     let needle = filter.to_lowercase();
+    let path_needle = crate::native_path::portable(Path::new(&needle));
     let mut rows = Vec::new();
     for path in walk_files(&root)?.into_iter().filter(|p| is_markdown(p)) {
         let text = read_bounded_note(&path)?;
         let relative = relative(&root, &path)?;
         let state = snapshot(&root, &path, text.as_bytes());
-        let matches_path = relative.to_lowercase().contains(&needle);
+        let matches_path = relative.to_lowercase().contains(&path_needle);
         for (line, text) in properties::open_task_lines(&text) {
             if !matches_path && !text.to_lowercase().contains(&needle) {
                 continue;

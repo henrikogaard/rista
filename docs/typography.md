@@ -2,8 +2,9 @@
 
 Choose **Settings → Typography** or press **⌘K** and search for
 **Writing typography**. The controls sit beside a sample page, or above it
-in a narrow window. Changes save immediately in the scope chosen at the top
-of Settings, **App defaults** or **This vault**. The sample uses that scope.
+when you make the [Settings](settings.md) window narrow. Changes save
+immediately in the scope chosen at the top of Settings, **App defaults** or
+**This vault**. The sample uses that scope. Your own note changes beside it.
 An open note can also reflect vault overrides and style snippets. Scroll to
 see the whole sample. No setting writes to the Markdown file.
 
@@ -12,7 +13,7 @@ see the whole sample. No setting writes to the Markdown file.
 1. Under **Fonts**, search for **Georgia** in the Prose menu and choose **17** in the size menu beside it.
 2. Choose **Avenir Next** for Headings. Leave the sizes on **Levels** at Auto to scale them with the prose.
 3. Under **Page**, choose **1.7** for Line height and **680** for Column width. Keep Centred alignment.
-4. Close the sheet. Try **View → Zoom In** and **⌘−** to zoom. **⌘0** returns the shared size to 16 px. The families, line height and width stay in place.
+4. Go to your note. Settings can stay open. Try **View → Zoom In** and **⌘−** to zoom. **⌘0** returns the shared size to 16 px. The families, line height and width stay in place.
 
 ## Which text changes
 
@@ -57,7 +58,7 @@ undo a reset in the same session. An action is disabled when it would change
 nothing. A newer typography edit from another window ends the undo session.
 
 Both actions keep unrelated preferences, saved snippets and note overrides.
-Closing the sheet keeps the current choices.
+Closing Settings keeps the current choices.
 
 **Save as snippet** creates a new numbered file such as `typography-1.json`
 in the local [snippets folder](style-snippets.md). It records the selected
