@@ -131,7 +131,7 @@ impl SettingsView {
 
     /// Edit the app defaults, or this vault's own choices. `effective` is
     /// what the window uses now.
-    pub(crate) fn set_scope(
+    fn set_scope(
         &mut self,
         app_defaults: bool,
         effective: &Settings,
@@ -152,6 +152,25 @@ impl SettingsView {
         if self.nav.page.is_none() {
             self.refresh_results(cx);
         }
+    }
+
+    /// Text that is still being typed is for the scope on screen.
+    pub(super) fn choose_scope(
+        &mut self,
+        app_defaults: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.app_defaults == app_defaults {
+            return;
+        }
+        self.commit_typed(window, cx);
+        self.focus_search(window, cx);
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let settings = workspace.read(cx).settings().clone();
+        self.set_scope(app_defaults, &settings, window, cx);
     }
 
     /// The window is already open. It keeps its scope and what can still be
@@ -519,28 +538,15 @@ impl SettingsView {
             name.to_string()
         };
         bar.child(caption(target).max_w(px(180.))).child(
-            scope_tabs(language, &name, self.app_defaults, cx).on_click(cx.listener(
-                |this, &ix: &usize, window, cx| {
-                    if this.app_defaults == (ix == 1) {
-                        return;
-                    }
-                    // Commit a focused folder field in its original scope before switching.
-                    this.active_search()
-                        .update(cx, |input, cx| input.focus(window, cx));
-                    cx.defer_in(window, move |this, window, cx| {
-                        let Some(ws) = this.workspace.upgrade() else {
-                            return;
-                        };
-                        let settings = ws.read(cx).settings().clone();
-                        this.set_scope(ix == 1, &settings, window, cx);
-                    });
-                },
-            )),
+            scope_tabs(language, &name, self.app_defaults, cx).on_click(
+                cx.listener(|this, &ix: &usize, window, cx| this.choose_scope(ix == 1, window, cx)),
+            ),
         )
     }
 
     /// The window is about to go, by any of its own controls.
     pub(crate) fn prepare_to_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_typed(window, cx);
         leave_settings(window, cx);
     }
 

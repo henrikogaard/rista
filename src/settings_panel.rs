@@ -1,6 +1,7 @@
 //! The settings window: categories on the left, their options on the right.
 //! Every change applies at once.
 mod catalog;
+mod fields;
 mod navigation;
 mod preview;
 mod toolbars;
@@ -22,7 +23,7 @@ use crate::settings::{
 };
 use crate::spellcheck;
 use crate::theme;
-use crate::windows::{in_workspace, WindowManager};
+use crate::windows::{in_workspace, subscribe_here, WindowManager};
 use crate::workspace_design::TypeScale as _;
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -287,80 +288,6 @@ impl SettingsView {
                 this.focus_search(window, cx);
             }
         }));
-        for (period, dir_input, format_input) in &periodic_inputs {
-            let period = *period;
-            subs.push(cx.subscribe_in(
-                dir_input,
-                window,
-                move |this, state, event: &InputEvent, window, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        cx.notify();
-                    }
-                    if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                        return;
-                    }
-                    let dir = state.read(cx).value().trim().to_string();
-                    if !valid_folder(&dir, false) {
-                        return;
-                    }
-                    this.update_setting(cx, |s| *s.period_mut(period).0 = dir, window);
-                },
-            ));
-            subs.push(cx.subscribe_in(
-                format_input,
-                window,
-                move |this, state, event: &InputEvent, window, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        cx.notify();
-                    }
-                    if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                        return;
-                    }
-                    let format = state.read(cx).value().trim().to_string();
-                    if format.is_empty() {
-                        return;
-                    }
-                    this.update_setting(cx, |s| *s.period_mut(period).1 = format, window);
-                },
-            ));
-        }
-        for (input, kind) in [
-            (&terminal_font_input, 0),
-            (&terminal_size_input, 1),
-            (&terminal_shell_input, 2),
-        ] {
-            subs.push(cx.subscribe_in(
-                input,
-                window,
-                move |this, input, event: &InputEvent, window, cx| {
-                    if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                        return;
-                    }
-                    let value = input.read(cx).value().trim().to_string();
-                    this.update_setting(
-                        cx,
-                        |s| match kind {
-                            0 => {
-                                s.terminal_font = if value.is_empty() {
-                                    Settings::default().terminal_font
-                                } else {
-                                    value
-                                }
-                            }
-                            1 => {
-                                if let Ok(size) = value.parse::<f32>() {
-                                    if size.is_finite() {
-                                        s.terminal_font_size = size.clamp(10., 24.);
-                                    }
-                                }
-                            }
-                            _ => s.terminal_shell = value,
-                        },
-                        window,
-                    );
-                },
-            ));
-        }
         subs.push(cx.subscribe_in(
             &font_select,
             window,
@@ -403,111 +330,7 @@ impl SettingsView {
                 }
             },
         ));
-        subs.push(cx.subscribe_in(
-            &attachments_input,
-            window,
-            |this, state, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-                if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                    return;
-                }
-                let dir = state.read(cx).value().trim().to_string();
-                // Vault-relative only: no absolute paths or traversal.
-                if !valid_folder(&dir, true) {
-                    return;
-                }
-                this.update_setting(cx, |s| s.attachments_dir = dir, window);
-            },
-        ));
-        subs.push(cx.subscribe_in(
-            &templates_input,
-            window,
-            |this, state, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-                if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                    return;
-                }
-                let dir = state.read(cx).value().trim().to_string();
-                if !valid_folder(&dir, true) {
-                    return;
-                }
-                this.update_setting(cx, |s| s.templates_dir = dir, window);
-            },
-        ));
-        subs.push(cx.subscribe_in(
-            &daily_dir_input,
-            window,
-            |this, state, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-                if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                    return;
-                }
-                let dir = state.read(cx).value().trim().to_string();
-                if !valid_folder(&dir, false) {
-                    return;
-                }
-                this.update_setting(cx, |s| s.daily_dir = dir, window);
-            },
-        ));
-        subs.push(cx.subscribe_in(
-            &daily_format_input,
-            window,
-            |this, state, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-                if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                    return;
-                }
-                let fmt = state.read(cx).value().trim().to_string();
-                if fmt.is_empty() {
-                    return;
-                }
-                this.update_setting(cx, |s| s.daily_format = fmt, window);
-            },
-        ));
-        subs.push(cx.subscribe_in(
-            &unique_dir_input,
-            window,
-            |this, state, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-                if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                    return;
-                }
-                let dir = state.read(cx).value().trim().to_string();
-                if !valid_folder(&dir, false) {
-                    return;
-                }
-                this.update_setting(cx, |s| s.unique_note_dir = dir, window);
-            },
-        ));
-        subs.push(cx.subscribe_in(
-            &unique_format_input,
-            window,
-            |this, state, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-                if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                    return;
-                }
-                let fmt = state.read(cx).value().trim().to_string();
-                if fmt.is_empty() {
-                    return;
-                }
-                this.update_setting(cx, |s| s.unique_note_format = fmt, window);
-            },
-        ));
-
-        Self {
+        let mut view = Self {
             focus: cx.focus_handle(),
             title: SharedString::default(),
             nav: Navigation::new(search, cx.focus_handle()),
@@ -545,7 +368,28 @@ impl SettingsView {
             settings_cache: settings.clone(),
             hosted: Vec::new(),
             _subscriptions: subs,
-        }
+        };
+        let typed = view
+            .fields()
+            .map(|(field, input)| {
+                subscribe_here(
+                    input,
+                    window,
+                    cx,
+                    move |this, input, event: &InputEvent, window, cx| match event {
+                        // An error or an example follows the text.
+                        InputEvent::Change => cx.notify(),
+                        InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                            let text = input.read(cx).value();
+                            this.commit(field, &text, window, cx);
+                        }
+                        _ => {}
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
+        view._subscriptions.extend(typed);
+        view
     }
 
     pub(crate) fn sync_external_settings(
@@ -596,73 +440,10 @@ impl SettingsView {
         if previous.spellcheck_languages != settings.spellcheck_languages {
             self.choosing_spell_languages = false;
         }
-        for (input, old, new) in [
-            (
-                &self.terminal_font_input,
-                previous.terminal_font.as_str(),
-                settings.terminal_font.as_str(),
-            ),
-            (
-                &self.terminal_shell_input,
-                previous.terminal_shell.as_str(),
-                settings.terminal_shell.as_str(),
-            ),
-            (
-                &self.attachments_input,
-                previous.attachments_dir.as_str(),
-                settings.attachments_dir.as_str(),
-            ),
-            (
-                &self.templates_input,
-                previous.templates_dir.as_str(),
-                settings.templates_dir.as_str(),
-            ),
-            (
-                &self.daily_dir_input,
-                previous.daily_dir.as_str(),
-                settings.daily_dir.as_str(),
-            ),
-            (
-                &self.daily_format_input,
-                previous.daily_format.as_str(),
-                settings.daily_format.as_str(),
-            ),
-            (
-                &self.unique_dir_input,
-                previous.unique_note_dir.as_str(),
-                settings.unique_note_dir.as_str(),
-            ),
-            (
-                &self.unique_format_input,
-                previous.unique_note_format.as_str(),
-                settings.unique_note_format.as_str(),
-            ),
-        ] {
-            if refresh.sync_text(old, new, input.read(cx).value().as_ref()) {
-                input.update(cx, |input, cx| input.set_value(new.to_string(), window, cx));
-            }
-        }
-        let old_terminal_size = previous.terminal_font_size.to_string();
-        let new_terminal_size = settings.terminal_font_size.to_string();
-        if refresh.sync_text(
-            &old_terminal_size,
-            &new_terminal_size,
-            self.terminal_size_input.read(cx).value().as_ref(),
-        ) {
-            self.terminal_size_input.update(cx, |input, cx| {
-                input.set_value(new_terminal_size, window, cx)
-            });
-        }
-        for (period, directory, format) in &self.periodic_inputs {
-            let (old_directory, old_format) = previous.period(*period);
-            let (new_directory, new_format) = settings.period(*period);
-            for (input, old, new) in [
-                (directory, old_directory, new_directory),
-                (format, old_format, new_format),
-            ] {
-                if refresh.sync_text(old, new, input.read(cx).value().as_ref()) {
-                    input.update(cx, |input, cx| input.set_value(new.to_string(), window, cx));
-                }
+        for (field, input) in self.fields() {
+            let (old, new) = (field.text(previous), field.text(settings));
+            if refresh.sync_text(&old, &new, input.read(cx).value().as_ref()) {
+                input.update(cx, |input, cx| input.set_value(new, window, cx));
             }
         }
         if previous.language != settings.language {

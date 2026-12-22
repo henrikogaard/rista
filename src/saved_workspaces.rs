@@ -342,7 +342,12 @@ impl Workspace {
         });
     }
 
-    fn load_workspace(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn load_workspace(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(session) = cx
             .global::<crate::windows::WindowManager>()
             .settings
@@ -370,6 +375,8 @@ impl Workspace {
             self.focus_active_pane_after_mount(window, cx);
             return;
         }
+        // From here on nothing is published until the layout is in place.
+        self.commit_settings_text(window, cx);
         let (mut session, mut skipped) = prepare_workspace(session, |path, directory| {
             path.canonicalize().ok().filter(|path| {
                 if directory {

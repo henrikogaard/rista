@@ -2436,9 +2436,10 @@ impl Workspace {
     /// before the window goes away. False (with a status note) keeps the
     /// window open when a save fails. Shared by the window manager's close
     /// and the Linux title bar's own close button, which bypasses it.
-    fn prepare_to_close(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+    fn prepare_to_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match self.save_all(cx) {
             Ok(()) => {
+                self.commit_settings_text(window, cx);
                 self.persist_tabs(cx);
                 let bounds = window.window_bounds().get_bounds();
                 crate::windows::save_geometry(
@@ -2551,6 +2552,7 @@ impl Workspace {
                 return false;
             }
         }
+        self.commit_settings_text(window, cx);
         let previous = self.vault.read(cx).root.clone();
         self.agent_panel.update(cx, |panel, cx| {
             panel.vault_changed(previous, Some(root.clone()), window, cx)
@@ -2622,6 +2624,7 @@ impl Workspace {
             );
             return false;
         }
+        self.commit_settings_text(window, cx);
         let previous = self.vault.read(cx).root.clone();
         self.agent_panel.update(cx, |panel, cx| {
             panel.vault_changed(previous, None, window, cx)
@@ -9259,6 +9262,23 @@ impl Workspace {
                 })
             });
         });
+    }
+
+    /// Save what is still being typed in Settings, for the vault and the scope
+    /// it was typed in. Call it before the vault changes or the window goes.
+    pub(crate) fn commit_settings_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(settings) = self.settings_window(cx).cloned() else {
+            return;
+        };
+        let typed = settings.window.update(cx, |_, window, cx| {
+            settings.view.upgrade()?.read(cx).typed(window, cx)
+        });
+        let Ok(Some((field, text))) = typed else {
+            return;
+        };
+        if let Some(settings) = field.edit(self.preference_settings(cx), &text) {
+            self.apply_preference_settings(settings, window, cx);
+        }
     }
 
     /// This window or its Settings came to the front. Colours, shortcuts and

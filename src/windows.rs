@@ -1109,6 +1109,14 @@ pub(crate) fn quit(cx: &mut App) {
         .try_global::<WindowManager>()
         .map(|manager| manager.records.clone())
         .unwrap_or_default();
+    // No preference is saved once the windows are being put away.
+    for record in &records {
+        let _ = record.window.update(cx, |_, window, cx| {
+            record.workspace.update(cx, |workspace, cx| {
+                workspace.commit_settings_text(window, cx)
+            })
+        });
+    }
     cx.global_mut::<WindowManager>().restoring = true;
     for record in &records {
         let result = record.window.update(cx, |_, window, cx| {

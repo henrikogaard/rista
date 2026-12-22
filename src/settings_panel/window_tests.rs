@@ -1,11 +1,12 @@
 //! Settings in a window of their own, beside a real workspace.
+use super::fields::Field;
 use super::{Category, Setting, SettingsView, Target};
-use crate::actions::{CloseTab, OpenSettings};
+use crate::actions::{CloseFolder, CloseTab, OpenSettings};
 use crate::app::Workspace;
 use crate::headless::{close, open_note, start};
-use crate::settings::{Appearance, Settings};
+use crate::settings::{Appearance, Settings, WindowSession};
 use crate::vault::VaultEvent;
-use crate::windows::{SettingsWindow, WindowManager, WindowRecord};
+use crate::windows::{self, SettingsWindow, WindowManager, WindowRecord};
 use crate::workspace_design::Density;
 use gpui_kit::component::{ActiveTheme, WindowExt as _};
 use gpui_kit::{
@@ -110,6 +111,32 @@ impl Shown {
         });
     }
 
+    /// Type in the folder for attachments and stay in the field.
+    fn type_folder(&self, folder: &str, cx: &mut TestAppContext) {
+        self.update(cx, |view, window, cx| {
+            let files = Target::Category(Category::Files);
+            if view.nav.page != Some(files) {
+                view.navigate(Some(files), window, cx);
+            }
+        });
+        self.update(cx, |view, window, cx| {
+            view.attachments_input.update(cx, |input, cx| {
+                input.set_value(folder.to_owned(), window, cx);
+                input.focus(window, cx);
+            });
+        });
+        self.update(cx, |view, window, cx| {
+            let (field, typed) = view.typed(window, cx).unwrap();
+            assert_eq!((field, typed.as_ref()), (Field::Attachments, folder));
+        });
+    }
+
+    fn folder(&self, cx: &mut TestAppContext) -> String {
+        self.update(cx, |view, _, cx| {
+            view.attachments_input.read(cx).value().to_string()
+        })
+    }
+
     fn title(&self, cx: &TestAppContext) -> String {
         VisualTestContext::from_window(self.0.window, cx)
             .window_title()
@@ -131,6 +158,13 @@ impl Shown {
 fn is_active(window: AnyWindowHandle, cx: &mut TestAppContext) -> bool {
     cx.update_window(window, |_, window, _| window.is_window_active())
         .unwrap()
+}
+
+/// The attachment folder a vault keeps for itself, in the settings file.
+fn own_folder(root: &Path) -> Option<String> {
+    let kept = Settings::load().vault_preferences.remove(root)?;
+    let folder = kept.values.get("attachments_dir")?;
+    Some(folder.as_str().unwrap().to_owned())
 }
 
 fn file_settings() -> serde_json::Value {
@@ -155,16 +189,7 @@ fn settings_have_one_window_per_workspace(cx: &mut TestAppContext) {
     // Changes that can be cancelled and the scope belong to the visit, which
     // goes on while the window is open.
     first.set(cx, |s| s.density = Density::Spacious);
-    first.update(cx, |view, window, cx| {
-        let settings = view
-            .workspace
-            .upgrade()
-            .unwrap()
-            .read(cx)
-            .settings()
-            .clone();
-        view.set_scope(true, &settings, window, cx);
-    });
+    first.update(cx, |view, window, cx| view.choose_scope(true, window, cx));
     open.update(cx, |_, window, _| window.activate_window());
     let again = open.settings(Some(Target::PANELS), cx);
     assert_eq!(again.0.window, first.0.window);
@@ -434,14 +459,7 @@ fn a_new_vault_starts_the_visit_again(cx: &mut TestAppContext) {
     shown.set(cx, |s| s.density = Density::Spacious);
     shown.update(cx, |view, window, cx| {
         assert!(view.preview.active());
-        let settings = view
-            .workspace
-            .upgrade()
-            .unwrap()
-            .read(cx)
-            .settings()
-            .clone();
-        view.set_scope(true, &settings, window, cx);
+        view.choose_scope(true, window, cx);
         window.open_dialog(cx, |dialog, _, _| dialog);
     });
 
@@ -537,4 +555,134 @@ fn prompts_from_settings_open_there(cx: &mut TestAppContext) {
     shown.update(cx, |view, window, cx| {
         assert!(view.focus.contains_focused(window, cx))
     });
+}
+
+#[gpui_kit::test]
+fn typed_text_is_saved_however_settings_go(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Work");
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    let leave: [(&str, fn(&Open, &Shown, &mut TestAppContext)); 4] = [
+        ("Escape", |_, shown, cx| {
+            cx.simulate_keystrokes(shown.0.window, "escape")
+        }),
+        ("Shortcut", |_, shown, cx| {
+            cx.dispatch_action(shown.0.window, CloseTab)
+        }),
+        ("Control", |_, shown, cx| {
+            assert!(VisualTestContext::from_window(shown.0.window, cx).simulate_close());
+            close(shown.0.window, cx);
+        }),
+        ("Workspace", |open, _, cx| {
+            assert!(VisualTestContext::from_window(open.window, cx).simulate_close());
+            close(open.window, cx);
+        }),
+    ];
+    for (folder, leave) in leave {
+        let shown = open.settings(None, cx);
+        // Escape and what cannot be a folder leave the setting as it was.
+        let kept = own_folder(&root);
+        shown.type_folder("../Outside", cx);
+        cx.simulate_keystrokes(shown.0.window, "escape");
+        assert!(open.shown(cx).is_none());
+        assert_eq!(own_folder(&root), kept);
+
+        let shown = open.settings(None, cx);
+        shown.type_folder(folder, cx);
+        assert_eq!(own_folder(&root), kept, "{folder}: still being typed");
+        leave(&open, &shown, cx);
+        assert!(!cx.windows().contains(&shown.0.window));
+        assert_eq!(own_folder(&root).as_deref(), Some(folder));
+    }
+    assert!(cx.windows().is_empty());
+}
+
+#[gpui_kit::test]
+fn typed_text_is_saved_on_the_way_out(cx: &mut TestAppContext) {
+    let (_first, first) = vault("Work");
+    let (_second, second) = vault("Home");
+    start(&Settings::default(), cx);
+    let (work, home) = (Open::new(&first, cx), Open::new(&second, cx));
+    work.settings(None, cx).type_folder("Work files", cx);
+    let of_home = home.settings(None, cx);
+    of_home.update(cx, |view, window, cx| view.choose_scope(true, window, cx));
+    of_home.type_folder("Shared files", cx);
+    // Settings behind another window were left, so only the last is pending.
+    assert_eq!(own_folder(&first).as_deref(), Some("Work files"));
+    work.update(cx, |_, window, _| window.activate_window());
+    of_home.type_folder("All files", cx);
+
+    cx.update(|cx| cx.defer(windows::quit));
+    cx.run_until_parked();
+    let saved = Settings::load();
+    assert_eq!(saved.attachments_dir, "All files");
+    assert_eq!(own_folder(&first).as_deref(), Some("Work files"));
+    assert_eq!(own_folder(&second), None);
+    let sessions = saved.window_sessions.iter().map(|session| session.id);
+    assert_eq!(sessions.collect::<Vec<_>>(), [work.id, home.id]);
+}
+
+#[gpui_kit::test]
+fn typed_text_stays_with_the_vault_it_was_typed_for(cx: &mut TestAppContext) {
+    let (_first, first) = vault("Work");
+    let (_second, second) = vault("Home");
+    start(&Settings::default(), cx);
+    let open = Open::new(&first, cx);
+    let default = Settings::default().attachments_dir;
+    let shown = open.settings(None, cx);
+    shown.type_folder("Work files", cx);
+    open.update(cx, |ws, window, cx| {
+        ws.open_path(second.clone(), window, cx)
+    });
+    assert_eq!(own_folder(&first).as_deref(), Some("Work files"));
+    assert_eq!(own_folder(&second), None);
+    assert_eq!(shown.folder(cx), default);
+
+    // So does a layout that opens another vault.
+    open.update(cx, |ws, _, cx| {
+        let mut layout = WindowSession::from_settings(0, ws.settings());
+        layout.last_vault = Some(first.clone());
+        let manager = cx.global_mut::<WindowManager>();
+        let layouts = &mut manager.settings.workspace_layouts;
+        layouts.insert("At work".into(), layout);
+    });
+    shown.type_folder("Home files", cx);
+    open.update(cx, |ws, window, cx| {
+        ws.load_workspace("At work", window, cx)
+    });
+    assert_eq!(shown.title(cx), "Settings – Work");
+    assert_eq!(own_folder(&first).as_deref(), Some("Work files"));
+    assert_eq!(own_folder(&second).as_deref(), Some("Home files"));
+    assert_eq!(shown.folder(cx), "Work files");
+
+    // Without a vault the page is about the app.
+    shown.type_folder("Old files", cx);
+    cx.dispatch_action(open.window, CloseFolder);
+    assert_eq!(shown.title(cx), "Settings");
+    assert_eq!(own_folder(&first).as_deref(), Some("Old files"));
+    assert_eq!(shown.folder(cx), default);
+    shown.type_folder("All files", cx);
+    cx.simulate_keystrokes(shown.0.window, "enter");
+    assert_eq!(Settings::load().attachments_dir, "All files");
+    assert_eq!(own_folder(&first).as_deref(), Some("Old files"));
+}
+
+#[gpui_kit::test]
+fn typed_text_stays_in_the_scope_it_was_typed_in(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Work");
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    let default = Settings::default().attachments_dir;
+    let shown = open.settings(None, cx);
+    shown.type_folder("Work files", cx);
+    shown.update(cx, |view, window, cx| view.choose_scope(true, window, cx));
+    assert_eq!(own_folder(&root).as_deref(), Some("Work files"));
+    assert_eq!(Settings::load().attachments_dir, default);
+    assert_eq!(shown.folder(cx), default);
+
+    shown.type_folder("All files", cx);
+    shown.update(cx, |view, window, cx| view.choose_scope(false, window, cx));
+    assert_eq!(own_folder(&root).as_deref(), Some("Work files"));
+    assert_eq!(Settings::load().attachments_dir, "All files");
+    assert_eq!(shown.folder(cx), "Work files");
 }
