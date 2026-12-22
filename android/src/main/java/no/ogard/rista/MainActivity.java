@@ -210,6 +210,8 @@ public final class MainActivity extends Activity {
         if (busy) incoming.add(() -> picked(request, data)); else picked(request, data);
     }
 
+    // Lint reads the operands one at a time and misses that GRANTS masks the flags to read and write.
+    @android.annotation.SuppressLint("WrongConstant")
     private void picked(int request, Intent data) {
         Uri uri = data.getData();
         if (request == IMPORT || request == EXPORT) { preferencesFile(request, uri); return; }
