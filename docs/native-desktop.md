@@ -18,7 +18,7 @@ release that does names each package in its notes.
 | Ubuntu 24.04.5 x86_64, XFCE X11, software rendering | [Desktop check](#desktop-check-on-22-december-2026) of the .deb from `652ca2a`: install, use, Norwegian input, conflicts, links and removal. | A package with the fixes from that check, a graphics card, Orca |
 | Ubuntu 24.04.5 x86_64, GNOME X11, Mesa lavapipe | [Earlier Linux report at `20c3b02`](https://github.com/henrikogaard/rista/issues/329#issuecomment-6203148076) covers launch, desktop entry, Ctrl shortcuts, notes, boards and preview. | The current package |
 | Debian 12 x86_64 and ARM64 | The same report records builds, clippy and 356 tests. | Current package and interactive checks on each architecture |
-| Windows 11 LTSC x64, build 26100, software rendering | [Desktop check](#desktop-check-on-22-december-2026) of the installer from `652ca2a`: install, use, Norwegian input, conflicts, file handlers and removal. | A package with the fixes from that check, a graphics card, other display scales, Narrator, the unknown publisher warning |
+| Windows 11 LTSC x64, build 26100, software rendering | [Desktop check](#desktop-check-on-22-december-2026) of the installer from `652ca2a` and [recheck](#windows-recheck-the-same-day) of the one from `0373852`: install, use, Norwegian input, conflicts, links, file handlers and removal. | A package with the fixes from the recheck, a graphics card, other display scales, Narrator, the unknown publisher warning |
 
 Wayland, high DPI, Windows on ARM, network shares and other distributions
 remain unqualified. A headless CI result alone cannot verify a desktop.
@@ -115,11 +115,38 @@ C++ runtime was installed on the Windows desktop.
   after the conflict was solved, and the question before a link adds text
   didn't show the text.
 
-The fixes have not been seen on either desktop yet.
+### Windows recheck the same day
 
-**Not checked:** GNOME, Wayland, a graphics card, Orca, Narrator, display
-scales other than 100%, the warning for an unknown publisher, links from a
-browser, and an update between two different versions.
+The Windows package from [run 51088070127](https://github.com/henrikogaard/rista/actions/runs/51088070127),
+built from [`0373852`](https://github.com/henrikogaard/rista/commit/0373852d8f1e710840dc9b923f9232a3252d82f4),
+was used on the same Windows desktop. Its SHA-256 is
+`07caf81038c3efd85a7892239cf56f67ce072d283661c201e6e5f68dd705a481`, and that
+of the installed executable
+`e966edec09e98be8bb4a45d0bde969bb50c44448a5fee9dc3ec168109734c16e`.
+
+The Windows and shared fixes above held. Notes that another program changed
+kept their text byte for byte, `rista:` links opened and appended after a
+question, and no note made Rísta contact a server, apart from the SVG
+pictures described [below](#platform-differences). Removing the app left all
+166 files of settings, history and notes unchanged by SHA-256.
+
+**Failed, and fixed after this recheck:**
+
+- In a note with CRLF line endings, every new line was written with LF, and
+  Enter in Live left two extra blank lines.
+- With a Norwegian layout, `~` or a grave accent followed by space was
+  written twice in Source and Split.
+- Dragging a board card by a link in it also opened the link.
+- Markdown files opened with Rísta had no icon in Explorer.
+
+The Ubuntu fixes have not been seen on a desktop yet, and neither have the
+fixes in this list.
+
+### Not checked on either desktop
+
+GNOME, Wayland, a graphics card, Orca, Narrator, display scales other than
+100%, the warning for an unknown publisher, links from a browser, and an
+update between two different versions.
 
 ## Native check on 13 December 2026
 
@@ -357,9 +384,11 @@ identity comparison. Add `--record PATH` to keep a copy of the result.
    Repeat with an unsaved edit and a second editor changing the disk copy.
    Verify saving stops for the conflict and neither version is silently lost.
    Test restoration from trash on a disposable note.
-5. Quit before each URL test. With the intended handler selected, pass the
-   printed open URL to `xdg-open` or `Start-Process` as one single-quoted
-   argument. Verify the note. Repeat with the append URL, cancel at the
+5. Leave two tabs open and quit before each URL test. With the intended
+   handler selected, pass the printed open URL to `xdg-open` or
+   `Start-Process` as one single-quoted argument. Verify the note, and that
+   both tabs and the window's size came back. On X11 the window manager
+   chooses the place. Repeat with the append URL, cancel at the
    confirmation prompt and compare the note bytes before and after. Opening
    the executable directly bypasses OS registration.
 
