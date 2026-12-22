@@ -986,6 +986,9 @@ fn lookup_markdown(
         return None;
     }
     let decoded = percent_decode(raw);
+    if crate::native_path::names_a_server(&decoded) {
+        return None;
+    }
     let candidate = normalize_path(&from_dir.join(&decoded));
     if exists(&candidate) {
         return Some(candidate);

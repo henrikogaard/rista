@@ -33,6 +33,25 @@ pub(crate) fn local_absolute(path: &Path) -> bool {
     path.is_absolute()
 }
 
+/// A folder's own name, or the whole path of a disk, which has none.
+pub(crate) fn name(path: &Path) -> String {
+    let path = desktop(path);
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Whether a target written in a note names a server or a device, such as
+/// `//server/share/x.png`. Looking such a file up makes Windows connect to the
+/// server with the user's login, so ask before touching the disk. Always false
+/// on macOS and Linux, where it is an ordinary path.
+pub(crate) fn names_a_server(target: &str) -> bool {
+    use std::path::{Component, Prefix};
+    matches!(Path::new(target).components().next(), Some(Component::Prefix(p))
+        if !matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+}
+
 pub(crate) fn local_file(url: &Url) -> Option<PathBuf> {
     if url.scheme() != "file" || url.host_str().is_some() {
         return None;
@@ -76,5 +95,36 @@ mod tests {
             "Blå øy/東京/Æ (1) #%.png"
         );
         assert!(local_file(&Url::parse("file://server/item.png").unwrap()).is_none());
+    }
+
+    #[test]
+    fn only_windows_reads_a_target_as_a_server() {
+        for target in [
+            "//server/share/tide.mp3",
+            r"\\server\share\tide.mp3",
+            r"/\server/share/tide.mp3",
+            r"\\?\UNC\server\share\tide.mp3",
+            r"\\.\pipe\tide",
+        ] {
+            assert_eq!(names_a_server(target), cfg!(windows), "{target}");
+        }
+        for target in [
+            "tide.mp3",
+            "../tide.mp3",
+            "/tide.mp3",
+            "C:/tide.mp3",
+            "",
+            "#tide",
+        ] {
+            assert!(!names_a_server(target), "{target}");
+        }
+    }
+
+    #[test]
+    fn a_folder_is_named_and_a_disk_shows_its_path() {
+        assert_eq!(name(&std::env::temp_dir().join("Coast")), "Coast");
+        assert_eq!(name(Path::new("/")), "/");
+        #[cfg(windows)]
+        assert_eq!(name(Path::new(r"\\?\D:\")), r"D:\");
     }
 }

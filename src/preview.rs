@@ -1390,6 +1390,9 @@ fn render_embed(
         caption.to_string()
     };
     let resolved = image_resolver(target).or_else(|| {
+        if crate::native_path::names_a_server(target) {
+            return None;
+        }
         // Try a path relative to the document before giving up.
         let local = doc_dir.join(target);
         local.exists().then_some(local)
@@ -1537,6 +1540,9 @@ fn rewrite_link_dest<'a>(
         None => (raw, None),
     };
     let decoded = percent_decode(target.split('?').next()?);
+    if crate::native_path::names_a_server(&decoded) {
+        return None;
+    }
     // `[x](#heading)` — same-document heading link.
     if target.is_empty() {
         let anchor = anchor.as_deref().filter(|a| !a.is_empty())?;
@@ -1840,6 +1846,9 @@ fn resolve_banner_value(
     }
     image_resolver(name)
         .or_else(|| {
+            if crate::native_path::names_a_server(name) {
+                return None;
+            }
             let local = doc_dir.join(name);
             local.exists().then_some(local)
         })
@@ -3804,6 +3813,9 @@ struct MediaEmbedPlugin {
 /// be written. A target that leaves the vault, by `..`, from the root of the
 /// disk or through a link, names nothing.
 fn beside_in_vault(root: &Path, note: &Path, target: &str) -> Option<PathBuf> {
+    if crate::native_path::names_a_server(target) {
+        return None;
+    }
     let root = root.canonicalize().ok()?;
     let file = note.parent()?.join(target).canonicalize().ok()?;
     (file.starts_with(&root) && file.is_file()).then_some(file)

@@ -93,6 +93,9 @@ impl PdfTarget {
         root: Option<&Path>,
         files: &[PathBuf],
     ) -> Option<PathBuf> {
+        if crate::native_path::names_a_server(&self.file) {
+            return None;
+        }
         if let Some(path) = document
             .and_then(Path::parent)
             .map(|parent| parent.join(&self.file))
@@ -1064,7 +1067,19 @@ mod tests {
             Some(local.clone())
         );
         std::fs::remove_file(&local).unwrap();
-        assert_eq!(target.resolve(Some(&doc), Some(&root), &[]), Some(at_root));
+        assert_eq!(
+            target.resolve(Some(&doc), Some(&root), &[]),
+            Some(at_root.clone())
+        );
+        // This machine answers as a server, where an administrator can reach it.
+        #[cfg(windows)]
+        {
+            let local = at_root.canonicalize().unwrap();
+            let local = local.to_str().unwrap().trim_start_matches(r"\\?\");
+            let shared = format!("//localhost/{}", local.replacen(':', "$", 1));
+            let target = PdfTarget::parse(&shared).unwrap();
+            assert_eq!(target.resolve(Some(&doc), Some(&root), &[]), None);
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 }

@@ -2644,6 +2644,9 @@ impl Render for LiveView {
             let images_map = vault_ref.images.clone();
             let root_for_img = vault_root.clone();
             move |name: &str| -> Option<PathBuf> {
+                if crate::native_path::names_a_server(name) {
+                    return None;
+                }
                 let candidate = PathBuf::from(name);
                 if candidate.is_absolute() && candidate.is_file() {
                     return Some(candidate);

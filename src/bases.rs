@@ -2476,6 +2476,9 @@ fn cover_of(
     if let Some(path) = images.get(&name) {
         return Some(format!("file://{}", path.display()));
     }
+    if crate::native_path::names_a_server(raw) {
+        return None;
+    }
     let candidate = root.join(raw);
     candidate
         .exists()
