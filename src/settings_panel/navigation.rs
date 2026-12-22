@@ -20,13 +20,13 @@ pub(super) struct Navigation {
     last: Category,
     /// The search text that produced `results`.
     query: String,
-    results: Vec<Target>,
-    selected: usize,
+    pub(super) results: Vec<Target>,
+    pub(super) selected: usize,
     pub(super) scroll: ScrollHandle,
     results_scroll: ScrollHandle,
     focus_control: bool,
     /// Marks where the page begins in tab order.
-    pane: FocusHandle,
+    pub(super) pane: FocusHandle,
 }
 
 impl Navigation {
@@ -206,7 +206,7 @@ impl SettingsView {
         !self.nav.query.is_empty()
     }
 
-    fn categories(&self) -> Vec<Category> {
+    pub(super) fn categories(&self) -> Vec<Category> {
         Category::ALL
             .iter()
             .copied()
@@ -245,7 +245,7 @@ impl SettingsView {
     }
 
     /// Show a page and leave the keyboard where it is.
-    fn show(&mut self, page: Target, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show(&mut self, page: Target, window: &mut Window, cx: &mut Context<Self>) {
         self.set_page(Some(page), false, window, cx);
     }
 
@@ -776,6 +776,23 @@ impl SettingsView {
             )
     }
 
+    /// Take back what this visit changed that can be seen.
+    pub(super) fn cancel_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let (Some(root), Some(ws)) = (self.shortcut_root(), self.workspace.upgrade()) {
+            let mut app = cx.global::<WindowManager>().settings.clone();
+            if self.preview.restore_vault(&mut app, &root)
+                && !ws.update(cx, |ws, cx| ws.save_app_defaults(app, cx))
+            {
+                return;
+            }
+        }
+        let preview = std::mem::take(&mut self.preview);
+        self.apply_patch(cx, |s| preview.restore(s), window, false);
+        self.preview = Default::default();
+        self.focus_search(window, cx);
+        cx.notify();
+    }
+
     fn preview_bar(&self, language: Language, cx: &mut Context<Self>) -> impl IntoElement {
         h_flex()
             .w_full()
@@ -791,24 +808,7 @@ impl SettingsView {
                     .small()
                     .ghost()
                     .label(language.text("Cancel preview", "Avbryt forhåndsvisning"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if let (Some(root), Some(ws)) =
-                            (this.shortcut_root(), this.workspace.upgrade())
-                        {
-                            let mut app = cx.global::<WindowManager>().settings.clone();
-                            if this.preview.restore_vault(&mut app, &root)
-                                && !ws.update(cx, |ws, cx| ws.save_app_defaults(app, cx))
-                            {
-                                return;
-                            }
-                        }
-                        let preview = std::mem::take(&mut this.preview);
-                        this.apply_patch(cx, |s| preview.restore(s), window, false);
-                        this.preview = Default::default();
-                        this.active_search()
-                            .update(cx, |input, cx| input.focus(window, cx));
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(|this, _, window, cx| this.cancel_preview(window, cx))),
             )
             .child(
                 Button::new("settings-keep")
@@ -868,6 +868,12 @@ impl Render for SettingsView {
                 }
             });
         }
+        let page = self
+            .nav
+            .page
+            .map_or(language.text("Results", "Treff"), |page| {
+                page.label(language)
+            });
         let pane = v_flex()
             .flex_1()
             .min_w_0()
@@ -876,6 +882,9 @@ impl Render for SettingsView {
             .child(
                 v_flex()
                     .id("settings-pane")
+                    // It holds the keyboard until the page has a control.
+                    .role(Role::Group)
+                    .aria_label(page)
                     .track_focus(&self.nav.pane)
                     .flex_1()
                     .min_h_0()
@@ -918,6 +927,8 @@ impl Render for SettingsView {
             .flatten();
         v_flex()
             .id("settings")
+            .role(Role::Group)
+            .aria_label(self.title.clone())
             .relative()
             .size_full()
             .bg(cx.theme().background)

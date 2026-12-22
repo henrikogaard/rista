@@ -15,6 +15,8 @@ use gpui_kit::{
 };
 use std::path::{Path, PathBuf};
 
+mod keyboard;
+
 fn vault(name: &str) -> (tempfile::TempDir, PathBuf) {
     let folder = tempfile::tempdir().unwrap();
     let root = folder.path().canonicalize().unwrap().join(name);
@@ -152,6 +154,15 @@ impl Shown {
         self.update(cx, |view, window, cx| {
             view.active_search().focus_handle(cx).is_focused(window)
         })
+    }
+}
+
+/// Let the frames pass that a page takes to mount.
+fn frames(window: AnyWindowHandle, cx: &mut TestAppContext) {
+    for _ in 0..5 {
+        cx.update_window(window, |_, window, cx| window.simulate_next_frame(cx))
+            .unwrap();
+        cx.run_until_parked();
     }
 }
 

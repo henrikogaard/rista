@@ -1,0 +1,170 @@
+//! The keyboard and what assistive technology is told, from a note to a
+//! control in Settings and back.
+use super::*;
+use crate::settings::Language;
+use gpui_kit::accesskit::Node;
+use gpui_kit::{
+    Element as _, IntoElement as _, KeyDownEvent, KeyUpEvent, Keystroke, Render as _, Role,
+};
+
+const MODIFIER: &str = if cfg!(target_os = "macos") {
+    "cmd"
+} else {
+    "ctrl"
+};
+
+fn focused(window: AnyWindowHandle, cx: &mut TestAppContext) -> Option<gpui_kit::FocusHandle> {
+    cx.update_window(window, |_, window, cx| window.focused(cx))
+        .unwrap()
+}
+
+/// Press and let go of a key, as a control under the keyboard needs.
+fn press(window: AnyWindowHandle, key: &str, cx: &mut TestAppContext) {
+    let keystroke = Keystroke::parse(key).unwrap();
+    let mut cx = VisualTestContext::from_window(window, cx);
+    cx.simulate_event(KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(KeyUpEvent { keystroke });
+}
+
+#[gpui_kit::test]
+fn settings_have_a_name_of_their_own(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Work");
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    let shown = open.settings(None, cx);
+    let named = |cx: &mut TestAppContext| {
+        shown.update(cx, |view, window, cx| {
+            let root = view.render(window, cx).into_element();
+            let mut node = Node::new(root.a11y_role().unwrap());
+            root.write_a11y_info(&mut node);
+            (node.role(), node.label().map(str::to_owned))
+        })
+    };
+    assert_eq!(named(cx), (Role::Group, Some("Settings – Work".into())));
+    shown.set(cx, |s| s.language = Language::Norwegian);
+    let title = "Innstillinger – Work";
+    assert_eq!(named(cx), (Role::Group, Some(title.into())));
+    assert_eq!(shown.title(cx), title);
+}
+
+#[gpui_kit::test]
+fn tab_goes_around_settings_and_stays_there(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Work");
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    let shown = open.settings(None, cx);
+    let window = shown.0.window;
+    let note = focused(open.window, cx);
+    for category in [Category::General, Category::Appearance, Category::Editor] {
+        shown.update(cx, |view, window, cx| {
+            view.show(Target::Category(category), window, cx)
+        });
+        frames(window, cx);
+        let search = focused(window, cx).unwrap();
+        assert!(shown.searching(cx));
+        let mut stops = Vec::new();
+        loop {
+            cx.simulate_keystrokes(window, "tab");
+            let stop = focused(window, cx).expect("Tab always lands somewhere");
+            if stop == search {
+                break;
+            }
+            assert!(!stops.contains(&stop), "Tab comes back to the search first");
+            stops.push(stop);
+        }
+        // Every category and the controls of the page are on the way.
+        let categories = shown.update(cx, |view, _, _| view.categories().len());
+        assert!(stops.len() > categories);
+        for stop in stops.iter().rev() {
+            cx.simulate_keystrokes(window, "shift-tab");
+            assert_eq!(focused(window, cx).as_ref(), Some(stop));
+        }
+        cx.simulate_keystrokes(window, "shift-tab");
+        assert!(shown.searching(cx));
+    }
+    assert!(is_active(window, cx));
+    assert_eq!(focused(open.window, cx), note);
+}
+
+#[gpui_kit::test]
+fn the_keyboard_is_never_lost_in_settings(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Work");
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    let shown = open.settings(Some(Target::Category(Category::Editor)), cx);
+    frames(shown.0.window, cx);
+    assert!(!shown.searching(cx), "the page has the keyboard");
+    // The control under the keyboard goes away with its page.
+    shown.update(cx, |view, _, cx| {
+        view.nav.page = Some(Target::Category(Category::Files));
+        cx.notify();
+    });
+    assert!(shown.searching(cx));
+}
+
+#[gpui_kit::test]
+fn the_keyboard_goes_from_a_note_to_a_setting_and_back(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Work");
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    let note = focused(open.window, cx);
+    assert!(note.is_some());
+    cx.simulate_keystrokes(open.window, &format!("{MODIFIER}-,"));
+    let shown = open.shown(cx).expect("the key opens Settings");
+    let window = shown.0.window;
+    assert!(is_active(window, cx) && shown.searching(cx));
+
+    cx.simulate_input(window, "line");
+    cx.simulate_keystrokes(window, "down");
+    let (selected, results) = shown.update(cx, |view, _, _| {
+        assert!(view.nav.page.is_none());
+        (view.nav.selected, view.nav.results.clone())
+    });
+    assert_eq!(selected, 1);
+    let ix = results
+        .iter()
+        .position(|result| *result == Target::Setting(Setting::Lines))
+        .unwrap();
+    for _ in selected..ix {
+        cx.simulate_keystrokes(window, "down");
+    }
+    for _ in ix..selected {
+        cx.simulate_keystrokes(window, "up");
+    }
+    cx.simulate_keystrokes(window, "enter");
+    frames(window, cx);
+    shown.update(cx, |view, window, cx| {
+        assert!(view.nav.page == Some(Target::Setting(Setting::Lines)));
+        let pane = &view.nav.pane;
+        assert!(pane.contains_focused(window, cx) && !pane.is_focused(window));
+    });
+
+    // The control under the keyboard is the switch, and works at once.
+    let lines = |cx: &TestAppContext| {
+        open.workspace
+            .read_with(cx, |ws, _| ws.settings().show_line_numbers)
+    };
+    let before = lines(cx);
+    press(window, "space", cx);
+    cx.run_until_parked();
+    assert_ne!(lines(cx), before);
+
+    // Results are where they were left.
+    shown.update(cx, |view, window, cx| view.navigate(None, window, cx));
+    shown.update(cx, |view, _, _| {
+        assert!(view.nav.page.is_none());
+        assert_eq!(view.nav.selected, ix);
+        assert!(view.nav.results == results);
+    });
+    assert!(shown.searching(cx));
+
+    cx.simulate_keystrokes(window, "escape");
+    assert!(open.shown(cx).is_none());
+    assert!(open.active(cx));
+    assert_eq!(focused(open.window, cx), note);
+    assert_ne!(lines(cx), before, "closing keeps what was chosen");
+}
