@@ -477,6 +477,9 @@ def finder(args):
         results.append((name, bool(good), detail))
         print("pass " if good else "LOOK ", name, detail)
 
+    if tool.parent.is_dir() and not os.access(tool.parent, os.R_OK | os.X_OK):
+        sys.exit(f"Only an administrator can read {tool.parent} on this Mac, so the command-line tool "
+                 "would not run in this account. Choose another Mac.")
     before = handlers()
     used = [p for p in (settings.parent, desk, tool) if os.path.lexists(p)] + before["copies"]
     if used:

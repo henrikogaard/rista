@@ -60,7 +60,8 @@ after, and removes the test copy.
 
 Choose a Mac with no Rísta in `/Applications` and nothing at
 `/usr/local/bin/rista`. Both places are shared by all accounts, so the script
-stops if it finds a copy. As an administrator, run
+stops if it finds a copy, or if `/usr/local/bin` exists and only an
+administrator can read it. As an administrator, run
 
 ```sh
 ls -d /Applications/Rista.app /usr/local/bin/rista
