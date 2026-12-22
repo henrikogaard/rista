@@ -85,6 +85,12 @@ pub struct SettingsView {
     _subscriptions: Vec<Subscription>,
 }
 
+/// What an empty shell field starts.
+const DEFAULT_SHELL: &str = if cfg!(windows) {
+    "powershell.exe"
+} else {
+    "$SHELL"
+};
 const FONT_SIZES: &[&str] = &[
     "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25",
     "26", "27", "28",
@@ -127,7 +133,7 @@ impl SettingsView {
             input
         });
         let terminal_shell_input = cx.new(|cx| {
-            let mut input = InputState::new(window, cx).placeholder("$SHELL");
+            let mut input = InputState::new(window, cx).placeholder(DEFAULT_SHELL);
             input.set_value(settings.terminal_shell.clone(), window, cx);
             input
         });

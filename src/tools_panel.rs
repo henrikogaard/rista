@@ -29,24 +29,27 @@ impl Workspace {
     }
 
     fn shell_launcher(&self) -> Launcher {
+        let program = if !self.settings.terminal_shell.trim().is_empty() {
+            self.settings.terminal_shell.trim().to_string()
+        } else if cfg!(windows) {
+            "powershell.exe".into()
+        } else {
+            std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into())
+        };
         Launcher {
             id: "shell".into(),
             name: Localized {
                 en: "Shell".into(),
                 nb: "Skall".into(),
             },
-            program: if !self.settings.terminal_shell.trim().is_empty() {
-                self.settings.terminal_shell.trim().to_string()
-            } else if cfg!(windows) {
-                "powershell.exe".into()
-            } else {
-                std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into())
-            },
-            args: if cfg!(windows) {
+            args: if !cfg!(windows) {
+                vec!["-l".into(), "-i".into()]
+            } else if is_powershell(&program) {
                 vec!["-NoLogo".into()]
             } else {
-                vec!["-l".into(), "-i".into()]
+                Vec::new()
             },
+            program,
             working_directory: WorkingDirectory::Folder,
         }
     }
@@ -636,6 +639,8 @@ fn expand_tool_args(
     folder: &Path,
     file: Option<&Path>,
 ) -> Option<Vec<String>> {
+    use crate::native_path::desktop;
+    let (vault, folder, file) = (desktop(vault), desktop(folder), file.map(desktop));
     args.iter()
         .map(|arg| {
             if arg.contains("{{file}}") && file.is_none() {
@@ -653,10 +658,28 @@ fn expand_tool_args(
         .collect()
 }
 
+/// Only PowerShell knows `-NoLogo`. Git Bash stops on it.
+fn is_powershell(program: &str) -> bool {
+    Path::new(program).file_stem().is_some_and(|name| {
+        name.eq_ignore_ascii_case("powershell") || name.eq_ignore_ascii_case("pwsh")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::expand_tool_args;
     use std::path::Path;
+
+    #[test]
+    fn only_powershell_gets_its_own_options() {
+        for program in ["powershell.exe", "PowerShell", "/opt/powershell/pwsh"] {
+            assert!(super::is_powershell(program), "{program}");
+        }
+        for program in ["cmd.exe", "bash.exe", "/opt/powershell/bash", ""] {
+            assert!(!super::is_powershell(program), "{program}");
+        }
+    }
+
     #[test]
     fn closing_tabs_preserves_selection_or_selects_a_neighbor() {
         assert_eq!(super::active_after_close(2, 0, 2), Some(1));

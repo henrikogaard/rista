@@ -116,7 +116,7 @@ catalog! {
         Agents("Agent setup", "Agentoppsett", "acp adapter preset configuration oppsett") [];
         TerminalFont("Terminal font", "Skrifttype i terminalen", "monospace skrifttype") [terminal_font];
         TerminalSize("Terminal font size", "Skriftstørrelse i terminalen", "text size font size tekststørrelse") [terminal_font_size];
-        Shell("Shell", "Kommandotolk", "zsh bash shell") [terminal_shell];
+        Shell("Shell", "Kommandotolk", "zsh bash powershell shell") [terminal_shell];
     }
 }
 
@@ -460,7 +460,7 @@ impl Setting {
             Self::Year => format!("{root} · {}", defaults.yearly_format),
             Self::TerminalFont => defaults.terminal_font.clone(),
             Self::TerminalSize => format!("{} px", defaults.terminal_font_size),
-            Self::Shell => "$SHELL".into(),
+            Self::Shell => super::DEFAULT_SHELL.into(),
             Self::Toolbars
             | Self::Hotkeys
             | Self::Vault

@@ -530,6 +530,8 @@ impl Default for Settings {
             terminal_shell: String::new(),
             terminal_font: if cfg!(target_os = "macos") {
                 "Menlo"
+            } else if cfg!(windows) {
+                "Consolas"
             } else {
                 "monospace"
             }
