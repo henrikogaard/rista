@@ -169,7 +169,12 @@ impl Workspace {
         Some(picker.into())
     }
 
-    fn project_preset(&mut self, preset: Preset, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn project_preset(
+        &mut self,
+        preset: Preset,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // Stay on the same document and group. The editor retains each view's
         // selection, undo history and scroll handles, even across mode changes.
         // Defer the individual session writes so the final panel update

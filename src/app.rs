@@ -2288,6 +2288,10 @@ impl Workspace {
                 activation_sub,
                 theme_catalog_sub,
                 style_catalog_sub,
+                // What had the keyboard before a dialog can be gone after it.
+                cx.on_focus_lost(window, |this, window, cx| {
+                    this.focus_workspace(window, cx);
+                }),
                 Self::observe_typed(cx),
                 Self::observe_punctuation(cx),
             ],
@@ -8358,7 +8362,13 @@ impl Workspace {
             PaneMode::Preview => ViewMode::Preview,
         };
         self.persist_tabs(cx);
-        self.focus_active_pane_after_mount(window, cx);
+        if window.is_window_active() || !window.has_active_dialog(cx) {
+            self.focus_active_pane_after_mount(window, cx);
+        } else {
+            // A preset applied in Settings. The dialog that waits here keeps
+            // the keyboard, and `on_focus_lost` finds the editor after it.
+            cx.notify();
+        }
     }
 
     fn on_view_live(&mut self, _: &ViewLive, w: &mut Window, cx: &mut Context<Self>) {

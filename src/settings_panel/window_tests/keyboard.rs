@@ -1,7 +1,9 @@
 //! The keyboard and what assistive technology is told, from a note to a
 //! control in Settings and back.
 use super::*;
-use crate::settings::Language;
+use crate::actions::OpenCommandPalette;
+use crate::settings::{Language, ViewMode};
+use crate::workspace_presets::{Kind, Preset};
 use gpui_kit::accesskit::Node;
 use gpui_kit::{
     Element as _, IntoElement as _, KeyDownEvent, KeyUpEvent, Keystroke, Render as _, Role,
@@ -88,6 +90,61 @@ fn tab_goes_around_settings_and_stays_there(cx: &mut TestAppContext) {
     }
     assert!(is_active(window, cx));
     assert_eq!(focused(open.window, cx), note);
+}
+
+#[gpui_kit::test]
+fn a_choice_in_settings_leaves_the_keyboard_in_the_command_palette(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Work");
+    let settings = Settings {
+        view_mode: ViewMode::Live,
+        ..Default::default()
+    };
+    start(&settings, cx);
+    let open = Open::new(&root, cx);
+    let shown = open.settings(None, cx);
+    let text = |cx: &mut TestAppContext| {
+        open.update(cx, |ws, _, cx| {
+            let doc = ws.active_doc().unwrap().read(cx);
+            doc.editor.read(cx).value().to_string()
+        })
+    };
+    let palette = |cx: &mut TestAppContext| {
+        cx.update_window(open.window, |_, window, cx| window.has_active_dialog(cx))
+            .unwrap()
+    };
+    for (word, mode, preset) in [
+        ("one", ViewMode::Source, false),
+        ("two", ViewMode::Live, false),
+        ("three", ViewMode::Source, true),
+        ("four", ViewMode::Live, true),
+    ] {
+        cx.dispatch_action(open.window, OpenCommandPalette);
+        frames(open.window, cx);
+        assert!(palette(cx));
+        // The change is made while Settings are in front.
+        shown.update(cx, |_, window, _| window.activate_window());
+        assert!(!open.active(cx));
+        if preset {
+            open.update(cx, |ws, window, cx| {
+                let mut preset = Preset::capture(Kind::Writer, ws.settings());
+                preset.mode = mode;
+                ws.project_preset(preset, window, cx);
+            });
+        } else {
+            shown.set(cx, |s| s.view_mode = mode);
+        }
+        frames(open.window, cx);
+        open.update(cx, |ws, window, _| {
+            assert_eq!(ws.settings().view_mode, mode);
+            window.activate_window();
+        });
+
+        cx.simulate_keystrokes(open.window, "escape");
+        frames(open.window, cx);
+        assert!(!palette(cx), "Escape reaches the palette ({word})");
+        cx.simulate_input(open.window, word);
+        assert!(text(cx).contains(word), "{word} is not in {:?}", text(cx));
+    }
 }
 
 #[gpui_kit::test]
