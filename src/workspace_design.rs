@@ -75,6 +75,30 @@ pub(crate) trait TypeScale: Styled + Sized {
 
 impl<T: Styled> TypeScale for T {}
 
+/// The part of the window inside its frame. On Linux `viewport_size` also
+/// counts the shadow and the border that the window draws around itself.
+pub(crate) fn content_bounds(window: &Window) -> Bounds<Pixels> {
+    let shadow = gpui_kit::component::window_paddings(window);
+    inside_frame(window.viewport_size(), shadow)
+}
+
+fn inside_frame(window: Size<Pixels>, shadow: Edges<Pixels>) -> Bounds<Pixels> {
+    // A side with a shadow also has a border, one pixel wide.
+    let edge = |shadow: Pixels| {
+        if shadow > px(0.) {
+            shadow + px(1.)
+        } else {
+            shadow
+        }
+    };
+    let (left, top) = (edge(shadow.left), edge(shadow.top));
+    let (right, bottom) = (edge(shadow.right), edge(shadow.bottom));
+    Bounds::new(
+        point(left, top),
+        size(window.width - left - right, window.height - top - bottom),
+    )
+}
+
 /// The widest a page's column gets: a folder, the Inbox, Maintenance.
 pub(crate) const PAGE_WIDTH: f32 = 1060.;
 
@@ -421,9 +445,28 @@ pub fn find_count(
 
 #[cfg(test)]
 mod tests {
-    use super::{find_count, Density};
+    use super::{find_count, inside_frame, Density};
     use crate::settings::Language;
-    use gpui_kit::px;
+    use gpui_kit::{point, px, size, Bounds, Edges};
+
+    #[test]
+    fn the_shadow_and_border_of_a_window_are_not_room_for_content() {
+        let window = size(px(1280.), px(800.));
+        let whole = Bounds::new(point(px(0.), px(0.)), window);
+        assert_eq!(inside_frame(window, Edges::all(px(0.))), whole);
+        // The numbers of an ordinary window on Linux, and of one that is
+        // snapped to the left half of the screen.
+        let mut shadow = Edges::all(px(20.));
+        assert_eq!(
+            inside_frame(window, shadow),
+            Bounds::new(point(px(21.), px(21.)), size(px(1238.), px(758.)))
+        );
+        (shadow.top, shadow.bottom, shadow.left) = (px(0.), px(0.), px(0.));
+        assert_eq!(
+            inside_frame(window, shadow),
+            Bounds::new(point(px(0.), px(0.)), size(px(1259.), px(800.)))
+        );
+    }
 
     #[test]
     fn find_says_where_it_stands_in_words() {

@@ -6,7 +6,11 @@ use crate::settings::Settings;
 use crate::vault::VaultEvent;
 use crate::windows::WindowRecord;
 use gpui_kit::component::input::InputEvent;
-use gpui_kit::{px, size, AnyWindowHandle, AppContext, Context, Entity, TestAppContext, Window};
+use gpui_kit::{
+    div, point, px, size, AnyWindowHandle, AppContext, Context, Entity, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement, PlatformInput, Render, Styled, TestAppContext,
+    VisualTestContext, Window,
+};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -504,7 +508,7 @@ fn the_property_dialog_keeps_what_another_program_wrote(cx: &mut TestAppContext)
         .read_with(cx, |ws, cx| ws.note_property(&path, "tags", cx));
     let now = "---\ntags: [a, b]\n---\nText.\n";
     save_outside(&open, &root, now, cx);
-    let mut commit = |text: &str, cx: &mut TestAppContext| {
+    let commit = |text: &str, cx: &mut TestAppContext| {
         open.update(cx, |ws, window, cx| {
             let field = ws.cell_input.clone();
             field.update(cx, |field, cx| field.set_value(text.to_owned(), window, cx));
@@ -562,4 +566,67 @@ fn workspace_and_note_events_name_their_window() {
             );
         }
     }
+}
+
+/// The workspace as a Linux window holds it, with room for the shadow and
+/// the border around it.
+struct Framed(Entity<Workspace>);
+
+impl Render for Framed {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().p(px(21.)).child(self.0.clone())
+    }
+}
+
+#[gpui_kit::test]
+fn the_title_bar_ends_inside_the_frame_of_the_window(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("One line.\n");
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    let workspace = open.workspace.clone();
+    let width = cx
+        .update_window(open.record.window, |_, window, cx| {
+            window.replace_root(cx, |window, cx| {
+                gpui_kit::base::Root::new(cx.new(|_| Framed(workspace)), window, cx)
+            });
+            window.viewport_size().width
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let mut drawn = VisualTestContext::from_window(open.record.window, cx);
+    let tools = drawn.debug_bounds("workspace-tools").unwrap();
+    assert!(tools.right() <= width - px(21.), "{tools:?} in {width:?}");
+}
+
+#[gpui_kit::test]
+fn a_right_click_on_a_tab_does_not_reach_the_title_bar(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("One line.\n");
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    // The strip keeps its measurements from the frame after it was drawn.
+    for _ in 0..3 {
+        cx.update_window(open.record.window, |_, window, cx| {
+            window.simulate_next_frame(cx)
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+    let tabs = open.workspace.read_with(cx, |ws, _| {
+        ws.tab_viewports[&ws.layout.focused()].scroll.clone()
+    });
+    let mut goes_on = |position| {
+        cx.update_window(open.record.window, |_, window, cx| {
+            let click = PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Right,
+                position,
+                click_count: 1,
+                ..Default::default()
+            });
+            window.dispatch_event(click, cx).propagate
+        })
+        .unwrap()
+    };
+    let tab = tabs.bounds_for_item(0).unwrap().center();
+    assert!(!goes_on(tab));
+    assert!(goes_on(point(tabs.bounds().right() + px(80.), tab.y)));
 }

@@ -509,9 +509,9 @@ impl Render for CompletionMenu {
             + px(10.)
             + px(if hidden > 0 { 26. } else { 0. })
             + px(if preview.is_some() { 46. } else { 0. });
-        let viewport = window.viewport_size();
-        let below = origin.y + line_height + px(GAP) + needed <= viewport.height - px(8.)
-            || origin.y < needed + px(8.);
+        let content = crate::workspace_design::content_bounds(window);
+        let below = origin.y + line_height + px(GAP) + needed <= content.bottom() - px(8.)
+            || origin.y - content.top() < needed + px(8.);
         let (position, corner) = if below {
             (
                 point(origin.x - px(GAP), origin.y + line_height + px(GAP)),
@@ -529,7 +529,7 @@ impl Render for CompletionMenu {
             .role(Role::ListBox)
             .aria_label(language.text("Suggestions", "Forslag"))
             .occlude()
-            .w(px(WIDTH).min(viewport.width - px(16.)))
+            .w(px(WIDTH).min(content.size.width - px(16.)))
             .p(px(4.))
             .rounded(theme.radius_lg)
             .bg(theme.popover)

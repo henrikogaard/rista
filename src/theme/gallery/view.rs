@@ -560,7 +560,7 @@ impl Render for Browser {
         let l = self.lang;
         let base = v_flex().w_full().gap_2().text_size(Metrics::get(cx).label);
         // The page shares the settings window with the categories and a header.
-        let viewport = window.viewport_size();
+        let viewport = crate::workspace_design::content_bounds(window).size;
         let compact = viewport.width < px(880.);
         // The filters share the search row unless the window is narrow.
         let chrome = if compact { 270. } else { 240. };

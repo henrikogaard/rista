@@ -45,9 +45,9 @@ opens the switch.
 The window opens to the right of the workspace when there is room, then to
 the left. In front of a workspace that fills the display it keeps to the
 right, so part of the note stays visible. Move it and resize it as you like.
-It opens in the same place again until you quit Rísta. The workspace keeps
-its size, panes, side panels, scroll position and selection, and unsaved
-text stays where it is.
+It opens in the same place again until you quit Rísta. On Linux the window
+manager can choose another place. The workspace keeps its size, panes, side
+panels, scroll position and selection, and unsaved text stays where it is.
 
 - Press ⌘, again, or choose a setting in the command palette, to bring the
   same window forward. It goes to the setting you asked for and keeps the

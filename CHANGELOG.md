@@ -27,6 +27,7 @@
 ### Linux and Windows
 
 - Linux: `æ`, `ø`, `å` and other letters outside ASCII type themselves in Source and Split. With a Norwegian layout they came out as quotes and brackets.
+- Linux: the close button is whole when the window does not fill the screen. A right-click on a tab opens only the tab's menu, and lines from a file with Windows line endings no longer end in a small box.
 - Windows: `rista://` links open the note they name. Before, every such link was refused without a word.
 - Windows: Rísta needs no separate Visual C++ runtime, and starting it from the Start menu does not leave a console window open. Opening a note from Explorer while Rísta already runs says why it cannot.
 - Windows: a note, board or plugin in a vault can no longer make Rísta connect to a server with your login by naming a file there, such as `//server/share/tide.mp3`. The file is shown as not found, and a link to it is not opened.

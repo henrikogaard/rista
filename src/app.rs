@@ -28,8 +28,8 @@ use crate::settings_panel::SettingsView;
 use crate::theme;
 use crate::vault::{Vault, VaultEvent, IMAGE_EXTS};
 use crate::windows::subscribe_here;
-use crate::workspace_design::Metrics;
 use crate::workspace_design::TypeScale as _;
+use crate::workspace_design::{content_bounds, Metrics};
 use chrono::NaiveDate;
 use gpui_kit::assets;
 use gpui_kit::base::ElementExt;
@@ -12014,6 +12014,7 @@ impl Workspace {
             // flush against the window corner.
             .pl_2()
             .pr_3()
+            .debug_selector(|| "workspace-tools".into())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(self.workspace_tools(width, cx))
             .child(
@@ -12030,7 +12031,6 @@ impl Workspace {
         let workspace = cx.entity();
         TitleBar::new()
             .bg(theme.title_bar)
-            .w(width)
             .h(ui.title_height())
             .border_0()
             // Linux client-side decorations: the title bar's close button would
@@ -14272,6 +14272,7 @@ impl Workspace {
         };
         let crowded = crowded_tabs(viewport.width, tabs.len(), ui);
         let mut entries = Vec::new();
+        let tab_row = viewport.scroll.clone();
         let tab_items = tabs.into_iter().enumerate().map(|(index, (token, ix))| {
             let tab_title = &titles[ix];
             let title = tab_title.label();
@@ -14526,6 +14527,8 @@ impl Workspace {
                     .items_center()
                     .overflow_x_scroll()
                     .track_scroll(&viewport.scroll)
+                    // The title bar on Linux answers with the window's menu.
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                     .children(tab_items),
             )
             .when_some(crowded, |strip, (_, width)| {
@@ -14578,7 +14581,18 @@ impl Workspace {
             })
             .context_menu({
                 let view = view.clone();
-                move |menu, _, cx| Self::tab_menu(menu, &view, group, cx)
+                move |menu, window, cx| {
+                    // Beside the tabs, that title bar opens the window's menu.
+                    let window_menu = floating_in_title_bar
+                        && matches!(
+                            window.window_decorations(),
+                            gpui::Decorations::Client { .. }
+                        );
+                    if window_menu && !tab_row.bounds().contains(&window.mouse_position()) {
+                        return menu;
+                    }
+                    Self::tab_menu(menu, &view, group, cx)
+                }
             })
             .into_any_element()
     }
@@ -15816,7 +15830,7 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.viewport = window.viewport_size();
+        self.viewport = content_bounds(window).size;
         // Follow GPUI's hover suppression even if the target disappeared.
         // Escape and typing stay with the focused editor.
         if window.last_input_was_keyboard() || cx.has_active_drag() {
@@ -16150,12 +16164,7 @@ impl Render for Workspace {
         let workspace = root
             .on_action(cx.listener(Self::on_check_for_updates))
             .when(!self.zen || self.hotkey_warning.is_some(), |this| {
-                this.child(self.render_title_bar(
-                    window.viewport_size().width,
-                    sidebar_visible,
-                    window,
-                    cx,
-                ))
+                this.child(self.render_title_bar(self.viewport.width, sidebar_visible, window, cx))
             })
             // The macOS window buttons remain visible when Zen hides the tabs.
             .when(
@@ -16202,7 +16211,7 @@ impl Render for Workspace {
                     .unwrap_or(320.);
                 let (left, right) = if sidebar_visible && dock_visible {
                     crate::panel_layout::fit_widths(
-                        f32::from(window.viewport_size().width),
+                        f32::from(self.viewport.width),
                         sidebar_width,
                         dock_width,
                     )
@@ -16228,7 +16237,7 @@ impl Render for Workspace {
                                             .rounded(cx.theme().radius_lg)
                                             .overflow_hidden()
                                             .child(self.render_sidebar(
-                                                window.viewport_size().height < px(710.),
+                                                self.viewport.height < px(710.),
                                                 cx,
                                             )),
                                     ),
@@ -16416,10 +16425,10 @@ impl Render for Workspace {
                 this.child(self.render_external_move(moved, cx))
             })
             .when(!self.zen && has_workspace, |this| {
-                this.child(self.render_status_bar(window.viewport_size().width, cx))
+                this.child(self.render_status_bar(self.viewport.width, cx))
             })
             .when(self.zen && has_workspace, |this| {
-                this.children(self.render_zen_figures(window.viewport_size().width, cx))
+                this.children(self.render_zen_figures(self.viewport.width, cx))
             })
             .when_some(self.peek.as_ref(), |this, (kind, pos)| {
                 this.capture_any_mouse_down(cx.listener(|this, _, _, cx| this.dismiss_peek(cx)))
@@ -16483,7 +16492,9 @@ impl Workspace {
                 (assets::IconName::FileText, title, place, excerpt)
             }
         };
-        let viewport = window.bounds().size;
+        // The card is placed in the workspace and the pointer in the window.
+        let content = content_bounds(window);
+        let (viewport, pos) = (content.size, pos - content.origin);
         let w = px(PEEK_WIDTH).min(viewport.width - px(16.));
         let left = (pos.x + px(12.))
             .min(viewport.width - w - px(8.))
