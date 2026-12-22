@@ -69,7 +69,7 @@ catalog! {
         Lines("Line numbers", "Linjenumre", "gutter lines linjenummer") [show_line_numbers];
         Tabs("Tab size", "Tabulatorbredde", "indent spaces innrykk mellomrom") [tab_size];
         View("View mode", "Visningsmodus", "default view standardvisning active pane aktiv rute live source split preview direkte kilde delt forhåndsvisning") [view_mode];
-        Properties("Properties", "Egenskaper", "this window dette vinduet frontmatter metadata expanded collapsed hidden utvidet sammenfoldet skjult") [properties_visibility];
+        Properties("Properties", "Egenskaper", "this window dette vinduet workspace window arbeidsvinduet frontmatter metadata expanded collapsed hidden utvidet sammenfoldet skjult") [properties_visibility];
         Vim("Vim mode", "Vim-modus", "modal vi") [vim_mode];
         Extract("After extracting text", "Etter uttrekk av tekst", "extract link embed nothing lenke bygg inn ingenting") [extract_behavior];
         Spelling("Spell checking", "Stavekontroll", "spellcheck system languages choose custom dictionary spelling velg språk ordbok rettskriving systemspråk") [spellcheck_enabled, spellcheck_languages];
@@ -183,7 +183,7 @@ impl Scope {
             Self::Selected => language.text("App defaults", "Standardvalg"),
             Self::App => language.text("All vaults", "Alle hvelv"),
             Self::Vault => language.text("This vault", "Dette hvelvet"),
-            Self::Window => language.text("This window", "Dette vinduet"),
+            Self::Window => language.text("Workspace window", "Arbeidsvinduet"),
             Self::Pane => language.text("Active pane", "Aktiv rute"),
         }
     }

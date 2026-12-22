@@ -1181,9 +1181,10 @@ impl Render for Picker {
                                     .role(Role::Status)
                                     .text_label()
                                     .text_color(cx.theme().muted_foreground)
-                                    .child(
-                                        l.text("Applied to this window", "Brukt i dette vinduet"),
-                                    ),
+                                    .child(l.text(
+                                        "Applied to the workspace window",
+                                        "Brukt i arbeidsvinduet",
+                                    )),
                             )
                         },
                     )
