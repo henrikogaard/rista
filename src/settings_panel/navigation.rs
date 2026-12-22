@@ -522,7 +522,7 @@ impl SettingsView {
                 .text_color(cx.theme().muted_foreground)
                 .child(text)
         };
-        let bar = h_flex().flex_none().min_w_0().gap_2();
+        let bar = h_flex().flex_none().min_w_0().ml_auto().gap_2();
         let Some(root) = &self.settings_cache.last_vault else {
             return bar.child(caption(app.into()));
         };
@@ -690,7 +690,18 @@ impl SettingsView {
     ) -> impl IntoElement {
         let page = self.nav.page;
         let muted = cx.theme().muted_foreground;
-        let mut title = h_flex().flex_1().min_w_0().gap_1().items_center();
+        let heading = |label: SharedString| {
+            div()
+                .id("settings-page")
+                .debug_selector(|| "settings-page".into())
+                .role(Role::Heading)
+                .aria_label(label.clone())
+                .min_w_0()
+                .truncate()
+                .font_semibold()
+                .child(label)
+        };
+        let mut title = h_flex().flex_auto().min_w_0().gap_1().items_center();
         match page {
             None => {
                 title = title.child(
@@ -714,16 +725,7 @@ impl SettingsView {
                     );
                 }
                 if matches!(page, Target::Category(_)) {
-                    title = title.child(
-                        div()
-                            .id("settings-page")
-                            .role(Role::Heading)
-                            .aria_label(category.label(language))
-                            .min_w_0()
-                            .truncate()
-                            .font_semibold()
-                            .child(category.label(language)),
-                    );
+                    title = title.child(heading(category.label(language).into()));
                 } else {
                     title = title
                         .child(
@@ -746,26 +748,21 @@ impl SettingsView {
                                 .size_3p5()
                                 .text_color(muted),
                         )
-                        .child(
-                            div()
-                                .id("settings-page")
-                                .role(Role::Heading)
-                                .aria_label(page.label(language))
-                                .min_w_0()
-                                .truncate()
-                                .font_semibold()
-                                .child(page.label(language)),
-                        );
+                        .child(heading(page.label(language).into()));
                 }
             }
         }
+        // The scope moves below the page's name when both do not fit.
         h_flex()
             .w_full()
-            .h(px(46.))
+            .min_h(px(46.))
             .flex_none()
+            .flex_wrap()
             .pl_5()
             .pr_3()
-            .gap_3()
+            .py_1()
+            .gap_x_3()
+            .gap_y_1()
             .items_center()
             .border_b_1()
             .border_color(cx.theme().border)

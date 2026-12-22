@@ -282,6 +282,43 @@ fn every_page_opens_small_large_and_in_norwegian(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_page_keeps_its_name_in_a_small_window(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Et hvelv med et ganske langt navn på veien ned til notatene");
+    start(
+        &Settings {
+            language: Language::Norwegian,
+            ui_font_size: 16.,
+            ..Default::default()
+        },
+        cx,
+    );
+    let open = Open::new(&root, cx);
+    let shown = open.settings(None, cx);
+    let window = shown.0.window;
+    let width = |page, wide, cx: &mut TestAppContext| {
+        cx.simulate_window_resize(window, size(px(wide), px(440.)));
+        shown.update(cx, |view, window, cx| view.navigate(Some(page), window, cx));
+        frames(window, cx);
+        let mut drawn = gpui_kit::VisualTestContext::from_window(window, cx);
+        let bounds = drawn.debug_bounds("settings-page").unwrap();
+        assert!(
+            bounds.right() <= px(wide),
+            "{}",
+            page.label(Language::Norwegian)
+        );
+        bounds.size.width
+    };
+    for page in [
+        Target::Category(Category::General),
+        Target::Setting(Setting::Lines),
+    ] {
+        let (small, large) = (width(page, 680., cx), width(page, 1600., cx));
+        assert_eq!(small, large, "{}", page.label(Language::Norwegian));
+        assert!(small > px(0.));
+    }
+}
+
+#[gpui_kit::test]
 fn open_pages_follow_a_language_chosen_for_all_vaults(cx: &mut TestAppContext) {
     let (_first, first) = vault("Work");
     let (_second, second) = vault("Home");

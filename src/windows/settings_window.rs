@@ -40,7 +40,8 @@ pub(crate) fn open_settings(id: u64, target: Option<Target>, cx: &mut App) {
     };
     if let Some(open) = record.settings {
         let _ = open.window.update(cx, |_, window, cx| {
-            // A dialog in Settings keeps the page it belongs to.
+            // A dialog keeps the page it belongs to. Whoever asks for another
+            // page sees the question first and can ask again.
             if !window.has_active_dialog(cx) {
                 let _ = open
                     .view
@@ -255,11 +256,11 @@ fn step_clear(
         })
     };
     let steps = taken.len() as f32;
-    let dx = if bounds.right() + step * steps <= visible.right() {
-        step
-    } else {
-        -step
-    };
+    let (right, left) = (
+        bounds.right() + step * steps <= visible.right(),
+        bounds.left() - step * steps >= visible.left(),
+    );
+    let dx = if right || !left { step } else { -step };
     let dy = if bounds.top() + step * steps + min.height <= visible.bottom() {
         step
     } else {
@@ -272,6 +273,8 @@ fn step_clear(
         bounds.origin.x += dx;
         bounds.origin.y += dy;
     }
+    // A window as large as the display gives way at its far edges.
+    bounds.size.width = bounds.size.width.min(visible.right() - bounds.left());
     bounds.size.height = bounds.size.height.min(visible.bottom() - bounds.top());
     bounds
 }
@@ -376,5 +379,13 @@ mod tests {
         let low = at(520., 440., 920., 440.);
         let second = clear(low, &[low]);
         assert_eq!(second, at(492., 412., 920., 440.));
+
+        // As wide as the display, there is no room on either side.
+        let full = at(0., 25., 1440., 700.);
+        let second = clear(full, &[full]);
+        assert_eq!(second, at(28., 53., 1412., 700.));
+        let third = clear(full, &[full, second]);
+        assert_eq!(third, at(56., 81., 1384., 700.));
+        assert!(fits(third, display));
     }
 }

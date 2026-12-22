@@ -51,7 +51,8 @@ text stays where it is.
 
 - Press ⌘, again, or choose a setting in the command palette, to bring the
   same window forward. It goes to the setting you asked for and keeps the
-  scope and what you can still cancel.
+  scope and what you can still cancel. If it is asking you something, it
+  stays on that question. Answer it and ask again.
 - **Escape**, ⌘W and the close button close it. Your choices are kept and
   the keyboard returns to where it was in the workspace. If another window
   is in front, that one stays in front.

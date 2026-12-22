@@ -561,7 +561,7 @@ fn prompts_from_settings_open_there(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(dialogs(cx), [false, true]);
 
-    // A request for another page waits for the answer.
+    // A request for another page does not take the question away.
     let again = open.settings(Some(Target::PANELS), cx);
     assert!(again.update(cx, |view, _, _| view.nav.page == Some(Target::LAYOUTS)));
     cx.simulate_keystrokes(shown.0.window, "escape");
