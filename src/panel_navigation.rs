@@ -138,7 +138,7 @@ impl Workspace {
         let ui = Metrics::get(cx);
         let properties = self
             .active_doc()
-            .map(|doc| properties::properties(doc.read(cx).editor.read(cx).value().as_ref()))
+            .map(|doc| properties::written(doc.read(cx).editor.read(cx).value().as_ref()))
             .unwrap_or_default();
         v_flex()
             .w_full()
@@ -162,7 +162,7 @@ impl Workspace {
                     .into_iter()
                     .enumerate()
                     .map(|(ix, (key, value))| {
-                        let value = properties::display_value(&value);
+                        let value = properties::display_value(value.shown());
                         let detail = format!("{key} · {value}");
                         h_flex()
                             .id(("inspector-property", ix))

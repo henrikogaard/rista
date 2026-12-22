@@ -361,6 +361,8 @@ pub struct Workspace {
     tree_rename_input: Entity<InputState>,
     /// The field a table cell of a rendered note is typed in.
     table_input: Entity<InputState>,
+    /// The database a cell was last opened in.
+    pub(crate) base_cell: Option<WeakEntity<bases::BaseView>>,
     /// Input backing the base-cell edit dialog.
     cell_input: Entity<InputState>,
     /// Name input for the tag-rename dialog (Tags pane context menu).
@@ -430,6 +432,9 @@ pub struct Workspace {
     cal_month: (i32, u32),
     /// Shared by tree rows, wikilinks, footnotes and base rows.
     peek: Option<(PeekKind, gpui::Point<gpui::Pixels>)>,
+    /// The page was left, and the next one is not drawn yet. Its links still
+    /// hear the pointer, but never that it left them.
+    peek_waits: bool,
     /// The pane whose document tools the pointer is over.
     tools_under_pointer: Option<GroupId>,
     file_menu: Option<(Entity<PopupMenu>, gpui::Point<gpui::Pixels>)>,
@@ -2209,6 +2214,7 @@ impl Workspace {
             tree_rename: None,
             tree_rename_input,
             table_input,
+            base_cell: None,
             cell_input,
             tag_input,
             prop_name_input,
@@ -2253,6 +2259,7 @@ impl Workspace {
                 )
             },
             peek: None,
+            peek_waits: false,
             tools_under_pointer: None,
             file_menu: None,
             file_menu_sub: None,
@@ -2445,6 +2452,9 @@ impl Workspace {
     /// window open when a save fails. Shared by the window manager's close
     /// and the Linux title bar's own close button, which bypasses it.
     fn prepare_to_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.write_open_cells(window, cx) {
+            return false;
+        }
         match self.save_all(cx) {
             Ok(()) => {
                 self.commit_settings_text(window, cx);
@@ -2534,6 +2544,9 @@ impl Workspace {
                 return false;
             }
         };
+        if !self.write_open_cells(window, cx) {
+            return false;
+        }
         if self.save_all(cx).is_err() {
             self.note_problem(
                 self.tr(
@@ -2622,6 +2635,9 @@ impl Workspace {
     }
 
     fn close_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.write_open_cells(window, cx) {
+            return false;
+        }
         if let Err(err) = self.save_all(cx) {
             self.note_problem(
                 self.settings.language.pick(
@@ -3181,7 +3197,7 @@ impl Workspace {
     pub(crate) fn prepare_tab_window_move(
         &mut self,
         token: Option<TabToken>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<crate::windows::TabWindowMove> {
         let token = token.or_else(|| {
@@ -3190,6 +3206,9 @@ impl Workspace {
         })?;
         let index = self.doc_index_for_token(token)?;
         let doc = self.docs[index].entity.clone();
+        if !self.write_open_cells(window, cx) {
+            return None;
+        }
         if doc.update(cx, |doc, cx| doc.flush_and_save(cx)).is_err() {
             self.note_problem(
                 self.tr("Save failed; tab kept.", "Lagring feilet; fane beholdt."),
@@ -3280,7 +3299,7 @@ impl Workspace {
     fn observe_typed(cx: &mut Context<Self>) -> Subscription {
         let workspace = cx.weak_entity();
         cx.intercept_keystrokes(move |event, _, cx| {
-            let typed = event.keystroke.key_char.clone();
+            let typed = typed_sign(&event.keystroke, cfg!(target_os = "windows"));
             #[cfg(target_os = "macos")]
             let typed = typed.filter(|_| !dead_key());
             let _ = workspace.update(cx, |ws, _| ws.typed = typed);
@@ -3455,6 +3474,9 @@ impl Workspace {
     }
 
     pub fn peek_at(&mut self, kind: PeekKind, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if self.peek_waits {
+            return;
+        }
         if update_hover_preview(&mut self.peek, kind, event, cx.has_active_drag()) {
             cx.notify();
         }
@@ -3537,7 +3559,10 @@ impl Workspace {
     }
 
     fn preview_document(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_document_impl(path, false, true, window, cx);
+        // The note takes the tab of one that has no changes.
+        if self.write_open_cells(window, cx) {
+            self.open_document_impl(path, false, true, window, cx);
+        }
     }
 
     pub(crate) fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -4310,6 +4335,7 @@ impl Workspace {
     /// halo in step — this runs after every tab mutation.
     pub(crate) fn persist_tabs(&mut self, cx: &mut Context<Self>) {
         self.peek = None;
+        self.peek_waits = true;
         self.sync_active_facade();
         // A tool page is not a folder to come back to.
         self.settings.active_folder = self
@@ -4604,6 +4630,9 @@ impl Workspace {
             self.note_status(self.tr("Tab is pinned", "Fanen er festet"), cx);
             return;
         }
+        if !self.write_open_cells(window, cx) {
+            return;
+        }
         let save_result = self.docs[ix]
             .entity
             .update(cx, |doc, cx| doc.flush_and_save(cx));
@@ -4773,10 +4802,12 @@ impl Workspace {
     }
 
     pub(crate) fn save_all(&mut self, cx: &mut Context<Self>) -> std::io::Result<()> {
+        // One that can't be saved does not keep the others from it.
+        let mut saved = Ok(());
         for doc in &self.docs {
-            doc.entity.update(cx, |doc, cx| doc.flush_and_save(cx))?;
+            saved = saved.and(doc.entity.update(cx, |doc, cx| doc.flush_and_save(cx)));
         }
-        Ok(())
+        saved
     }
 
     fn composer_change_conflicts(&self, changes: &[(PathBuf, Vec<u8>, Vec<u8>)], cx: &App) -> bool {
@@ -5010,9 +5041,10 @@ impl Workspace {
     pub(crate) fn flush_path_for_new_window(
         &mut self,
         path: &Path,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> std::io::Result<()> {
+        self.write_open_cells(window, cx);
         for doc in &self.docs {
             let document_path = doc.entity.read(cx).path.clone();
             if document_path.canonicalize().unwrap_or(document_path) == path {
@@ -6127,11 +6159,11 @@ impl Workspace {
             doc.update(cx, |doc, cx| doc.append_line(&line, window, cx));
         } else {
             let mut body = std::fs::read_to_string(path).unwrap_or_default();
+            let ends = crate::line_ends::LineEnds::of(&body);
             if !body.ends_with('\n') && !body.is_empty() {
-                body.push('\n');
+                body.push_str(&ends.write("\n"));
             }
-            body.push_str(&line);
-            body.push('\n');
+            body.push_str(&ends.write(&format!("{line}\n")));
             if std::fs::write(path, body).is_err() {
                 self.note_problem(
                     self.tr("Could not append", "Kunne ikke legge til teksten"),
@@ -6152,6 +6184,7 @@ impl Workspace {
     }
 
     fn on_save(&mut self, _: &SaveFile, window: &mut Window, cx: &mut Context<Self>) {
+        self.write_open_cells(window, cx);
         if let Some(doc) = self.active_doc().cloned() {
             if doc.read(cx).is_untitled() {
                 self.on_save_as(&SaveFileAs, window, cx);
@@ -6212,7 +6245,7 @@ impl Workspace {
         let receiver = cx.prompt_for_new_path(&dir, Some(&name));
         cx.spawn_in(window, async move |view, window| {
             if let Ok(Ok(Some(path))) = receiver.await {
-                let _ = window.update(|_window, cx| {
+                let _ = window.update(|window, cx| {
                     view.update(cx, |this, cx| {
                         if !this.docs.iter().any(|tab| tab.entity == doc) || first_save != doc.read(cx).is_untitled() {
                             return;
@@ -6232,6 +6265,9 @@ impl Workspace {
                             );
                             return;
                         }
+                        // An open cell knows its note by the path it has now.
+                        this.write_open_cells(window, cx);
+                        this.write_table_cell(window, cx);
                         match doc.update(cx, |doc, cx| doc.save_as(path, cx)) {
                             Err(err) if first_save => {
                                 let message = match err.kind() {
@@ -7526,10 +7562,14 @@ impl Workspace {
                 return false;
             }
         };
+        // The definitions are put together with "\n".
+        let ends = crate::line_ends::LineEnds::of(&source);
+        let mut source_after = ends.read(&source).into_owned();
+        let part = ends.range_read(&source, &range);
         let (body, source_definitions) = match crate::note_composer::extract_reference_definitions(
-            &source,
-            range.clone(),
-            &body,
+            &source_after,
+            part.clone(),
+            &ends.read(&body),
         ) {
             Ok(result) => result,
             Err(error) => {
@@ -7540,6 +7580,7 @@ impl Workspace {
                 return false;
             }
         };
+        let body = ends.write(&body);
         let body =
             match crate::note_composer::rebase_markdown_links(&body, &source_path, &path, &root)
                 .and_then(|body| {
@@ -7570,8 +7611,7 @@ impl Workspace {
             .unwrap_or_else(|| name.to_string());
         let link_target = self.wikilink_target(&path, &source_path, cx);
         let replacement = self.settings.extract_behavior.replacement(&link_target);
-        let mut source_after = source.clone();
-        source_after.replace_range(range.clone(), &replacement);
+        source_after.replace_range(part, &replacement);
         if !source_definitions.is_empty() {
             if !source_after.ends_with("\n\n") {
                 if source_after.ends_with('\n') {
@@ -7582,6 +7622,7 @@ impl Workspace {
             }
             source_after.push_str(&source_definitions);
         }
+        source_after = ends.write(&source_after).into_owned();
         source_after = match snapshot.rewrite_extraction_links(
             &source_after,
             &source_path,
@@ -10268,11 +10309,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match current.trim() {
-            "true" => {
-                self.set_note_property(path, &prop, serde_yaml::Value::Bool(false), window, cx)
-            }
-            "false" => {
-                self.set_note_property(path, &prop, serde_yaml::Value::Bool(true), window, cx)
+            on @ ("true" | "false") => {
+                let other = serde_yaml::Value::from(on == "false");
+                self.set_note_property(path, &prop, other.into(), window, cx)
             }
             _ if is_iso_date(&current).is_some() => {
                 self.show_date_dialog(path, prop, current, window, cx)
@@ -10306,7 +10345,7 @@ impl Workspace {
                         this.set_note_property(
                             path.clone(),
                             &prop,
-                            serde_yaml::Value::String(dt.date().format("%Y-%m-%d").to_string()),
+                            dt.date().format("%Y-%m-%d").to_string().as_str().into(),
                             window,
                             cx,
                         );
@@ -10345,11 +10384,12 @@ impl Workspace {
         let before = self.note_property(&path, &prop, cx);
         let shown = match &before {
             None => Some(current),
-            Some(value) if crate::bases::fits_a_field(value) => {
-                Some(properties::display_value(value))
+            Some(value) if crate::bases::fits_a_field(&value.value) => {
+                Some(properties::display_value(value.shown()))
             }
             // In brackets a list can hold a comma, or a number in quotes.
             Some(value) => Some(preview::prop_edit_text(value)).filter(|text| {
+                let value = &value.value;
                 let read = crate::bases::typed_over(Some(value), text);
                 value.is_sequence() && !text.contains('\n') && read == *value
             }),
@@ -10397,8 +10437,13 @@ impl Workspace {
         });
     }
 
-    fn note_property(&self, path: &Path, key: &str, cx: &App) -> Option<serde_yaml::Value> {
-        properties::properties(&self.note_text(path, cx)?)
+    pub(crate) fn note_property(
+        &self,
+        path: &Path,
+        key: &str,
+        cx: &App,
+    ) -> Option<properties::Written> {
+        properties::written(&self.note_text(path, cx)?)
             .into_iter()
             .find(|(name, _)| name == key)
             .map(|(_, value)| value)
@@ -10411,7 +10456,7 @@ impl Workspace {
         path: PathBuf,
         prop: String,
         opened: &str,
-        before: Option<&serde_yaml::Value>,
+        before: Option<&properties::Written>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), SharedString> {
@@ -10431,7 +10476,8 @@ impl Workspace {
         // `2`, `true` and `[a, b]` get their own types, and a list is typed
         // with commas. All else is text, as in a database cell. An empty
         // field clears the property.
-        let value = crate::bases::typed_over(before, text);
+        let value = crate::bases::typed_over(before.map(|before| &before.value), text);
+        let value = crate::bases::as_typed(value, text, before);
         self.set_note_property(path, &prop, value, window, cx);
         Ok(())
     }
@@ -10569,7 +10615,9 @@ impl Workspace {
     /// The Properties strip's "+ Add property" footer — name + value
     /// on the active document. Same YAML-typed commit as cell edits.
     pub fn show_add_property_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.active_doc().is_none() {
+        let Some(doc) = self.active_doc() else { return };
+        if let Some(problem) = self.no_properties(&doc.read(cx).path, cx) {
+            self.note_problem(problem, cx);
             return;
         }
         let name_input = self.prop_name_input.clone();
@@ -10625,6 +10673,7 @@ impl Workspace {
             crate::bases::typed(crate::bases::CellKind::Open, text)
         };
         if let Some(path) = self.active_doc().map(|d| d.read(cx).path.clone()) {
+            let value = crate::bases::as_typed(value, text, None);
             self.set_note_property(path, &name, value, window, cx);
         }
         Ok(())
@@ -10671,7 +10720,7 @@ impl Workspace {
                             let Some(value) = this.note_property(&path, &key, cx) else {
                                 return;
                             };
-                            let value = coerce_property_value(value, kind);
+                            let value = with_type(value, kind);
                             this.set_note_property(path, &key, value, window, cx);
                         });
                     }),
@@ -11408,14 +11457,7 @@ impl Workspace {
         event: &MouseMoveEvent,
         cx: &mut Context<Self>,
     ) {
-        if update_hover_preview(
-            &mut self.peek,
-            PeekKind::Wikilink(path),
-            event,
-            cx.has_active_drag(),
-        ) {
-            cx.notify();
-        }
+        self.peek_at(PeekKind::Wikilink(path), event, cx);
     }
 
     /// Public hook used by preview plugins (wikilinks, transclusion
@@ -11598,7 +11640,8 @@ impl Workspace {
                         crate::document::linked_block_id_edit(&target_text, &id)
                     {
                         let mut new_text = target_text.clone();
-                        new_text.insert_str(at, &ins);
+                        let ends = crate::line_ends::LineEnds::of(&target_text);
+                        new_text.insert_str(at, &ends.write(&ins));
                         if let Some(root) = self.vault.read(cx).root.clone() {
                             crate::history::snapshot_before_write(&root, &target, &new_text);
                         }
@@ -11754,23 +11797,15 @@ impl Workspace {
         &mut self,
         path: PathBuf,
         key: &str,
-        value: serde_yaml::Value,
+        value: properties::Written,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let closed = self.doc_at(&path, cx).is_none();
         if !self.write_note_property(path.clone(), key, value, window, cx) {
-            let language = self.settings.language;
-            let problem = match self.note_text(&path, cx) {
-                _ if !path.as_os_str().is_empty() && !crate::folder::home::is_note(&path) => {
-                    language
-                        .text("Only notes have properties", "Bare notater har egenskaper")
-                        .to_owned()
-                }
-                Some(text) if crate::properties::unreadable(&text) => {
-                    crate::properties::unreadable_message(language).to_owned()
-                }
-                _ => language.pick(
+            let problem = match self.no_properties(&path, cx) {
+                Some(problem) => problem.to_owned(),
+                None => self.settings.language.pick(
                     format!("Could not change {key}"),
                     format!("Kunne ikke endre {key}"),
                 ),
@@ -11786,6 +11821,20 @@ impl Workspace {
         }
     }
 
+    /// Why no property can be set in the note at `path`, when the reason is
+    /// the note itself.
+    pub(crate) fn no_properties(&self, path: &Path, cx: &App) -> Option<&'static str> {
+        let language = self.settings.language;
+        if !path.as_os_str().is_empty() && !crate::folder::home::is_note(path) {
+            return Some(
+                language.text("Only notes have properties", "Bare notater har egenskaper"),
+            );
+        }
+        let text = self.note_text(path, cx)?;
+        crate::properties::unreadable(&text)
+            .then(|| crate::properties::unreadable_message(language))
+    }
+
     /// Sets `key` in the note's frontmatter without a word about it: an
     /// open note in its editor, any other on disk. `false` when the file
     /// could not be read or written, or its properties could not be read.
@@ -11793,7 +11842,7 @@ impl Workspace {
         &mut self,
         path: PathBuf,
         key: &str,
-        value: serde_yaml::Value,
+        value: properties::Written,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -11804,7 +11853,7 @@ impl Workspace {
         let Some(mut text) = self.note_text(&path, cx) else {
             return false;
         };
-        let to = (!value.is_null()).then_some((key, &value));
+        let to = (!value.value.is_null()).then_some((key, &value));
         let Some((range, new)) = crate::properties::property_edit(&text, key, to) else {
             return false;
         };
@@ -13417,6 +13466,7 @@ impl Workspace {
             // ── Vault Identity Header (aligned flush with sidebar sections; drop zone for vault root) ──
             .child(
                 ui.header()
+                    .justify_between()
                     .gap_0p5()
                     .pr(ui.inset / 2.)
                     .drag_over::<PathBuf>(|style, _, _, cx| {
@@ -13449,18 +13499,15 @@ impl Workspace {
                         }
                     })
                     .child(
-                        // The name takes the room that is left, so search stays in view.
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .ml(px(-4.))
-                            .child(self.vault_switcher(
-                                "sidebar-vault-switcher",
-                                &vault_name,
-                                true,
-                                ui,
-                                cx,
-                            )),
+                        // A long name is cut off, so its arrow and search keep their room.
+                        // In a column: the menu's own box does not shrink in a row.
+                        v_flex().min_w_0().ml(px(-4.)).child(self.vault_switcher(
+                            "sidebar-vault-switcher",
+                            &vault_name,
+                            true,
+                            ui,
+                            cx,
+                        )),
                     )
                     .child(
                         ui.tool(
@@ -13472,6 +13519,7 @@ impl Workspace {
                                 self.tr("Search vault contents", "Søk i hvelvets innhold"),
                             ),
                         )
+                        .debug_selector(|| "sidebar-search".into())
                         .flex_none()
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.on_open_project_search(&OpenProjectSearch, window, cx)
@@ -15378,7 +15426,12 @@ impl Workspace {
                 let handled = this
                     .active_doc()
                     .cloned()
-                    .map(|doc| doc.update(cx, |doc, cx| doc.continue_list(window, cx)))
+                    .map(|doc| {
+                        let tab_size = this.settings.tab_size;
+                        doc.update(cx, |doc, cx| {
+                            doc.continue_list(window, cx) || doc.break_line(tab_size, window, cx)
+                        })
+                    })
                     .unwrap_or(false);
                 if handled {
                     cx.stop_propagation();
@@ -15643,7 +15696,8 @@ impl Workspace {
 
     /// Paste with images/files on the clipboard → import into the attachments
     /// folder and insert `![[name]]`. Plain-text paste falls through to the
-    /// editor's own handler (propagation continues).
+    /// editor's own handler (propagation continues), unless the note has other
+    /// line breaks than the text.
     fn on_editor_paste_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else {
             return;
@@ -15678,6 +15732,9 @@ impl Workspace {
                     }
                 }
             }
+        }
+        if let (false, Some(text), Some(doc)) = (handled, item.text(), self.active_doc().cloned()) {
+            handled = doc.update(cx, |doc, cx| doc.paste_lines(&text, window, cx));
         }
         if handled {
             cx.stop_propagation();
@@ -15936,11 +15993,15 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.viewport = content_bounds(window).size;
+        self.peek_waits = false;
         // Follow GPUI's hover suppression even if the target disappeared.
         // Escape and typing stay with the focused editor.
         if window.last_input_was_keyboard() || cx.has_active_drag() {
             self.peek = None;
             self.close_heading_lists();
+        }
+        if window.is_window_active() {
+            self.note_seen();
         }
         // Zen takes the tools away without a word that the pointer left them.
         if self.zen {
@@ -17169,6 +17230,16 @@ fn reading_time(message: &str) -> std::time::Duration {
     std::time::Duration::from_secs(seconds.clamp(4, 12))
 }
 
+/// The sign a key types, or nothing when the system has to type it. On
+/// Windows a dead key such as `~` waits until the system handles a key. The
+/// space after it carries its sign, and the same key again carries it twice.
+/// Handled here, the sign would be written and the dead key still be waiting.
+fn typed_sign(key: &gpui::Keystroke, windows: bool) -> Option<String> {
+    let typed = key.key_char.clone()?;
+    let ends_dead_key = windows && key.key == "space" && typed != " ";
+    (!ends_dead_key && typed.chars().count() == 1).then_some(typed)
+}
+
 /// Whether the key being pressed is a dead key, such as `´` before `e`. GPUI
 /// reports the character it would give before a space.
 #[cfg(target_os = "macos")]
@@ -17217,6 +17288,18 @@ fn renamed(path: &Path, typed: &str) -> Option<String> {
         return Some(format!("{name}.md"));
     }
     Some(name.to_owned())
+}
+
+/// A property as another type. A number stays as it is written: `1.10` as
+/// text is not `1.1`.
+fn with_type(was: properties::Written, kind: &str) -> properties::Written {
+    let text = properties::display_value(was.shown());
+    let value = if kind == "text" {
+        was.shown().clone()
+    } else {
+        was.value
+    };
+    crate::bases::as_typed(coerce_property_value(value, kind), &text, None)
 }
 
 /// The Properties strip type picker's coercion — the reference editor writes a

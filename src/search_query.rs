@@ -1332,6 +1332,17 @@ fn evaluate_property(
     else {
         return Evaluation::default();
     };
+    // `1.10` is found as the note has it and as the number 1.1.
+    let either = |matches: &dyn Fn(&Value) -> bool| {
+        matches(value)
+            || crate::properties::holds_numbers(value)
+                && text
+                    .map(crate::properties::written)
+                    .unwrap_or_default()
+                    .iter()
+                    .find(|(key, _)| key.eq_ignore_ascii_case(&property.key))
+                    .is_some_and(|(_, written)| matches(written.shown()))
+    };
     let matched = match &property.condition {
         CompiledPropertyCondition::Exists => true,
         CompiledPropertyCondition::Null => value.is_null(),
@@ -1339,16 +1350,18 @@ fn evaluate_property(
             matches!(value, Value::Sequence(values) if values.is_empty())
         }
         CompiledPropertyCondition::Contains(needle) => {
-            property_contains(value, needle, options.match_case)
+            either(&|value| property_contains(value, needle, options.match_case))
         }
         CompiledPropertyCondition::Number {
             operator,
             value: needle,
         } => property_number_matches(value, *operator, *needle),
-        CompiledPropertyCondition::Query(query) => property_value_matches(value, &|scalar| {
-            let mut nested = SearchDocument::new("", "", scalar.to_string());
-            nested.content = Some(scalar.to_string());
-            evaluate_node(query, &nested, nested.content.as_deref(), 1, options, false).matched
+        CompiledPropertyCondition::Query(query) => either(&|value| {
+            property_value_matches(value, &|scalar| {
+                let mut nested = SearchDocument::new("", "", scalar.to_string());
+                nested.content = Some(scalar.to_string());
+                evaluate_node(query, &nested, nested.content.as_deref(), 1, options, false).matched
+            })
         }),
     };
     let first_line = matched
@@ -2150,6 +2163,29 @@ mod tests {
         assert!(!matches_with_doc("[items:\"\"]", &document));
         assert!(matches_with_doc("[score>=7]", &document));
         assert!(!matches_with_doc("[score<7]", &document));
+    }
+
+    #[test]
+    fn a_property_is_found_as_the_note_writes_it() {
+        let note = "---\nversion: 1.10\nlist: [1.10, sea]\nbig: 1e3\n---\nText.\n";
+        let document = SearchDocument::new("/v/A.md", "A.md", note.to_string())
+            .with_metadata(crate::properties::properties(note), Vec::new());
+        for query in [
+            "[version:1.10]",
+            "[version:\"1.10\"]",
+            "[Version:1.10]",
+            "[version<1.2]",
+            "[list:1.10]",
+            "[list:sea]",
+            "[big:1e3]",
+            "[big:1000]",
+            "[big:\"1000\"]",
+            "[big>=1000]",
+        ] {
+            assert!(matches_with_doc(query, &document), "{query}");
+        }
+        assert!(!matches_with_doc("[version:1.12]", &document));
+        assert!(!matches_with_doc("[version<1.1]", &document));
     }
 
     #[test]

@@ -364,6 +364,9 @@ impl Workspace {
             );
             return;
         };
+        if !self.write_open_cells(window, cx) {
+            return;
+        }
         if self.save_all(cx).is_err() {
             self.note_problem(
                 self.tr(

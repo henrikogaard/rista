@@ -16,9 +16,10 @@ use gpui_kit::component::input::{EditorState, InputEvent};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use lsp_types::CompletionItem;
+use lsp_types::{CompletionItem, CompletionTextEdit};
 use serde::{Deserialize, Serialize};
 
+use crate::line_ends::LineEnds;
 use crate::settings::Language;
 use crate::workspace_design::{Metrics, TypeScale};
 
@@ -318,12 +319,16 @@ impl CompletionMenu {
     }
 
     fn confirm(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(item) = self.rows.get(ix).map(|row| row.item.clone()) else {
+        let Some(mut item) = self.rows.get(ix).map(|row| row.item.clone()) else {
             return;
         };
         let at = self.cursor;
         self.close(cx);
         self.editor.update(cx, |editor, cx| {
+            if let Some(CompletionTextEdit::Edit(edit)) = &mut item.text_edit {
+                let ends = LineEnds::of(&editor.value());
+                edit.new_text = ends.write(&edit.new_text).into_owned();
+            }
             editor.insert_completion(&item, at..at, window, cx);
         });
     }

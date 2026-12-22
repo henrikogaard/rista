@@ -1,19 +1,24 @@
 //! A real workspace beside a second window that reads it as it draws.
-use super::{TableCell, ToggleSidebar, ToggleTheme, Workspace};
+use super::{PaneMode, TableCell, ToggleSidebar, ToggleTheme, Workspace};
 use crate::document::{Document, DocumentEvent};
 use crate::headless::{close, open_note, open_reader, start};
-use crate::settings::Settings;
+use crate::settings::{Settings, WindowSession};
 use crate::vault::VaultEvent;
 use crate::windows::WindowRecord;
 use gpui_kit::component::input::InputEvent;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
-    div, point, px, size, AnyWindowHandle, AppContext, Context, Entity, IntoElement, KeyDownEvent,
-    Keystroke, MouseButton, MouseDownEvent, ParentElement, PlatformInput, Render, Styled,
-    TestAppContext, VisualTestContext, Window,
+    div, point, px, size, AnyWindowHandle, AppContext, Bounds, Context, Entity, IntoElement,
+    KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, PlatformInput, Point, Render, Styled, TestAppContext, VisualTestContext,
+    Window,
 };
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+
+#[path = "window_tests/line_ends.rs"]
+mod line_ends;
 
 /// A folder with one note, at the path the app will report for it.
 fn vault(note: &str) -> (tempfile::TempDir, PathBuf) {
@@ -31,7 +36,11 @@ struct Open {
 
 impl Open {
     fn new(root: &Path, cx: &mut TestAppContext) -> Self {
-        let record = open_note(root, "Note.md", cx);
+        Self::with(root, "Note.md", cx)
+    }
+
+    fn with(root: &Path, note: &str, cx: &mut TestAppContext) -> Self {
+        let record = open_note(root, note, cx);
         let workspace = record.workspace.upgrade().unwrap();
         let doc = workspace.read_with(cx, |ws, _| ws.active_doc().unwrap().clone());
         Self {
@@ -239,6 +248,48 @@ fn norwegian_letters_on_linux_are_not_quotes_and_brackets(cx: &mut TestAppContex
     assert_eq!(open.text(cx), "æåÆÅ¨ø['x']");
 }
 
+#[test]
+fn a_key_that_ends_a_dead_key_on_windows_is_left_to_the_system() {
+    let typed = |key: &str, windows| super::typed_sign(&Keystroke::parse(key).unwrap(), windows);
+    // The key, what it types, and what is paired on Windows and elsewhere.
+    for (key, windows, elsewhere) in [
+        // Dead ~ and `, then space.
+        ("space->~", None, Some("~")),
+        ("space->`", None, Some("`")),
+        ("space->^", None, Some("^")),
+        ("space-> ", Some(" "), Some(" ")),
+        // A dead key pressed twice, and one before a letter it does not take.
+        ("'->''", None, None),
+        ("b->~b", None, None),
+        ("a->ã", Some("ã"), Some("ã")),
+        // AltGr, and a sign with a key of its own.
+        ("ctrl-alt-8->[", Some("["), Some("[")),
+        ("`->`", Some("`"), Some("`")),
+        ("enter", None, None),
+    ] {
+        assert_eq!(typed(key, true).as_deref(), windows, "{key} on Windows");
+        assert_eq!(typed(key, false).as_deref(), elsewhere, "{key}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_dead_key_pressed_twice_types_both_signs(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("");
+    start(&in_view(crate::settings::ViewMode::Source), cx);
+    let open = Open::new(&root, cx);
+    open.update(cx, |_, window, cx| {
+        let editor = open.doc.read(cx).editor.clone();
+        editor.update(cx, |editor, cx| editor.focus(window, cx))
+    });
+    let window = open.record.window;
+    cx.simulate_keystrokes(window, "'->'' x");
+    assert_eq!(open.text(cx), "''x");
+    // On Windows the system writes the sign, and it is not paired.
+    cx.simulate_keystrokes(window, "enter space->~ x");
+    let pair = if cfg!(windows) { "~x" } else { "~x~" };
+    assert_eq!(open.text(cx), format!("''x\n{pair}"));
+}
+
 #[gpui_kit::test]
 fn an_untouched_note_in_live_keeps_its_properties_on_top(cx: &mut TestAppContext) {
     let note = "---\ntags: [a]\n---\nText.\n";
@@ -325,28 +376,299 @@ fn a_click_on_a_link_leaves_no_selection_behind(cx: &mut TestAppContext) {
     assert_eq!(selected, "");
 }
 
-#[gpui_kit::test]
-fn a_card_is_moved_by_the_link_in_it(cx: &mut TestAppContext) {
-    let (_folder, root) = vault("Text.\n");
-    let board = r#"{"nodes":[{"id":"a","type":"text","text":"See [[Other]] here","x":0,"y":0,"width":300,"height":120}],"edges":[]}"#;
-    std::fs::write(root.join("Board.canvas"), board).unwrap();
-    start(&Settings::default(), cx);
-    let record = open_note(&root, "Board.canvas", cx);
-    let workspace = record.workspace.upgrade().unwrap();
-    let doc = workspace.read_with(cx, |ws, _| ws.active_doc().unwrap().clone());
-    let mut drawn = VisualTestContext::from_window(record.window, cx);
-    let mut at = drawn.debug_bounds("wiki-link").unwrap().center();
-    drawn.simulate_mouse_down(at, MouseButton::Left, Default::default());
-    for _ in 0..5 {
-        at += point(px(8.), px(8.));
+/// Press at one place, move to the other and let go.
+fn drag(window: AnyWindowHandle, from: Point<Pixels>, to: Point<Pixels>, cx: &mut TestAppContext) {
+    let mut drawn = VisualTestContext::from_window(window, cx);
+    drawn.simulate_mouse_down(from, MouseButton::Left, Default::default());
+    for step in 1..=5 {
+        let at = from + (to - from) * (step as f32 / 5.);
         drawn.simulate_mouse_move(at, MouseButton::Left, Default::default());
         drawn.run_until_parked();
     }
-    drawn.simulate_mouse_up(at, MouseButton::Left, Default::default());
+    drawn.simulate_mouse_up(to, MouseButton::Left, Default::default());
     drawn.run_until_parked();
-    let text = doc.read_with(&drawn, |doc, cx| doc.editor.read(cx).value().to_string());
-    let board: serde_json::Value = serde_json::from_str(&text).unwrap();
-    assert_ne!(board["nodes"][0]["x"], 0);
+}
+
+/// A board with a card for each text, side by side.
+struct Board {
+    record: WindowRecord,
+    workspace: Entity<Workspace>,
+    doc: Entity<Document>,
+    path: PathBuf,
+}
+
+impl Board {
+    fn new(root: &Path, name: &str, cards: &[&str], cx: &mut TestAppContext) -> Self {
+        let nodes: Vec<_> = cards
+            .iter()
+            .enumerate()
+            .map(|(ix, text)| {
+                serde_json::json!({
+                    "id": format!("{ix}"), "type": "text", "text": text,
+                    "x": ix * 400, "y": 0, "width": 300, "height": 120,
+                })
+            })
+            .collect();
+        let board = serde_json::json!({ "nodes": nodes, "edges": [] });
+        let path = root.join(name);
+        std::fs::write(&path, board.to_string()).unwrap();
+        let record = open_note(root, name, cx);
+        let workspace = record.workspace.upgrade().unwrap();
+        let doc = workspace.read_with(cx, |ws, _| ws.active_doc().unwrap().clone());
+        Self {
+            record,
+            workspace,
+            doc,
+            path,
+        }
+    }
+
+    fn card(&self, card: usize, cx: &mut TestAppContext) -> Bounds<Pixels> {
+        VisualTestContext::from_window(self.record.window, cx)
+            .debug_bounds(["card-0", "card-1"][card])
+            .unwrap()
+    }
+
+    /// A place on the first word of a card.
+    fn word(&self, card: usize, cx: &mut TestAppContext) -> Point<Pixels> {
+        self.card(card, cx).origin + point(px(20.), px(18.))
+    }
+
+    fn saved(&self, cx: &TestAppContext) -> serde_json::Value {
+        let text = self
+            .doc
+            .read_with(cx, |doc, cx| doc.editor.read(cx).value().to_string());
+        serde_json::from_str(&text).unwrap()
+    }
+
+    /// Nothing was opened, created, searched for or selected.
+    fn untouched(&self, cx: &mut TestAppContext) -> bool {
+        if cx.opened_url().is_some() {
+            return false;
+        }
+        let front = self
+            .workspace
+            .read_with(cx, |ws, cx| ws.active_document_path(cx));
+        cx.update_window(self.record.window, |_, window, cx| {
+            front.as_ref() == Some(&self.path)
+                && !window.has_active_dialog(cx)
+                && gpui_kit::base::TextSelection::selected_text(window, cx).is_empty()
+        })
+        .unwrap()
+    }
+}
+
+#[gpui_kit::test]
+fn a_card_is_moved_by_the_link_in_it(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Text.\n");
+    std::fs::write(root.join("Other.md"), "Other.\n").unwrap();
+    start(&Settings::default(), cx);
+    for (name, text) in [
+        ("Wiki.canvas", "[[Other]] here"),
+        ("Plain.canvas", "[Other](Other.md) here"),
+        ("Embed.canvas", "![[Missing]]"),
+        ("Tag.canvas", "#other here"),
+        // Last, since an address stays opened.
+        ("Site.canvas", "[Site](https://example.org) here"),
+    ] {
+        let board = Board::new(&root, name, &[text], cx);
+        let link = board.word(0, cx);
+        drag(
+            board.record.window,
+            link,
+            link + point(px(43.), px(43.)),
+            cx,
+        );
+        assert_ne!(board.saved(cx)["nodes"][0]["x"], 0, "{name}");
+        assert!(board.untouched(cx), "{name} was clicked");
+
+        // There and back is a drag as well. A hand that shakes still clicks.
+        let link = board.word(0, cx);
+        let mut drawn = VisualTestContext::from_window(board.record.window, cx);
+        drawn.simulate_mouse_down(link, MouseButton::Left, Default::default());
+        for at in [link + point(px(9.), px(0.)), link] {
+            drawn.simulate_mouse_move(at, MouseButton::Left, Default::default());
+        }
+        drawn.simulate_mouse_up(link, MouseButton::Left, Default::default());
+        assert!(board.untouched(cx), "{name} was clicked");
+        drag(board.record.window, link, link + point(px(1.), px(0.)), cx);
+        assert!(!board.untouched(cx), "{name} was not clicked");
+    }
+}
+
+#[gpui_kit::test]
+fn a_drag_that_ends_on_a_link_does_not_open_it(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Text.\n");
+    start(&Settings::default(), cx);
+    // The text of a card opens an address wherever the press was.
+    let link = "[Site](https://example.org) here";
+    for name in ["frame", "card", "edge", "corner"] {
+        let board = Board::new(&root, &format!("{name}.canvas"), &[link, link], cx);
+        let (first, second) = (board.word(0, cx), board.word(1, cx));
+        let card = board.card(0, cx);
+        // A click on its empty part selects the card and shows its handles.
+        let empty = first + point(px(0.), px(60.));
+        drag(board.record.window, empty, empty, cx);
+        let (from, to) = match name {
+            "frame" => (card.origin - point(px(0.), px(40.)), first),
+            "card" => (empty, second),
+            "edge" => (point(card.right() - px(5.), card.center().y), second),
+            _ => (card.bottom_right() - point(px(5.), px(5.)), first),
+        };
+        drag(board.record.window, from, to, cx);
+        assert_eq!(cx.opened_url(), None, "the {name}");
+        let saved = board.saved(cx);
+        assert_eq!(saved["nodes"][0]["x"] != 0, name == "card", "{name}");
+        assert_eq!(
+            saved["nodes"][0]["width"] != 300,
+            name == "corner",
+            "{name}"
+        );
+        assert_eq!(saved["edges"][0].is_object(), name == "edge", "{name}");
+    }
+
+    // The middle button moves the whole board, until it lets go.
+    let board = Board::new(&root, "board.canvas", &[link], cx);
+    let from = board.word(0, cx);
+    let to = from + point(px(12.), px(12.));
+    let mut drawn = VisualTestContext::from_window(board.record.window, cx);
+    drawn.simulate_mouse_down(from, MouseButton::Middle, Default::default());
+    drawn.simulate_mouse_move(to, MouseButton::Middle, Default::default());
+    drawn.run_until_parked();
+    drawn.simulate_mouse_up(to, MouseButton::Middle, Default::default());
+    drawn.simulate_mouse_move(to + point(px(30.), px(0.)), None, Default::default());
+    drawn.run_until_parked();
+    assert_eq!(cx.opened_url(), None, "the board");
+    assert_eq!(board.word(0, cx), to);
+}
+
+/// Let go at `at`, and move there once more before the next page is drawn.
+fn release_and_tremble(open: &Open, at: Point<Pixels>, cx: &mut TestAppContext) {
+    cx.update_window(open.record.window, |_, window, cx| {
+        let up = MouseUpEvent {
+            button: MouseButton::Left,
+            position: at,
+            click_count: 1,
+            ..Default::default()
+        };
+        window.dispatch_event(PlatformInput::MouseUp(up), cx);
+        let moved = MouseMoveEvent {
+            position: at,
+            ..Default::default()
+        };
+        window.dispatch_event(PlatformInput::MouseMove(moved), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn the_card_of_a_link_leaves_with_its_page(cx: &mut TestAppContext) {
+    use crate::settings::ViewMode;
+    for view_mode in [ViewMode::Live, ViewMode::Preview] {
+        let (_folder, root) = vault("[[Other]]\n");
+        std::fs::write(root.join("Other.md"), "[[Note]]\n").unwrap();
+        if cx.read(|cx| !cx.has_global::<crate::windows::WindowManager>()) {
+            start(&Settings::default(), cx);
+        }
+        let open = Open::new(&root, cx);
+        open.update(cx, |ws, window, cx| {
+            let pane = ws.layout.focused();
+            let mode = match view_mode {
+                ViewMode::Live => PaneMode::Live,
+                _ => PaneMode::Preview,
+            };
+            ws.set_pane_view_mode(pane, mode, window, cx)
+        });
+        // Down the page until the link shows its card.
+        let hover = |cx: &mut TestAppContext| {
+            let window = open.record.window;
+            let width = cx
+                .update_window(window, |_, window, _| window.viewport_size().width)
+                .unwrap();
+            let mut drawn = VisualTestContext::from_window(window, cx);
+            for x in (280..f32::from(width) as i32).step_by(12) {
+                for y in (60..400).step_by(8) {
+                    let at = point(px(x as f32), px(y as f32));
+                    drawn.simulate_mouse_move(at, None, Default::default());
+                    if open.workspace.read_with(&drawn, |ws, _| ws.peek.is_some()) {
+                        return Some(at);
+                    }
+                }
+            }
+            None
+        };
+        let link = hover(cx).expect("a link shows its card");
+        let mut drawn = VisualTestContext::from_window(open.record.window, cx);
+        drawn.simulate_mouse_down(link, MouseButton::Left, Default::default());
+        release_and_tremble(&open, link, cx);
+        let (front, card) = open.workspace.read_with(cx, |ws, cx| {
+            (ws.active_document_path(cx), ws.peek.is_some())
+        });
+        assert_eq!(front, Some(root.join("Other.md")), "{view_mode:?}");
+        assert!(!card, "{view_mode:?}: the card outlived its link");
+        assert!(hover(cx).is_some(), "{view_mode:?}: the next page has none");
+    }
+}
+
+#[gpui_kit::test]
+fn the_tooltip_of_a_property_stays_away_from_its_dialog(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("---\nstatus: draft\n---\nText.\n");
+    start(&in_view(crate::settings::ViewMode::Live), cx);
+    let open = Open::new(&root, cx);
+    let mut drawn = VisualTestContext::from_window(open.record.window, cx);
+    let chip = drawn.debug_bounds("property-tag-0").unwrap().center();
+    let shown = |drawn: &mut VisualTestContext| {
+        drawn
+            .executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        drawn.run_until_parked();
+        drawn.debug_bounds("property-tip").is_some()
+    };
+    drawn.simulate_mouse_move(chip, None, Default::default());
+    assert!(shown(&mut drawn));
+    drawn.simulate_mouse_move(chip + point(px(0.), px(200.)), None, Default::default());
+    assert!(!shown(&mut drawn));
+
+    drawn.simulate_mouse_move(chip, None, Default::default());
+    drawn.simulate_click(chip, Default::default());
+    drawn.run_until_parked();
+    assert!(drawn.update(|window, cx| window.has_active_dialog(cx)));
+    assert!(!shown(&mut drawn), "the tooltip lies over the dialog");
+}
+
+#[gpui_kit::test]
+fn a_long_vault_name_leaves_room_for_its_arrow_and_search(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let parent = folder.path().canonicalize().unwrap();
+    start(&Settings::default(), cx);
+    for (name, cut) in [
+        ("Fjord", false),
+        ("Coast Journal æøå #1", true),
+        ("Notes from every harbour along the coast 2026", true),
+    ] {
+        let root = parent.join(name);
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("Note.md"), "Text.\n").unwrap();
+        let open = Open::new(&root, cx);
+        // As narrow as the sidebar goes.
+        open.update(cx, |ws, _, cx| {
+            ws.settings.sidebar_width = Some(200.);
+            ws.layout_epoch += 1;
+            cx.notify();
+        });
+        let mut drawn = VisualTestContext::from_window(open.record.window, cx);
+        let button = drawn.debug_bounds("sidebar-vault-switcher").unwrap();
+        let words = drawn.debug_bounds("vault-name").unwrap();
+        let search = drawn.debug_bounds("sidebar-search").unwrap();
+        assert!(
+            button.right() <= search.left(),
+            "{name}: {button:?} {search:?}"
+        );
+        // The arrow with its gap and the edge of the button.
+        assert!(words.right() + px(17.) <= button.right(), "{name}");
+        assert_eq!(button.right() + px(4.) > search.left(), cut, "{name}");
+    }
 }
 
 #[gpui_kit::test]
@@ -439,6 +761,56 @@ fn a_property_typed_in_the_dialog_keeps_its_text(cx: &mut TestAppContext) {
         let text = open.text(cx);
         assert!(text.contains(written), "{text}");
         assert!(text.ends_with("---\nText.\n"), "{text}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_property_keeps_the_way_its_number_is_written(cx: &mut TestAppContext) {
+    let note =
+        "---\nversion: 1.10 # next\nlist: [1.0, 1e3, a]\ntext: |\n  One\n  Two\n---\nText.\n";
+    let (_folder, root) = vault(note);
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    let path = root.join("Note.md");
+    let commit = |key: &str, shown: &str, typed: &str, cx: &mut TestAppContext| {
+        open.update(cx, |ws, window, cx| {
+            ws.show_cell_dialog(path.clone(), key.into(), "?".into(), window, cx);
+            assert_eq!(ws.cell_input.read(cx).value().as_ref(), shown);
+            let before = ws.note_property(&path, key, cx);
+            let field = ws.cell_input.clone();
+            field.update(cx, |field, cx| {
+                field.set_value(typed.to_owned(), window, cx)
+            });
+            ws.commit_cell_edit(path.clone(), key.into(), shown, before.as_ref(), window, cx)
+                .unwrap();
+        });
+        open.text(cx)
+    };
+    // Opened and closed, nothing is written.
+    assert_eq!(commit("version", "1.10", "1.10", cx), note);
+    assert_eq!(commit("list", "1.0, 1e3, a", "1.0, 1e3, a", cx), note);
+    let now = note.replace("1.10", "1.20");
+    assert_eq!(commit("version", "1.10", "1.20", cx), now);
+    let now = now.replace(" [1.0, 1e3, a]", "\n- 2.0\n- 1e3\n- a");
+    assert_eq!(commit("list", "1.0, 1e3, a", "2.0, 1e3, a", cx), now);
+}
+
+#[test]
+fn a_number_becomes_the_text_it_is_written_as() {
+    for (before, kind, after) in [
+        ("1.10", "text", "x: '1.10'\n"),
+        ("1.10", "number", "x: 1.10\n"),
+        ("1.10", "list", "x:\n- 1.10\n"),
+        ("'1.10'", "number", "x: 1.10\n"),
+        ("[1.10, a]", "text", "x: 1.10, a\n"),
+    ] {
+        let note = format!("---\nx: {before}\n---\n");
+        let was = crate::properties::written(&note).remove(0).1;
+        let now = super::with_type(was, kind);
+        let (range, new) = crate::properties::property_edit(&note, "x", Some(("x", &now))).unwrap();
+        let mut note = note.clone();
+        note.replace_range(range, &new);
+        assert_eq!(note, format!("---\n{after}---\n"), "{before} as {kind}");
     }
 }
 
@@ -969,6 +1341,123 @@ fn a_wide_image_fits_the_column_in_live(cx: &mut TestAppContext) {
     }
 }
 
+/// Draws until what was read from the disk is on the page.
+fn draw(open: &Open, cx: &mut TestAppContext) -> VisualTestContext {
+    let mut drawn = VisualTestContext::from_window(open.record.window, cx);
+    for _ in 0..4 {
+        drawn.update(|window, _| window.refresh());
+        drawn.run_until_parked();
+    }
+    drawn
+}
+
+#[gpui_kit::test]
+fn a_picture_that_cannot_be_shown_leaves_a_line_of_text(cx: &mut TestAppContext) {
+    use crate::settings::ViewMode;
+    let (_folder, root) = vault("Before.\n");
+    image::RgbImage::new(300, 200)
+        .save(root.join("good.png"))
+        .unwrap();
+    std::fs::write(root.join("broken.png"), "no picture").unwrap();
+    for view_mode in [ViewMode::Live, ViewMode::Preview] {
+        start(&in_view(view_mode), cx);
+        let open = Open::new(&root, cx);
+        for (picture, note) in [
+            ("missing.png", true),
+            ("//192.0.2.1/share/x.png", true),
+            ("file://192.0.2.1/share/y.png", true),
+            ("broken.png", true),
+            ("good.png", false),
+        ] {
+            save_outside(&open, &root, &format!("Before.\n\n![]({picture})\n"), cx);
+            let mut drawn = draw(&open, cx);
+            let line = drawn.debug_bounds("image-note");
+            assert_eq!(line.is_some(), note, "{picture} in {view_mode:?}");
+            // What was not found, or is on a server, is not looked for again.
+            if view_mode == ViewMode::Live {
+                let read = drawn.debug_bounds("local-image").is_some();
+                let found = matches!(picture, "broken.png" | "good.png");
+                assert_eq!(read, found, "{picture}");
+            }
+            if let Some(line) = line {
+                assert!(
+                    line.size.width > px(80.) && line.size.height > px(10.),
+                    "{picture} in {view_mode:?}: {line:?}"
+                );
+            }
+        }
+        close(open.record.window, cx);
+    }
+}
+
+/// The line about a picture is inside the page, also when its address is long,
+/// and a small picture that can't be read is no taller than two lines.
+#[gpui_kit::test]
+fn the_line_about_a_picture_stays_inside_the_page(cx: &mut TestAppContext) {
+    use crate::settings::ViewMode;
+    let (_folder, root) = vault("Before.\n");
+    std::fs::write(root.join("IMG_20241212_1234567.heic"), "no picture").unwrap();
+    let long = "along the whole coast ".repeat(12);
+    for view_mode in [ViewMode::Live, ViewMode::Preview] {
+        start(&in_view(view_mode), cx);
+        let open = Open::new(&root, cx);
+        for (picture, lines) in [
+            ("![[IMG_20241212_1234567.heic|20]]".to_owned(), 2.),
+            (format!("![](<{long}/a.png>)"), 9.),
+        ] {
+            save_outside(&open, &root, &format!("Before.\n\n{picture}\n"), cx);
+            let mut drawn = draw(&open, cx);
+            let page = drawn.update(|window, _| window.viewport_size().width);
+            let line = drawn.debug_bounds("image-note").unwrap();
+            assert!(line.right() <= page, "{picture} in {view_mode:?}: {line:?}");
+            assert!(
+                line.size.height <= px(lines * 24.),
+                "{picture} in {view_mode:?}: {line:?}"
+            );
+        }
+        close(open.record.window, cx);
+    }
+}
+
+#[gpui_kit::test]
+fn a_long_link_in_the_properties_stays_inside_the_page(cx: &mut TestAppContext) {
+    let long = "A long name about every boat that ever lay there ".repeat(6);
+    let long = long.trim();
+    let (_folder, root) = vault(&format!(
+        "---\nrelated: ['[[{long}]]', '[[Start here]]']\n---\nText.\n"
+    ));
+    let settings = Settings {
+        properties_visibility: crate::settings::PropertiesVisibility::Expanded,
+        ..in_view(crate::settings::ViewMode::Live)
+    };
+    start(&settings, cx);
+    let open = Open::new(&root, cx);
+    let mut drawn = draw(&open, cx);
+    let page = drawn.update(|window, _| window.viewport_size().width);
+    let [first, second] =
+        ["property-link-0", "property-link-1"].map(|link| drawn.debug_bounds(link).unwrap());
+    assert!(first.right() < page, "{first:?}");
+    assert!(first.size.height < px(40.), "{first:?}");
+    assert!(second.top() >= first.bottom(), "{first:?} {second:?}");
+}
+
+#[gpui_kit::test]
+fn a_comma_stands_close_to_the_link_before_it(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("---\nrelated: ['[[Mål]]', '[[Start here]]']\n---\nText.\n");
+    let settings = Settings {
+        properties_visibility: crate::settings::PropertiesVisibility::Expanded,
+        ..in_view(crate::settings::ViewMode::Live)
+    };
+    start(&settings, cx);
+    let open = Open::new(&root, cx);
+    let mut drawn = draw(&open, cx);
+    let first = drawn.debug_bounds("property-link-0").unwrap();
+    let comma = drawn.debug_bounds("property-comma").unwrap();
+    let second = drawn.debug_bounds("property-link-1").unwrap();
+    assert_eq!(first.right(), comma.left());
+    assert!(second.left() > comma.right(), "{comma:?} {second:?}");
+}
+
 #[gpui_kit::test]
 fn the_active_paragraph_takes_a_new_theme(cx: &mut TestAppContext) {
     let (_folder, root) = vault("See [Quay](quay.md).\n");
@@ -1088,4 +1577,615 @@ fn a_link_says_what_it_saved_in_the_open_note(cx: &mut TestAppContext) {
             .map(|toast| toast.message().to_string())
     });
     assert_eq!(message.as_deref(), Some("Saved Note.md"));
+}
+
+/// What a window says in its card.
+fn message(open: &Open, cx: &mut TestAppContext) -> Option<String> {
+    open.workspace.read_with(cx, |ws, _| {
+        let card = ws.status_note.as_ref();
+        card.map(|toast| toast.message().to_string())
+    })
+}
+
+fn closes(open: &Open, cx: &mut TestAppContext) -> bool {
+    VisualTestContext::from_window(open.record.window, cx).simulate_close()
+}
+
+const TABLE: &str = "| A | B |\n| --- | --- |\n| one | two |\n| three | four |\n";
+
+/// The first cell under the heading as a field, with ` more` typed after what
+/// it held.
+fn type_in_a_table(open: &Open, cx: &mut TestAppContext) {
+    let path = open.doc.read_with(cx, |doc, _| doc.path.clone());
+    open.update(cx, |ws, window, cx| {
+        window.activate_window();
+        let cell = TableCell {
+            path: Some(path),
+            start: 1,
+            end: 4,
+            cols: 2,
+            row: 1,
+            col: 0,
+            live: ws.settings.view_mode == crate::settings::ViewMode::Live,
+        };
+        ws.begin_table_cell(cell, window, cx);
+    });
+    cx.simulate_keystrokes(open.record.window, "end");
+    cx.simulate_input(open.record.window, " more");
+}
+
+/// The same in the database's second column.
+fn type_in_a_database(open: &Open, cx: &mut TestAppContext) {
+    open.update(cx, |_, window, _| window.activate_window());
+    let mut drawn = VisualTestContext::from_window(open.record.window, cx);
+    let cell = drawn.debug_bounds("base-cell-0-1").unwrap().center();
+    drawn.simulate_click(cell, Default::default());
+    cx.simulate_keystrokes(open.record.window, "end");
+    cx.simulate_input(open.record.window, " more");
+}
+
+const BOAT: &str = "---\nstatus: draft\n---\nText.\n";
+
+/// A vault with a table, a note with a property and a database of that note.
+fn vault_with_cells() -> (tempfile::TempDir, PathBuf) {
+    let (folder, root) = vault(TABLE);
+    std::fs::write(root.join("Boat.md"), BOAT).unwrap();
+    let fleet = "filters:\n  and:\n    - file.name == \"Boat.md\"\n\
+                 views:\n  - type: table\n    name: All\n    order: [file.name, status]\n";
+    std::fs::write(root.join("Fleet.base"), fleet).unwrap();
+    std::fs::create_dir(root.join("Vault")).unwrap();
+    (folder, root)
+}
+
+#[gpui_kit::test]
+fn an_open_cell_is_saved_with_the_notes(cx: &mut TestAppContext) {
+    type Act = fn(&Open, &Path, &mut TestAppContext);
+    let acts: [(&str, Act); 11] = [
+        ("save", |open, _, cx| {
+            cx.simulate_keystrokes(open.record.window, "secondary-s")
+        }),
+        ("close the tab", |open, _, cx| {
+            cx.simulate_keystrokes(open.record.window, "secondary-w")
+        }),
+        ("close the window", |open, _, cx| assert!(closes(open, cx))),
+        ("move the tab", |open, _, cx| {
+            let id = open.record.id;
+            cx.update(|cx| crate::windows::move_tab_to_new_window(id, None, cx));
+            assert!(open.workspace.read_with(cx, |ws, _| ws.docs.is_empty()));
+        }),
+        ("open in a new window", |_, _, cx| {
+            cx.update(crate::windows::open_active_document_in_new_window)
+        }),
+        ("look at another note", |open, root, cx| {
+            open.update(cx, |ws, window, cx| {
+                ws.docs[0].preview = true;
+                ws.preview_document(root.join("Vault.md"), window, cx)
+            });
+            assert!(closes(open, cx));
+        }),
+        ("open another note", |open, root, cx| {
+            open.update(cx, |ws, window, cx| {
+                ws.open_document(root.join("Vault.md"), window, cx)
+            });
+            assert!(closes(open, cx));
+        }),
+        ("switch vault", |open, root, cx| {
+            let other = root.join("Vault");
+            open.update(cx, |ws, window, cx| ws.open_path(other, window, cx))
+        }),
+        ("load a layout", |open, root, cx| {
+            open.update(cx, |ws, window, cx| {
+                let mut layout = WindowSession::from_settings(0, ws.settings());
+                layout.editor_session = None;
+                layout.open_tabs = vec![root.join("Vault.md").to_string_lossy().into()];
+                let manager = cx.global_mut::<crate::windows::WindowManager>();
+                let layouts = &mut manager.settings.workspace_layouts;
+                layouts.insert("Other".into(), layout);
+                ws.load_workspace("Other", window, cx)
+            });
+        }),
+        ("close the folder", |open, _, cx| {
+            cx.dispatch_action(open.record.window, super::CloseFolder)
+        }),
+        ("quit", |_, _, cx| {
+            cx.update(|cx| cx.defer(crate::windows::quit))
+        }),
+    ];
+    start(&in_view(crate::settings::ViewMode::Live), cx);
+    let mut lost = Vec::new();
+    for (name, act) in acts {
+        for table in [true, false] {
+            let (_folder, root) = vault_with_cells();
+            std::fs::write(root.join("Vault.md"), "Other.\n").unwrap();
+            let (shown, note) = match table {
+                true => ("Note.md", "Note.md"),
+                false => ("Fleet.base", "Boat.md"),
+            };
+            let open = Open::with(&root, shown, cx);
+            match table {
+                true => type_in_a_table(&open, cx),
+                false => type_in_a_database(&open, cx),
+            }
+            act(&open, &root, cx);
+            cx.run_until_parked();
+            let saved = std::fs::read_to_string(root.join(note)).unwrap();
+            let expected = match table {
+                true => TABLE.replace("one", "one more"),
+                false => BOAT.replace("draft", "draft more"),
+            };
+            if saved != expected {
+                lost.push((name, shown, saved));
+            }
+            for window in cx.windows() {
+                close(window, cx);
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{lost:#?}");
+}
+
+/// The Dock, a logout and an update end the app without asking the windows.
+#[gpui_kit::test]
+fn what_is_written_is_saved_when_the_system_ends_the_app(cx: &mut TestAppContext) {
+    let (_folder, root) = vault_with_cells();
+    std::fs::write(root.join("Open.md"), "Text.\n").unwrap();
+    start(&in_view(crate::settings::ViewMode::Live), cx);
+    let open = Open::with(&root, "Open.md", cx);
+    open.type_text("New. ", cx);
+    let table = Open::with(&root, "Note.md", cx);
+    // A new note has no file to be saved in. The others are saved all the same.
+    table.update(cx, |ws, window, cx| {
+        let note = crate::document::InitialDocument::default();
+        ws.attach_document(note, false, window, cx);
+        ws.docs.reverse();
+        let untitled = ws.docs[0].entity.clone();
+        untitled.update(cx, |doc, cx| doc.append_line("Not saved.", window, cx));
+        ws.open_document(root.join("Note.md"), window, cx);
+    });
+    type_in_a_table(&table, cx);
+    let fleet = Open::with(&root, "Fleet.base", cx);
+    type_in_a_database(&fleet, cx);
+    cx.update(|cx| cx.shutdown());
+    let notes = ["Open.md", "Note.md", "Boat.md"]
+        .map(|note| std::fs::read_to_string(root.join(note)).unwrap());
+    let table = TABLE.replace("one", "one more");
+    let boat = BOAT.replace("draft", "draft more");
+    assert_eq!(notes, ["New. Text.\n".to_owned(), table, boat]);
+}
+
+#[gpui_kit::test]
+fn a_copy_gets_the_cell_that_is_open_in_its_note(cx: &mut TestAppContext) {
+    let note = format!(
+        "{BOAT}\n```base\nviews:\n  - type: table\n    name: All\n    \
+         order: [file.name, status]\n```\n"
+    );
+    let (_folder, root) = vault(&note);
+    start(&in_view(crate::settings::ViewMode::Live), cx);
+    let open = Open::new(&root, cx);
+    type_in_a_database(&open, cx);
+    open.update(cx, |ws, window, cx| {
+        ws.on_save_as(&super::SaveFileAs, window, cx)
+    });
+    cx.simulate_new_path_selection(|_| Some(root.join("New.md")));
+    cx.run_until_parked();
+    let new = std::fs::read_to_string(root.join("New.md")).unwrap();
+    assert!(new.starts_with("---\nstatus: draft more\n"), "{new}");
+    assert_eq!(std::fs::read_to_string(root.join("Note.md")).unwrap(), note);
+    assert_eq!(message(&open, cx), None);
+}
+
+#[gpui_kit::test]
+fn a_cell_is_written_when_one_in_another_database_opens(cx: &mut TestAppContext) {
+    let (_folder, root) = vault_with_cells();
+    let fleet = std::fs::read_to_string(root.join("Fleet.base")).unwrap();
+    std::fs::write(root.join("Other.base"), fleet.replace("Boat", "Ship")).unwrap();
+    std::fs::write(root.join("Ship.md"), BOAT).unwrap();
+    start(&in_view(crate::settings::ViewMode::Live), cx);
+    let open = Open::with(&root, "Fleet.base", cx);
+    type_in_a_database(&open, cx);
+    // A window behind another one hears nothing of a field that goes away.
+    VisualTestContext::from_window(open.record.window, cx).deactivate_window();
+    open.update(cx, |ws, window, cx| {
+        ws.open_path(root.join("Other.base"), window, cx)
+    });
+    cx.run_until_parked();
+    type_in_a_database(&open, cx);
+    assert!(closes(&open, cx));
+    for note in ["Boat.md", "Ship.md"] {
+        let text = std::fs::read_to_string(root.join(note)).unwrap();
+        assert_eq!(text, BOAT.replace("draft", "draft more"), "{note}");
+    }
+}
+
+/// A bar is written `\|` in a table, and people who know that type it so.
+#[gpui_kit::test]
+fn a_bar_in_a_cell_is_no_new_column(cx: &mut TestAppContext) {
+    let (_folder, root) = vault(TABLE);
+    start(&in_view(crate::settings::ViewMode::Live), cx);
+    for typed in ["|x", "\\|x"] {
+        std::fs::write(root.join("Note.md"), TABLE).unwrap();
+        let open = Open::new(&root, cx);
+        type_in_a_table(&open, cx);
+        // Saved with the field open, and once more with what it holds then.
+        for (more, held) in [(typed, "one more\\|x"), ("y", "one more\\|xy")] {
+            cx.simulate_input(open.record.window, more);
+            cx.simulate_keystrokes(open.record.window, "secondary-s");
+            assert_eq!(open.text(cx), TABLE.replace("one", held), "{typed}");
+        }
+        close(open.record.window, cx);
+    }
+}
+
+/// The norm in `$\\|x\\|$` is `\|`, and the table has one backslash more.
+#[gpui_kit::test]
+fn a_cell_with_a_backslash_before_its_bar_keeps_it(cx: &mut TestAppContext) {
+    let note = TABLE.replace("one", r"$\\|x\\|$");
+    let (_folder, root) = vault(&note);
+    start(&in_view(crate::settings::ViewMode::Live), cx);
+    let open = Open::new(&root, cx);
+    type_in_a_table(&open, cx);
+    cx.simulate_keystrokes(open.record.window, "secondary-s");
+    let more = note.replace("x\\\\|$", "x\\\\|$ more");
+    assert_eq!(open.text(cx), more);
+    // Tab opens the next cell, and shift-tab this one again.
+    cx.simulate_keystrokes(open.record.window, "tab shift-tab tab");
+    assert_eq!(open.text(cx), more);
+}
+
+/// What is saved is not said to be lost when the row changes after that.
+#[gpui_kit::test]
+fn a_saved_cell_with_a_bar_is_not_missed(cx: &mut TestAppContext) {
+    let (_folder, root) = vault(TABLE);
+    start(&in_view(crate::settings::ViewMode::Live), cx);
+    let open = Open::new(&root, cx);
+    type_in_a_table(&open, cx);
+    cx.simulate_input(open.record.window, "\\|x");
+    cx.simulate_keystrokes(open.record.window, "secondary-s");
+    save_outside(&open, &root, &TABLE.replace("one", "theirs"), cx);
+    assert_eq!(message(&open, cx), None);
+}
+
+#[gpui_kit::test]
+fn a_card_gets_what_the_notes_in_its_new_column_hold(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Text.\n");
+    std::fs::write(root.join("Kari.md"), "Kari.\n").unwrap();
+    start(&Settings::default(), cx);
+    // The property, two notes, and what each holds after `B` was dropped on
+    // the column of `A`, and then on it once more.
+    for (by, a, b, after) in [
+        (
+            "owner",
+            "owner: '[[Kari|K]]'\n",
+            "owner: x\n",
+            "owner: '[[Kari|K]]'\n",
+        ),
+        (
+            "owner",
+            "owner: '[[Kari]]'\n",
+            "owner: '[[Nobody]]'\n",
+            "owner: '[[Kari]]'\n",
+        ),
+        (
+            "owner",
+            "owner: '[[Kari|K]]'\n",
+            "owner: '[[Kari]]'\n",
+            "owner: '[[Kari]]'\n",
+        ),
+        (
+            "version",
+            "version: 1.10\n",
+            "version: 2\n",
+            "version: 1.10\n",
+        ),
+        (
+            "version",
+            "version: 1.10\n",
+            "version: 1.1\n",
+            "version: 1.1\n",
+        ),
+        ("owner", "name: x\n", "owner: y\nname: z\n", "name: z\n"),
+        (
+            "owner",
+            "owner:\n  name: x\n  age: 3\n",
+            "owner: y\n",
+            "owner:\n  name: x\n  age: 3\n",
+        ),
+        (
+            "owner",
+            "owner: ['Smith, John', 1.10]\n",
+            "owner: [y]\n",
+            "owner:\n- Smith, John\n- 1.10\n",
+        ),
+        (
+            "version",
+            "version: !!float 5\n",
+            "version: 2\n",
+            "version: 5.0\n",
+        ),
+        // `A` has its tag in the text.
+        ("tags", "name: x\n", "tags: [land]\n", "tags:\n- '#sea'\n"),
+    ] {
+        let note = |held: &str, text: &str| format!("---\n{held}---\n{text}\n");
+        let tag = if by == "tags" { "#sea" } else { "Text." };
+        std::fs::write(root.join("A.md"), note(a, tag)).unwrap();
+        std::fs::write(root.join("B.md"), note(b, "Text.")).unwrap();
+        let board = format!(
+            "filters:\n  or:\n    - file.name == \"A.md\"\n    - file.name == \"B.md\"\n\
+             views:\n  - type: kanban\n    name: All\n    groupBy: {by}\n    \
+             order: [file.name, {by}]\n    sort: [{{property: file.name}}]\n"
+        );
+        std::fs::write(root.join("Board.base"), board).unwrap();
+        let open = Open::with(&root, "Board.base", cx);
+        for _ in 0..2 {
+            cx.run_until_parked();
+            let mut drawn = VisualTestContext::from_window(open.record.window, cx);
+            let [card, onto] =
+                ["card-B", "card-A"].map(|card| drawn.debug_bounds(card).unwrap().center());
+            drag(open.record.window, card, onto, cx);
+        }
+        assert_eq!(
+            std::fs::read_to_string(root.join("B.md")).unwrap(),
+            note(after, "Text."),
+            "{a} {b}"
+        );
+        for window in cx.windows() {
+            close(window, cx);
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn a_new_card_has_its_property_once(cx: &mut TestAppContext) {
+    let (_folder, root) = vault(BOAT);
+    let board = "filters:\n  and:\n    - status == \"draft\"\n\
+                 views:\n  - type: kanban\n    name: All\n    groupBy: status\n    \
+                 order: [file.name, status]\n";
+    std::fs::write(root.join("Board.base"), board).unwrap();
+    start(&Settings::default(), cx);
+    let open = Open::with(&root, "Board.base", cx);
+    let mut drawn = draw(&open, cx);
+    let card = drawn.debug_bounds("card-Note").unwrap();
+    let below = point(card.center().x, card.bottom() + px(18.));
+    drawn.simulate_click(below, Default::default());
+    drawn.run_until_parked();
+    let new = std::fs::read_to_string(root.join("Untitled.md")).unwrap();
+    assert_eq!(new.matches("status:").count(), 1, "{new}");
+    assert!(!crate::properties::unreadable(&new), "{new}");
+}
+
+#[gpui_kit::test]
+fn a_saved_cell_stays_open_and_is_one_step_to_undo(cx: &mut TestAppContext) {
+    let (_folder, root) = vault_with_cells();
+    start(&in_view(crate::settings::ViewMode::Live), cx);
+    let write = |shown: &str, note: &str, cx: &mut TestAppContext| {
+        let open = Open::with(&root, shown, cx);
+        let window = open.record.window;
+        match shown {
+            "Fleet.base" => type_in_a_database(&open, cx),
+            _ => type_in_a_table(&open, cx),
+        }
+        cx.simulate_keystrokes(window, "left left");
+        cx.simulate_keystrokes(window, "secondary-s");
+        cx.simulate_input(window, "-");
+        cx.simulate_keystrokes(window, "secondary-s");
+        let text = std::fs::read_to_string(root.join(note)).unwrap();
+        (open, text)
+    };
+    let (_, text) = write("Fleet.base", "Boat.md", cx);
+    assert_eq!(text, BOAT.replace("draft", "draft mo-re"));
+    let (open, text) = write("Note.md", "Note.md", cx);
+    assert_eq!(text, TABLE.replace("one", "one mo-re"));
+
+    let window = open.record.window;
+    open.update(cx, |ws, window, cx| {
+        ws.on_view_source(&super::ViewSource, window, cx)
+    });
+    open.update(cx, |_, window, cx| {
+        let editor = open.doc.read(cx).editor.clone();
+        editor.update(cx, |editor, cx| editor.focus(window, cx))
+    });
+    cx.simulate_keystrokes(window, "secondary-z");
+    assert_eq!(open.text(cx), TABLE.replace("one", "one more"));
+    cx.simulate_keystrokes(window, "secondary-z");
+    assert_eq!(open.text(cx), TABLE);
+    cx.simulate_keystrokes(window, "secondary-z");
+    assert_eq!(open.text(cx), TABLE);
+}
+
+#[gpui_kit::test]
+fn a_new_note_is_saved_with_its_open_cell(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("One line.\n");
+    start(&in_view(crate::settings::ViewMode::Live), cx);
+    let mut open = Open::new(&root, cx);
+    open.update(cx, |ws, window, cx| {
+        let note = crate::document::InitialDocument::default();
+        ws.attach_document(note, false, window, cx);
+    });
+    open.doc = open
+        .workspace
+        .read_with(cx, |ws, _| ws.active_doc().unwrap().clone());
+    open.type_text(TABLE, cx);
+    type_in_a_table(&open, cx);
+    cx.simulate_keystrokes(open.record.window, "secondary-s");
+    // The window can still be typed in while it asks for the name.
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_input(open.record.window, " yet");
+    cx.simulate_new_path_selection(|_| Some(root.join("New.md")));
+    cx.run_until_parked();
+    assert_eq!(
+        std::fs::read_to_string(root.join("New.md")).unwrap(),
+        TABLE.replace("one", "one more yet")
+    );
+}
+
+#[gpui_kit::test]
+fn a_cell_that_cannot_be_saved_keeps_its_text(cx: &mut TestAppContext) {
+    let (_folder, root) = vault_with_cells();
+    start(&in_view(crate::settings::ViewMode::Live), cx);
+    // Another program changes the row, and the app has not seen it yet.
+    let open = Open::new(&root, cx);
+    type_in_a_table(&open, cx);
+    let theirs = TABLE.replace("one", "theirs");
+    std::fs::write(root.join("Note.md"), &theirs).unwrap();
+    assert!(!closes(&open, cx));
+    cx.update(|cx| cx.defer(crate::windows::quit));
+    cx.run_until_parked();
+    assert!(message(&open, cx).unwrap().contains("Could not save"));
+    assert_eq!(open.text(cx), TABLE.replace("one", "one more"));
+    let note = std::fs::read_to_string(root.join("Note.md")).unwrap();
+    assert_eq!(note, theirs);
+    std::fs::write(root.join("Note.md"), TABLE).unwrap();
+    assert!(closes(&open, cx));
+    close(open.record.window, cx);
+
+    let open = Open::with(&root, "Fleet.base", cx);
+    let window = open.record.window;
+    type_in_a_database(&open, cx);
+    let theirs = BOAT.replace("draft", "done");
+    std::fs::write(root.join("Boat.md"), &theirs).unwrap();
+    let kept = "status changed in Boat.md. “draft more” was not saved.";
+    for act in 0..5 {
+        open.update(cx, |ws, _, _| ws.clear_notes());
+        match act {
+            0 => assert!(!closes(&open, cx)),
+            1 => cx.simulate_keystrokes(window, "secondary-w"),
+            2 => open.update(cx, |ws, window, cx| {
+                ws.open_path(root.join("Vault"), window, cx)
+            }),
+            3 => {
+                open.update(cx, |ws, window, cx| ws.prompt_new_vault(false, window, cx));
+                cx.simulate_new_path_selection(|_| Some(root.join("New")));
+                cx.run_until_parked();
+                assert!(!root.join("New").exists());
+            }
+            _ => cx.update(|cx| cx.defer(crate::windows::quit)),
+        }
+        cx.run_until_parked();
+        assert_eq!(message(&open, cx).as_deref(), Some(kept), "{act}");
+    }
+    // The text is still in the cell. Escape lets go of it.
+    std::fs::write(root.join("Boat.md"), BOAT).unwrap();
+    cx.simulate_keystrokes(window, "secondary-s");
+    let note = std::fs::read_to_string(root.join("Boat.md")).unwrap();
+    assert_eq!(note, BOAT.replace("draft", "draft more"));
+    cx.simulate_input(window, "!");
+    std::fs::write(root.join("Boat.md"), &theirs).unwrap();
+    cx.simulate_keystrokes(window, "escape");
+    assert!(closes(&open, cx));
+    let note = std::fs::read_to_string(root.join("Boat.md")).unwrap();
+    assert_eq!(note, theirs);
+}
+
+#[gpui_kit::test]
+fn a_cell_out_of_sight_does_not_keep_the_window_open(cx: &mut TestAppContext) {
+    let (_folder, root) = vault_with_cells();
+    let fleet = "filters:\n  and:\n    - status == \"draft\"\n\
+                 views:\n  - type: table\n    name: All\n    order: [file.name, status]\n";
+    std::fs::write(root.join("Fleet.base"), fleet).unwrap();
+    start(&Settings::default(), cx);
+    let open = Open::with(&root, "Fleet.base", cx);
+    type_in_a_database(&open, cx);
+    // A window behind another one hears nothing of a field that goes away.
+    VisualTestContext::from_window(open.record.window, cx).deactivate_window();
+    std::fs::write(root.join("Boat.md"), BOAT.replace("draft", "done")).unwrap();
+    open.update(cx, |ws, _, cx| {
+        ws.vault
+            .update(cx, |_, cx| cx.emit(VaultEvent::Files { changed: None }))
+    });
+    let mut drawn = VisualTestContext::from_window(open.record.window, cx);
+    assert!(drawn.debug_bounds("base-cell-0-1").is_none());
+    assert!(!closes(&open, cx));
+    assert_eq!(
+        message(&open, cx).as_deref(),
+        Some("status changed in Boat.md. “draft more” was not saved.")
+    );
+    assert!(closes(&open, cx));
+}
+
+#[gpui_kit::test]
+fn a_cell_that_lost_its_row_names_the_note(cx: &mut TestAppContext) {
+    let (_folder, root) = vault_with_cells();
+    start(&in_view(crate::settings::ViewMode::Live), cx);
+    let open = Open::new(&root, cx);
+    type_in_a_table(&open, cx);
+    save_outside(&open, &root, &TABLE.replace("one", "theirs"), cx);
+    assert_eq!(
+        message(&open, cx).as_deref(),
+        Some("The table row changed in Note.md. “one more” was not saved.")
+    );
+    assert_eq!(open.text(cx), TABLE.replace("one", "theirs"));
+}
+
+#[gpui_kit::test]
+fn a_cell_says_that_its_note_is_gone(cx: &mut TestAppContext) {
+    let (_folder, root) = vault_with_cells();
+    start(&in_view(crate::settings::ViewMode::Live), cx);
+    let open = Open::with(&root, "Fleet.base", cx);
+    type_in_a_database(&open, cx);
+    std::fs::rename(root.join("Boat.md"), root.join("Ship.md")).unwrap();
+    assert!(!closes(&open, cx));
+    assert_eq!(
+        message(&open, cx).as_deref(),
+        Some("Boat.md was moved or deleted. “draft more” was not saved.")
+    );
+    assert!(!root.join("Boat.md").exists());
+}
+
+#[gpui_kit::test]
+fn a_property_saved_from_a_cell_moves_the_headings(cx: &mut TestAppContext) {
+    let note = "---\nstatus: draft\n---\n# Top\n\n```base\nviews:\n  - type: table\n    \
+                name: All\n    order: [file.name, due]\n```\n";
+    let (_folder, root) = vault(note);
+    start(&in_view(crate::settings::ViewMode::Live), cx);
+    let open = Open::new(&root, cx);
+    let heading = |cx: &mut TestAppContext| {
+        open.workspace
+            .read_with(cx, |ws, cx| ws.doc_headings(cx)[0].clone())
+    };
+    let before = heading(cx);
+    type_in_a_database(&open, cx);
+    cx.simulate_keystrokes(open.record.window, "secondary-s");
+    let saved = note.replace("draft\n", "draft\ndue: more\n");
+    assert_eq!(
+        std::fs::read_to_string(root.join("Note.md")).unwrap(),
+        saved
+    );
+    assert_ne!(heading(cx), before);
+}
+
+#[gpui_kit::test]
+fn properties_that_cannot_be_read_are_said_at_once(cx: &mut TestAppContext) {
+    let (_folder, root) = vault_with_cells();
+    let broken = BOAT.replace("status", "<<<<<<< mine\nstatus: a\n=======\nstatus");
+    let unreadable = "The properties of this note can't be read. Correct them in Source first.";
+    start(&in_view(crate::settings::ViewMode::Live), cx);
+    for (name, says) in [("Note.md", false), ("Boat.md", true)] {
+        std::fs::write(root.join("Boat.md"), &broken).unwrap();
+        let open = Open::with(&root, name, cx);
+        open.update(cx, |ws, window, cx| ws.show_properties(window, cx));
+        let mut drawn = VisualTestContext::from_window(open.record.window, cx);
+        assert_eq!(drawn.debug_bounds("properties-problem").is_some(), says);
+        // The property is not asked for when there is no place for it.
+        let asked = open.update(cx, |ws, window, cx| {
+            window.close_all_dialogs(cx);
+            ws.show_add_property_dialog(window, cx);
+            window.has_active_dialog(cx)
+        });
+        assert_eq!(asked, !says);
+        assert_eq!(message(&open, cx).as_deref(), says.then_some(unreadable));
+    }
+
+    let open = Open::with(&root, "Fleet.base", cx);
+    type_in_a_database(&open, cx);
+    assert_eq!(message(&open, cx).as_deref(), Some(unreadable));
+    // The markers came while the cell was open and empty.
+    std::fs::write(root.join("Boat.md"), "Text.\n").unwrap();
+    open.update(cx, |ws, _, _| ws.clear_notes());
+    type_in_a_database(&open, cx);
+    assert_eq!(message(&open, cx), None);
+    std::fs::write(root.join("Boat.md"), &broken).unwrap();
+    cx.simulate_keystrokes(open.record.window, "enter");
+    assert_eq!(message(&open, cx).as_deref(), Some(unreadable));
+    let note = std::fs::read_to_string(root.join("Boat.md")).unwrap();
+    assert_eq!(note, broken);
 }

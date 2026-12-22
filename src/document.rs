@@ -6,6 +6,7 @@ use crate::actions::{SpellCorrection, SpellIgnore, SpellLearn};
 use crate::canvas_history::CanvasHistory;
 use crate::external_file::{self, Reconcile, State as FileState};
 use crate::history;
+use crate::line_ends::{place_with_any, LineEditor, LineEnds};
 use crate::preview;
 use crate::sentence_focus::{Dimming, FocusLayer, Typewriter};
 use crate::settings::Settings;
@@ -755,22 +756,31 @@ impl Document {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> VimOutcome {
-        let text = self.editor.read(cx).value().to_string();
-        let cursor = self.editor.read(cx).cursor();
-        let selection = self.editor.read(cx).selected_range();
-        let outcome = self.vim.handle(&text, cursor, selection, key, clipboard);
+        let (ends, text, cursor, selection) = self.edit_lines(cx, |editor, _| {
+            (
+                editor.ends,
+                editor.value().to_string(),
+                editor.cursor(),
+                editor.selected_range(),
+            )
+        });
+        let clipboard = clipboard.map(|text| ends.read(text));
+        let outcome = self
+            .vim
+            .handle(&text, cursor, selection, key, clipboard.as_deref());
         let mut expected = text;
         for effect in &outcome.effects {
             match effect {
                 VimEffect::Move { selection, .. } => {
                     self.editor.update(cx, |editor, cx| {
-                        editor.set_selected_range(selection.clone(), cx);
+                        LineEditor::new(editor, ends).set_selected_range(selection.clone(), cx);
                     });
                 }
                 VimEffect::Replace(edit) => {
                     expected.replace_range(edit.range.clone(), &edit.replacement);
-                    self.vim_internal_text = Some(expected.clone());
+                    self.vim_internal_text = Some(ends.write(&expected).into_owned());
                     self.editor.update(cx, |editor, cx| {
+                        let mut editor = LineEditor::new(editor, ends);
                         editor.set_selected_range(edit.range.clone(), cx);
                         editor.replace(edit.replacement.clone(), window, cx);
                         editor.set_selected_range(edit.cursor..edit.cursor, cx);
@@ -787,6 +797,11 @@ impl Document {
             cx.notify();
         }
         outcome
+    }
+
+    fn reset_vim(&mut self, cx: &mut Context<Self>) {
+        let cursor = self.edit_lines(cx, |editor, _| editor.cursor());
+        self.vim.reset(cursor);
     }
 
     pub fn vim_status(&self, language: crate::settings::Language) -> Option<String> {
@@ -877,7 +892,7 @@ impl Document {
             .to_string()
     }
 
-    fn on_edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn on_edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.reloading || self.is_read_only() {
             return;
         }
@@ -1594,6 +1609,25 @@ impl Document {
         }
     }
 
+    /// Change the text as if every line break in it is "\n", also in a note
+    /// from Windows.
+    fn edit_lines<R>(
+        &self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut LineEditor, &mut Context<EditorState>) -> R,
+    ) -> R {
+        self.editor.update(cx, |editor, cx| {
+            let ends = LineEnds::of(&editor.value());
+            change(&mut LineEditor::new(editor, ends), cx)
+        })
+    }
+
+    /// The text as `edit_lines` gives it.
+    fn lines_text(&self, cx: &App) -> String {
+        let note = self.editor.read(cx).value();
+        LineEnds::of(&note).read(&note).into_owned()
+    }
+
     /// Append `line` at end of buffer (a leading newline is inserted
     /// when the file doesn't end with one). The caret lands after the
     /// inserted line; autosave persists it.
@@ -1601,7 +1635,7 @@ impl Document {
         if self.is_canvas {
             return;
         }
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             let text = editor.value();
             let len = text.len();
             editor.set_selected_range(len..len, cx);
@@ -1626,7 +1660,7 @@ impl Document {
         if self.is_canvas {
             return;
         }
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             let text = editor.value().to_string();
             let mut start = 0usize;
             for (ix, l) in text.split_inclusive('\n').enumerate() {
@@ -1738,7 +1772,7 @@ impl Document {
         if self.is_canvas {
             return false;
         }
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             let text = editor.value().to_string();
             let caret = editor.selected_range().start.min(text.len());
             let Some((start, end, out)) = format_table_md(&text, caret) else {
@@ -2065,8 +2099,11 @@ impl Document {
             return true;
         }
         self.caret_into_body(cx);
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             let doc = editor.value().to_string();
+            // The template is a file too, with line breaks of its own.
+            let cursor = cursor.map(|at| editor.ends.place_read(expanded, at));
+            let expanded = &*editor.ends.read(expanded);
             let (frontmatter, body) = crate::templater::merge_into(&doc, expanded);
             if frontmatter
                 .as_ref()
@@ -2107,7 +2144,7 @@ impl Document {
         if self.is_canvas {
             return;
         }
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             let (range, block) = crate::properties::block_edit(&editor.value(), body.as_deref());
             editor.set_selected_range(range, cx);
             editor.replace(block, window, cx);
@@ -2154,11 +2191,11 @@ impl Document {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let text = self.editor.read(cx).value().to_string();
+        let text = self.lines_text(cx);
         let Some((start, end, insert)) = crate::bases::splice_order(&text, view_ix, prop) else {
             return false;
         };
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             editor.set_selected_range(start..end, cx);
             editor.replace(&insert, window, cx);
         });
@@ -2178,13 +2215,13 @@ impl Document {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let text = self.editor.read(cx).value().to_string();
+        let text = self.lines_text(cx);
         let Some((start, end, insert)) =
             crate::bases::splice_order_at(&text, view_ix, prop, anchor, after)
         else {
             return false;
         };
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             editor.set_selected_range(start..end, cx);
             editor.replace(&insert, window, cx);
         });
@@ -2205,13 +2242,13 @@ impl Document {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let text = self.editor.read(cx).value().to_string();
+        let text = self.lines_text(cx);
         let Some((start, end, insert)) =
             crate::bases::splice_view_map_entry(&text, view_ix, map_key, entry_key, value)
         else {
             return false;
         };
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             editor.set_selected_range(start..end, cx);
             editor.replace(&insert, window, cx);
         });
@@ -2229,12 +2266,12 @@ impl Document {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let text = self.editor.read(cx).value().to_string();
+        let text = self.lines_text(cx);
         let Some((start, end, insert)) = crate::bases::splice_root_display_name(&text, prop, value)
         else {
             return false;
         };
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             editor.set_selected_range(start..end, cx);
             editor.replace(&insert, window, cx);
         });
@@ -2252,14 +2289,14 @@ impl Document {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let text = self.editor.read(cx).value().to_string();
+        let text = self.lines_text(cx);
         let value = expr.map(|e| format!("'{}'", crate::bases::yaml_squote(e)));
         let Some((start, end, insert)) =
             crate::bases::splice_root_map_entry(&text, "formulas", name, value.as_deref())
         else {
             return false;
         };
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             editor.set_selected_range(start..end, cx);
             editor.replace(&insert, window, cx);
         });
@@ -2279,13 +2316,13 @@ impl Document {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let text = self.editor.read(cx).value().to_string();
+        let text = self.lines_text(cx);
         let Some((start, end, insert)) =
             crate::bases::drop_order(&text, view_ix, prop, current_cols)
         else {
             return false;
         };
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             editor.set_selected_range(start..end, cx);
             editor.replace(&insert, window, cx);
         });
@@ -2302,11 +2339,11 @@ impl Document {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let text = self.editor.read(cx).value().to_string();
+        let text = self.lines_text(cx);
         let Some((start, end, insert)) = crate::bases::reorder_order(&text, view_ix, cols) else {
             return false;
         };
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             editor.set_selected_range(start..end, cx);
             editor.replace(&insert, window, cx);
         });
@@ -2323,11 +2360,11 @@ impl Document {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let text = self.editor.read(cx).value().to_string();
+        let text = self.lines_text(cx);
         let Some((start, end, insert)) = crate::bases::splice_view(&text, name, kind) else {
             return false;
         };
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             editor.set_selected_range(start..end, cx);
             editor.replace(&insert, window, cx);
         });
@@ -2343,11 +2380,11 @@ impl Document {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let text = self.editor.read(cx).value().to_string();
+        let text = self.lines_text(cx);
         let Some((start, end, insert)) = crate::bases::splice_name(&text, view_ix, name) else {
             return false;
         };
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             editor.set_selected_range(start..end, cx);
             editor.replace(&insert, window, cx);
         });
@@ -2365,12 +2402,12 @@ impl Document {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let text = self.editor.read(cx).value().to_string();
+        let text = self.lines_text(cx);
         let Some((start, end, insert)) = crate::bases::splice_view_key(&text, view_ix, key, value)
         else {
             return false;
         };
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             editor.set_selected_range(start..end, cx);
             editor.replace(&insert, window, cx);
         });
@@ -2409,12 +2446,12 @@ impl Document {
             "is not empty" => format!("!{prop}.isEmpty()"),
             _ => format!("{prop} == {lit}"),
         };
-        let text = self.editor.read(cx).value().to_string();
+        let text = self.lines_text(cx);
         let Some((start, end, insert)) = crate::bases::splice_view_filter(&text, view_ix, &expr)
         else {
             return false;
         };
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             editor.set_selected_range(start..end, cx);
             editor.replace(&insert, window, cx);
         });
@@ -2431,13 +2468,13 @@ impl Document {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let text = self.editor.read(cx).value().to_string();
+        let text = self.lines_text(cx);
         let Some((start, end, insert)) =
             crate::bases::splice_view_filter_remove(&text, view_ix, term_ix)
         else {
             return false;
         };
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             editor.set_selected_range(start..end, cx);
             editor.replace(&insert, window, cx);
         });
@@ -2453,11 +2490,11 @@ impl Document {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let text = self.editor.read(cx).value().to_string();
+        let text = self.lines_text(cx);
         let Some((start, end, insert)) = crate::bases::drop_view(&text, view_ix) else {
             return false;
         };
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             editor.set_selected_range(start..end, cx);
             editor.replace(&insert, window, cx);
         });
@@ -2474,11 +2511,11 @@ impl Document {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let text = self.editor.read(cx).value().to_string();
+        let text = self.lines_text(cx);
         let Some((start, end, insert)) = crate::bases::duplicate_view(&text, view_ix, name) else {
             return false;
         };
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             editor.set_selected_range(start..end, cx);
             editor.replace(&insert, window, cx);
         });
@@ -2495,11 +2532,11 @@ impl Document {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let text = self.editor.read(cx).value().to_string();
+        let text = self.lines_text(cx);
         let Some((start, end, insert)) = crate::bases::reorder_views(&text, from, to) else {
             return false;
         };
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             editor.set_selected_range(start..end, cx);
             editor.replace(&insert, window, cx);
         });
@@ -2829,20 +2866,24 @@ impl Document {
             // The editor starts over with a new text. Stay where the writer was.
             let selection = editor.selected_range();
             let old = editor.value();
-            let start = same_place(&old, &content, selection.start);
+            // A line is the same line with another kind of break.
+            let (before, after) = (LineEnds::ANY.read(&old), LineEnds::ANY.read(&content));
+            let selected = LineEnds::ANY.range_read(&old, &selection);
+            let start = same_place(&before, &after, selected.start);
             let end = match selection.is_empty() {
                 true => start,
-                false => same_place(&old, &content, selection.end),
+                false => same_place(&before, &after, selected.end),
             };
             // The next key replaces what is selected, so it must be the same.
-            let same = start <= end && content[start..end] == old[selection.clone()];
+            let same = start <= end && after[start..end] == before[selected];
+            let [start, end] = [start, end].map(|at| place_with_any(&content, at));
             let scroll = editor.scroll_offset();
             editor.set_value(content, window, cx);
             editor.set_selected_range(start..if same { end } else { start }, cx);
             editor.set_scroll_offset(scroll, cx);
             selection == (0..0)
         });
-        self.vim.reset(self.editor.read(cx).cursor());
+        self.reset_vim(cx);
         // Its rows name places in the text that was.
         self.completion_menu.update(cx, |menu, cx| {
             menu.dismiss(cx);
@@ -2949,7 +2990,7 @@ impl Document {
         if self.is_canvas {
             return;
         }
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             let text = editor.value().to_string();
             let sel = editor.selected_range();
             let line_start = |i: usize| {
@@ -3024,7 +3065,7 @@ impl Document {
         if self.is_canvas {
             return false;
         }
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             let sel = editor.selected_range();
             if !sel.is_empty() {
                 return false;
@@ -3120,6 +3161,87 @@ impl Document {
         })
     }
 
+    /// The keys go to the text, and not to the search field in the editor.
+    fn is_writing(&self, window: &Window, cx: &App) -> bool {
+        !self.is_canvas
+            && !self.is_read_only()
+            && self.editor.read(cx).focus_handle(cx).is_focused(window)
+    }
+
+    /// Enter in a note from Windows. The editor would add a lone "\n", so this
+    /// adds the note's own line break and the editor's indentation. False in
+    /// every other note, where the editor does it.
+    pub fn break_line(
+        &mut self,
+        tab_size: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.is_writing(window, cx) {
+            return false;
+        }
+        let editor = self.editor.read(cx);
+        let note = editor.value();
+        let ends = LineEnds::of(&note);
+        if !ends.is_crlf() {
+            return false;
+        }
+        let caret = editor.cursor();
+        let start = note[..caret].rfind('\n').map_or(0, |at| at + 1);
+        let (before, after) = (&note[start..caret], &note[caret..]);
+        // Inside a later row of a wrapped line the editor does not indent.
+        let row = |at: usize| editor.range_to_bounds(&(at..at)).map(|place| place.top());
+        let previous = before.char_indices().next_back();
+        let later_row = previous
+            .is_some_and(|(at, _)| row(start + at) == row(caret) && row(start) < row(caret));
+        let indent: String = note[start..]
+            .chars()
+            .take_while(|c| !later_row && c.is_whitespace() && !matches!(c, '\r' | '\n'))
+            .collect();
+        let mut text = format!("\n{indent}");
+        if before.trim_end().ends_with(['(', '[', '{']) {
+            text.push_str(&" ".repeat(tab_size));
+        }
+        let between_brackets = editor.selected_range().is_empty()
+            && ["()", "[]", "{}"]
+                .iter()
+                .any(|pair| before.ends_with(&pair[..1]) && after.starts_with(&pair[1..]));
+        if between_brackets {
+            // The closing bracket goes on a line of its own, below the caret.
+            let at = caret + ends.write(&text).len();
+            text.push('\n');
+            text.push_str(&indent);
+            self.replace_live_range(caret..caret, &text, window, cx);
+            self.editor
+                .update(cx, |editor, cx| editor.set_selected_range(at..at, cx));
+            self.finish_projected_edit(cx);
+        } else {
+            self.insert_at_carets(&ends.write(&text), window, cx);
+        }
+        true
+    }
+
+    /// Paste `text` in a note from Windows with the note's own line breaks.
+    /// False when the editor's own paste would do the same.
+    pub fn paste_lines(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.is_writing(window, cx) {
+            return false;
+        }
+        let own = LineEnds::of(&self.editor.read(cx).value()).write(text);
+        if own == text {
+            return false;
+        }
+        self.insert_at_carets(&own, window, cx);
+        true
+    }
+
+    /// As the editor's own Enter and paste: at every caret, as one undo step.
+    fn insert_at_carets(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.update(cx, |editor, cx| {
+            editor.replace_text_in_range(None, text, window, cx)
+        });
+    }
+
     /// Insert `text` at byte `at` as one undo step, keeping the
     /// selection where it was.
     pub fn insert_at(
@@ -3133,6 +3255,7 @@ impl Document {
             return;
         }
         self.editor.update(cx, |editor, cx| {
+            let text = LineEnds::of(&editor.value()).write(text);
             let sel = editor.selected_range();
             let shift = |b: usize| if b > at { b + text.len() } else { b };
             let (start, end) = (shift(sel.start), shift(sel.end));
@@ -3153,7 +3276,7 @@ impl Document {
         if self.is_canvas {
             return None;
         }
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             let text = editor.value().to_string();
             let cursor = editor.cursor().min(text.len());
             let (id, insert) = block_anchor(&text, cursor, &new_block_id(&text))?;
@@ -3250,7 +3373,7 @@ impl Document {
             return;
         }
         self.caret_into_body(cx);
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             let sel = editor.selected_range();
             let text = editor.value().to_string();
             let nl = if sel.start > 0 && !text[..sel.start].ends_with('\n') {
@@ -3274,7 +3397,7 @@ impl Document {
             return;
         }
         self.caret_into_body(cx);
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             let sel = editor.selected_range();
             let text = editor.value().to_string();
             let nl = if sel.start > 0 && !text[..sel.start].ends_with('\n') {
@@ -3299,7 +3422,7 @@ impl Document {
             return;
         }
         self.caret_into_body(cx);
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             let text = editor.value().to_string();
             let mut n = 1usize;
             while text.contains(&format!("[^{n}]")) {
@@ -3329,7 +3452,7 @@ impl Document {
             return;
         }
         self.caret_into_body(cx);
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             let sel = editor.selected_range();
             let text = editor.value().to_string();
             let mut ls = text[..sel.start].rfind('\n').map(|j| j + 1).unwrap_or(0);
@@ -3407,7 +3530,7 @@ impl Document {
         if self.is_canvas {
             return;
         }
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             let text = editor.value().to_string();
             let sel = editor.selected_range();
             let line_start = |i: usize| {
@@ -3507,7 +3630,7 @@ impl Document {
         }
         self.caret_into_body(cx);
         let mut text = text.into();
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             let selection = editor.selected_range();
             if selection.is_empty()
                 && crate::properties::ends_properties(&editor.value(), selection.start)
@@ -3541,11 +3664,12 @@ impl Document {
         self.caret_into_body(cx);
         let editor = self.editor.read(cx);
         let text = editor.value();
-        let sel = editor.selected_range();
-        let (updated, selection) = crate::live_editor::toggle_wrap_selection(&text, sel, marker);
+        let ends = LineEnds::of(&text);
+        let sel = ends.range_read(&text, &editor.selected_range());
+        let (updated, selection) =
+            crate::live_editor::toggle_wrap_selection(&ends.read(&text), sel, marker);
         self.replace_live_range(0..text.len(), &updated, window, cx);
-        self.editor
-            .update(cx, |ed, cx| ed.set_selected_range(selection, cx));
+        self.edit_lines(cx, |ed, cx| ed.set_selected_range(selection, cx));
         self.finish_projected_edit(cx);
     }
 
@@ -3561,7 +3685,7 @@ impl Document {
             return;
         }
         self.caret_into_body(cx);
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             let sel = editor.selected_range();
             let text = editor.value().to_string();
             let ls = text[..sel.start.min(text.len())]
@@ -3607,7 +3731,7 @@ impl Document {
             return;
         }
         self.caret_into_body(cx);
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             let sel = editor.selected_range();
             let text = editor.value().to_string();
             let ls = text[..sel.start.min(text.len())]
@@ -3680,7 +3804,7 @@ impl Document {
             return;
         }
         self.caret_into_body(cx);
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             let sel = editor.selected_range();
             let text = editor.value().to_string();
             let ls = text[..sel.start.min(text.len())]
@@ -3771,7 +3895,7 @@ impl Document {
             return;
         }
         self.caret_into_body(cx);
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             let sel = editor.selected_range();
             let text = editor.value().to_string();
             let ls = text[..sel.start.min(text.len())]
@@ -3831,7 +3955,7 @@ impl Document {
         if self.is_canvas {
             return;
         }
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             let sel = editor.selected_range();
             let text = editor.value().to_string();
             if text.is_empty() {
@@ -3990,7 +4114,7 @@ impl Document {
     /// cell. Only fires when the caret sits on a table
     /// line; the separator row and other text fall through.
     pub fn table_cell_nav(&mut self, backward: bool, cx: &mut Context<Self>) -> bool {
-        self.editor.update(cx, |editor, cx| {
+        self.edit_lines(cx, |editor, cx| {
             let sel = editor.selected_range();
             if !sel.is_empty() {
                 return false;
@@ -4501,7 +4625,7 @@ impl Document {
         let vim_enabled = settings.vim_mode && !self.is_canvas;
         if self.vim_enabled != vim_enabled {
             self.vim_enabled = vim_enabled;
-            self.vim.reset(self.editor.read(cx).cursor());
+            self.reset_vim(cx);
             self.vim_internal_text = None;
             self.vim_insert_keystroke_pending = false;
             cx.emit(DocumentEvent::Selection);

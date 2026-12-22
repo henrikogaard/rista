@@ -9,6 +9,7 @@
 use crate::accessibility::ActionExt;
 use crate::app::Workspace;
 use crate::document::Document;
+use crate::line_ends::LineEnds;
 use crate::preview;
 use crate::sentence_focus::{Dimming, FocusLayer, Typewriter};
 use crate::settings::NoteMetrics;
@@ -939,6 +940,9 @@ pub struct LiveView {
     active_kind: Option<BlockKind>,
     /// Exact full document text last written by LiveView (eliminates GPUI deferred-event races).
     last_doc_text: String,
+    /// The line endings of the note. Every text and place in this view is as
+    /// if they are "\n".
+    ends: LineEnds,
     /// Exact editable body text last programmatically loaded into `block_editor`.
     last_block_text: String,
     drag: Option<prose::Drag>,
@@ -982,12 +986,15 @@ impl LiveView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (title, path, initial_doc_text) = {
+        let (title, path, ends, initial_doc_text) = {
             let d = doc.read(cx);
+            let note = d.editor.read(cx).value();
+            let ends = LineEnds::of(&note);
             (
                 d.title(),
                 d.path.clone(),
-                d.editor.read(cx).value().to_string(),
+                ends,
+                ends.read(&note).into_owned(),
             )
         };
         let completion_title = Rc::new(std::cell::RefCell::new(title.clone()));
@@ -1100,6 +1107,7 @@ impl LiveView {
             active_range: None,
             active_kind: None,
             last_doc_text: initial_doc_text,
+            ends,
             last_block_text: String::new(),
             drag: None,
             hovered_wiki: None,
@@ -1143,7 +1151,8 @@ impl LiveView {
     /// says that the caret stood before all text until now.
     fn follow_document(&mut self, from_top: bool, window: &mut Window, cx: &mut Context<Self>) {
         let editor = self.doc.read(cx).editor.clone();
-        let current = editor.read(cx).value().to_string();
+        self.ends = LineEnds::of(&editor.read(cx).value());
+        let current = self.note(cx);
         if current == self.last_doc_text {
             // This view wrote it. Stay in the block.
             return;
@@ -1173,10 +1182,23 @@ impl LiveView {
             menu.dismiss(cx);
         });
         if focused && !untouched {
-            let selection = editor.read(cx).selected_range();
+            let selection = self.note_selection(cx);
             self.select_document(selection.start, selection.end, window, cx);
         }
         cx.notify();
+    }
+
+    /// The note, with "\n" for every line break.
+    fn note(&self, cx: &App) -> String {
+        let note = self.doc.read(cx).editor.read(cx).value();
+        self.ends.read(&note).into_owned()
+    }
+
+    /// What is selected in the source editor, as places in `note`.
+    fn note_selection(&self, cx: &App) -> Range<usize> {
+        let editor = self.doc.read(cx).editor.read(cx);
+        self.ends
+            .range_read(&editor.value(), &editor.selected_range())
     }
 
     /// Replace `range` inside the canonical `Document::editor` and snapshot the resulting
@@ -1191,14 +1213,15 @@ impl LiveView {
     ) -> Range<usize> {
         let new_range = range.start..range.start + replacement.len();
         debug_assert_eq!(
-            self.doc.read(cx).editor.read(cx).value().as_ref(),
+            self.note(cx),
             self.last_doc_text,
             "a range of an older text would overwrite something else"
         );
+        let range = self.ends.range_in_note(&self.last_doc_text, &range);
         self.doc.update(cx, |doc, cx| {
             doc.replace_live_range(range, &replacement, window, cx);
         });
-        self.update_document_text(self.doc.read(cx).editor.read(cx).value().to_string());
+        self.update_document_text(self.note(cx));
         self.reverse_selection = None;
         cx.defer_in(window, |this, _, cx| {
             this.sync_selection(cx);
@@ -1244,7 +1267,7 @@ impl LiveView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let raw = self.doc.read(cx).editor.read(cx).value().to_string();
+        let raw = self.note(cx);
         let parsed = parse_live_document(&raw);
         if parsed.blocks.is_empty() {
             return;
@@ -1263,6 +1286,7 @@ impl LiveView {
         self.sync_selection(cx);
     }
 
+    /// The caret as a place in the source editor.
     pub(crate) fn prose_caret(&self, window: &mut Window, cx: &mut App) -> Option<usize> {
         if !self
             .block_editor
@@ -1276,7 +1300,10 @@ impl LiveView {
             return None;
         }
         let selection = self.document_selection(cx)?;
-        selection.is_empty().then_some(selection.start)
+        selection.is_empty().then(|| {
+            self.ends
+                .place_in_note(&self.last_doc_text, selection.start)
+        })
     }
 
     /// No block is open for editing and no caret has been placed yet.
@@ -1286,7 +1313,7 @@ impl LiveView {
     }
 
     pub fn focus_active_or_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let sel = self.doc.read(cx).editor.read(cx).selected_range();
+        let sel = self.note_selection(cx);
         if self.document_selection(cx) != Some(sel.clone())
             && (sel.start != 0 || sel.end != 0 || self.active_range.is_some())
         {
@@ -1394,7 +1421,7 @@ impl LiveView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let raw = self.doc.read(cx).editor.read(cx).value().to_string();
+        let raw = self.note(cx);
         let parsed = parse_live_document(&raw);
         let Some(block) = parsed.blocks.get(idx) else {
             return;
@@ -1408,8 +1435,7 @@ impl LiveView {
     }
 
     fn activate_empty_line(&mut self, offset: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let len = self.doc.read(cx).editor.read(cx).value().len();
-        let pos = offset.min(len);
+        let pos = offset.min(self.note(cx).len());
         self.active_range = Some(pos..pos);
         self.active_kind = Some(BlockKind::Paragraph);
         self.load_block_editor(String::new(), 0, window, cx);
@@ -1431,12 +1457,22 @@ impl LiveView {
         let Some(mut kind) = self.active_kind.clone() else {
             return;
         };
-        let (mut body, new_caret) = {
+        let (mut body, mut new_caret) = {
             let ed = self.block_editor.read(cx);
             (ed.value().to_string(), ed.cursor())
         };
         if body == self.last_block_text {
             return;
+        }
+        // Pasted text can bring line breaks that the note's text is without
+        // here. Every place in the block would be wrong.
+        if self.ends.is_crlf() && body.contains("\r\n") {
+            new_caret -= body[..new_caret].matches("\r\n").count();
+            body = body.replace("\r\n", "\n");
+            self.block_editor.update(cx, |ed, cx| {
+                ed.set_value(body.clone(), window, cx);
+                ed.set_selected_range(new_caret..new_caret, cx);
+            });
         }
 
         if kind == BlockKind::Other {
@@ -1460,7 +1496,7 @@ impl LiveView {
 
         // Horizontal rule shortcut (`--- ` on a paragraph):
         if kind == BlockKind::Paragraph && body == "--- " {
-            let raw = self.doc.read(cx).editor.read(cx).value().to_string();
+            let raw = self.note(cx);
             let after_slice = &raw[range.end.min(raw.len())..];
             let trailing = if after_slice.starts_with('\n')
                 && !after_slice.starts_with("\n\n")
@@ -1491,7 +1527,7 @@ impl LiveView {
         // by a single `\n` before another block, insert an extra `\n` after it so the
         // new block stays cleanly separated instead of merging into the next block.
         let needs_trailing_sep = if range.start == range.end && !serialized.is_empty() {
-            let raw = self.doc.read(cx).editor.read(cx).value().to_string();
+            let raw = self.note(cx);
             let after_slice = &raw[range.end.min(raw.len())..];
             after_slice.starts_with('\n')
                 && !after_slice.starts_with("\n\n")
@@ -1519,7 +1555,7 @@ impl LiveView {
     }
 
     fn append_and_focus_block(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let raw = self.doc.read(cx).editor.read(cx).value().to_string();
+        let raw = self.note(cx);
         let parsed = parse_live_document(&raw);
         if parsed.blocks.is_empty() && raw[parsed.body_start.min(raw.len())..].trim().is_empty() {
             let pos = raw.len();
@@ -1554,7 +1590,7 @@ impl LiveView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let raw = self.doc.read(cx).editor.read(cx).value().to_string();
+        let raw = self.note(cx);
         let before_slice = &raw[..range.start.min(raw.len())];
         let after_slice = &raw[range.end.min(raw.len())..];
         let needs_leading_nl = before_slice.ends_with('\n') && !before_slice.ends_with("\n\n");
@@ -1584,7 +1620,7 @@ impl LiveView {
             return None;
         }
         let start = self.active_range.as_ref()?.start;
-        let value = self.doc.read(cx).editor.read(cx).value();
+        let value = self.note(cx);
         Some(value.get(..start)?.bytes().filter(|&b| b == b'\n').count() + 1)
     }
 
@@ -1756,7 +1792,7 @@ impl LiveView {
 
         // Heading or non-empty Paragraph: split cleanly into a new Paragraph block below
         // while keeping clean `\n\n` separation from any following block.
-        let raw = self.doc.read(cx).editor.read(cx).value().to_string();
+        let raw = self.note(cx);
         let after_slice = &raw[range.end.min(raw.len())..];
         let trailing_nl = if after_slice.is_empty() || after_slice.starts_with("\n\n") {
             ""
@@ -1820,7 +1856,7 @@ impl LiveView {
 
         // 2. Paragraph at column 0: pull up through extra blank lines first, then merge
         // cleanly onto the previous block!
-        let raw = self.doc.read(cx).editor.read(cx).value().to_string();
+        let raw = self.note(cx);
         let parsed = parse_live_document(&raw);
         let start = range.start.min(raw.len());
         let end = range.end.min(raw.len()).max(start);
@@ -1908,7 +1944,7 @@ impl LiveView {
         if !up && (pos.line as usize + 1) < line_count {
             return false;
         }
-        let raw = self.doc.read(cx).editor.read(cx).value().to_string();
+        let raw = self.note(cx);
         let parsed = parse_live_document(&raw);
         let slots = build_render_slots(
             &raw,
@@ -2019,9 +2055,8 @@ impl LiveView {
         self.sync_selection(cx);
         self.doc
             .update(cx, |doc, cx| doc.toggle_wrap(marker, window, cx));
-        let editor = self.doc.read(cx).editor.read(cx);
-        let sel = editor.selected_range();
-        self.update_document_text(editor.value().to_string());
+        let sel = self.note_selection(cx);
+        self.update_document_text(self.note(cx));
         self.select_document(sel.start, sel.end, window, cx);
     }
 
@@ -2648,7 +2683,7 @@ impl Render for LiveView {
         ) = {
             let doc = self.doc.read(cx);
             (
-                doc.editor.read(cx).value().to_string(),
+                self.note(cx),
                 doc.path.clone(),
                 doc.title(),
                 doc.banner.clone(),

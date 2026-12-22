@@ -647,6 +647,16 @@ fn typed_text_is_saved_on_the_way_out(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn typed_text_is_saved_when_the_system_ends_the_app(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Work");
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    open.settings(None, cx).type_folder("Work files", cx);
+    cx.update(|cx| cx.shutdown());
+    assert_eq!(own_folder(&root).as_deref(), Some("Work files"));
+}
+
+#[gpui_kit::test]
 fn typed_text_stays_with_the_vault_it_was_typed_for(cx: &mut TestAppContext) {
     let (_first, first) = vault("Work");
     let (_second, second) = vault("Home");
@@ -711,22 +721,52 @@ fn typed_text_stays_in_the_scope_it_was_typed_in(cx: &mut TestAppContext) {
     assert_eq!(shown.folder(cx), "Work files");
 }
 
+fn shows_a_message(shown: &Shown, cx: &mut TestAppContext) -> bool {
+    cx.run_until_parked();
+    VisualTestContext::from_window(shown.0.window, cx)
+        .debug_bounds("status-message")
+        .is_some()
+}
+
 #[gpui_kit::test]
 fn a_problem_shows_in_the_window_in_front(cx: &mut TestAppContext) {
     let (_folder, root) = vault("Work");
     start(&Settings::default(), cx);
     let open = Open::new(&root, cx);
     let shown = open.settings(None, cx);
-    let painted = |cx: &mut TestAppContext| {
-        cx.run_until_parked();
-        cx.update_window(shown.0.window, |_, window, _| window.painted_quads().len())
-            .unwrap()
-    };
-    let quiet = painted(cx);
+    assert!(!shows_a_message(&shown, cx));
     open.update(cx, |ws, _, cx| ws.note_problem("Could not save.", cx));
-    assert!(painted(cx) > quiet);
+    assert!(shows_a_message(&shown, cx));
+    // Still there after a look at another app.
+    VisualTestContext::from_window(shown.0.window, cx).deactivate_window();
+    assert!(!shows_a_message(&shown, cx));
+    shown.update(cx, |_, window, _| window.activate_window());
+    assert!(shows_a_message(&shown, cx));
     open.update(cx, |_, window, _| window.activate_window());
-    assert_eq!(painted(cx), quiet);
+    assert!(!shows_a_message(&shown, cx));
+
+    // The workspace has shown it now, so it does not come back here.
+    shown.update(cx, |_, window, _| window.activate_window());
+    assert!(!shows_a_message(&shown, cx));
+    open.update(cx, |ws, _, cx| ws.note_problem("Could not save.", cx));
+    assert!(shows_a_message(&shown, cx));
+}
+
+#[gpui_kit::test]
+fn a_problem_from_the_workspace_does_not_follow_into_settings(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Work");
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    open.update(cx, |ws, _, cx| ws.note_problem("No such file.", cx));
+    let shown = open.settings(None, cx);
+    assert!(!shows_a_message(&shown, cx));
+    // Nor from under a note that covered it for a while.
+    open.update(cx, |ws, _, cx| ws.note_status("Copied", cx));
+    assert!(!shows_a_message(&shown, cx));
+    // The workspace keeps it.
+    open.update(cx, |_, window, _| window.activate_window());
+    let kept = VisualTestContext::from_window(open.window, cx).debug_bounds("status-message");
+    assert!(kept.is_some());
 }
 
 #[gpui_kit::test]

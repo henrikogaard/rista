@@ -46,6 +46,7 @@ mod hotkeys;
 mod http;
 mod image_resize;
 mod inbox;
+mod line_ends;
 mod link_health;
 mod live_editor;
 mod math;
@@ -295,6 +296,7 @@ fn install(cx: &mut App) {
     install_style_snippet_runtime(cx);
     windows::install(settings.clone(), cx);
     windows::observe_window_closed(cx);
+    windows::save_at_exit(cx);
     // Menus and key equivalents belong to the active window. Rebuild only
     // when switching between layouts with different availability or language.
     let mut previous = (

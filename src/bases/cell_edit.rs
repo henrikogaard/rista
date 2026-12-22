@@ -7,7 +7,7 @@
 
 use super::*;
 use crate::date_field::{DateField, DayPicked};
-use crate::properties::PropertyControl;
+use crate::properties::{PropertyControl, Written};
 use crate::workspace_design::Metrics;
 use gpui_kit::component::input;
 
@@ -40,11 +40,48 @@ pub(super) struct CellAt {
     pub prop: String,
 }
 
+impl CellAt {
+    /// What the note says the cell holds now.
+    fn value(&self, ws: &Workspace, cx: &App) -> Written {
+        ws.note_text(&self.path, cx)
+            .and_then(|text| {
+                properties::written(&text)
+                    .into_iter()
+                    .find(|(key, _)| *key == self.prop)
+            })
+            .map_or(Value::Null.into(), |(_, value)| value)
+    }
+
+    /// Sets the property. `false` when it could not be, which is said.
+    fn write(
+        &self,
+        value: Written,
+        ws: &mut Workspace,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> bool {
+        let (path, prop) = (&self.path, &self.prop);
+        let written = ws.write_note_property(path.clone(), prop, value, window, cx);
+        if !written {
+            let note = ws.shown_path(path, cx);
+            let problem = match ws.no_properties(path, cx) {
+                Some(problem) => problem.to_owned(),
+                None => ws.language().pick(
+                    format!("Could not change {prop} in {note}"),
+                    format!("Kunne ikke endre {prop} i {note}"),
+                ),
+            };
+            ws.note_problem(problem, cx);
+        }
+        written
+    }
+}
+
 pub(super) struct CellEdit {
     at: CellAt,
     kind: CellKind,
     /// The value the note had when the field opened, and as text.
-    was: Value,
+    was: Written,
     raw: String,
     /// Values the column already holds, most used first.
     choices: Vec<String>,
@@ -71,6 +108,46 @@ pub(super) struct Grid {
     pub rows: Vec<PathBuf>,
     /// Columns that show a property of the note: `(column, property)`.
     pub cols: Vec<(usize, String)>,
+}
+
+/// What the open cell holds and its note does not.
+struct Unwritten {
+    at: CellAt,
+    /// The value the note had when the field opened.
+    was: Written,
+    text: String,
+    value: Written,
+}
+
+impl Unwritten {
+    /// Writes it to the note. `false` when it could not be, which is said.
+    fn write(&self, ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) -> bool {
+        if ws.note_text(&self.at.path, cx).is_none() {
+            let (note, text) = (ws.shown_path(&self.at.path, cx), &self.text);
+            ws.note_problem(
+                ws.language().pick(
+                    format!("{note} was moved or deleted. “{text}” was not saved."),
+                    format!("{note} er flyttet eller slettet. «{text}» ble ikke lagret."),
+                ),
+                cx,
+            );
+            return false;
+        }
+        // Another program can have written the property meanwhile.
+        if self.at.value(ws, cx) != self.was {
+            let (prop, text) = (&self.at.prop, &self.text);
+            let note = ws.shown_path(&self.at.path, cx);
+            ws.note_problem(
+                ws.language().pick(
+                    format!("{prop} changed in {note}. “{text}” was not saved."),
+                    format!("{prop} ble endret i {note}. «{text}» ble ikke lagret."),
+                ),
+                cx,
+            );
+            return false;
+        }
+        self.at.write(self.value.clone(), ws, window, cx)
+    }
 }
 
 /// Where a key takes the editing.
@@ -119,6 +196,9 @@ pub(crate) fn fits_a_field(value: &Value) -> bool {
 pub(crate) fn typed_over(was: Option<&Value>, text: &str) -> Value {
     if let Some(list) = bracketed(text.trim()) {
         return list;
+    }
+    if let Some(number) = yaml_number(text.trim()).filter(|_| was.is_some_and(Value::is_number)) {
+        return number;
     }
     let kind = match was {
         Some(Value::Sequence(_)) => CellKind::List,
@@ -203,6 +283,57 @@ fn plain_number(text: &str) -> bool {
     all_digits(whole) && all_digits(fraction) && (whole == "0" || !whole.starts_with('0'))
 }
 
+/// The number YAML reads in a text that is nothing else.
+fn yaml_number(text: &str) -> Option<Value> {
+    let alone = !text.contains(char::is_whitespace);
+    let value = alone.then(|| serde_yaml::from_str::<Value>(text).ok())?;
+    value.filter(Value::is_number)
+}
+
+/// The value read from `text`, with its numbers as they were typed: `1.20` is
+/// the number 1.2. In a list, what `was` a number stays one, also where only
+/// YAML reads it so, such as `1e3`.
+pub(crate) fn as_typed(value: Value, text: &str, was: Option<&Written>) -> Written {
+    let text = text.trim();
+    let number = |value: &Value, text: &str| {
+        let number = yaml_number(text)?;
+        let same = value.is_number() && value.as_f64() == number.as_f64();
+        let held = || {
+            let was = was.and_then(|was| was.value.as_sequence().zip(was.shown().as_sequence()));
+            was.into_iter()
+                .flat_map(|(values, texts)| values.iter().zip(texts))
+                .find(|(_, shown)| shown.as_str() == Some(text))
+                .is_some_and(|(value, _)| value.is_number())
+        };
+        (same || held()).then(|| (number, Value::from(text)))
+    };
+    match &value {
+        Value::Number(_) => {
+            if let Some((value, text)) = number(&value, text) {
+                return Written::new(value, text);
+            }
+        }
+        Value::Sequence(values) => {
+            if bracketed(text).as_ref() == Some(&value) {
+                return properties::written_list(text, value);
+            }
+            let items = items(text);
+            if items.len() == values.len() {
+                let (values, texts) = values
+                    .iter()
+                    .zip(items)
+                    .map(|(value, item)| {
+                        number(value, item).unwrap_or_else(|| (value.clone(), value.clone()))
+                    })
+                    .unzip();
+                return Written::new(Value::Sequence(values), Value::Sequence(texts));
+            }
+        }
+        _ => {}
+    }
+    value.into()
+}
+
 /// The value a field's text is written as. An empty field clears the
 /// property.
 pub(crate) fn typed(kind: CellKind, text: &str) -> Value {
@@ -213,10 +344,7 @@ pub(crate) fn typed(kind: CellKind, text: &str) -> Value {
     match kind {
         CellKind::Text | CellKind::Date => Value::String(text.to_string()),
         CellKind::Open => bracketed(text).unwrap_or_else(|| scalar(text)),
-        CellKind::Number => match scalar(text) {
-            number @ Value::Number(_) => number,
-            _ => Value::String(text.to_string()),
-        },
+        CellKind::Number => yaml_number(text).unwrap_or_else(|| Value::String(text.to_string())),
         CellKind::List => {
             let items: Vec<Value> = items(text).into_iter().map(scalar).collect();
             if items.is_empty() {
@@ -433,10 +561,17 @@ impl BaseView {
         let Some(workspace) = self.workspace.upgrade() else {
             return false;
         };
-        // The note's preview would lie over the field and what it offers.
-        workspace.update(cx, |ws, cx| {
-            ws.hide_peek(&crate::app::PeekKind::Note(at.path.clone()), cx)
+        let this = cx.weak_entity();
+        let before = workspace.update(cx, |ws, cx| {
+            // The note's preview would lie over the field and what it offers.
+            ws.hide_peek(&crate::app::PeekKind::Note(at.path.clone()), cx);
+            ws.base_cell.replace(this)
         });
+        // A cell in another database can be open still, out of sight.
+        let before = before.and_then(|view| view.upgrade());
+        if let Some(before) = before.filter(|view| *view != cx.entity()) {
+            before.update(cx, |view, cx| view.write_cell(window, cx));
+        }
         if !crate::folder::home::is_note(&at.path) {
             if clicked {
                 workspace.update(cx, |ws, cx| {
@@ -449,28 +584,46 @@ impl BaseView {
             }
             return false;
         }
-        let value = self.cell_value(&at, cx);
+        let ws = workspace.read(cx);
+        if let Some(problem) = ws.no_properties(&at.path, cx) {
+            if clicked {
+                self.leave_to_the_note(&at, problem.to_owned(), cx);
+            }
+            return false;
+        }
+        let value = at.value(ws, cx);
         let control = self
             .vault
             .read(cx)
             .property_schema
-            .control_for(&at.prop, &value);
-        let kind = match start(control, &value) {
+            .control_for(&at.prop, &value.value);
+        let kind = match start(control, &value.value) {
             Start::Flip(value) => {
                 if clicked {
-                    self.write(&at, value, window, cx);
+                    workspace.update(cx, |ws, cx| at.write(value.into(), ws, window, cx));
+                    self.row_changed(&at.path, cx);
                 }
                 return false;
             }
             Start::Leave => {
                 if clicked {
-                    self.leave_to_the_note(&at, cx);
+                    let problem = workspace.read(cx).language().pick(
+                        format!(
+                            "{} has several lines or parts. Change it in the note.",
+                            at.prop
+                        ),
+                        format!(
+                            "{} har flere linjer eller deler. Endre det i notatet.",
+                            at.prop
+                        ),
+                    );
+                    self.leave_to_the_note(&at, problem, cx);
                 }
                 return false;
             }
             Start::Edit(kind) => kind,
         };
-        let mut raw = properties::display_value(&value);
+        let mut raw = properties::display_value(value.shown());
         let choices = match kind {
             CellKind::Text | CellKind::Open | CellKind::List => {
                 column_choices(&self.computed(cx).rows, at.col)
@@ -516,26 +669,16 @@ impl BaseView {
         true
     }
 
-    /// A click on a value a field cannot hold says where to change it.
-    fn leave_to_the_note(&mut self, at: &CellAt, cx: &mut Context<Self>) {
+    /// A click on a value that is changed in the note says why, and opens it.
+    fn leave_to_the_note(&mut self, at: &CellAt, problem: String, cx: &mut Context<Self>) {
         let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
         let path = at.path.clone();
         workspace.update(cx, |ws, cx| {
-            let language = ws.language();
             ws.note_action(
-                language.pick(
-                    format!(
-                        "{} has several lines or parts. Change it in the note.",
-                        at.prop
-                    ),
-                    format!(
-                        "{} har flere linjer eller deler. Endre det i notatet.",
-                        at.prop
-                    ),
-                ),
-                language.text("Open", "Åpne"),
+                problem,
+                ws.language().text("Open", "Åpne"),
                 move |ws, window, cx| ws.open_document_pub(path.clone(), window, cx),
                 cx,
             );
@@ -559,82 +702,85 @@ impl BaseView {
     /// Focus left the field: what was typed is kept, unless a newer cell
     /// has the field by now.
     fn cell_blurred(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let held = match self.cell_edit.as_ref().map(|edit| &edit.day) {
-            Some(Some(day)) => day.read(cx).focus_handle(cx).is_focused(window),
-            Some(None) => self.cell_input.read(cx).focus_handle(cx).is_focused(window),
-            None => return,
-        };
-        if !held {
+        if !self.cell_focused(window, cx) {
             self.write_cell(window, cx);
         }
     }
 
+    fn cell_focused(&self, window: &Window, cx: &App) -> bool {
+        let day = self.cell_edit.as_ref().and_then(|edit| edit.day.as_ref());
+        match day {
+            Some(day) => day.read(cx).focus_handle(cx).is_focused(window),
+            None => self.cell_input.read(cx).focus_handle(cx).is_focused(window),
+        }
+    }
+
+    /// The open cell's text, when it changed. Text that names no day changes
+    /// nothing.
+    fn unwritten(&self, cx: &App) -> Option<Unwritten> {
+        let edit = self.cell_edit.as_ref()?;
+        let text = self.cell_text(cx)?.trim().to_owned();
+        (text != edit.raw.trim()).then(|| Unwritten {
+            at: edit.at.clone(),
+            was: edit.was.clone(),
+            value: as_typed(typed(edit.kind, &text), &text, Some(&edit.was)),
+            text,
+        })
+    }
+
     /// Writes the open cell if its text changed, and closes it.
     fn write_cell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.cell_text(cx);
-        let Some(edit) = self.cell_edit.take() else {
+        let unwritten = self.unwritten(cx);
+        if self.cell_edit.take().is_none() {
             return;
-        };
+        }
         self.cell_grid = None;
         cx.notify();
-        // Text that names no day changes nothing.
-        let Some(text) = text else {
-            return;
-        };
-        if text.trim() == edit.raw.trim() {
-            return;
+        if let (Some(cell), Some(workspace)) = (unwritten, self.workspace.upgrade()) {
+            workspace.update(cx, |ws, cx| cell.write(ws, window, cx));
+            self.row_changed(&cell.at.path, cx);
         }
-        // Another program can have written the property meanwhile.
-        if self.cell_value(&edit.at, cx) != edit.was {
-            if let Some(workspace) = self.workspace.upgrade() {
-                let (prop, text) = (&edit.at.prop, text.trim());
-                workspace.update(cx, |ws, cx| {
-                    ws.note_problem(
-                        ws.language().pick(
-                            format!("{prop} changed in the note. “{text}” was not saved."),
-                            format!("{prop} ble endret i notatet. «{text}» ble ikke lagret."),
-                        ),
-                        cx,
-                    );
-                });
-            }
-            return;
-        }
-        self.write(&edit.at, typed(edit.kind, &text), window, cx);
     }
 
-    /// What the note says the cell holds now.
-    fn cell_value(&self, at: &CellAt, cx: &App) -> Value {
-        self.workspace
-            .upgrade()
-            .and_then(|workspace| workspace.read(cx).note_text(&at.path, cx))
-            .and_then(|text| {
-                properties::properties(&text)
-                    .into_iter()
-                    .find(|(key, _)| *key == at.prop)
-            })
-            .map_or(Value::Null, |(_, value)| value)
-    }
-
-    fn write(&mut self, at: &CellAt, value: Value, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(workspace) = self.workspace.upgrade() else {
-            return;
+    /// Writes the open cell for `ws`, which is about to save or close notes,
+    /// and leaves it open. `false` when it could not be, which is said.
+    pub(crate) fn put_cell(
+        this: &Entity<Self>,
+        ws: &mut Workspace,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> bool {
+        let Some(cell) = this.read(cx).unwritten(cx) else {
+            return true;
         };
-        let (path, prop) = (at.path.clone(), at.prop.clone());
-        workspace.update(cx, |ws, cx| {
-            if !ws.write_note_property(path.clone(), &prop, value, window, cx) {
-                let note = ws.shown_path(&path, cx);
-                ws.note_problem(
-                    ws.language().pick(
-                        format!("Could not change {prop} in {note}"),
-                        format!("Kunne ikke endre {prop} i {note}"),
-                    ),
-                    cx,
-                );
+        if !cell.write(ws, window, cx) {
+            this.update(cx, |view, cx| {
+                // A cell out of sight has no Escape to let go of it, and the
+                // window could never close.
+                if !view.cell_focused(window, cx) {
+                    view.cell_edit = None;
+                    cx.notify();
+                }
+            });
+            return false;
+        }
+        // The note can be saved before its editor says it changed.
+        if let Some(doc) = ws.doc_at(&cell.at.path, cx) {
+            doc.update(cx, |doc, cx| doc.on_edited(window, cx));
+        }
+        let was = cell.at.value(ws, cx);
+        this.update(cx, |view, cx| {
+            if let Some(edit) = &mut view.cell_edit {
+                (edit.was, edit.raw) = (was, cell.text);
             }
+            view.row_changed(&cell.at.path, cx);
         });
-        // The row shows the new value now, not when the watcher reports it.
-        self.row_cache.remove(&at.path);
+        true
+    }
+
+    /// The row shows the new value now, not when the watcher reports it.
+    fn row_changed(&mut self, path: &Path, cx: &mut Context<Self>) {
+        self.row_cache.remove(path);
         self.notes_epoch += 1;
         cx.notify();
     }
@@ -926,6 +1072,7 @@ mod tests {
             text: lit.display(),
             link: None,
             lit,
+            written: None,
         }
     }
 
@@ -1161,6 +1308,7 @@ mod tests {
             text: "Ferry".into(),
             link: Some(PathBuf::from("/vault/Ferry.md")),
             lit: Lit::Str("/vault/Ferry.md".into()),
+            written: None,
         };
         let named = Cell {
             text: "Ferry, Pier".into(),
@@ -1169,6 +1317,7 @@ mod tests {
                 Lit::Str("/vault/Ferry.md".into()),
                 Lit::Str("/vault/Pier.md".into()),
             ]),
+            written: None,
         };
         let rows = vec![row("a", vec![linked]), row("b", vec![named])];
         assert!(column_choices(&rows, 0).is_empty());
@@ -1305,5 +1454,46 @@ mod tests {
             std::fs::read_to_string(&boat).unwrap(),
             "---\ntags: [a, b, c]\n---\n"
         );
+
+        // A number has the text it has in the note, and gets the one typed.
+        for (note, prop, shown, typed, after) in [
+            ("version: 1.10", "version", "1.10", "1.20", "version: 1.20"),
+            ("version: 1.1", "version", "1.1", "1.10", "version: 1.10"),
+            ("version: 1e3", "version", "1e3", "2e3", "version: 2e3"),
+            (
+                "tags: [1.10, a]",
+                "tags",
+                "1.10, a",
+                "1.10, b",
+                "tags:\n- 1.10\n- b",
+            ),
+        ] {
+            let note = format!("---\n{note}\n---\n");
+            std::fs::write(&boat, &note).unwrap();
+            for text in [None, Some(typed)] {
+                cx.update_window(record.window, |_, window, cx| {
+                    view.update(cx, |view, cx| {
+                        let at = CellAt {
+                            path: boat.clone(),
+                            col: 1,
+                            prop: prop.into(),
+                        };
+                        view.begin_cell(at, window, cx);
+                        assert_eq!(view.cell_input.read(cx).value().as_ref(), shown);
+                        if let Some(text) = text {
+                            view.cell_input
+                                .update(cx, |field, cx| field.set_value(text, window, cx));
+                        }
+                        view.write_cell(window, cx);
+                    })
+                })
+                .unwrap();
+                let expected = match text {
+                    Some(_) => format!("---\n{after}\n---\n"),
+                    None => note.clone(),
+                };
+                assert_eq!(std::fs::read_to_string(&boat).unwrap(), expected);
+            }
+        }
     }
 }

@@ -110,8 +110,7 @@ impl LiveView {
         let selection = self.document_selection(cx);
         ReadingPosition {
             editing: selection.is_some(),
-            selection: selection
-                .unwrap_or_else(|| self.doc.read(cx).editor.read(cx).selected_range()),
+            selection: selection.unwrap_or_else(|| self.note_selection(cx)),
             offset: self.scroll.offset(),
             folded: self.folded_headings.clone(),
         }
@@ -130,6 +129,7 @@ impl LiveView {
             self.select_document(selection.start, selection.end, window, cx);
         } else {
             self.deactivate_block(window, cx);
+            let selection = self.ends.range_in_note(&self.note(cx), &selection);
             self.doc
                 .read(cx)
                 .editor

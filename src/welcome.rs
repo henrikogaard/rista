@@ -166,6 +166,9 @@ impl Workspace {
                             return;
                         }
                     };
+                    if !this.write_open_cells(window, cx) {
+                        return;
+                    }
                     if this.save_all(cx).is_err() {
                         this.note_problem(
                             this.tr(

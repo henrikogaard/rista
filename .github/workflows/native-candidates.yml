@@ -221,9 +221,12 @@ jobs:
 
           $classes = 'HKCU:\Software\Classes'
           $handlers = "$classes\no.ogard.rista.Markdown\shell\open\command", "$classes\rista\shell\open\command"
+          $icon = "$classes\no.ogard.rista.Markdown\DefaultIcon"
           $uninstall = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\no.ogard.rista_is1'
           function Test-Registration {
             Assert ((Get-ItemProperty $uninstall).DisplayVersion -eq $env:VERSION) 'Wrong installed version'
+            Assert ((Get-ItemProperty $uninstall).DisplayName -eq 'Rísta') 'Wrong name among installed apps'
+            Assert ((Get-ItemProperty $icon).'(default)' -eq "$exe,0") 'Wrong icon for Markdown files'
             foreach ($key in $handlers) {
               Assert ((Get-ItemProperty $key).'(default)' -eq "`"$exe`" --desktop-open `"%1`"") "Wrong handler in $key"
             }
@@ -250,7 +253,7 @@ jobs:
 
           Invoke-Setup (Join-Path $app 'unins000.exe') $quiet
           Assert (-not (Test-Path $exe)) 'The application is still installed'
-          foreach ($key in $handlers + $uninstall) { Assert (-not (Test-Path $key)) "$key is still registered" }
+          foreach ($key in $handlers + $icon + $uninstall) { Assert (-not (Test-Path $key)) "$key is still registered" }
           Assert ((Get-UserFiles) -eq $before) 'Removal changed user files'
       - *checksums
       - *upload

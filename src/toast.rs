@@ -43,6 +43,8 @@ pub(crate) struct Toast {
     action: Option<(SharedString, Run)>,
     /// The note that waits to be saved. The card leaves once it can be.
     paused: Option<EntityId>,
+    /// Shown in the workspace with its window in front.
+    seen: bool,
 }
 
 /// An action needs longer than its message takes to read: the hand has to
@@ -56,6 +58,7 @@ impl Toast {
             tone,
             action: None,
             paused: None,
+            seen: false,
         }
     }
 
@@ -241,13 +244,21 @@ impl Workspace {
         self.status_held = None;
     }
 
+    /// The card is on the screen, in the window in front.
+    pub(super) fn note_seen(&mut self) {
+        if let Some(toast) = &mut self.status_note {
+            toast.seen = true;
+        }
+    }
+
     /// A problem as a card for the Settings window as well. What failed may
-    /// have been asked for there, with this window behind it.
+    /// have been asked for there, with this window behind it. One that was
+    /// already shown here, such as about a link in a note, stays here.
     pub(crate) fn problem_card(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let problem = self
             .status_note
             .clone()
-            .filter(|toast| toast.tone == Tone::Problem)?;
+            .filter(|toast| toast.tone == Tone::Problem && !toast.seen)?;
         Some(self.render_message(problem, cx).into_any_element())
     }
 
@@ -273,6 +284,7 @@ impl Workspace {
             .child(
                 h_flex()
                     .id("status-message")
+                    .debug_selector(|| "status-message".into())
                     .role(if problem { Role::Alert } else { Role::Status })
                     .aria_label(toast.message.clone())
                     .occlude()

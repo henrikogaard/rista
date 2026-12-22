@@ -12,6 +12,8 @@ use gpui_kit::component::date_picker::{DatePicker, DatePickerEvent, DatePickerSt
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Sizable, WindowExt};
 use gpui_kit::*;
+use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::Deserialize as _;
 use serde_yaml::{Mapping, Value};
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -77,6 +79,164 @@ pub fn properties(text: &str) -> Vec<(String, Value)> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// A value and, when it holds numbers, the same value with each of them as
+/// text. `1.10` is the number 1.1, and only the text tells what the note says.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Written {
+    pub value: Value,
+    text: Option<Value>,
+}
+
+impl Written {
+    pub(crate) fn new(value: Value, text: Value) -> Self {
+        let text = holds_numbers(&value).then_some(text);
+        Self { value, text }
+    }
+
+    /// The value as people read it: a number is the text it is written as.
+    pub(crate) fn shown(&self) -> &Value {
+        self.text.as_ref().unwrap_or(&self.value)
+    }
+}
+
+impl From<Value> for Written {
+    fn from(value: Value) -> Self {
+        Self { value, text: None }
+    }
+}
+
+impl From<&str> for Written {
+    fn from(text: &str) -> Self {
+        Value::from(text).into()
+    }
+}
+
+pub(crate) fn holds_numbers(value: &Value) -> bool {
+    value.is_number()
+        || value
+            .as_sequence()
+            .is_some_and(|items| items.iter().any(Value::is_number))
+}
+
+/// Reads YAML again for the text of the numbers in a value, or in the values
+/// of a mapping. A number deeper inside than in a list stays a number.
+struct NumberText<'a>(&'a Value);
+
+impl<'de> DeserializeSeed<'de> for NumberText<'_> {
+    type Value = Value;
+
+    fn deserialize<D: Deserializer<'de>>(self, yaml: D) -> Result<Value, D::Error> {
+        match self.0 {
+            Value::Number(_) => String::deserialize(yaml).map(Value::String),
+            Value::Sequence(_) => yaml.deserialize_seq(self),
+            other => IgnoredAny::deserialize(yaml).map(|_| other.clone()),
+        }
+    }
+}
+
+impl<'de> Visitor<'de> for NumberText<'_> {
+    type Value = Value;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("the value that was read before")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<Value, A::Error> {
+        let mut texts = Vec::new();
+        for item in self.0.as_sequence().into_iter().flatten() {
+            if item.is_number() {
+                texts.extend(list.next_element()?.map(Value::String));
+            } else {
+                list.next_element::<IgnoredAny>()?;
+                texts.push(item.clone());
+            }
+        }
+        Ok(Value::Sequence(texts))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+        let mut texts = Mapping::new();
+        while let Some(key) = map.next_key::<Value>()? {
+            let value = self.0.get(&key).unwrap_or(&Value::Null);
+            let text = map.next_value_seed(NumberText(value))?;
+            texts.insert(key, text);
+        }
+        Ok(Value::Mapping(texts))
+    }
+}
+
+/// A list typed as YAML, with its numbers as they are written there.
+pub(crate) fn written_list(yaml: &str, list: Value) -> Written {
+    match NumberText(&list).deserialize(serde_yaml::Deserializer::from_str(yaml)) {
+        Ok(text) => Written::new(list, text),
+        Err(_) => list.into(),
+    }
+}
+
+/// The properties that hold numbers, with each number as text.
+fn number_texts(yaml: &str, properties: &Mapping) -> Mapping {
+    if !properties.values().any(holds_numbers) {
+        return Mapping::new();
+    }
+    let read = serde_yaml::Deserializer::from_str(yaml)
+        .deserialize_map(NumberText(&Value::Mapping(properties.clone())));
+    let Ok(Value::Mapping(mut texts)) = read else {
+        return Mapping::new();
+    };
+    texts.retain(|key, _| properties.get(key).is_some_and(holds_numbers));
+    texts
+}
+
+/// As [`properties`], with the text of the numbers.
+pub(crate) fn written(text: &str) -> Vec<(String, Written)> {
+    frontmatter_yaml(text)
+        .map(|body| written_yaml(&body))
+        .unwrap_or_default()
+}
+
+/// The properties in the YAML of a block, with the text of the numbers.
+pub(crate) fn written_yaml(yaml: &str) -> Vec<(String, Written)> {
+    let map = serde_yaml::from_str::<Mapping>(yaml).unwrap_or_default();
+    let mut texts = number_texts(yaml, &map);
+    map.into_iter()
+        .filter_map(|(key, value)| {
+            let text = texts.remove(&key);
+            Some((key.as_str()?.to_owned(), Written { value, text }))
+        })
+        .collect()
+}
+
+/// A property as YAML, with its numbers as they are written.
+fn yaml_field(name: &Value, to: &Written) -> Option<String> {
+    let field =
+        |value: Value| serde_yaml::to_string(&Mapping::from_iter([(name.clone(), value)])).ok();
+    let same = |yaml: &String| {
+        yaml_mapping(yaml).as_ref().and_then(|map| map.get(name)) == Some(&to.value)
+    };
+    // `!!float 5` is 5.0, which its text alone is not.
+    with_texts(to, field(Value::Null)?)
+        .filter(same)
+        .or_else(|| field(to.value.clone()))
+}
+
+fn with_texts(to: &Written, empty: String) -> Option<String> {
+    let text = to.text.as_ref()?;
+    let name = empty.strip_suffix(" null\n")?;
+    match (&to.value, text) {
+        (Value::Sequence(items), Value::Sequence(texts)) => {
+            let mut yaml = format!("{name}\n");
+            for (item, text) in items.iter().zip(texts) {
+                match (item, text) {
+                    (Value::Number(_), Value::String(text)) => yaml += &format!("- {text}\n"),
+                    _ => yaml += &serde_yaml::to_string(&[item]).ok()?,
+                }
+            }
+            Some(yaml)
+        }
+        (_, text) => Some(format!("{name} {}\n", text.as_str()?)),
+    }
 }
 
 pub(crate) fn unreadable_message(language: Language) -> &'static str {
@@ -194,15 +354,14 @@ fn lines_of(raw: &str, key: &Value) -> Option<(Range<usize>, usize)> {
 pub(crate) fn property_edit(
     text: &str,
     key: &str,
-    to: Option<(&str, &Value)>,
+    to: Option<(&str, &Written)>,
 ) -> Option<(Range<usize>, String)> {
     if unreadable(text) {
         return None;
     }
     let end = line_end(text);
-    let field = |name: &str, value: &Value| -> Option<String> {
-        let one = Mapping::from_iter([(Value::String(name.to_owned()), value.clone())]);
-        let yaml = serde_yaml::to_string(&one).ok()?;
+    let field = |name: &str, value: &Written| -> Option<String> {
+        let yaml = yaml_field(&Value::String(name.to_owned()), value)?;
         Some(yaml.replace('\n', end))
     };
     let Some(range) = yaml_range(text) else {
@@ -217,18 +376,33 @@ pub(crate) fn property_edit(
     let raw = &text[range.clone()];
     let before = yaml_mapping(raw)?;
     let old = before.get(key);
-    if old == to.map(|(_, value)| value) && to.is_none_or(|(name, _)| name == key) {
+    let mut texts = number_texts(raw, &before);
+    // The same number with nothing typed is the number as the note has it.
+    let to = to.map(|(name, to)| {
+        let text = to.text.as_ref().or_else(|| {
+            let same = old == Some(&to.value);
+            texts.get(key).filter(|_| same)
+        });
+        let (value, text) = (to.value.clone(), text.cloned());
+        (name, Written { value, text })
+    });
+    let to = to.as_ref().map(|(name, to)| (*name, to));
+    if old == to.map(|(_, to)| &to.value)
+        && to.is_none_or(|(name, to)| name == key && to.text.as_ref() == texts.get(key))
+    {
         return Some((range.start..range.start, String::new()));
     }
     let mut expected = before.clone();
     if to.is_none_or(|(name, _)| name != key) {
         expected.shift_remove(key);
     }
-    if let Some((name, value)) = to {
+    if let Some((name, to)) = to {
         if name != key && before.contains_key(name) {
             return None;
         }
-        expected.insert(Value::String(name.to_owned()), value.clone());
+        expected.insert(Value::String(name.to_owned()), to.value.clone());
+        texts.remove(name);
+        texts.extend(to.text.clone().map(|text| (Value::from(name), text)));
     }
 
     let in_place = || -> Option<(Range<usize>, String)> {
@@ -266,7 +440,11 @@ pub(crate) fn property_edit(
     };
     // `{a: 1}` and other rare forms are written anew, but never over a comment.
     let anew = || {
-        let yaml = serde_yaml::to_string(&expected).ok()?;
+        let mut yaml = String::new();
+        for (name, value) in &expected {
+            let (value, text) = (value.clone(), texts.get(name).cloned());
+            yaml += &yaml_field(name, &Written { value, text })?;
+        }
         (!raw.contains('#')).then(|| (0..raw.len(), yaml.replace('\n', end)))
     };
     let (at, new) = in_place().filter(fits).or_else(|| anew().filter(fits))?;
@@ -376,6 +554,11 @@ pub(crate) fn display_value(value: &Value) -> String {
     }
 }
 
+/// A text on one line, with one space for each run of white space.
+pub(crate) fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// Parse edited text back into a YAML value of the original kind.
 /// Values that no longer parse as their kind fall back to strings.
 fn value_from_text(kind: PropKind, raw: &str) -> Value {
@@ -385,11 +568,10 @@ fn value_from_text(kind: PropKind, raw: &str) -> Value {
             .parse::<bool>()
             .map(Value::Bool)
             .unwrap_or_else(|_| Value::String(raw.into())),
-        PropKind::Number => raw
-            .parse::<i64>()
-            .map(|n| Value::Number(n.into()))
-            .or_else(|_| raw.parse::<f64>().map(|n| Value::Number(n.into())))
-            .unwrap_or_else(|_| Value::String(raw.into())),
+        PropKind::Number => match crate::bases::typed(crate::bases::CellKind::Number, raw) {
+            Value::Null => Value::String(String::new()),
+            value => value,
+        },
         PropKind::List => match crate::bases::typed(crate::bases::CellKind::List, raw) {
             Value::Null => Value::Sequence(Vec::new()),
             list => list,
@@ -959,11 +1141,11 @@ pub(crate) fn add_property_row(id: &'static str, language: Language, cx: &App) -
 
 /// A row of the dialog as it stands: the name its property had when the
 /// dialog opened, the name now, and the value.
-type Edited = (Option<String>, String, Value);
+type Edited = (Option<String>, String, Written);
 
 /// What to write for one property: its new name and value, or `None` to take
 /// it away.
-type Change = (String, Option<(String, Value)>);
+type Change = (String, Option<(String, Written)>);
 
 /// What was changed in the dialog. Another program can have changed the note
 /// while it was open: what that wrote stays. `None` when both changed the
@@ -986,14 +1168,20 @@ fn changes(
     }
     for (was, key, value) in rows {
         // A value nobody touched keeps the form it has in the note.
-        let written = was.as_deref().filter(|was| opened.get(was) == Some(value));
-        let value = written.and_then(|was| before.get(was)).unwrap_or(value);
+        let written = was
+            .as_deref()
+            .filter(|was| opened.get(was) == Some(value.shown()));
+        let value = match written.and_then(|was| before.get(was)) {
+            Some(before) => before.clone().into(),
+            None => value.clone(),
+        };
         let to = Some((key.clone(), value.clone()));
         let renamed = was.as_ref().filter(|was| *was != key);
         if renamed.is_none() && written.is_some() {
             continue;
         }
-        if !same(key) && now.get(key) != Some(value) || renamed.is_some_and(|was| !same(was)) {
+        if !same(key) && now.get(key) != Some(&value.value) || renamed.is_some_and(|was| !same(was))
+        {
             return None;
         }
         match renamed {
@@ -1025,6 +1213,8 @@ fn with_changes(text: &str, changes: &[Change]) -> Option<String> {
 struct PropRow {
     /// The property's name when the dialog opened. `None` for a new one.
     was: Option<String>,
+    /// The value it had then.
+    held: Option<Written>,
     key: Entity<InputState>,
     value: Entity<InputState>,
     /// Whether one line of text can hold the value. If not, it is changed in
@@ -1040,10 +1230,10 @@ pub struct PropertiesPanel {
     doc: Entity<Document>,
     rows: Vec<PropRow>,
     /// The note's properties when the dialog opened, and the same as the
-    /// rows had them, to tell what was changed here.
+    /// rows showed them, to tell what was changed here.
     before: Mapping,
     opened: Mapping,
-    /// Why **Apply** wrote nothing.
+    /// Why **Apply** writes nothing.
     problem: Option<&'static str>,
     schema: PropertySchema,
     _subscriptions: Vec<Subscription>,
@@ -1060,39 +1250,41 @@ impl PropertiesPanel {
         let text = doc.read(cx).editor.read(cx).value().to_string();
         let mut subscriptions = Vec::new();
         let before = all_properties(&text);
-        let rows: Vec<PropRow> = properties(&text)
+        let rows: Vec<PropRow> = written(&text)
             .into_iter()
-            .map(|(key, value)| {
-                let control = schema.control_for(&key, &value);
+            .map(|(key, held)| {
+                let value = &held.value;
+                let control = schema.control_for(&key, value);
                 // Keep an existing value's own YAML type; infer the type from
                 // the control only when the note has no value yet. Otherwise a
                 // mixed-type key (e.g. one note with `status: 42`) would be
                 // rewritten as a string just by applying the dialog.
-                let kind = row_kind(control, &value);
-                let mut row = Self::make_row(
-                    &key,
-                    &row_value_text(control, &value),
-                    kind,
-                    control,
-                    window,
-                    cx,
-                    &mut subscriptions,
-                );
-                row.editable = crate::bases::fits_a_field(&value);
+                let kind = row_kind(control, value);
+                let editable = crate::bases::fits_a_field(value);
+                let mut shown = row_value_text(control, held.shown());
+                if !editable {
+                    // A field would join the last word of a line to the next.
+                    shown = one_line(&shown);
+                }
+                let mut row =
+                    Self::make_row(&key, &shown, kind, control, window, cx, &mut subscriptions);
+                row.editable = editable;
                 row.was = Some(key);
+                row.held = Some(held);
                 row
             })
             .collect();
         let opened = Self::edited(&rows, cx)
             .into_iter()
-            .map(|(_, key, value)| (Value::String(key), value))
+            .map(|(_, key, value)| (Value::String(key), value.shown().clone()))
             .collect();
         Self {
             doc,
             rows,
             before,
             opened,
-            problem: None,
+            // Said at once: such a note shows no properties to change.
+            problem: unreadable(&text).then(|| unreadable_message(language)),
             language,
             schema,
             _subscriptions: subscriptions,
@@ -1146,6 +1338,7 @@ impl PropertiesPanel {
         });
         PropRow {
             was: None,
+            held: None,
             key: key_input,
             value: value_input,
             editable: true,
@@ -1229,7 +1422,9 @@ impl PropertiesPanel {
     fn edited(rows: &[PropRow], cx: &App) -> Vec<Edited> {
         rows.iter()
             .map(|row| {
-                let value = value_from_text(row.kind, &row.value.read(cx).value());
+                let text = row.value.read(cx).value();
+                let value = value_from_text(row.kind, &text);
+                let value = crate::bases::as_typed(value, &text, row.held.as_ref());
                 let key = row.key.read(cx).value().trim().to_string();
                 (row.was.clone(), key, value)
             })
@@ -1727,7 +1922,7 @@ mod tests {
 
     /// The note after `key` was given a value, written as YAML, or none.
     fn set(text: &str, key: &str, value: Option<&str>) -> Option<String> {
-        let value = value.map(|value| serde_yaml::from_str::<Value>(value).unwrap());
+        let value = value.map(|value| serde_yaml::from_str::<Value>(value).unwrap().into());
         let to = value.as_ref().map(|value| (key, value));
         let (range, new) = super::property_edit(text, key, to)?;
         let mut text = text.to_owned();
@@ -1767,6 +1962,116 @@ mod tests {
             );
             let windows = set(&note.replace('\n', "\r\n"), key, value);
             assert_eq!(windows, Some(expected.replace('\n', "\r\n")), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_number_is_shown_as_the_note_writes_it() {
+        let written = |value: &str| {
+            let note = format!("---\na: 1\nx: {value}\nb: 2 # two\n---\n");
+            for note in [note.clone(), note.replace('\n', "\r\n")] {
+                let found = super::written(&note);
+                assert_eq!(found.len(), 3, "{note:?}");
+                assert_eq!(found[2].1.shown(), &Value::from("2"));
+                // The value itself is what it always was.
+                let plain = super::properties(&note).swap_remove(1).1;
+                assert_eq!(found[1].1.value, plain, "{note:?}");
+            }
+            super::display_value(super::written(&note)[1].1.shown())
+        };
+        for number in [
+            "1.10",
+            "1.0",
+            "007",
+            "1e3",
+            "0x10",
+            "+5",
+            "-0.50",
+            "1_000",
+            ".5",
+            "5.",
+            "2026-12-20",
+            "true",
+        ] {
+            assert_eq!(written(number), number);
+        }
+        for (value, shown) in [
+            ("1.10 # the next", "1.10"),
+            ("'1.10'", "1.10"),
+            ("\"1.10\"", "1.10"),
+            ("[1.10, sea, 0x10]", "1.10, sea, 0x10"),
+            ("\n- 1.10\n- '2.0'\n- true", "1.10, 2.0, true"),
+            ("[]", ""),
+        ] {
+            assert_eq!(written(value), shown, "{value}");
+        }
+    }
+
+    #[test]
+    fn a_number_is_written_as_it_is_typed() {
+        use crate::bases::{as_typed, typed, typed_over, CellKind};
+        let set = |note: &str, key: &str, text: &str| {
+            let was = super::written(note)
+                .into_iter()
+                .find_map(|(name, value)| (name == key).then_some(value));
+            let value = typed_over(was.as_ref().map(|was| &was.value), text);
+            let to = as_typed(value, text, was.as_ref());
+            let (range, new) = super::property_edit(note, key, Some((key, &to))).unwrap();
+            let mut note = note.to_owned();
+            note.replace_range(range, &new);
+            note
+        };
+        let note = "---\nversion: 1.1 # next\nlist: [1.10, 1e3, sea]\nname: x\n---\n";
+        for (key, text, from, to) in [
+            ("version", "1.20", "1.1", "1.20"),
+            // The same number, written another way.
+            ("version", "1.10", "1.1", "1.10"),
+            ("version", "1.1", "", ""),
+            ("version", "0x10", "1.1", "0x10"),
+            ("version", "+5", "1.1", "+5"),
+            ("version", "007", "1.1", "'007'"),
+            ("version", "1.2.0", "1.1", "1.2.0"),
+            ("version", "2026-12-20", "1.1", "2026-12-20"),
+            ("name", "1.20", "name: x", "name: 1.20"),
+            ("new", "1.20", "name: x\n", "name: x\nnew: 1.20\n"),
+            // As text it stays text.
+            ("name", "'1.20'", "name: x", "name: '''1.20'''"),
+            ("list", "1.10, 1e3, sea", "", ""),
+            (
+                "list",
+                "1.10, 1e3, sea, 2.0",
+                " [1.10, 1e3, sea]",
+                "\n- 1.10\n- 1e3\n- sea\n- 2.0",
+            ),
+            (
+                "list",
+                "[1.20, '1.30', sea]",
+                " [1.10, 1e3, sea]",
+                "\n- 1.20\n- '1.30'\n- sea",
+            ),
+        ] {
+            assert_eq!(set(note, key, text), note.replacen(from, to, 1), "{text}");
+        }
+        // Another name, or a block written anew, keeps the numbers too.
+        let note = "---\n{version: 1.10, a: [1.0, b], name: x}\n---\n";
+        assert_eq!(
+            set(note, "name", "y"),
+            "---\nversion: 1.10\na:\n- 1.0\n- b\nname: y\n---\n"
+        );
+        let note = "---\nversion: 1.10\n---\n";
+        let was = super::properties(note).remove(0).1.into();
+        let (range, new) = super::property_edit(note, "version", Some(("release", &was))).unwrap();
+        assert_eq!(
+            (&note[range], new.as_str()),
+            ("version: 1.10", "release: 1.10")
+        );
+        // A tag says what `5` is, so the value is not `5` alone.
+        let note = "---\n{a: !!float 5, name: x}\n---\n";
+        assert_eq!(set(note, "name", "y"), "---\na: 5.0\nname: y\n---\n");
+        // What is no number is written as the value it is read as.
+        for text in ["12 boats", "1.10 # x", "~", "&a", "*b", "!!int 5"] {
+            let read = as_typed(typed(CellKind::Number, text), text, None);
+            assert_eq!(read, Value::from(text).into(), "{text}");
         }
     }
 
@@ -1913,7 +2218,7 @@ mod tests {
         let opened = "status: draft\ntext: One Two\nold: 1";
         let row = |was: Option<&str>, key: &str, value: &str| {
             let value = serde_yaml::from_str::<Value>(value).unwrap();
-            (was.map(str::to_owned), key.to_owned(), value)
+            (was.map(str::to_owned), key.to_owned(), value.into())
         };
         let apply = |rows: &[super::Edited], now: &str| {
             let found = super::changes(&map(yaml), &map(opened), rows, &map(now))?;
@@ -1963,5 +2268,52 @@ mod tests {
         let traded = map(&apply(&rows, yaml).unwrap().replace("---\n", ""));
         assert_eq!(traded.get("old"), Some(&Value::from("draft")));
         assert_eq!(traded.get("status"), Some(&Value::from(1)));
+    }
+
+    #[gpui_kit::test]
+    fn the_dialog_shows_values_as_the_note_has_them(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::AppContext as _;
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        let note = "---\nversion: 1.10 # next\nlist: [1.0, sea]\nsummary: |\n  First line\n  Second line\n---\nText.\n";
+        std::fs::write(root.join("Note.md"), note).unwrap();
+        crate::headless::start(&crate::settings::Settings::default(), cx);
+        let record = crate::headless::open_note(&root, "Note.md", cx);
+        let workspace = record.workspace.upgrade().unwrap();
+        let doc = workspace.read_with(cx, |ws, _| ws.active_doc().unwrap().clone());
+        for (typed, expected) in [
+            (None, note.to_owned()),
+            (Some("1.20"), note.replace("1.10", "1.20")),
+            (Some("1.2"), note.replace("1.10", "1.2")),
+        ] {
+            cx.update_window(record.window, |_, window, cx| {
+                let panel = cx.new(|cx| {
+                    super::PropertiesPanel::new(
+                        doc.clone(),
+                        Default::default(),
+                        Default::default(),
+                        window,
+                        cx,
+                    )
+                });
+                panel.update(cx, |panel, cx| {
+                    if let Some(typed) = typed {
+                        let field = panel.rows[0].value.clone();
+                        field.update(cx, |field, cx| field.set_value(typed, window, cx));
+                    } else {
+                        let shown = panel.rows.iter().map(|row| row.value.read(cx).value());
+                        assert_eq!(
+                            shown.collect::<Vec<_>>(),
+                            ["1.10", "1.0, sea", "First line Second line"]
+                        );
+                    }
+                    panel.apply(window, cx);
+                    assert_eq!(panel.problem, None);
+                });
+            })
+            .unwrap();
+            let now = doc.read_with(cx, |doc, cx| doc.editor.read(cx).value().to_string());
+            assert_eq!(now, expected);
+        }
     }
 }

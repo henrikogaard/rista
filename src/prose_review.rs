@@ -11,7 +11,8 @@ impl Workspace {
     pub(super) fn observe_punctuation(cx: &mut Context<Self>) -> Subscription {
         let workspace = cx.weak_entity();
         cx.intercept_keystrokes(move |event, window, cx| {
-            let Some(key @ ("'" | "\"" | "-" | ".")) = event.keystroke.key_char.as_deref() else {
+            let typed = typed_sign(&event.keystroke, cfg!(target_os = "windows"));
+            let Some(key @ ("'" | "\"" | "-" | ".")) = typed.as_deref() else {
                 return;
             };
             let m = event.keystroke.modifiers;

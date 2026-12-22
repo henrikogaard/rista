@@ -81,6 +81,8 @@ pub(crate) struct TableEditing {
     /// What the cell held when it became a field. The field is only
     /// written back to a cell that still holds it.
     was: String,
+    /// The field's own text for that, which can have `\|` for a bar.
+    shown: String,
     /// The note's text that the cell's lines are counted in.
     note: SharedString,
     doc: WeakEntity<Document>,
@@ -92,6 +94,19 @@ struct Editing(Vec<TableEditing>);
 impl Global for Editing {}
 
 impl TableEditing {
+    /// What the cell gets for `field`. People who know that a bar is written
+    /// `\|` in a table type it so. A cell can also hold `\|` itself, as in
+    /// `$\|x\|$`, and there it stays.
+    fn typed(&self, field: &str) -> String {
+        if field == self.shown {
+            self.was.clone()
+        } else if self.was.contains("\\|") {
+            field.to_owned()
+        } else {
+            field.replace("\\|", "|")
+        }
+    }
+
     /// The cell being edited in `window`, when it is in the note at `path`.
     pub(crate) fn in_window<'a>(
         window: &Window,
@@ -176,6 +191,7 @@ impl Workspace {
             window: window.window_handle().window_id(),
             cell,
             field: self.table_input.clone(),
+            shown: was.clone(),
             was,
             note: doc.read(cx).editor.read(cx).value(),
             doc: doc.downgrade(),
@@ -215,43 +231,94 @@ impl Workspace {
             }
         } else {
             let typed = self.table_input.read(cx).value().trim().to_string();
-            let lost = typed != editing.was;
+            let lost = editing.typed(&typed) != editing.was;
             self.cancel_table_cell(window, cx);
             if lost {
-                self.note_problem(
-                    self.settings.language.pick(
-                        format!("This table row changed in the note. “{typed}” was not saved."),
-                        format!(
-                            "Raden i tabellen ble endret i notatet. «{typed}» ble ikke lagret."
-                        ),
-                    ),
-                    cx,
-                );
+                self.table_row_changed(doc, &typed, cx);
             }
         }
         window.refresh();
     }
 
-    /// Writes the open cell to its note if its text changed, and closes it.
-    pub(crate) fn write_table_cell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editing) = TableEditing::take(window, cx) else {
-            return;
+    /// Says that `typed` has no place in `doc` any more. Another note can be
+    /// in front by now, so this one is named.
+    fn table_row_changed(&mut self, doc: &Entity<Document>, typed: &str, cx: &mut Context<Self>) {
+        let doc = doc.read(cx);
+        let note = match doc.is_untitled() {
+            true => doc.title(),
+            false => self.shown_path(&doc.path, cx),
         };
-        window.refresh();
-        cx.notify();
+        self.note_problem(
+            self.settings.language.pick(
+                format!("The table row changed in {note}. “{typed}” was not saved."),
+                format!("Raden i tabellen ble endret i {note}. «{typed}» ble ikke lagret."),
+            ),
+            cx,
+        );
+    }
+
+    /// Writes what stands in an open cell, of a table or a database, before
+    /// notes are saved or put away. The cell stays open. `false` when it
+    /// could not be written, which is said.
+    pub(crate) fn write_open_cells(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let database = self.base_cell.as_ref().and_then(WeakEntity::upgrade);
+        self.put_table_cell(window, cx)
+            && database.is_none_or(|view| bases::BaseView::put_cell(&view, self, window, cx))
+    }
+
+    /// Writes the open cell to its note if its text changed, and leaves it
+    /// open. `false` when it is another cell by now, which is said.
+    fn put_table_cell(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(editing) = TableEditing::in_window(window, None, cx) else {
+            return true;
+        };
         let Some(doc) = editing.doc.upgrade() else {
-            return;
+            return true;
         };
         let line = table_edit::line_of(editing.cell.start, editing.cell.row);
-        let text = self.table_input.read(cx).value().trim().to_string();
-        doc.update(cx, |doc, cx| {
+        let (col, was) = (editing.cell.col, editing.was.clone());
+        let shown = self.table_input.read(cx).value().trim().to_string();
+        let text = editing.typed(&shown);
+        if text == was {
+            return true;
+        }
+        let written = doc.update(cx, |doc, cx| {
             let now = doc
-                .table_cell_text(line, editing.cell.col, cx)
+                .table_cell_text(line, col, cx)
                 .map(|now| now.replace("\\|", "|"));
-            if writes(&editing.was, now.as_deref(), &text) {
-                doc.set_table_cell(line, editing.cell.col, &text, window, cx);
+            let written = writes(&was, now.as_deref(), &text)
+                && doc.set_table_cell(line, col, &text, window, cx);
+            if written {
+                // The note can be saved before its editor says it changed.
+                doc.on_edited(window, cx);
             }
+            written
         });
+        window.refresh();
+        if !written {
+            TableEditing::take(window, cx);
+            self.table_row_changed(&doc, &text, cx);
+            return false;
+        }
+        let id = window.window_handle().window_id();
+        let note = doc.read(cx).editor.read(cx).value();
+        for editing in &mut cx.global_mut::<Editing>().0 {
+            if editing.window == id {
+                editing.was = text.clone();
+                editing.shown = shown.clone();
+                editing.note = note.clone();
+            }
+        }
+        true
+    }
+
+    /// Writes the open cell to its note if its text changed, and closes it.
+    pub(crate) fn write_table_cell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.put_table_cell(window, cx);
+        if TableEditing::take(window, cx).is_some() {
+            window.refresh();
+            cx.notify();
+        }
     }
 
     /// Writes the open cell and moves on. Tab past the last cell starts a

@@ -153,7 +153,9 @@ impl LiveView {
             return None;
         };
         let focus = focus.clone();
-        let Some((block, body, selection)) = live_match(parsed, hit) else {
+        let note = self.doc.read(cx).editor.read(cx).value();
+        let place = self.ends.range_read(&note, hit);
+        let Some((block, body, selection)) = live_match(parsed, &place) else {
             let hint = self.doc.read(cx).find_source_hint(hit, cx);
             self.request_find(None, focus, cx);
             self.find_reveal = Some(FindReveal::Source(hint));

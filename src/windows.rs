@@ -1146,6 +1146,24 @@ pub(crate) fn observe_window_closed(cx: &mut App) {
     .detach();
 }
 
+/// The system can end the app without `quit`: from the Dock, at a logout and for an update.
+pub(crate) fn save_at_exit(cx: &mut App) {
+    cx.on_app_quit(|cx| {
+        let records = cx.global::<WindowManager>().records.clone();
+        for record in records {
+            let _ = record.window.update(cx, |_, window, cx| {
+                record.workspace.update(cx, |workspace, cx| {
+                    workspace.commit_settings_text(window, cx);
+                    workspace.write_open_cells(window, cx);
+                    let _ = workspace.save_all(cx);
+                })
+            });
+        }
+        async {}
+    })
+    .detach();
+}
+
 pub(crate) fn quit(cx: &mut App) {
     let records = cx
         .try_global::<WindowManager>()
@@ -1163,16 +1181,21 @@ pub(crate) fn quit(cx: &mut App) {
     for record in &records {
         let result = record.window.update(cx, |_, window, cx| {
             record.workspace.update(cx, |workspace, cx| {
-                let saved = workspace.save_all(cx).is_ok();
+                let written = workspace.write_open_cells(window, cx);
+                let saved = written && workspace.save_all(cx).is_ok();
                 if !saved {
-                    workspace.note_problem(
-                        workspace.tr(
-                            "Could not save before quitting.",
-                            "Kunne ikke lagre før avslutning.",
-                        ),
-                        cx,
-                    );
-                    workspace.focus_workspace(window, cx);
+                    // A cell that could not be written has said why, and
+                    // keeps the keyboard and its text.
+                    if written {
+                        workspace.note_problem(
+                            workspace.tr(
+                                "Could not save before quitting.",
+                                "Kunne ikke lagre før avslutning.",
+                            ),
+                            cx,
+                        );
+                        workspace.focus_workspace(window, cx);
+                    }
                     window.activate_window();
                 } else {
                     workspace.persist_tabs(cx);

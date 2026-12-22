@@ -961,6 +961,10 @@ fn normalize_list_property(mapping: &mut Mapping, name: &str) {
 }
 
 pub fn merge_text(target: &str, source: &str, order: MergeOrder) -> Result<String, ComposeError> {
+    use crate::line_ends::LineEnds;
+    let ends = LineEnds::of(target);
+    let target = &*ends.read(target);
+    let source = &*LineEnds::of(source).read(source);
     let (mut target_map, target_body) = frontmatter(target)?;
     let (mut source_map, source_body) = frontmatter(source)?;
     validate_merge_anchors(target_body, source_body)?;
@@ -979,14 +983,15 @@ pub fn merge_text(target: &str, source: &str, order: MergeOrder) -> Result<Strin
         second.trim_start_matches(['\r', '\n'])
     );
     if target_map.is_empty() {
-        return Ok(body);
+        return Ok(ends.write(&body).into_owned());
     }
     let yaml = serde_yaml::to_string(&target_map).map_err(|_| ComposeError::InvalidFrontmatter)?;
-    Ok(format!(
+    let merged = format!(
         "---\n{}---\n\n{}",
         yaml,
         body.trim_start_matches(['\r', '\n'])
-    ))
+    );
+    Ok(ends.write(&merged).into_owned())
 }
 
 #[cfg(test)]
@@ -1040,6 +1045,28 @@ mod tests {
             merge_text(target, "---\na: [\n---\n", MergeOrder::Append),
             Err(ComposeError::InvalidFrontmatter)
         );
+    }
+
+    #[test]
+    fn a_merged_note_has_the_line_breaks_of_the_note_it_is_put_in() {
+        for (target, source, now) in [
+            ("A\r\n", "B\nC\n", "A\r\n\r\nB\r\nC\r\n"),
+            ("A\n", "B\r\nC\r\n", "A\n\nB\nC\n"),
+            (
+                "---\r\ntags: x\r\n---\r\nA\r\n",
+                "B\n",
+                "---\r\ntags:\r\n- x\r\n---\r\n\r\nA\r\n\r\nB\r\n",
+            ),
+            // The same footnote in both is no conflict.
+            (
+                "A[^a].\r\n\r\n[^a]: One\r\n    two.\r\n",
+                "B[^a].\n\n[^a]: One\n    two.\n",
+                "A[^a].\r\n\r\n[^a]: One\r\n    two.\r\n\r\nB[^a].\r\n\r\n[^a]: One\r\n    two.\r\n",
+            ),
+        ] {
+            let merged = merge_text(target, source, MergeOrder::Append).unwrap();
+            assert_eq!(merged, now);
+        }
     }
 
     #[test]

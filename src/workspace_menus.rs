@@ -159,6 +159,7 @@ impl Workspace {
         let theme = cx.theme();
         let view = cx.entity();
         Button::new(id)
+            .debug_selector(move || id.into())
             .ghost()
             .accessibility_label(format!(
                 "{} · {name}",
@@ -189,6 +190,7 @@ impl Workspace {
                     .when(named, |row| {
                         row.child(
                             div()
+                                .debug_selector(|| "vault-name".into())
                                 .min_w_0()
                                 .max_w(px(220.))
                                 .truncate()

@@ -297,6 +297,7 @@ impl LiveView {
         }
         let doc = self.doc.read(cx);
         let editor = doc.editor.clone();
+        let range = self.ends.range_in_note(&self.last_doc_text, &range);
         if editor.read(cx).selected_range() != range {
             editor.update(cx, |ed, cx| ed.set_selected_range(range, cx));
         }
