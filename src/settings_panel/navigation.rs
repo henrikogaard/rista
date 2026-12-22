@@ -729,7 +729,8 @@ impl SettingsView {
                             ),
                     );
                 }
-                if matches!(page, Target::Category(_)) {
+                // Toolbars is a category with one page of the same name.
+                if page.label(language) == category.label(language) {
                     title = title.child(heading(category.label(language).into()));
                 } else {
                     title = title
