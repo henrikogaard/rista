@@ -7,7 +7,10 @@
 - Fixed: in Live, typing could overwrite other text in the note after a sync service or another program had changed the open file. Rísta wrote the paragraph back where it used to be. This was also in 0.6.0 and 0.7.0. If a note lost text this way, open **Page history** and restore the version before it.
 - The insertion point, the selection and the scroll position stay where you were when the open note is reloaded. Before, they jumped to the top.
 - A table cell you are writing in goes with its row when a row is added above it. If the row itself changed, what you typed is not written over it, and a message says so.
-- Editing a property, a database cell or all properties no longer replaces what another program wrote to them meanwhile. A menu on a table or a database asks you to try again when the rows or views have moved since it opened. When the properties of a note can't be read, for example because of a merge conflict, setting one no longer removes the others.
+- Editing a property, a database cell or all properties no longer replaces what another program wrote to them meanwhile. A menu on a table or a database asks you to try again when the rows or views have moved since it opened.
+- Setting a property changes only the lines of that property. Before, all of them were written anew: comments were lost, `1.10` became `1.1`, and a template with `{{date}}` could lose its whole block. When the properties can't be read, for example because of a merge conflict, nothing is written and a message says so.
+- What you type in a property stays as typed. `Sprint #3` was cut to `Sprint`, and a link in brackets became a list. A canvas or a database no longer gets a property written into its file.
+- Fixed: renaming a tag that is written in quotes, as in `tags: ["#work"]`, could damage the properties of every note that used it.
 - **Saving paused** goes away once you have chosen a version. When a `rista:` link asks to add text to a note, you see the text before you agree.
 
 ### Settings beside the note
@@ -38,6 +41,7 @@
 - Windows: publishing also stops when text names the vault's own folder in quotes or brackets, as on a Mac. Web page names for notes in folders are the same on every system.
 - Windows: Rísta has its icon and name in the Start menu, the taskbar, **Open with** and **Installed apps**. **Open in default app** works for pictures, and a new window no longer begins above the screen.
 - The Linux package says how much space it needs, and removing Rísta on Windows leaves no empty registry keys.
+- Mac: `à`, `è` and other letters that start with a dead key can be typed in Source and Split. The key wrote a pair of backticks.
 - Fixed on every system: a wide picture in Live fits the text column, and links in the paragraph you are writing take the colours of a theme you switch to.
 - Fixed on every system: text files other than notes open in the fixed-width font. A link to a note on a board card opens the note, and a tag in a folder's introduction searches for it.
 

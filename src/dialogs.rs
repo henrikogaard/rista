@@ -624,9 +624,11 @@ fn with_hidden_named(text: &str) -> String {
         let hidden = c.is_control() && !matches!(c, '\n' | '\t')
             || matches!(
                 c,
-                '\u{ad}' | '\u{61c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{feff}'
-                    | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}'
-                    | '\u{e0000}'..='\u{e007f}'
+                '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}'
+                    | '\u{180b}'..='\u{180f}' | '\u{200b}' | '\u{200e}' | '\u{200f}'
+                    | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}'
+                    | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}'
+                    | '\u{e0000}'..='\u{e0fff}'
             );
         if hidden {
             out.push_str(&format!("[U+{:04X}]", u32::from(c)));
@@ -808,8 +810,8 @@ mod tests {
         let plain = "Blå øy 東京 👩‍👩‍👧\n\t- [ ] *One*";
         assert_eq!(with_hidden_named(plain), plain);
         assert_eq!(
-            with_hidden_named("a\u{202e}b\u{200b}c\rd\u{1b}e\u{e0041}"),
-            "a[U+202E]b[U+200B]c[U+000D]d[U+001B]e[U+E0041]"
+            with_hidden_named("a\u{202e}b\u{200b}c\rd\u{1b}e\u{e0041}f\u{e0149}"),
+            "a[U+202E]b[U+200B]c[U+000D]d[U+001B]e[U+E0041]f[U+E0149]"
         );
     }
 

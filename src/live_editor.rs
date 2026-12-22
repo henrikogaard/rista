@@ -1075,14 +1075,14 @@ impl LiveView {
             window,
             |this, _, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::Change) {
-                    this.follow_document(window, cx);
+                    this.follow_document(false, window, cx);
                 }
             },
         );
         // The source editor says nothing when a whole new text is loaded.
         let reload_sub = cx.subscribe_in(&doc, window, |this, _, event, window, cx| {
-            if matches!(event, crate::document::DocumentEvent::Reloaded) {
-                this.follow_document(window, cx);
+            if let crate::document::DocumentEvent::Reloaded { from_top } = event {
+                this.follow_document(*from_top, window, cx);
             }
         });
 
@@ -1139,8 +1139,9 @@ impl LiveView {
     }
 
     /// The note's text is not what this view last read: find the block being
-    /// edited again, because its place in the text may have moved.
-    fn follow_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// edited again, because its place in the text may have moved. `from_top`
+    /// says that the caret stood before all text until now.
+    fn follow_document(&mut self, from_top: bool, window: &mut Window, cx: &mut Context<Self>) {
         let editor = self.doc.read(cx).editor.clone();
         let current = editor.read(cx).value().to_string();
         if current == self.last_doc_text {
@@ -1149,7 +1150,16 @@ impl LiveView {
         }
         self.update_document_text(current);
         // Nobody has put the caret anywhere yet, so there is no place to keep.
-        let untouched = self.is_untouched(cx);
+        let in_source = editor.read(cx).focus_handle(cx).is_focused(window);
+        let untouched =
+            !in_source && self.active_range.is_none() && (from_top || self.is_untouched(cx));
+        if untouched {
+            editor.update(cx, |editor, cx| {
+                if editor.selected_range() != (0..0) {
+                    editor.set_selected_range(0..0, cx);
+                }
+            });
+        }
         let focused = self
             .block_editor
             .read(cx)
@@ -1494,8 +1504,16 @@ impl LiveView {
         } else {
             serialized.clone()
         };
-        let written = self.write_doc_range(range, to_write, window, cx);
-        self.active_range = Some(written.start..(written.start + serialized.len()));
+        let lead = if range.is_empty()
+            && crate::properties::ends_properties(&self.last_doc_text, range.start)
+        {
+            "\n"
+        } else {
+            ""
+        };
+        let written = self.write_doc_range(range, format!("{lead}{to_write}"), window, cx);
+        let start = written.start + lead.len();
+        self.active_range = Some(start..start + serialized.len());
         self.refresh_block_decorations(cx);
         cx.notify();
     }

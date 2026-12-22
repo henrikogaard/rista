@@ -20,7 +20,7 @@ const CHOICE_CHARS: usize = 40;
 
 /// How a cell is edited and what its text is written back as.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub(super) enum CellKind {
+pub(crate) enum CellKind {
     /// Text that stays text, whatever it looks like.
     Text,
     /// A cell with no value yet: what is typed decides the type.
@@ -96,7 +96,7 @@ enum Start {
 /// Whether a value can be shown as one line of text and written back the
 /// same. Line breaks, a mapping, a list in a list, and a list value that
 /// would come back split in two or as another type are left to the note.
-fn fits_a_field(value: &Value) -> bool {
+pub(crate) fn fits_a_field(value: &Value) -> bool {
     let one_line = |text: &str| !text.contains(['\n', '\r']);
     match value {
         Value::Null | Value::Bool(_) | Value::Number(_) => true,
@@ -111,6 +111,16 @@ fn fits_a_field(value: &Value) -> bool {
             _ => false,
         }),
         Value::Mapping(_) | Value::Tagged(_) => false,
+    }
+}
+
+/// How a value in a dialog is written back. Text that looks like a number
+/// stays text.
+pub(crate) fn typed_kind(value: Option<&Value>) -> CellKind {
+    match value {
+        Some(Value::Sequence(_)) => CellKind::List,
+        Some(Value::String(text)) if !matches!(scalar(text), Value::String(_)) => CellKind::Text,
+        _ => CellKind::Open,
     }
 }
 
@@ -191,7 +201,7 @@ fn plain_number(text: &str) -> bool {
 
 /// The value a field's text is written as. An empty field clears the
 /// property.
-fn typed(kind: CellKind, text: &str) -> Value {
+pub(crate) fn typed(kind: CellKind, text: &str) -> Value {
     let text = text.trim();
     if text.is_empty() {
         return Value::Null;
@@ -421,6 +431,18 @@ impl BaseView {
         workspace.update(cx, |ws, cx| {
             ws.hide_peek(&crate::app::PeekKind::Note(at.path.clone()), cx)
         });
+        if !crate::folder::home::is_note(&at.path) {
+            if clicked {
+                workspace.update(cx, |ws, cx| {
+                    ws.note_status(
+                        ws.language()
+                            .text("Only notes have properties", "Bare notater har egenskaper"),
+                        cx,
+                    )
+                });
+            }
+            return false;
+        }
         let value = self.cell_value(&at, cx);
         let control = self
             .vault

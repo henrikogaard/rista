@@ -40,7 +40,12 @@ impl<'a> Assets<'a> {
             return None;
         }
         let base = url::Url::from_directory_path(self.directory).ok()?;
-        let local = crate::native_path::local_file(&base.join(target).ok()?)?;
+        // A vault on a share may read there, but a note can't name a server.
+        let url = base.join(target).ok()?;
+        if url.host_str() != base.host_str() {
+            return None;
+        }
+        let local = url.to_file_path().ok()?;
         if !matches!(
             crate::file_preview::extension(&local).as_str(),
             "png" | "jpg" | "jpeg" | "gif" | "webp"

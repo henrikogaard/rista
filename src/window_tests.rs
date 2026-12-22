@@ -264,6 +264,174 @@ fn an_untouched_note_in_live_keeps_its_properties_on_top(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
+fn an_untouched_note_in_live_waits_for_a_click_after_an_outside_change(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Text.\n");
+    start(&in_view(crate::settings::ViewMode::Live), cx);
+    let open = Open::new(&root, cx);
+    save_outside(&open, &root, "New.\nText.\n", cx);
+    cx.simulate_input(open.record.window, "x");
+    assert_eq!(open.text(cx), "New.\nText.\n");
+    let live = live(&open, cx);
+    assert!(live.read_with(cx, |live, cx| live.is_untouched(cx)));
+}
+
+#[gpui_kit::test]
+fn text_in_live_never_joins_the_line_that_ends_the_properties(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("---\ntags: a\n---");
+    start(&in_view(crate::settings::ViewMode::Live), cx);
+    let open = Open::new(&root, cx);
+    let mut drawn = VisualTestContext::from_window(open.record.window, cx);
+    let below = drawn.debug_bounds("live-column").unwrap();
+    drawn.simulate_click(below.center(), Default::default());
+    cx.simulate_input(open.record.window, "Hello");
+    assert_eq!(open.text(cx), "---\ntags: a\n---\nHello");
+}
+
+#[gpui_kit::test]
+fn a_selection_never_grows_over_what_another_program_wrote(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Intro.\n\nAlpha beta gamma.\n\nEnd.\n");
+    start(&in_view(crate::settings::ViewMode::Source), cx);
+    let open = Open::new(&root, cx);
+    open.update(cx, |_, window, cx| {
+        let editor = open.doc.read(cx).editor.clone();
+        editor.update(cx, |editor, cx| {
+            let start = editor.value().find("beta").unwrap();
+            let end = editor.value().find("End").unwrap();
+            editor.set_selected_range(start..end, cx);
+            editor.focus(window, cx);
+        })
+    });
+    let now = "Another program.\n\nIntro.\n\nAlpha beta delta.\n\nEnd.\n\nMore.\n";
+    save_outside(&open, &root, now, cx);
+    cx.simulate_input(open.record.window, "x");
+    assert_eq!(open.text(cx), now.replace("beta", "xbeta"));
+}
+
+#[gpui_kit::test]
+fn a_property_goes_into_the_unsaved_note_in_front(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("One line.\n");
+    start(&in_view(crate::settings::ViewMode::Source), cx);
+    let open = Open::new(&root, cx);
+    let mut notes = Vec::new();
+    for text in ["---\ndue: 5\n---\nOne", "---\ndue: 7\n---\nTwo"] {
+        open.update(cx, |ws, window, cx| {
+            let note = crate::document::InitialDocument::default();
+            ws.attach_document(note, false, window, cx);
+        });
+        let doc = open
+            .workspace
+            .read_with(cx, |ws, _| ws.active_doc().unwrap().clone());
+        open.update(cx, |_, window, cx| {
+            let editor = doc.read(cx).editor.clone();
+            editor.update(cx, |editor, cx| editor.set_value(text, window, cx));
+        });
+        notes.push(doc);
+    }
+    open.update(cx, |ws, window, cx| {
+        assert!(ws.write_note_property(PathBuf::new(), "status", "done".into(), window, cx));
+    });
+    let text = |ix: usize, cx: &mut TestAppContext| {
+        notes[ix].read_with(cx, |doc, cx| doc.editor.read(cx).value().to_string())
+    };
+    assert_eq!(text(0, cx), "---\ndue: 5\n---\nOne");
+    assert_eq!(text(1, cx), "---\ndue: 7\nstatus: done\n---\nTwo");
+}
+
+#[gpui_kit::test]
+fn only_a_note_gets_properties(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("One line.\n");
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    for name in ["Board.canvas", "Plan.base", "data.json"] {
+        let path = root.join(name);
+        std::fs::write(&path, "{}").unwrap();
+        open.update(cx, |ws, window, cx| {
+            assert!(!ws.write_note_property(path.clone(), "status", "done".into(), window, cx));
+        });
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}", "{name}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_property_typed_in_the_dialog_keeps_its_text(cx: &mut TestAppContext) {
+    let note = "---\ntitle: Sprint\nrelated: ['[[A]]', '[[B, last]]']\n---\nText.\n";
+    let (_folder, root) = vault(note);
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    let path = root.join("Note.md");
+    for (key, shown, typed, written) in [
+        ("title", "Sprint", "Sprint #3", "title: 'Sprint #3'"),
+        ("title", "Sprint #3", "Report: Q3", "title: 'Report: Q3'"),
+        ("title", "Report: Q3", "[[Ferry]]", "title: '[[Ferry]]'"),
+        ("title", "[[Ferry]]", "&x", "title: '&x'"),
+        (
+            "related",
+            "[[A]], [[B, last]]",
+            "[[A]], [[B, last]], [[C]]",
+            "related:\n- '[[A]]'\n- '[[B, last]]'\n- '[[C]]'",
+        ),
+    ] {
+        open.update(cx, |ws, window, cx| {
+            ws.show_cell_dialog(path.clone(), key.into(), "?".into(), window, cx);
+            assert_eq!(ws.cell_input.read(cx).value().as_ref(), shown);
+            let before = ws.note_property(&path, key, cx);
+            let field = ws.cell_input.clone();
+            field.update(cx, |field, cx| {
+                field.set_value(typed.to_owned(), window, cx)
+            });
+            ws.commit_cell_edit(path.clone(), key.into(), shown, before.as_ref(), window, cx)
+                .unwrap();
+        });
+        let text = open.text(cx);
+        assert!(text.contains(written), "{text}");
+        assert!(text.ends_with("---\nText.\n"), "{text}");
+    }
+}
+
+#[test]
+fn another_type_keeps_what_the_property_says() {
+    let value = |text: &str| serde_yaml::from_str::<serde_yaml::Value>(text).unwrap();
+    for (before, kind, after) in [
+        ("['[[A]]', '[[B]]']", "list", "['[[A]]', '[[B]]']"),
+        ("['[[A]]', '[[B]]']", "text", "'[[A]], [[B]]'"),
+        ("'Sprint #3'", "text", "'Sprint #3'"),
+        ("'Sprint #3'", "list", "['Sprint #3']"),
+        ("'5'", "number", "5"),
+        ("5", "text", "'5'"),
+        ("'true'", "checkbox", "true"),
+    ] {
+        let changed = super::coerce_property_value(value(before), kind);
+        assert_eq!(changed, value(after), "{before} as {kind}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_template_is_not_put_into_properties_that_cannot_take_it(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("");
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    let template = "---\nstatus: draft\n---\n## Notes\n";
+    for (note, expected) in [
+        (
+            "---\na: 1\n...\nText\n",
+            Some("---\na: 1\nstatus: draft\n...\n## Notes\nText\n"),
+        ),
+        ("---\n{a: 1}\n---\nText\n", None),
+        ("---\n<<<<<<< mine\na: 1\n=======\n---\nText\n", None),
+    ] {
+        open.update(cx, |_, window, cx| {
+            open.doc.update(cx, |doc, cx| {
+                let editor = doc.editor.clone();
+                editor.update(cx, |editor, cx| editor.set_value(note, window, cx));
+                let inserted = doc.insert_template(template, None, window, cx);
+                assert_eq!(inserted, expected.is_some());
+            })
+        });
+        assert_eq!(open.text(cx), expected.unwrap_or(note));
+    }
+}
+
+#[gpui_kit::test]
 fn a_property_is_not_written_into_a_block_that_cannot_be_read(cx: &mut TestAppContext) {
     let broken = "---\n<<<<<<< mine\ntags: [a]\n=======\ntags: [b]\n>>>>>>> theirs\n---\nText.\n";
     let (_folder, root) = vault(broken);

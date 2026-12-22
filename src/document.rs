@@ -153,8 +153,11 @@ pub enum DocumentEvent {
     /// Saved to disk.
     Saved,
     /// The text is another program's version. A view that keeps places in
-    /// the text must find them again before it writes.
-    Reloaded,
+    /// the text must find them again before it writes. `from_top` says that
+    /// the caret stood before all text, where a note opens.
+    Reloaded {
+        from_top: bool,
+    },
     /// A companion-file undo/redo could not be applied without overwriting
     /// changes made outside the composer.
     ComposerHistoryConflict,
@@ -2049,20 +2052,28 @@ impl Document {
     /// Template frontmatter merges into the note's (see
     /// `templater::merge_into`) and only the body goes in at the caret;
     /// `cursor` (an offset into `expanded`) marks where the caret lands.
+    /// `false`, with nothing inserted, when the note's own properties can't
+    /// take more.
     pub fn insert_template(
         &mut self,
         expanded: &str,
         cursor: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if self.is_canvas {
-            return;
+            return true;
         }
         self.caret_into_body(cx);
         self.editor.update(cx, |editor, cx| {
             let doc = editor.value().to_string();
             let (frontmatter, body) = crate::templater::merge_into(&doc, expanded);
+            if frontmatter
+                .as_ref()
+                .is_some_and(|edit| !crate::properties::keeps_properties(&doc, edit))
+            {
+                return false;
+            }
             // `body` is a suffix of `expanded`.
             let skipped = expanded.len() - body.len();
             let sel = editor.selected_range();
@@ -2080,7 +2091,8 @@ impl Document {
             if let Some(at) = cursor.and_then(|c| c.checked_sub(skipped)) {
                 editor.set_selected_range(start + at..start + at, cx);
             }
-        });
+            true
+        })
     }
 
     /// Replace the note's YAML frontmatter block. `body` is YAML source
@@ -2095,29 +2107,40 @@ impl Document {
         if self.is_canvas {
             return;
         }
-        let text = self.editor.read(cx).value().to_string();
-        let span = crate::properties::frontmatter_span(&text);
-        self.editor.update(cx, |editor, cx| match (span, body) {
-            (Some(span), Some(body)) => {
-                let block = format!("---\n{}\n---\n", body.trim_end_matches('\n'));
-                editor.set_selected_range(span, cx);
-                editor.replace(block, window, cx);
-            }
-            (Some(mut span), None) => {
-                // Removing everything — also swallow a following blank line
-                // so the note doesn't gain a leading empty line.
-                if text[span.end..].starts_with('\n') {
-                    span.end += 1;
+        self.editor.update(cx, |editor, cx| {
+            let (range, block) = crate::properties::block_edit(&editor.value(), body.as_deref());
+            editor.set_selected_range(range, cx);
+            editor.replace(block, window, cx);
+        });
+    }
+
+    /// Makes the note `now`, which differs only in its properties. One undo
+    /// step, and the caret stays in its text.
+    pub(crate) fn change_properties(
+        &mut self,
+        now: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_canvas {
+            return;
+        }
+        self.editor.update(cx, |editor, cx| {
+            let Some((range, new)) = crate::vim::diff_range(&editor.value(), now) else {
+                return;
+            };
+            let moved = |at: usize| {
+                if at >= range.end {
+                    at - range.len() + new.len()
+                } else {
+                    at.min(range.start)
                 }
-                editor.set_selected_range(span, cx);
-                editor.replace("", window, cx);
-            }
-            (None, Some(body)) => {
-                let block = format!("---\n{}\n---\n\n", body.trim_end_matches('\n'));
-                editor.set_selected_range(0..0, cx);
-                editor.replace(block, window, cx);
-            }
-            (None, None) => {}
+            };
+            let selection = editor.selected_range();
+            let (start, end) = (moved(selection.start), moved(selection.end));
+            editor.set_selected_range(range.clone(), cx);
+            editor.replace(new.clone(), window, cx);
+            editor.set_selected_range(start..end, cx);
         });
     }
 
@@ -2802,22 +2825,26 @@ impl Document {
         self.reloading = true;
         self.vim_internal_text = None;
         self.vim_insert_keystroke_pending = false;
-        self.editor.update(cx, |editor, cx| {
+        let from_top = self.editor.update(cx, |editor, cx| {
             // The editor starts over with a new text. Stay where the writer was.
             let selection = editor.selected_range();
-            let [start, end] = [selection.start, selection.end]
-                .map(|at| same_place(&editor.value(), &content, at));
+            let old = editor.value();
+            let [start, end] =
+                [selection.start, selection.end].map(|at| same_place(&old, &content, at));
+            // The next key replaces what is selected, so it must be the same.
+            let same = start <= end && content[start..end] == old[selection.clone()];
             let scroll = editor.scroll_offset();
             editor.set_value(content, window, cx);
-            editor.set_selected_range(start..end.max(start), cx);
+            editor.set_selected_range(start..if same { end } else { start }, cx);
             editor.set_scroll_offset(scroll, cx);
+            selection == (0..0)
         });
         self.vim.reset(self.editor.read(cx).cursor());
         // Its rows name places in the text that was.
         self.completion_menu.update(cx, |menu, cx| {
             menu.dismiss(cx);
         });
-        cx.emit(DocumentEvent::Reloaded);
+        cx.emit(DocumentEvent::Reloaded { from_top });
         cx.emit(DocumentEvent::Selection);
         self.reloading = false;
         self.disk_bytes = Some(bytes);
@@ -3476,9 +3503,16 @@ impl Document {
             return;
         }
         self.caret_into_body(cx);
-        let text = text.into();
-        self.editor
-            .update(cx, |editor, cx| editor.insert(text, window, cx));
+        let mut text = text.into();
+        self.editor.update(cx, |editor, cx| {
+            let selection = editor.selected_range();
+            if selection.is_empty()
+                && crate::properties::ends_properties(&editor.value(), selection.start)
+            {
+                text = format!("\n{text}").into();
+            }
+            editor.insert(text, window, cx)
+        });
     }
 
     /// Move an untouched caret from above the properties to the first line of
@@ -5164,76 +5198,99 @@ pub fn build_conflict_diff(label: &str, disk: &str, local: &str) -> ConflictDiff
 }
 
 /// Where a place in `old` is in `new`, another program's version of the note.
-/// What the two share at the start and at the end holds it. Between those it
-/// stays in its line if that line is still there, and else as near as it can.
+/// It stays in its line. If that line is not there any more, or can't be told
+/// from others like it, the place goes with the text above it.
 fn same_place(old: &str, new: &str, at: usize) -> usize {
-    found_place(old, new, at).0
+    let (place, certain) = found_place(old, new, at);
+    if certain {
+        return place;
+    }
+    let line_start = |text: &str, at: usize| text[..at].rfind('\n').map_or(0, |end| end + 1);
+    let start = line_start(old, at);
+    let mut above = start;
+    let anchor = (1..=20).find_map(|lines| {
+        above = line_start(old, above.checked_sub(1)?);
+        let (place, certain) = found_place(old, new, above);
+        let blank = old[above..].split('\n').next()?.trim().is_empty();
+        (certain && !blank).then_some((place, lines))
+    });
+    let Some((mut beside, lines)) = anchor else {
+        return place;
+    };
+    for _ in 0..lines {
+        match new[beside..].find('\n') {
+            Some(end) => beside += end + 1,
+            None => return place,
+        }
+    }
+    let length = new[beside..].find('\n').unwrap_or(new.len() - beside);
+    if (beside..=beside + length).contains(&place) {
+        return place;
+    }
+    new.floor_char_boundary(beside + (at - start).min(length))
 }
 
-/// As [`same_place`], and whether it is that place for certain. Equal lines
-/// are told apart by their order and the text above them. The order says
-/// nothing once their number changed.
+/// As [`same_place`], and whether it is that place for certain.
 fn found_place(old: &str, new: &str, at: usize) -> (usize, bool) {
     fn shared(a: impl Iterator<Item = u8>, b: impl Iterator<Item = u8>) -> usize {
         a.zip(b).take_while(|(a, b)| a == b).count()
     }
-    let head = shared(old.bytes(), new.bytes());
-    let head = old.floor_char_boundary(head);
+    let begins_line = |text: &str| text.is_empty() || text.ends_with('\n');
+    let head = old.floor_char_boundary(shared(old.bytes(), new.bytes()));
     let (old_rest, new_rest) = (&old[head..], &new[head..]);
     let tail = shared(old_rest.bytes().rev(), new_rest.bytes().rev());
-    let tail = old_rest.len() - old_rest.ceil_char_boundary(old_rest.len() - tail);
+    let tail_start = old.ceil_char_boundary(old.len() - tail);
     let from_end = |at: usize| new.len() - (old.len() - at);
+    let start = old[..at].rfind('\n').map_or(0, |end| end + 1);
 
     // Whole lines first: a line can begin or end as its new neighbour does.
     let whole_head = old[..head].rfind('\n').map_or(0, |end| end + 1);
-    let begins_line = |text: &str| text.is_empty() || text.ends_with('\n');
-    let tail_start = old.len() - tail;
-    let whole_tail = if begins_line(&old[..tail_start]) && begins_line(&new[..new.len() - tail]) {
+    if at < whole_head {
+        // An entry like the first one, added above it, shares its start with
+        // it and leaves it at the end.
+        let ends = shared(old.bytes().rev(), new.bytes().rev());
+        let either = old.len() != new.len()
+            && start >= old.len() - ends
+            && begins_line(&new[..from_end(start)])
+            && !new.starts_with(old);
+        return (at, !either);
+    }
+    let whole_tail = if begins_line(&old[..tail_start]) && begins_line(&new[..from_end(tail_start)])
+    {
         tail_start
     } else {
-        old[tail_start..]
-            .find('\n')
-            .map_or(old.len(), |end| tail_start + end + 1)
+        let line = old[tail_start..].find('\n');
+        line.map_or(old.len(), |end| tail_start + end + 1)
     };
-    if at < whole_head {
-        return (at, true);
-    }
     if at >= whole_tail && whole_tail < old.len() {
         return (from_end(at), true);
     }
-    let start = old[..at].rfind('\n').map_or(0, |end| end + 1);
+
     let line = old[start..].split('\n').next().unwrap_or_default();
-    let equal_lines = |text: &str| -> Vec<usize> {
-        let mut next = 0;
-        text.split('\n')
-            .filter_map(|candidate| {
-                let start = next;
-                next += candidate.len() + 1;
-                (candidate == line && !line.trim().is_empty()).then_some(start)
-            })
-            .collect()
-    };
-    let above = |text: &str, place: usize| {
-        let mut lines = text[..place].lines().rev();
-        lines
-            .find(|line| !line.trim().is_empty())
-            .map(str::to_owned)
-    };
-    let (before, now) = (equal_lines(old), equal_lines(new));
+    let (before, now) = like_lines(old, new, line);
+    // Equal lines are told apart by the text around them, and then by order.
     let in_order = before
         .iter()
-        .position(|&place| place == start)
-        .filter(|_| before.len() == now.len())
-        .map(|order| now[order])
-        .filter(|&place| now.len() == 1 || above(old, start) == above(new, place));
+        .find(|(place, _)| *place == start)
+        .and_then(|(_, beside)| {
+            let alike = |places: &[(usize, _)]| -> Vec<usize> {
+                let alike = places.iter().filter(|(_, other)| other == beside);
+                alike.map(|(place, _)| *place).collect()
+            };
+            let (before, now) = (alike(&before), alike(&now));
+            let order = before.iter().position(|&place| place == start)?;
+            (before.len() == now.len()).then(|| now[order])
+        });
     if let Some(place) = in_order {
         return (place + (at - start), true);
     }
-
-    let nearest = now.into_iter().min_by_key(|place| place.abs_diff(start));
+    let nearest = now
+        .iter()
+        .map(|(place, _)| *place)
+        .min_by_key(|place| place.abs_diff(start));
     let place = if at <= head {
         at
-    } else if at >= old.len() - tail {
+    } else if at >= tail_start {
         from_end(at)
     } else if let Some(place) = nearest {
         place + (at - start)
@@ -5241,6 +5298,48 @@ fn found_place(old: &str, new: &str, at: usize) -> (usize, bool) {
         new.floor_char_boundary(at.min(new.len() - tail))
     };
     (place, false)
+}
+
+/// Where a line stands, and the nearest lines above and below it that both
+/// texts have once.
+type LinePlace<'a> = (usize, [Option<&'a str>; 2]);
+
+/// Every line in both texts that reads as `line`. None for an empty line.
+fn like_lines<'a>(
+    old: &'a str,
+    new: &'a str,
+    line: &str,
+) -> (Vec<LinePlace<'a>>, Vec<LinePlace<'a>>) {
+    if line.trim().is_empty() {
+        return Default::default();
+    }
+    let mut times = std::collections::HashMap::<&str, [usize; 2]>::new();
+    for (ix, text) in [old, new].into_iter().enumerate() {
+        for line in text.split('\n') {
+            times.entry(line).or_default()[ix] += 1;
+        }
+    }
+    let once = |line: &str| !line.trim().is_empty() && times.get(line) == Some(&[1, 1]);
+    let alone = once(line);
+    let places = |text: &'a str| {
+        let mut found: Vec<LinePlace<'a>> = Vec::new();
+        let (mut next, mut above, mut open) = (0, None, 0);
+        for candidate in text.split('\n') {
+            let start = next;
+            next += candidate.len() + 1;
+            if candidate == line {
+                found.push((start, [above, None]));
+            } else if !alone && once(candidate) {
+                above = Some(candidate);
+                for (_, beside) in &mut found[open..] {
+                    beside[1] = above;
+                }
+                open = found.len();
+            }
+        }
+        found
+    };
+    (places(old), places(new))
 }
 
 /// The number of the line in `new` that is line `line` of `old`, counted
@@ -5589,8 +5688,52 @@ mod tests {
         // As many as before, but one went and another came.
         let old = "Mon\n- Notes:\nTue\n- Notes:\nWed\n";
         let new = "Mon.\nTue\n- Notes:\nWed\n- Notes:\nThu\n";
-        assert_eq!(same_line(old, new, 4), None);
+        assert_eq!(same_line(old, new, 4), Some(3));
         assert_eq!(same_line(old, new, 3), Some(2));
+        let day = |day: &str, rows: &[&str]| {
+            let rows: String = rows.iter().map(|row| format!("| {row} |\n")).collect();
+            format!("## {day}\n### Tasks\n| Task |\n| --- |\n|  |\n{rows}")
+        };
+        let (tue, wed) = (day("Tue", &["a", "b", "c", "d"]), day("Wed", &["e"]));
+        let old = day("Mon", &["f"]) + &tue + &wed;
+        let new = tue + &wed + &day("Thu", &["g"]);
+        for line in 7..=15 {
+            assert_eq!(same_line(&old, &new, line), Some(line - 6), "{line}");
+        }
+
+        // The same template again above it: this row, or the new one?
+        let entry = |text: &str| format!("## Meeting\n\n| Who |\n| --- |\n|  |\n\n{text}\n");
+        let old = format!("# Log\n\n{}", entry("Al called."));
+        let new = format!("# Log\n\n{}\n{}", entry("Bo called."), entry("Al called."));
+        assert_eq!(same_line(&old, &new, 7), None);
+        let below = format!("{old}\n{}", entry("Bo called."));
+        assert_eq!(same_line(&old, &below, 7), Some(7));
+    }
+
+    #[test]
+    fn a_place_in_a_line_that_is_gone_goes_with_the_text_above() {
+        let moved = |old: &str, new: &str| {
+            let at = old.find('|').unwrap();
+            let mut shown = new.to_owned();
+            shown.insert(same_place(&old.replace('|', ""), new, at), '|');
+            shown
+        };
+        // An empty line, with lines added on both sides.
+        assert_eq!(
+            moved(
+                "# Day\n\nIdea one.\n\n|\n\n## Log\n- a\n",
+                "# Day\n\nSome idea added.\n\nIdea one.\n\n\n\n## Log\n- a\n- b\n"
+            ),
+            "# Day\n\nSome idea added.\n\nIdea one.\n\n|\n\n## Log\n- a\n- b\n"
+        );
+        // A line that changed itself.
+        assert_eq!(
+            moved(
+                "Intro.\n\nAlpha |beta gamma.\n\nEnd.\n",
+                "Another program.\n\nIntro.\n\nAlpha beta delta.\n\nEnd.\n\nMore.\n"
+            ),
+            "Another program.\n\nIntro.\n\nAlpha |beta delta.\n\nEnd.\n\nMore.\n"
+        );
     }
 
     #[test]

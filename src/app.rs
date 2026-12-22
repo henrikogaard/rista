@@ -3281,6 +3281,8 @@ impl Workspace {
         let workspace = cx.weak_entity();
         cx.intercept_keystrokes(move |event, _, cx| {
             let typed = event.keystroke.key_char.clone();
+            #[cfg(target_os = "macos")]
+            let typed = typed.filter(|_| !dead_key());
             let _ = workspace.update(cx, |ws, _| ws.typed = typed);
         })
     }
@@ -3834,7 +3836,7 @@ impl Workspace {
                     cx.notify();
                 }
                 DocumentEvent::Selection => this.source_position(changed_doc, false, cx),
-                DocumentEvent::Reloaded => {}
+                DocumentEvent::Reloaded { from_top: _ } => {}
                 DocumentEvent::Statistics => cx.notify(),
                 DocumentEvent::ComposerHistoryConflict => {
                     this.note_problem(
@@ -10340,10 +10342,24 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let before = self.note_property(&path, &prop, cx);
+        if before
+            .as_ref()
+            .is_some_and(|value| !crate::bases::fits_a_field(value))
+        {
+            self.note_status(
+                self.settings.language.pick(
+                    format!("{prop} has several lines or parts. Change it in the note."),
+                    format!("{prop} har flere linjer eller deler. Endre det i notatet."),
+                ),
+                cx,
+            );
+            return;
+        }
+        let current = before.as_ref().map_or(current, properties::display_value);
         let input = self.cell_input.clone();
         input.update(cx, |input, cx| input.set_value(current, window, cx));
         let opened = input.read(cx).value().trim().to_string();
-        let before = self.note_property(&path, &prop, cx);
         let view = cx.entity();
         let title = format!("{} {prop}", self.tr("Edit", "Rediger"));
 
@@ -10405,11 +10421,10 @@ impl Workspace {
                 )
                 .into());
         }
-        // Parse as YAML so `2`, `true`, `[a, b]` land with their real
-        // types; anything else (incl. `a, b`) stays a plain string.
-        // Empty input clears the property.
-        let value = serde_yaml::from_str::<serde_yaml::Value>(text)
-            .unwrap_or_else(|_| serde_yaml::Value::String(text.to_string()));
+        // `2`, `true` and `[a, b]` get their own types, and a list is typed
+        // with commas. All else is text, as in a database cell. An empty
+        // field clears the property.
+        let value = crate::bases::typed(crate::bases::typed_kind(before), text);
         self.set_note_property(path, &prop, value, window, cx);
         Ok(())
     }
@@ -10596,13 +10611,11 @@ impl Workspace {
         }
         let text = self.cell_input.read(cx).value().to_string();
         let text = text.trim();
-        // Empty writes a blank `key:` value — `body_with` treats
-        // YAML-null as "remove", which would make "add" a no-op.
+        // Null takes a property away, so one without a value is empty text.
         let value = if text.is_empty() {
             serde_yaml::Value::String(String::new())
         } else {
-            serde_yaml::from_str::<serde_yaml::Value>(text)
-                .unwrap_or_else(|_| serde_yaml::Value::String(text.to_string()))
+            crate::bases::typed(crate::bases::CellKind::Open, text)
         };
         if let Some(path) = self.active_doc().map(|d| d.read(cx).path.clone()) {
             self.set_note_property(path, &name, value, window, cx);
@@ -10651,8 +10664,7 @@ impl Workspace {
                             let Some(value) = this.note_property(&path, &key, cx) else {
                                 return;
                             };
-                            let edit = crate::preview::prop_edit_text(&value);
-                            let value = coerce_property_value(&edit, kind);
+                            let value = coerce_property_value(value, kind);
                             this.set_note_property(path, &key, value, window, cx);
                         });
                     }),
@@ -11128,10 +11140,15 @@ impl Workspace {
                     );
                     return;
                 }
-                doc.update(cx, |doc, cx| {
+                let inserted = doc.update(cx, |doc, cx| {
                     doc.insert_template(&expanded.text, expanded.cursor, window, cx)
                 });
-                this.warn_unsupported(&expanded, cx);
+                if inserted {
+                    this.warn_unsupported(&expanded, cx);
+                } else {
+                    let language = this.settings.language;
+                    this.note_problem(properties::unreadable_message(language), cx);
+                }
             },
             window,
             cx,
@@ -11734,10 +11751,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let closed = !self.docs.iter().any(|d| d.entity.read(cx).path == path);
+        let closed = self.doc_at(&path, cx).is_none();
         if !self.write_note_property(path.clone(), key, value, window, cx) {
             let language = self.settings.language;
             let problem = match self.note_text(&path, cx) {
+                _ if !path.as_os_str().is_empty() && !crate::folder::home::is_note(&path) => {
+                    language
+                        .text("Only notes have properties", "Bare notater har egenskaper")
+                        .to_owned()
+                }
                 Some(text) if crate::properties::unreadable(&text) => {
                     crate::properties::unreadable_message(language).to_owned()
                 }
@@ -11768,37 +11790,40 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self
-            .note_text(&path, cx)
-            .is_some_and(|text| crate::properties::unreadable(&text))
-        {
+        // A board lists canvases and databases too. They have no properties.
+        if !path.as_os_str().is_empty() && !crate::folder::home::is_note(&path) {
             return false;
         }
-        if let Some(doc) = self
-            .docs
-            .iter()
-            .find(|d| d.entity.read(cx).path == path)
-            .map(|d| d.entity.clone())
-        {
-            doc.update(cx, |doc, cx| {
-                let text = doc.editor.read(cx).value().to_string();
-                let body = crate::properties::body_with(&text, key, value);
-                doc.set_properties(body, window, cx);
-            });
-            return true;
-        }
-        let Ok(text) = std::fs::read_to_string(&path) else {
+        let Some(mut text) = self.note_text(&path, cx) else {
             return false;
         };
-        let body = crate::properties::body_with(&text, key, value);
-        std::fs::write(&path, crate::properties::splice_frontmatter(&text, body)).is_ok()
+        let to = (!value.is_null()).then_some((key, &value));
+        let Some((range, new)) = crate::properties::property_edit(&text, key, to) else {
+            return false;
+        };
+        text.replace_range(range, &new);
+        if let Some(doc) = self.doc_at(&path, cx) {
+            doc.update(cx, |doc, cx| doc.change_properties(&text, window, cx));
+            return true;
+        }
+        std::fs::write(&path, text).is_ok()
+    }
+
+    /// The open note at `path`. Notes without a file all have the same empty
+    /// path, and then it is the one in front.
+    pub(crate) fn doc_at(&self, path: &Path, cx: &App) -> Option<Entity<Document>> {
+        if path.as_os_str().is_empty() {
+            return self.active_doc().cloned();
+        }
+        let tab = self.docs.iter().find(|d| d.entity.read(cx).path == path)?;
+        Some(tab.entity.clone())
     }
 
     /// A note's text as it stands: the editor's when the note is open,
     /// the file's otherwise.
     pub(crate) fn note_text(&self, path: &Path, cx: &App) -> Option<String> {
-        match self.docs.iter().find(|d| d.entity.read(cx).path == path) {
-            Some(doc) => Some(doc.entity.read(cx).editor.read(cx).value().to_string()),
+        match self.doc_at(path, cx) {
+            Some(doc) => Some(doc.read(cx).editor.read(cx).value().to_string()),
             None => std::fs::read_to_string(path).ok(),
         }
     }
@@ -17137,6 +17162,30 @@ fn reading_time(message: &str) -> std::time::Duration {
     std::time::Duration::from_secs(seconds.clamp(4, 12))
 }
 
+/// Whether the key being pressed is a dead key, such as `´` before `e`. GPUI
+/// reports the character it would give before a space.
+#[cfg(target_os = "macos")]
+fn dead_key() -> bool {
+    use objc2::{msg_send, rc::Retained, runtime::AnyObject, MainThreadMarker};
+    const KEY_DOWN: usize = 10;
+    let Some(main) = MainThreadMarker::new() else {
+        return false;
+    };
+    let app = objc2_app_kit::NSApplication::sharedApplication(main);
+    // SAFETY: on the main thread, and only a key event is asked for its text.
+    unsafe {
+        let event: Option<Retained<AnyObject>> = msg_send![&app, currentEvent];
+        event.is_some_and(|event| {
+            let kind: usize = msg_send![&event, type];
+            kind == KEY_DOWN && {
+                let typed: Option<Retained<objc2_foundation::NSString>> =
+                    msg_send![&event, characters];
+                typed.is_some_and(|typed| typed.is_empty())
+            }
+        })
+    }
+}
+
 fn is_note(path: &Path) -> bool {
     path.extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
@@ -17165,9 +17214,8 @@ fn renamed(path: &Path, typed: &str) -> Option<String> {
 
 /// The Properties strip type picker's coercion — the reference editor writes a
 /// typed YAML value when a property's type changes.
-fn coerce_property_value(edit: &str, kind: &str) -> serde_yaml::Value {
+fn coerce_property_value(v: serde_yaml::Value, kind: &str) -> serde_yaml::Value {
     use serde_yaml::Value as V;
-    let v = serde_yaml::from_str::<V>(edit).unwrap_or_else(|_| V::String(edit.to_string()));
     fn text_of(v: &V) -> String {
         match v {
             V::String(s) => s.clone(),
@@ -17206,11 +17254,10 @@ fn coerce_property_value(edit: &str, kind: &str) -> serde_yaml::Value {
         },
         "number" => match &v {
             V::Number(_) => v,
-            V::String(s) => s
-                .trim()
-                .parse::<f64>()
-                .map(serde_yaml::Value::from)
-                .unwrap_or_else(|_| V::from(0)),
+            V::String(s) => match crate::bases::typed(crate::bases::CellKind::Number, s) {
+                number @ V::Number(_) => number,
+                _ => s.trim().parse::<f64>().map_or(V::from(0), V::from),
+            },
             _ => V::from(0),
         },
         "checkbox" => match &v {

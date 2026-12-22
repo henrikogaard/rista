@@ -144,11 +144,7 @@ impl Workspace {
 
     fn table_doc(&self, cell: &TableCell, cx: &App) -> Option<Entity<Document>> {
         match &cell.path {
-            Some(path) => self
-                .docs
-                .iter()
-                .find(|doc| doc.entity.read(cx).path == *path)
-                .map(|doc| doc.entity.clone()),
+            Some(path) => self.doc_at(path, cx),
             None => self.active_doc().cloned(),
         }
     }

@@ -2714,8 +2714,11 @@ pub(crate) fn prop_edit_text(v: &serde_yaml::Value) -> String {
             let items = items
                 .iter()
                 .map(|item| match item {
-                    serde_yaml::Value::String(s) if s.contains(',') => {
-                        format!("{:?}", s)
+                    serde_yaml::Value::String(s)
+                        if s.contains([',', '[', ']', '{', '}'])
+                            || serde_yaml::from_str(s).ok().as_ref() != Some(item) =>
+                    {
+                        serde_json::to_string(s).unwrap_or_default()
                     }
                     other => prop_edit_text(other),
                 })
@@ -4861,6 +4864,7 @@ impl MarkdownPlugin for TranscludePlugin {
                     .cursor_pointer()
                     .child(embed.target.clone())
                     .on_click(move |ev, window, cx| {
+                        cx.stop_propagation();
                         let target = target.clone();
                         let _ = workspace.update(cx, |ws, cx| {
                             if ev.modifiers().secondary() {
@@ -4927,6 +4931,8 @@ impl MarkdownPlugin for TagLinkPlugin {
             .hover(|element| element.underline())
             .child(label)
             .on_click(move |_, window, cx| {
+                // Or the cell or callout around it would open to be edited.
+                cx.stop_propagation();
                 if let Some(workspace) = workspace.upgrade() {
                     crate::search::open_project_search_for(workspace, Some(&query), window, cx);
                 }
@@ -5056,6 +5062,7 @@ impl MarkdownPlugin for WikiLinkPlugin {
             .hover(move |d| d.text_decoration_color(color))
             .child(link.label.clone())
             .on_click(move |ev, window, cx| {
+                cx.stop_propagation();
                 let target = target.clone();
                 let source_path = source_path.clone();
                 let _ = workspace.update(cx, |ws, cx| {

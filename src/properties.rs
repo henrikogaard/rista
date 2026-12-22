@@ -86,34 +86,232 @@ pub(crate) fn unreadable_message(language: Language) -> &'static str {
     )
 }
 
-/// Whether a note begins with a properties block that can't be read, such as
-/// one with a merge conflict in it. Writing one property would drop the rest.
-pub(crate) fn unreadable(text: &str) -> bool {
-    frontmatter_yaml(text).is_some_and(|body| {
-        !matches!(
-            serde_yaml::from_str::<Value>(&body),
-            Ok(Value::Null | Value::Mapping(_))
-        )
-    })
+/// The lines between the delimiters of the properties block.
+pub(crate) fn yaml_range(text: &str) -> Option<Range<usize>> {
+    let block = &text[frontmatter_span(text)?];
+    Some(block.find('\n')? + 1..block.trim_end().rfind('\n')? + 1)
 }
 
-/// The frontmatter body of `text` with `key` set to `value` (`Null`
-/// removes the key), serialized back to YAML. `None` when the block
-/// would be left empty. Existing keys keep their order; new keys append.
-pub fn body_with(text: &str, key: &str, value: Value) -> Option<String> {
-    let mut map = Mapping::new();
-    for (k, v) in properties(text) {
-        map.insert(Value::String(k), v);
+/// The properties in the lines of a block. Empty lines and comments are none.
+pub(crate) fn yaml_mapping(raw: &str) -> Option<Mapping> {
+    match serde_yaml::from_str(raw).ok()? {
+        Value::Mapping(map) => Some(map),
+        Value::Null
+            if raw
+                .lines()
+                .all(|line| line.trim().is_empty() || line.trim_start().starts_with('#')) =>
+        {
+            Some(Mapping::new())
+        }
+        _ => None,
     }
-    if matches!(value, Value::Null) {
-        map.remove(Value::String(key.into()));
-    } else {
-        map.insert(Value::String(key.into()), value);
+}
+
+/// Every property of a note, also those with a number for a name.
+fn all_properties(text: &str) -> Mapping {
+    yaml_range(text)
+        .and_then(|range| yaml_mapping(&text[range]))
+        .unwrap_or_default()
+}
+
+/// Whether a note begins with a properties block that can't be read, such as
+/// one with a merge conflict in it, or one behind a byte order mark.
+pub(crate) fn unreadable(text: &str) -> bool {
+    match text.strip_prefix('\u{feff}') {
+        Some(text) => frontmatter_span(text).is_some(),
+        None => yaml_range(text).is_some_and(|range| yaml_mapping(&text[range]).is_none()),
     }
-    if map.is_empty() {
-        None
+}
+
+/// The line end a text uses.
+fn line_end(text: &str) -> &'static str {
+    let first = text.split_once('\n').map_or("", |(first, _)| first);
+    if first.ends_with('\r') {
+        "\r\n"
     } else {
-        serde_yaml::to_string(&map).ok()
+        "\n"
+    }
+}
+
+/// Where a value ends on its line. A `#` in quotes is data: a comment starts
+/// only where all before it reads as the expected value.
+pub(crate) fn value_end(raw: &str, value: &Value) -> Option<usize> {
+    raw.match_indices('#')
+        .map(|(i, _)| i)
+        .chain([raw.len()])
+        .find_map(|i| {
+            let prefix = raw[..i].trim_end();
+            (serde_yaml::from_str::<Value>(prefix).ok().as_ref() == Some(value))
+                .then_some(prefix.len())
+        })
+}
+
+/// The lines of one property and where its value starts, after the colon.
+fn lines_of(raw: &str, key: &Value) -> Option<(Range<usize>, usize)> {
+    let mut found: Option<(Range<usize>, usize)> = None;
+    let mut next = 0;
+    for line in raw.split_inclusive('\n') {
+        let start = next;
+        next += line.len();
+        // A list may stand as far out as its name does.
+        let belongs =
+            line.starts_with([' ', '\t']) || line.starts_with("- ") || line.trim_end() == "-";
+        match &mut found {
+            Some((lines, _)) if belongs => {
+                if !line.trim().is_empty() {
+                    lines.end = next;
+                }
+            }
+            Some(_) if line.trim().is_empty() || line.starts_with('#') => {}
+            Some(_) => break,
+            None => {
+                let colon = line.match_indices(':').map(|(at, _)| at).find(|&at| {
+                    line[at + 1..].starts_with([' ', '\t', '\r', '\n'])
+                        && serde_yaml::from_str::<Value>(&line[..at]).ok().as_ref() == Some(key)
+                });
+                found = colon.map(|at| (start..next, start + at + 1));
+            }
+        }
+    }
+    found
+}
+
+/// The change to a note that gives the property `key` the name and value in
+/// `to`, or takes it away. Every other line stays as it is written. `None`
+/// when the properties can't be read, or another one would change with it.
+pub(crate) fn property_edit(
+    text: &str,
+    key: &str,
+    to: Option<(&str, &Value)>,
+) -> Option<(Range<usize>, String)> {
+    if unreadable(text) {
+        return None;
+    }
+    let end = line_end(text);
+    let field = |name: &str, value: &Value| -> Option<String> {
+        let one = Mapping::from_iter([(Value::String(name.to_owned()), value.clone())]);
+        let yaml = serde_yaml::to_string(&one).ok()?;
+        Some(yaml.replace('\n', end))
+    };
+    let Some(range) = yaml_range(text) else {
+        let Some((name, value)) = to else {
+            return Some((0..0, String::new()));
+        };
+        // Below a byte order mark they would not be found again.
+        let mark = text.len() - text.trim_start_matches('\u{feff}').len();
+        let field = field(name, value)?;
+        return Some((0..mark, format!("---{end}{field}---{end}{end}")));
+    };
+    let raw = &text[range.clone()];
+    let before = yaml_mapping(raw)?;
+    let old = before.get(key);
+    if old == to.map(|(_, value)| value) && to.is_none_or(|(name, _)| name == key) {
+        return Some((range.start..range.start, String::new()));
+    }
+    let mut expected = before.clone();
+    if to.is_none_or(|(name, _)| name != key) {
+        expected.shift_remove(key);
+    }
+    if let Some((name, value)) = to {
+        if name != key && before.contains_key(name) {
+            return None;
+        }
+        expected.insert(Value::String(name.to_owned()), value.clone());
+    }
+
+    let in_place = || -> Option<(Range<usize>, String)> {
+        let Some(old) = old else {
+            let (name, value) = to?;
+            return Some((raw.len()..raw.len(), field(name, value)?));
+        };
+        let (lines, value_at) = lines_of(raw, &Value::String(key.to_owned()))?;
+        let Some((name, value)) = to else {
+            return Some((lines, String::new()));
+        };
+        let new = field(name, value)?;
+        let written = raw[value_at..lines.end].trim_end_matches(['\r', '\n']);
+        if !written.contains('\n') && new.matches('\n').count() == 1 {
+            // On one line before and after: keep a comment behind it.
+            let value = written.trim_start();
+            if let Some(length) = value_end(value, old) {
+                let rest = if value[length..].starts_with('#') {
+                    " "
+                } else {
+                    ""
+                };
+                let until = value_at + written.len() - value.len() + length;
+                return Some((lines.start..until, new.trim_end().to_owned() + rest));
+            }
+        }
+        Some((lines, new))
+    };
+    let fits = |(range, new): &(Range<usize>, String)| {
+        let mut after = raw.to_owned();
+        after.replace_range(range.clone(), new);
+        yaml_mapping(&after).as_ref() == Some(&expected)
+    };
+    // `{a: 1}` and other rare forms are written anew, but never over a comment.
+    let anew = || {
+        let yaml = serde_yaml::to_string(&expected).ok()?;
+        (!raw.contains('#')).then(|| (0..raw.len(), yaml.replace('\n', end)))
+    };
+    let (at, new) = in_place().filter(fits).or_else(|| anew().filter(fits))?;
+    if expected.is_empty() {
+        let mut after = raw.to_owned();
+        after.replace_range(at.clone(), &new);
+        if after.trim().is_empty() || after.trim() == "{}" {
+            return Some((0..below_block(text), String::new()));
+        }
+    }
+    Some((range.start + at.start..range.start + at.end, new))
+}
+
+/// Where a note goes on once its properties are gone: the empty line below
+/// them goes too.
+fn below_block(text: &str) -> usize {
+    let end = frontmatter_span(text).map_or(0, |span| span.end);
+    let rest = &text[end..];
+    let empty = ["\r\n", "\n"].iter().find(|line| rest.starts_with(**line));
+    end + empty.map_or(0, |line| line.len())
+}
+
+/// Whether every property is still there, with its value, after a change that
+/// adds to them.
+pub(crate) fn keeps_properties(text: &str, (range, new): &(Range<usize>, String)) -> bool {
+    if unreadable(text) {
+        return false;
+    }
+    if frontmatter_span(text).is_none() {
+        return true;
+    }
+    let mut after = text.to_owned();
+    after.replace_range(range.clone(), new);
+    let now = all_properties(&after);
+    !unreadable(&after)
+        && all_properties(text)
+            .iter()
+            .all(|(key, value)| now.get(key) == Some(value))
+}
+
+/// Whether text typed at `at` would stand on the line that ends the
+/// properties, which would end them no longer.
+pub(crate) fn ends_properties(text: &str, at: usize) -> bool {
+    frontmatter_span(text).is_some_and(|span| span.end == at) && !text[..at].ends_with('\n')
+}
+
+/// The block of properties to write into `text`, and the place it takes.
+/// `None` takes the block away.
+pub(crate) fn block_edit(text: &str, body: Option<&str>) -> (Range<usize>, String) {
+    let end = line_end(text);
+    let block = body.map(|body| {
+        let body = body.trim_end_matches('\n').replace('\n', end);
+        format!("---{end}{body}{end}---{end}")
+    });
+    match (frontmatter_span(text), block) {
+        (Some(span), Some(block)) => (span, block),
+        (Some(_), None) => (0..below_block(text), String::new()),
+        (None, Some(block)) => (0..0, block + end),
+        (None, None) => (0..0, String::new()),
     }
 }
 
@@ -121,20 +319,10 @@ pub fn body_with(text: &str, key: &str, value: Value) -> Option<String> {
 /// that aren't open in an editor — splices a new frontmatter block into
 /// `text` (`None` removes it) and returns the whole file.
 pub fn splice_frontmatter(text: &str, body: Option<String>) -> String {
-    match (frontmatter_span(text), body) {
-        (Some(span), Some(body)) => {
-            let block = format!("---\n{}\n---\n", body.trim_end_matches('\n'));
-            format!("{}{}{}", &text[..span.start], block, &text[span.end..])
-        }
-        (Some(mut span), None) => {
-            if text[span.end..].starts_with('\n') {
-                span.end += 1;
-            }
-            format!("{}{}", &text[..span.start], &text[span.end..])
-        }
-        (None, Some(body)) => format!("---\n{}\n---\n\n{text}", body.trim_end_matches('\n')),
-        (None, None) => text.to_string(),
-    }
+    let (range, block) = block_edit(text, body.as_deref());
+    let mut text = text.to_owned();
+    text.replace_range(range, &block);
+    text
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -188,16 +376,10 @@ fn value_from_text(kind: PropKind, raw: &str) -> Value {
             .map(|n| Value::Number(n.into()))
             .or_else(|_| raw.parse::<f64>().map(|n| Value::Number(n.into())))
             .unwrap_or_else(|_| Value::String(raw.into())),
-        PropKind::List => Value::Sequence(
-            raw.split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|item| {
-                    serde_yaml::from_str::<Value>(item)
-                        .unwrap_or_else(|_| Value::String(item.to_string()))
-                })
-                .collect(),
-        ),
+        PropKind::List => match crate::bases::typed(crate::bases::CellKind::List, raw) {
+            Value::Null => Value::Sequence(Vec::new()),
+            list => list,
+        },
         PropKind::Other => {
             serde_yaml::from_str::<Value>(raw).unwrap_or_else(|_| Value::String(raw.into()))
         }
@@ -486,9 +668,10 @@ pub fn tag_rename_edits(text: &str, old: &str, new: &str) -> Vec<(Range<usize>, 
             let t = line.trim_start();
             if in_tags && (t.starts_with("- ") || t.trim_end().is_empty()) {
                 tag_token_edits(line, offset, old, new, &mut edits);
-            } else if t.starts_with("tags:") {
+            } else if let Some(values) = t.strip_prefix("tags:") {
                 in_tags = true;
-                tag_token_edits(line, offset, old, new, &mut edits);
+                let start = offset + line.len() - values.len();
+                tag_token_edits(values, start, old, new, &mut edits);
             } else if !t.trim_end().is_empty() {
                 in_tags = false;
             }
@@ -496,6 +679,8 @@ pub fn tag_rename_edits(text: &str, old: &str, new: &str) -> Vec<(Range<usize>, 
         }
     }
     edits.sort_by_key(|(r, _)| r.start);
+    // `"#tag"` in the properties is found both ways.
+    edits.dedup();
     edits
 }
 
@@ -758,46 +943,77 @@ pub(crate) fn add_property_row(id: &'static str, language: Language, cx: &App) -
 // Properties panel — rows of typed key/value controls, applied on commit.
 // ------------------------------------------------------------------
 
-/// What the dialog writes. Another program can have changed the note while
-/// it was open: only what was changed in the dialog is taken from it. `None`
-/// when both changed the same property.
-fn merged(
-    before: &[(String, Value)],
+/// A row of the dialog as it stands: the name its property had when the
+/// dialog opened, the name now, and the value.
+type Edited = (Option<String>, String, Value);
+
+/// What to write for one property: its new name and value, or `None` to take
+/// it away.
+type Change = (String, Option<(String, Value)>);
+
+/// What was changed in the dialog. Another program can have changed the note
+/// while it was open: what that wrote stays. `None` when both changed the
+/// same property.
+fn changes(
+    before: &Mapping,
     opened: &Mapping,
-    edited: Mapping,
-    now: Vec<(String, Value)>,
-) -> Option<Mapping> {
-    if now == before {
-        return Some(edited);
+    rows: &[Edited],
+    now: &Mapping,
+) -> Option<Vec<Change>> {
+    let same = |key: &str| now.get(key) == before.get(key);
+    let (mut gone, mut renames, mut set) = (Vec::new(), Vec::new(), Vec::new());
+    for key in opened.keys().filter_map(Value::as_str) {
+        if rows.iter().all(|(was, ..)| was.as_deref() != Some(key)) && now.contains_key(key) {
+            if !same(key) {
+                return None;
+            }
+            gone.push((key.to_owned(), None));
+        }
     }
-    let value_in = |list: &[(String, Value)], key: &Value| {
-        let found = list.iter().find(|(name, _)| key.as_str() == Some(name));
-        found.map(|(_, value)| value.clone())
-    };
-    let mut out: Mapping = now
-        .iter()
-        .map(|(key, value)| (Value::String(key.clone()), value.clone()))
-        .collect();
-    for key in opened.keys().chain(edited.keys()) {
-        let mine = edited.get(key);
-        if mine == opened.get(key) {
+    for (was, key, value) in rows {
+        // A value nobody touched keeps the form it has in the note.
+        let written = was.as_deref().filter(|was| opened.get(was) == Some(value));
+        let value = written.and_then(|was| before.get(was)).unwrap_or(value);
+        let to = Some((key.clone(), value.clone()));
+        let renamed = was.as_ref().filter(|was| *was != key);
+        if renamed.is_none() && written.is_some() {
             continue;
         }
-        let theirs = value_in(&now, key);
-        if theirs != value_in(before, key) && theirs.as_ref() != mine {
+        if !same(key) && now.get(key) != Some(value) || renamed.is_some_and(|was| !same(was)) {
             return None;
         }
-        match mine {
-            Some(value) => out.insert(key.clone(), value.clone()),
-            None => out.shift_remove(key),
-        };
+        match renamed {
+            Some(was) if now.contains_key(key) => {
+                gone.push((was.clone(), None));
+                set.push((key.clone(), to));
+            }
+            Some(was) => renames.push((was.clone(), to)),
+            None => set.push((key.clone(), to)),
+        }
     }
-    Some(out)
+    // Two properties can have traded names.
+    Some([gone, renames, set].concat())
+}
+
+/// The note with every change made. `None` when one of them can't be.
+fn with_changes(text: &str, changes: &[Change]) -> Option<String> {
+    let mut text = text.to_owned();
+    for (key, to) in changes {
+        let to = to.as_ref().map(|(name, value)| (name.as_str(), value));
+        let (range, new) = property_edit(&text, key, to)?;
+        text.replace_range(range, &new);
+    }
+    Some(text)
 }
 
 struct PropRow {
+    /// The property's name when the dialog opened. `None` for a new one.
+    was: Option<String>,
     key: Entity<InputState>,
     value: Entity<InputState>,
+    /// Whether one line of text can hold the value. If not, it is changed in
+    /// the note.
+    editable: bool,
     kind: PropKind,
     control: PropertyControl,
     date_state: Option<Entity<DatePickerState>>,
@@ -809,7 +1025,7 @@ pub struct PropertiesPanel {
     rows: Vec<PropRow>,
     /// The note's properties when the dialog opened, and the same as the
     /// rows had them, to tell what was changed here.
-    before: Vec<(String, Value)>,
+    before: Mapping,
     opened: Mapping,
     /// Why **Apply** wrote nothing.
     problem: Option<&'static str>,
@@ -827,9 +1043,8 @@ impl PropertiesPanel {
     ) -> Self {
         let text = doc.read(cx).editor.read(cx).value().to_string();
         let mut subscriptions = Vec::new();
-        let before = properties(&text);
-        let rows: Vec<PropRow> = before
-            .clone()
+        let before = all_properties(&text);
+        let rows: Vec<PropRow> = properties(&text)
             .into_iter()
             .map(|(key, value)| {
                 let control = schema.control_for(&key, &value);
@@ -838,7 +1053,7 @@ impl PropertiesPanel {
                 // mixed-type key (e.g. one note with `status: 42`) would be
                 // rewritten as a string just by applying the dialog.
                 let kind = row_kind(control, &value);
-                Self::make_row(
+                let mut row = Self::make_row(
                     &key,
                     &row_value_text(control, &value),
                     kind,
@@ -846,10 +1061,16 @@ impl PropertiesPanel {
                     window,
                     cx,
                     &mut subscriptions,
-                )
+                );
+                row.editable = crate::bases::fits_a_field(&value);
+                row.was = Some(key);
+                row
             })
             .collect();
-        let opened = Self::mapping(&rows, cx);
+        let opened = Self::edited(&rows, cx)
+            .into_iter()
+            .map(|(_, key, value)| (Value::String(key), value))
+            .collect();
         Self {
             doc,
             rows,
@@ -908,8 +1129,10 @@ impl PropertiesPanel {
             state
         });
         PropRow {
+            was: None,
             key: key_input,
             value: value_input,
+            editable: true,
             kind,
             control,
             date_state,
@@ -987,51 +1210,42 @@ impl PropertiesPanel {
         cx.notify();
     }
 
-    fn mapping(rows: &[PropRow], cx: &App) -> Mapping {
-        let mut map = Mapping::new();
-        for row in rows {
-            let key = row.key.read(cx).value().trim().to_string();
-            if key.is_empty() {
-                continue;
-            }
-            let raw = row.value.read(cx).value();
-            map.insert(Value::String(key), value_from_text(row.kind, &raw));
-        }
-        map
+    fn edited(rows: &[PropRow], cx: &App) -> Vec<Edited> {
+        rows.iter()
+            .map(|row| {
+                let value = value_from_text(row.kind, &row.value.read(cx).value());
+                let key = row.key.read(cx).value().trim().to_string();
+                (row.was.clone(), key, value)
+            })
+            .filter(|(_, key, _)| !key.is_empty())
+            .collect()
     }
 
     fn apply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.doc.read(cx).editor.read(cx).value();
-        let map = (!unreadable(&text))
-            .then(|| {
-                merged(
-                    &self.before,
-                    &self.opened,
-                    Self::mapping(&self.rows, cx),
-                    properties(&text),
-                )
-            })
-            .flatten();
-        let Some(map) = map else {
-            self.problem = Some(if unreadable(&text) {
-                unreadable_message(self.language)
-            } else {
-                self.language.text(
-                    "A property you changed here also changed in the note. Close this and open it again.",
-                    "En egenskap du endret her, ble også endret i notatet. Lukk og åpne på nytt.",
-                )
-            });
-            cx.notify();
-            return;
-        };
-        let body = if map.is_empty() {
-            None
+        let rows = Self::edited(&self.rows, cx);
+        let changes = changes(&self.before, &self.opened, &rows, &all_properties(&text));
+        let problem = if unreadable(&text) {
+            unreadable_message(self.language)
+        } else if let Some(changes) = changes {
+            if let Some(now) = with_changes(&text, &changes) {
+                self.doc
+                    .update(cx, |doc, cx| doc.change_properties(&now, window, cx));
+                window.close_dialog(cx);
+                return;
+            }
+            self.language.text(
+                "These properties can't be changed here. Change them in Source.",
+                "Disse egenskapene kan ikke endres her. Endre dem i Kilde.",
+            )
         } else {
-            serde_yaml::to_string(&map).ok()
+            self.language.text(
+                "A property you changed here also changed in the note. Close this and open it again.",
+                "En egenskap du endret her, ble også endret i notatet. Lukk og åpne på nytt.",
+            )
         };
-        self.doc
-            .update(cx, |doc, cx| doc.set_properties(body, window, cx));
-        window.close_dialog(cx);
+        self.problem = Some(problem);
+        cx.notify();
     }
 }
 
@@ -1058,7 +1272,7 @@ impl Render for PropertiesPanel {
             } else {
                 Vec::new()
             };
-            let select_suggestions = if row.control == PropertyControl::Select {
+            let select_suggestions = if row.control == PropertyControl::Select && row.editable {
                 self.schema.suggestions_for(&key_text).to_vec()
             } else {
                 Vec::new()
@@ -1066,6 +1280,26 @@ impl Render for PropertiesPanel {
 
             let mut value_cell = v_flex().w_full().gap_1();
             match row.control {
+                _ if !row.editable => {
+                    value_cell = value_cell
+                        .child(
+                            Input::new(&row.value)
+                                .aria_label(format!(
+                                    "{} {property}",
+                                    language.text("Value for", "Verdi for")
+                                ))
+                                .disabled(true),
+                        )
+                        .child(
+                            div()
+                                .text_caption()
+                                .text_color(theme.muted_foreground)
+                                .child(language.text(
+                                    "Has several lines or parts. Change it in the note.",
+                                    "Har flere linjer eller deler. Endre det i notatet.",
+                                )),
+                        );
+                }
                 PropertyControl::Bool => {
                     let on = row
                         .value
@@ -1126,7 +1360,7 @@ impl Render for PropertiesPanel {
                     );
                 }
             }
-            if row.kind == PropKind::List {
+            if row.kind == PropKind::List && row.editable {
                 value_cell = value_cell.child(
                     div()
                         .text_caption()
@@ -1309,8 +1543,8 @@ pub fn open_properties(
 #[cfg(test)]
 mod tests {
     use super::{
-        caret_below_frontmatter, initial_control_value, merged, row_kind, row_value_text,
-        value_from_text, vault_schema, PropKind, PropertyControl,
+        caret_below_frontmatter, initial_control_value, row_kind, row_value_text, value_from_text,
+        vault_schema, PropKind, PropertyControl,
     };
     use serde_yaml::{Mapping, Value};
     use std::path::PathBuf;
@@ -1475,27 +1709,204 @@ mod tests {
         }
     }
 
+    /// The note after `key` was given a value, written as YAML, or none.
+    fn set(text: &str, key: &str, value: Option<&str>) -> Option<String> {
+        let value = value.map(|value| serde_yaml::from_str::<Value>(value).unwrap());
+        let to = value.as_ref().map(|value| (key, value));
+        let (range, new) = super::property_edit(text, key, to)?;
+        let mut text = text.to_owned();
+        text.replace_range(range, &new);
+        Some(text)
+    }
+
+    #[test]
+    fn setting_a_property_leaves_the_others_as_they_are_written() {
+        let note = "---\n# Why\ntitle: 'Sprint #3'   # shown\nversion: 1.10\nphone: +4791234567\n2026: Goals\ncreated: {{date}}\ntags:\n- a\n\n# Below\ntext: |\n  One\n\n  Two\nlast: x\n---\nText.\n";
+        for (key, value, from, to) in [
+            (
+                "title",
+                Some("New"),
+                "title: 'Sprint #3'   # shown",
+                "title: New   # shown",
+            ),
+            ("title", None, "title: 'Sprint #3'   # shown\n", ""),
+            ("tags", Some("[b, c]"), "tags:\n- a\n", "tags:\n- b\n- c\n"),
+            ("tags", None, "tags:\n- a\n", ""),
+            (
+                "text",
+                Some("short"),
+                "text: |\n  One\n\n  Two\n",
+                "text: short\n",
+            ),
+            ("last", Some("true"), "last: x", "last: true"),
+            ("new", Some("7"), "last: x\n", "last: x\nnew: 7\n"),
+            ("version", Some("1.1"), "", ""),
+            ("missing", None, "", ""),
+        ] {
+            let expected = note.replacen(from, to, 1);
+            assert_eq!(
+                set(note, key, value).as_deref(),
+                Some(expected.as_str()),
+                "{key}"
+            );
+            let windows = set(&note.replace('\n', "\r\n"), key, value);
+            assert_eq!(windows, Some(expected.replace('\n', "\r\n")), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_property_is_set_in_every_kind_of_note() {
+        for (note, value, expected) in [
+            ("Text.\n", Some("done"), "---\nstatus: done\n---\n\nText.\n"),
+            ("", Some("done"), "---\nstatus: done\n---\n\n"),
+            (
+                "\u{feff}Text.\n",
+                Some("done"),
+                "---\nstatus: done\n---\n\nText.\n",
+            ),
+            (
+                "---\n---\nText.\n",
+                Some("done"),
+                "---\nstatus: done\n---\nText.\n",
+            ),
+            (
+                "---\n# Weekly log\n---\nText.\n",
+                Some("done"),
+                "---\n# Weekly log\nstatus: done\n---\nText.\n",
+            ),
+            (
+                "---\nstatus:\n...\nText.\n",
+                Some("done"),
+                "---\nstatus: done\n...\nText.\n",
+            ),
+            (
+                "---\nstatus: # why\n---\n",
+                Some("done"),
+                "---\nstatus: done # why\n---\n",
+            ),
+            (
+                "---\n\"status\": a\n---\n",
+                Some("done"),
+                "---\nstatus: done\n---\n",
+            ),
+            (
+                "---\n{a: 1}\n---\nText.\n",
+                Some("done"),
+                "---\na: 1\nstatus: done\n---\nText.\n",
+            ),
+            // The last one takes the block with it, but not a comment.
+            ("---\nstatus: a\n---\n\nText.\n", None, "Text.\n"),
+            (
+                "---\r\nstatus: a\r\n---\r\n\r\nText.\r\n",
+                None,
+                "Text.\r\n",
+            ),
+            (
+                "---\n# Log\nstatus: a\n---\nText.\n",
+                None,
+                "---\n# Log\n---\nText.\n",
+            ),
+        ] {
+            assert_eq!(
+                set(note, "status", value).as_deref(),
+                Some(expected),
+                "{note:?}"
+            );
+        }
+        for note in [
+            "---\na: 1\na: 2\n---\n",
+            "---\n<<<<<<< mine\na: 1\n=======\n---\n",
+            "\u{feff}---\nstatus: a\n---\n",
+            // Another property needs this one, and one would lose its comment.
+            "---\nstatus: &x a\nb: *x # b\n---\n",
+            "---\n{a: 1} # one\n---\n",
+        ] {
+            assert_eq!(set(note, "status", Some("done")), None, "{note:?}");
+        }
+    }
+
+    #[test]
+    fn typing_goes_below_properties_without_a_line_end() {
+        let note = "---\na: 1\n---";
+        assert!(super::ends_properties(note, note.len()));
+        assert!(!super::ends_properties(note, 4));
+        assert!(!super::ends_properties("---\na: 1\n---\n", 13));
+        assert!(!super::ends_properties("Text", 4));
+    }
+
+    #[test]
+    fn renaming_a_tag_changes_each_place_once() {
+        let renamed = |text: &str, old: &str, new: &str| {
+            let mut text = text.to_owned();
+            for (range, new) in super::tag_rename_edits(&text, old, new).into_iter().rev() {
+                text.replace_range(range, &new);
+            }
+            text
+        };
+        assert_eq!(
+            renamed(
+                "---\ntags: [\"#project\", project/a]\n---\n#project\n",
+                "project",
+                "work"
+            ),
+            "---\ntags: [\"#work\", work/a]\n---\n#work\n"
+        );
+        assert_eq!(
+            renamed("---\ntags: [tags]\n---\n", "tags", "labels"),
+            "---\ntags: [labels]\n---\n"
+        );
+    }
+
     #[test]
     fn the_dialog_writes_only_what_was_changed_in_it() {
         let map = |text: &str| serde_yaml::from_str::<Mapping>(text).unwrap();
-        let note = |yaml: &str| super::properties(&format!("---\n{yaml}\n---\n"));
-        let opened = "status: draft\ntags: [a]\nold: 1";
-        let edited = map("status: done\ntags: [a]\nmine: 2");
-        let before = note(opened);
+        let yaml = "status: draft # keep\ntext: |\n  One\n  Two\nold: 1\n7: seven\n";
+        // The rows show a text of several lines as one.
+        let opened = "status: draft\ntext: One Two\nold: 1";
+        let row = |was: Option<&str>, key: &str, value: &str| {
+            let value = serde_yaml::from_str::<Value>(value).unwrap();
+            (was.map(str::to_owned), key.to_owned(), value)
+        };
+        let apply = |rows: &[super::Edited], now: &str| {
+            let found = super::changes(&map(yaml), &map(opened), rows, &map(now))?;
+            super::with_changes(&format!("---\n{now}---\n"), &found)
+        };
+        let note = |yaml: &str| Some(format!("---\n{yaml}---\n"));
+        let text = row(Some("text"), "text", "One Two");
+        let same = [
+            row(Some("status"), "status", "draft"),
+            text.clone(),
+            row(Some("old"), "old", "1"),
+        ];
+        assert_eq!(apply(&same, yaml), note(yaml));
+        let rows = [
+            row(Some("status"), "status", "done"),
+            row(Some("text"), "summary", "One Two"),
+            row(None, "mine", "2"),
+        ];
         assert_eq!(
-            merged(&before, &map(opened), edited.clone(), before.clone()),
-            Some(edited.clone())
+            apply(&rows, yaml),
+            note("status: done # keep\nsummary: |-\n  One\n  Two\n7: seven\nmine: 2\n")
+                .map(|note| note.replace("|-", "|"))
+        );
+        // Another program added a tag, and changed what is not changed here.
+        let now = yaml.replace("One", "Other") + "added: true\n";
+        let rows = [row(Some("status"), "status", "done"), text.clone()];
+        assert_eq!(
+            apply(&rows, &now),
+            note(&(now.replace("draft", "done").replace("old: 1\n", "")))
         );
         // The same property changed on both sides, or was removed here.
-        let both = note("status: review\ntags: [a]\nold: 1");
-        assert_eq!(merged(&before, &map(opened), edited.clone(), both), None);
-        let both = note("status: draft\ntags: [a]\nold: 2");
-        assert_eq!(merged(&before, &map(opened), edited.clone(), both), None);
-        // Another program added a tag and a key.
-        let now = note("status: draft\ntags: [a, b]\nold: 1\nadded: true");
-        assert_eq!(
-            serde_yaml::to_string(&merged(&before, &map(opened), edited, now).unwrap()).unwrap(),
-            "status: done\ntags:\n- a\n- b\nadded: true\nmine: 2\n"
-        );
+        assert_eq!(apply(&rows, &yaml.replace("draft", "review")), None);
+        assert_eq!(apply(&rows, &yaml.replace("old: 1", "old: 2")), None);
+        // Two properties trade names.
+        let rows = [
+            row(Some("status"), "old", "draft"),
+            text,
+            row(Some("old"), "status", "1"),
+        ];
+        let traded = map(&apply(&rows, yaml).unwrap().replace("---\n", ""));
+        assert_eq!(traded.get("old"), Some(&Value::from("draft")));
+        assert_eq!(traded.get("status"), Some(&Value::from(1)));
     }
 }

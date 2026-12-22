@@ -28,6 +28,8 @@ mod filter_builder;
 mod menus;
 mod report_view;
 mod view_tabs;
+
+pub(crate) use cell_edit::{fits_a_field, typed, typed_kind, CellKind};
 pub use compatibility::base_diagnostics;
 use compatibility::Filter;
 pub use dataview::dataview_diagnostic;
