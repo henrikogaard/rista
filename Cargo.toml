@@ -72,6 +72,10 @@ merman = { version = "=0.8.0", default-features = false, features = [
 ] }
 resvg = { version = "0.45", default-features = false, features = ["text", "system-fonts"] }
 
+# Headless windows for tests. The normal build does not see this feature.
+[dev-dependencies]
+gpui-kit = { version = "0.7.1", features = ["test-support"] }
+
 [features]
 # Opt-in native window regression run, driven by scripts/dev/performance.py.
 perf-probe = []

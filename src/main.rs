@@ -39,6 +39,8 @@ mod file_preview;
 mod folder;
 mod graph;
 mod graph_layout;
+#[cfg(test)]
+mod headless;
 mod history;
 mod hotkeys;
 mod http;
@@ -221,6 +223,45 @@ pub(crate) fn startup_phase(name: &str) {
     }
 }
 
+/// What every window needs before the first one opens. Tests start here too.
+fn install(cx: &mut App) {
+    theme::register_window_theme(cx);
+    gpui_kit::init(cx);
+    pdf::init(cx);
+    theme::install_themes(cx);
+    #[cfg(feature = "perf-probe")]
+    startup_phase("kit");
+
+    let settings = settings::Settings::load();
+    install_style_snippet_runtime(cx);
+    windows::install(settings.clone(), cx);
+    windows::observe_window_closed(cx);
+    // Menus and key equivalents belong to the active window. Rebuild only
+    // when switching between layouts with different availability or language.
+    let mut previous = (
+        settings.language,
+        settings.toolbar_layout.show_developer_tools,
+    );
+    let subscription = cx.observe_global::<windows::WindowManager>(move |cx| {
+        let settings = &cx.global::<windows::WindowManager>().settings;
+        let current = (
+            settings.language,
+            settings.toolbar_layout.show_developer_tools,
+        );
+        if current != previous {
+            previous = current;
+            hotkeys::refresh(cx);
+        }
+    });
+    cx.set_global(MenuSubscription {
+        _subscription: subscription,
+    });
+    theme::apply(&settings, cx);
+    apply_ui_settings(&settings, cx);
+
+    hotkeys::initialize(cx, internal_keymap());
+}
+
 fn main() {
     #[cfg(feature = "perf-probe")]
     startup_phase("main");
@@ -372,41 +413,7 @@ fn main() {
     app.run(move |cx| {
         #[cfg(feature = "perf-probe")]
         startup_phase("loop");
-        theme::register_window_theme(cx);
-        gpui_kit::init(cx);
-        pdf::init(cx);
-        theme::install_themes(cx);
-        #[cfg(feature = "perf-probe")]
-        startup_phase("kit");
-
-        let settings = settings::Settings::load();
-        install_style_snippet_runtime(cx);
-        windows::install(settings.clone(), cx);
-        windows::observe_window_closed(cx);
-        // Menus and key equivalents belong to the active window. Rebuild only
-        // when switching between layouts with different availability or language.
-        let mut previous = (
-            settings.language,
-            settings.toolbar_layout.show_developer_tools,
-        );
-        let subscription = cx.observe_global::<windows::WindowManager>(move |cx| {
-            let settings = &cx.global::<windows::WindowManager>().settings;
-            let current = (
-                settings.language,
-                settings.toolbar_layout.show_developer_tools,
-            );
-            if current != previous {
-                previous = current;
-                hotkeys::refresh(cx);
-            }
-        });
-        cx.set_global(MenuSubscription {
-            _subscription: subscription,
-        });
-        theme::apply(&settings, cx);
-        apply_ui_settings(&settings, cx);
-
-        hotkeys::initialize(cx, internal_keymap());
+        install(cx);
         #[cfg(feature = "perf-probe")]
         startup_phase("settings");
         #[cfg(target_os = "macos")]

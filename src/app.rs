@@ -136,6 +136,9 @@ mod vault_care;
 mod web_clip_panel;
 #[path = "welcome.rs"]
 mod welcome;
+#[cfg(test)]
+#[path = "window_tests.rs"]
+mod window_tests;
 #[path = "workspace_menus.rs"]
 mod workspace_menus;
 #[path = "writing_focus.rs"]
