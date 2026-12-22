@@ -227,7 +227,7 @@ pub(crate) fn startup_phase(name: &str) {
 /// shell shares it. A shell still waits for the command and gets its output,
 /// exit code and pipes.
 #[cfg(windows)]
-fn release_own_console() {
+fn release_own_console() -> bool {
     use std::io::IsTerminal;
     #[link(name = "kernel32")]
     extern "system" {
@@ -244,7 +244,7 @@ fn release_own_console() {
     let mut ids = [0; 2];
     // One is this process alone. Zero means there is no console.
     if unsafe { GetConsoleProcessList(ids.as_mut_ptr(), 2) } != 1 || unsafe { FreeConsole() } == 0 {
-        return;
+        return false;
     }
     for (id, console) in streams {
         if console {
@@ -252,6 +252,33 @@ fn release_own_console() {
             // name another file.
             unsafe { SetStdHandle(id, std::ptr::null_mut()) };
         }
+    }
+    true
+}
+
+/// Say why the app stops when Explorer started it and nobody can read stderr.
+#[cfg(windows)]
+fn show_startup_error(message: &str) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn MessageBoxW(
+            owner: *mut std::ffi::c_void,
+            text: *const u16,
+            title: *const u16,
+            kind: u32,
+        ) -> i32;
+    }
+    const MB_ICONINFORMATION: u32 = 0x40;
+    const MB_SETFOREGROUND: u32 = 0x1_0000;
+    let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<_>>();
+    let (text, title) = (wide(message), wide("Rísta"));
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text.as_ptr(),
+            title.as_ptr(),
+            MB_ICONINFORMATION | MB_SETFOREGROUND,
+        );
     }
 }
 
@@ -323,6 +350,8 @@ fn main() {
             error.report(cli::settings_language(&settings), json, 2);
         }
     };
+    #[cfg(windows)]
+    let no_console;
     let startup = match startup {
         cli::Startup::Help => {
             let settings = settings::Settings::load();
@@ -355,7 +384,9 @@ fn main() {
         }
         cli::Startup::Gui(requests) => {
             #[cfg(windows)]
-            release_own_console();
+            {
+                no_console = release_own_console();
+            }
             if let Err(error) = cli::validate_gui_startup(&requests) {
                 let settings = settings::Settings::load();
                 eprintln!("{}", error.message(cli::settings_language(&settings)));
@@ -369,7 +400,11 @@ fn main() {
     #[cfg(windows)]
     let _profile_lock = cli_ipc::lock_profile(&settings::config_path()).unwrap_or_else(|error| {
         let settings = settings::Settings::load();
-        eprintln!("{}", error.message(cli::settings_language(&settings)));
+        let message = error.message(cli::settings_language(&settings));
+        eprintln!("{message}");
+        if no_console {
+            show_startup_error(message);
+        }
         std::process::exit(1);
     });
     #[cfg(unix)]

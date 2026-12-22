@@ -19,7 +19,7 @@
 
 ### Linux and Windows
 
-- Windows: Rísta needs no separate Visual C++ runtime, and starting it from the Start menu does not leave a console window open.
+- Windows: Rísta needs no separate Visual C++ runtime, and starting it from the Start menu does not leave a console window open. Opening a note from Explorer while Rísta already runs says why it cannot.
 
 ### For development
 

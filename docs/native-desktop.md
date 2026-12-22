@@ -330,7 +330,7 @@ synthetic Norwegian characters with a US layout. Check real input separately.
 | Package | Signed and notarized | Unsigned .deb | Unsigned per-user installer |
 | Updates | Offered by the app | Install a newer package | Run a newer installer |
 | Shortcuts | Command | Ctrl | Ctrl |
-| Opening a file or link while Rísta runs | Opens in the running app | Opens in the running app | Refused. Quit Rísta or open it from the app |
+| Opening a file or link while Rísta runs | Opens in the running app | Opens in the running app | Refused with a message. Quit Rísta or open it from the app |
 | Rendering | Metal | Needs a Vulkan driver | Direct3D |
 
 ## Publish verified packages
