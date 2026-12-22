@@ -253,9 +253,7 @@ impl Review {
                 || ws.settings.spellcheck_enabled != settings.spellcheck_enabled
                 || ws.settings.prose.grammar != settings.prose.grammar;
             ws.apply_settings(settings, window, cx);
-            ws.settings_view.update(cx, |v, cx| {
-                v.sync_external_settings(&ws.settings, window, cx)
-            });
+            ws.sync_settings_window(cx);
             check_changed
         });
         if check_changed {

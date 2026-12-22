@@ -603,6 +603,12 @@ impl Snapshot {
         snapshot
     }
 
+    #[cfg(test)]
+    pub(crate) fn tried_on(mut self) -> Self {
+        self.preview = Some(Default::default());
+        self
+    }
+
     /// The palette is only tried on, from the theme gallery.
     pub(crate) fn previewing(&self) -> bool {
         self.preview.is_some()
@@ -631,7 +637,7 @@ impl gpui_kit::base::RootPlugin for WindowTheme {
             .global::<crate::windows::WindowManager>()
             .records
             .iter()
-            .find(|record| record.window.window_id() == window.window_handle().window_id())
+            .find(|record| record.owns(window.window_handle().window_id()))
             .and_then(|record| record.workspace.upgrade())
         else {
             return;

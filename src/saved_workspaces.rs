@@ -1,5 +1,6 @@
 use super::*;
 use crate::settings::{Language, WindowSession};
+use crate::windows::in_workspace;
 use std::collections::BTreeMap;
 
 #[derive(Debug, PartialEq)]
@@ -91,7 +92,7 @@ impl Workspace {
         self.settings.workspace_layouts = layouts;
     }
 
-    pub(super) fn show_workspace_name(
+    pub(crate) fn show_workspace_name(
         &mut self,
         previous: Option<String>,
         window: &mut Window,
@@ -241,10 +242,15 @@ impl Workspace {
                             .accessibility_label(format!("{load} {name}"))
                             .on_click(cx.listener({
                                 let name = name.clone();
-                                move |this, _, window, cx| {
+                                move |_, _, _, cx| {
+                                    let (workspace, name) = (cx.weak_entity(), name.clone());
                                     // The layout replaces what is open, so show it.
-                                    this.close_settings(window, cx);
-                                    this.load_workspace(&name, window, cx);
+                                    cx.defer(move |cx| {
+                                        in_workspace(&workspace, cx, |this, window, cx| {
+                                            window.activate_window();
+                                            this.load_workspace(&name, window, cx);
+                                        });
+                                    });
                                 }
                             })),
                     )
@@ -292,7 +298,9 @@ impl Workspace {
         .into();
         // Closing a prompt returns focus to what opened it, and this row is
         // about to go. Open it from a control that stays.
-        self.focus_settings(window, cx);
+        if let Some(settings) = self.settings_in(window, cx) {
+            settings.update(cx, |view, cx| view.focus_search(window, cx));
+        }
         let view = cx.entity();
         window.open_alert_dialog(cx, move |dialog, _, cx| {
             dialog

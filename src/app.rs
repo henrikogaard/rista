@@ -352,8 +352,6 @@ pub struct Workspace {
     palette_state: Entity<CommandState>,
     palette_sections: Vec<Vec<PaletteEntry>>,
     plugin_listing: Option<plugin_panel::Listing>,
-    settings_view: Entity<SettingsView>,
-    settings_sheet: Option<(FocusHandle, WeakFocusHandle)>,
     rename_input: Entity<InputState>,
     /// The file or folder being renamed in its row of the tree.
     tree_rename: Option<PathBuf>,
@@ -2074,9 +2072,7 @@ impl Workspace {
                     this.apply_settings_inner(settings, window, cx, false);
                 } else {
                     // A default can change behind an explicit vault override.
-                    this.settings_view.update(cx, |view, cx| {
-                        view.sync_external_settings(&this.settings, window, cx)
-                    });
+                    this.sync_settings_window(cx);
                     cx.notify();
                 }
             },
@@ -2086,20 +2082,14 @@ impl Workspace {
         let refresh_theme = |this: &mut Self, cx: &mut Context<Self>| {
             this.window_theme = theme::Snapshot::capture(&this.settings, cx);
             this.retheme_notes(cx);
-            this.settings_view.update(cx, |_, cx| cx.notify());
             cx.notify();
         };
         let theme_catalog_sub = cx.observe_global::<theme::ThemeCatalog>(refresh_theme);
         let style_catalog_sub =
             cx.observe_global::<crate::style_snippets::StyleSnippetCatalog>(refresh_theme);
-        let window_id_for_activation = window_id;
-        let activation_sub = cx.observe_window_activation(window, move |this, window, cx| {
-            crate::windows::activate_window(window_id_for_activation, window, cx);
+        let activation_sub = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
-                this.window_theme.install(cx);
-                let root = this.vault.read(cx).root.clone();
-                crate::hotkeys::activate(root.as_deref(), cx);
-                this.sync_hotkey_warning(cx);
+                this.activated(cx);
             }
         });
         let vault = cx.new(Vault::new);
@@ -2167,8 +2157,6 @@ impl Workspace {
             },
         );
         let (table_input, table_sub) = Self::table_parts(window, cx);
-        let weak = cx.weak_entity();
-        let settings_view = cx.new(|cx| SettingsView::new(weak, &settings, window, cx));
         let panel_workspace = cx.weak_entity();
         let agent_panel = cx
             .new(|cx| agent_panel::AgentPanel::new(panel_workspace, settings.language, window, cx));
@@ -2214,8 +2202,6 @@ impl Workspace {
             palette_state,
             palette_sections: Vec::new(),
             plugin_listing: None,
-            settings_view,
-            settings_sheet: None,
             rename_input,
             tree_rename: None,
             tree_rename_input,
@@ -2931,7 +2917,8 @@ impl Workspace {
     /// Put keyboard focus back where it belongs after a dialog or sheet
     /// closes: the active editor when a note is open, else the workspace.
     pub(crate) fn refocus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.focus_settings(window, cx) {
+        if let Some(settings) = self.settings_in(window, cx) {
+            settings.update(cx, |view, cx| view.focus_search(window, cx));
             return;
         }
         if let Some(graph) = &self.graph {
@@ -2985,12 +2972,10 @@ impl Workspace {
     }
 
     fn focus_active_pane_after_mount(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((focus, _)) = &self.settings_sheet {
-            // A choice made in Settings can remount the pane behind it. The
-            // keyboard stays on that control; a closing prompt hands it back.
-            if !focus.contains_focused(window, cx) {
-                self.focus_settings(window, cx);
-            }
+        if let Some(settings) = self.settings_in(window, cx) {
+            // A prompt in Settings hands the keyboard back as it closes. It
+            // stays there when it already is on one of the controls.
+            settings.update(cx, |view, cx| view.keep_focus(window, cx));
             return;
         }
         self.focus_handle.focus(window, cx);
@@ -7869,12 +7854,10 @@ impl Workspace {
         }
     }
 
-    fn set_note_size(&mut self, size: f32, window: &mut Window, cx: &mut Context<Self>) {
+    fn set_note_size(&mut self, size: f32, cx: &mut Context<Self>) {
         let size = size.clamp(10., 28.);
         self.settings.editor_font_size = size;
-        self.settings_view.update(cx, |view, cx| {
-            view.sync_external_settings(&self.settings, window, cx)
-        });
+        self.sync_settings_window(cx);
         self.persist_settings(cx);
         let pinned = self
             .active_doc()
@@ -7889,21 +7872,21 @@ impl Workspace {
     }
 
     // With a picture in view the zoom keys zoom the picture, not the notes.
-    fn on_zoom_in(&mut self, _: &ZoomIn, w: &mut Window, cx: &mut Context<Self>) {
+    fn on_zoom_in(&mut self, _: &ZoomIn, _: &mut Window, cx: &mut Context<Self>) {
         if !self.zoom_picture(image_view::PictureZoom::Step(true), cx) {
-            self.set_note_size(self.settings.editor_font_size + 1., w, cx);
+            self.set_note_size(self.settings.editor_font_size + 1., cx);
         }
     }
 
-    fn on_zoom_out(&mut self, _: &ZoomOut, w: &mut Window, cx: &mut Context<Self>) {
+    fn on_zoom_out(&mut self, _: &ZoomOut, _: &mut Window, cx: &mut Context<Self>) {
         if !self.zoom_picture(image_view::PictureZoom::Step(false), cx) {
-            self.set_note_size(self.settings.editor_font_size - 1., w, cx);
+            self.set_note_size(self.settings.editor_font_size - 1., cx);
         }
     }
 
-    fn on_zoom_reset(&mut self, _: &ZoomReset, w: &mut Window, cx: &mut Context<Self>) {
+    fn on_zoom_reset(&mut self, _: &ZoomReset, _: &mut Window, cx: &mut Context<Self>) {
         if !self.zoom_picture(image_view::PictureZoom::Fit, cx) {
-            self.set_note_size(crate::settings::DEFAULT_NOTE_SIZE, w, cx);
+            self.set_note_size(crate::settings::DEFAULT_NOTE_SIZE, cx);
         }
     }
 
@@ -9229,114 +9212,75 @@ impl Workspace {
         self.open_settings_at(None, window, cx);
     }
 
+    /// Bring up this workspace's Settings, on `target` when there is one.
     pub(crate) fn open_settings_at(
         &mut self,
         target: Option<crate::settings_panel::Target>,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.settings_sheet.is_some() {
-            if let Some(target) = target {
-                self.settings_view
-                    .update(cx, |view, cx| view.go_to(target, window, cx));
-            }
+        if self.settings_window(cx).is_none() {
+            // Read the plugins again each time the window opens.
+            self.plugin_listing = None;
+        }
+        let id = self.window_id;
+        cx.defer(move |cx| crate::windows::open_settings(id, target, cx));
+    }
+
+    fn settings_window<'a>(&self, cx: &'a App) -> Option<&'a crate::windows::SettingsWindow> {
+        cx.global::<crate::windows::WindowManager>()
+            .settings_window(self.window_id)
+    }
+
+    /// This workspace's Settings, when `window` is the one they are in. A
+    /// prompt opened from a page there closes in that window.
+    fn settings_in(&self, window: &Window, cx: &App) -> Option<Entity<SettingsView>> {
+        self.settings_window(cx)
+            .filter(|settings| settings.window == window.window_handle())?
+            .view
+            .upgrade()
+    }
+
+    /// Show what is chosen now in the Settings window. It waits for the
+    /// caller to let go of both: a change often starts there.
+    pub(crate) fn sync_settings_window(&self, cx: &mut Context<Self>) {
+        let Some(settings) = self.settings_window(cx).cloned() else {
             return;
-        }
-        let origin = window
-            .focused(cx)
-            .unwrap_or_else(|| self.focus_handle.clone());
-        let focus = cx.focus_handle();
-        focus.focus(window, cx);
-        // Read the plugins again each time the window opens.
-        self.plugin_listing = None;
-        self.settings_sheet = Some((focus, origin.downgrade()));
-        self.settings_view
-            .update(cx, |view, cx| view.open(target, &self.settings, window, cx));
-        cx.notify();
-    }
-
-    /// Keep the keyboard in the settings window when something it opened closes.
-    fn focus_settings(&self, window: &mut Window, cx: &mut App) -> bool {
-        if self.settings_sheet.is_none() {
-            return false;
-        }
-        self.settings_view
-            .read(cx)
-            .active_search()
-            .clone()
-            .update(cx, |input, cx| input.focus(window, cx));
-        true
-    }
-
-    pub(crate) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((_, origin)) = self.settings_sheet.take() {
-            self.end_try_on(cx);
-            if let Some(origin) = origin
-                .upgrade()
-                .filter(|h| self.focus_handle.contains(h, window))
-            {
-                origin.focus(window, cx);
-            } else {
-                self.refocus(window, cx);
-            }
-            cx.notify();
-        }
-    }
-
-    /// The most room the settings window takes. It shrinks with the window.
-    const SETTINGS_SIZE: (f32, f32) = (940., 660.);
-
-    // One centred window: categories on the left, the chosen page on the
-    // right. The base sheet supplies the focus trap, Escape and the backdrop.
-    fn render_settings_sheet(
-        &self,
-        focus: FocusHandle,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let title = self.tr("Settings", "Innstillinger");
-        let viewport = window.viewport_size();
-        let top = if self.zen {
-            px(0.)
-        } else {
-            Metrics::get(cx).title_height()
         };
-        let margin = px(16.);
-        let width = (viewport.width - margin * 2.)
-            .min(px(Self::SETTINGS_SIZE.0))
-            .max(px(320.));
-        let height = (viewport.height - top - margin * 2.)
-            .min(px(Self::SETTINGS_SIZE.1))
-            .max(px(240.));
-        let surface = div()
-            .id("settings-dialog")
-            .role(Role::Dialog)
-            .aria_label(title)
-            .absolute()
-            .occlude()
-            .left(((viewport.width - width) / 2.).max(px(0.)))
-            .top(top + ((viewport.height - top - height) / 2.).max(px(0.)))
-            .w(width)
-            .h(height)
-            .bg(cx.theme().background)
-            .border_1()
-            .border_color(cx.theme().border)
-            .rounded(cx.theme().radius_lg)
-            .overflow_hidden()
-            .shadow_lg()
-            .child(self.settings_view.clone());
-        let handle = cx.entity();
-        gpui_kit::base::Sheet::new(cx)
-            .focus_handle(focus)
-            .request_close(move |window, cx| {
-                handle.update(cx, |this, cx| {
-                    if !this.end_try_on(cx) {
-                        this.close_settings(window, cx);
-                    }
+        let workspace = cx.weak_entity();
+        cx.defer(move |cx| {
+            let Some(workspace) = workspace.upgrade() else {
+                return;
+            };
+            let values = workspace.read(cx).settings.clone();
+            let _ = settings.window.update(cx, |_, window, cx| {
+                settings.view.update(cx, |view, cx| {
+                    view.sync_external_settings(&values, window, cx)
                 })
-            })
-            .overlay(div().size_full().occlude().bg(cx.theme().overlay))
-            .surface(surface)
+            });
+        });
+    }
+
+    /// This window or its Settings came to the front. Colours, shortcuts and
+    /// menus are shared by the app, so they now follow this vault.
+    pub(crate) fn activated(&mut self, cx: &mut Context<Self>) {
+        crate::windows::activate_window(self.window_id, cx);
+        self.window_theme.install(cx);
+        let root = self.vault.read(cx).root.clone();
+        crate::hotkeys::activate(root.as_deref(), cx);
+        self.sync_hotkey_warning(cx);
+    }
+
+    /// Settings were in front and have closed. The keyboard is where it was
+    /// in this window, unless what had it is gone.
+    pub(crate) fn settings_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let kept = window
+            .focused(cx)
+            .is_some_and(|focused| self.focus_handle.contains(&focused, window));
+        if !kept && !window.has_active_dialog(cx) {
+            self.refocus(window, cx);
+        }
+        window.activate_window();
     }
 
     fn queue_vault_settings_offer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -9875,7 +9819,10 @@ impl Workspace {
 
     pub(crate) fn editing_app_defaults(&self, cx: &App) -> bool {
         self.vault.read(cx).root.is_none()
-            || (self.settings_sheet.is_some() && self.settings_view.read(cx).app_defaults)
+            || self
+                .settings_window(cx)
+                .and_then(|settings| settings.view.upgrade())
+                .is_some_and(|view| view.read(cx).app_defaults)
     }
 
     pub(crate) fn preference_settings<'a>(&'a self, cx: &'a App) -> &'a Settings {
@@ -9910,10 +9857,8 @@ impl Workspace {
             self.save_app_defaults(settings, cx);
             return;
         }
-        self.settings_view.update(cx, |view, cx| {
-            view.sync_external_settings(&settings, window, cx)
-        });
         self.apply_settings(settings, window, cx);
+        self.sync_settings_window(cx);
     }
 
     fn apply_settings_inner(
@@ -10012,10 +9957,7 @@ impl Workspace {
         if publish {
             self.persist_settings(cx);
         } else {
-            let settings = self.settings.clone();
-            self.settings_view.update(cx, |view, cx| {
-                view.sync_external_settings(&settings, window, cx)
-            });
+            self.sync_settings_window(cx);
         }
         cx.notify();
     }
@@ -11962,8 +11904,6 @@ impl Workspace {
             );
 
         let workspace = cx.entity();
-        // The Settings sheet starts below this bar. Only the editor and
-        // status bar should give up width to the sheet.
         TitleBar::new()
             .bg(theme.title_bar)
             .w(width)
@@ -16403,9 +16343,6 @@ impl Render for Workspace {
             .relative()
             .size_full()
             .child(workspace)
-            .when_some(self.settings_sheet.as_ref(), |root, (focus, _)| {
-                root.child(self.render_settings_sheet(focus.clone(), window, cx))
-            })
             .when_some(self.status_note.clone(), |root, message| {
                 root.child(self.render_message(message, cx))
             })

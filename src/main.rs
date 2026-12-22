@@ -625,6 +625,11 @@ pub(crate) fn internal_keymap() -> Vec<KeyBinding> {
         KeyBinding::new("enter", OpenTreeEntry, Some("Tree")),
         KeyBinding::new("f2", RenameTreeEntry, Some("Tree")),
         KeyBinding::new("escape", FocusEditor, Some("Tree")),
+        KeyBinding::new(
+            "escape",
+            gpui_kit::base::actions::Cancel,
+            Some("RistaSettings"),
+        ),
         KeyBinding::new(undo_key, input::Undo, Some("RistaPreview")),
         KeyBinding::new(redo_key, input::Redo, Some("RistaPreview")),
         KeyBinding::new(undo_key, input::Undo, Some("RistaLivePreview")),

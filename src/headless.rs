@@ -1,7 +1,7 @@
 //! Windows for tests: what `main` installs, on GPUI's headless platform.
 //! Nothing opens on screen, and settings go to the test's own folder.
 use crate::settings::Settings;
-use crate::windows::{self, WindowRecord};
+use crate::windows::{self, WindowManager, WindowRecord};
 use gpui_kit::{
     div, AnyWindowHandle, App, AppContext, Context, IntoElement, Render, TestAppContext, Window,
     WindowOptions,
@@ -24,6 +24,17 @@ pub(crate) fn open_note(vault: &Path, note: &str, cx: &mut TestAppContext) -> Wi
         .expect("the workspace opens headlessly");
     cx.run_until_parked();
     record
+}
+
+/// The Settings window of a workspace, in front of it.
+pub(crate) fn open_settings(id: u64, cx: &mut TestAppContext) -> AnyWindowHandle {
+    cx.update(|cx| windows::open_settings(id, None, cx));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let manager = cx.global::<WindowManager>();
+        manager.settings_window(id).map(|settings| settings.window)
+    })
+    .expect("Settings open headlessly")
 }
 
 struct Reader(Box<dyn Fn(&App)>);

@@ -4,6 +4,8 @@ mod catalog;
 mod navigation;
 mod preview;
 mod toolbars;
+#[cfg(test)]
+mod window_tests;
 
 pub(crate) use catalog::{entries, field_page, key_label, Category, Target};
 use catalog::{Scope, Setting};
@@ -20,7 +22,7 @@ use crate::settings::{
 };
 use crate::spellcheck;
 use crate::theme;
-use crate::windows::WindowManager;
+use crate::windows::{in_workspace, WindowManager};
 use crate::workspace_design::TypeScale as _;
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -38,6 +40,9 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 pub struct SettingsView {
+    /// The whole window, below its title bar controls.
+    focus: FocusHandle,
+    title: SharedString,
     nav: Navigation,
     pub(crate) app_defaults: bool,
     preview: Preview,
@@ -257,6 +262,31 @@ impl SettingsView {
         // A pair created in another window is available here too, even if
         // this vault keeps its own light and dark selections.
         subs.push(cx.observe_global::<theme::ThemeCatalog>(|_, cx| cx.notify()));
+        subs.push(
+            cx.observe_global::<crate::style_snippets::StyleSnippetCatalog>(|_, cx| cx.notify()),
+        );
+        subs.push(cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                let _ = this.workspace.update(cx, |ws, cx| ws.activated(cx));
+            } else if this.recording.is_some() {
+                // The keys now go to another window.
+                this.stop_recording(window, cx);
+            }
+            // A problem shows in the window that is in front.
+            cx.notify();
+        }));
+        subs.push(cx.observe_window_bounds(window, |_, window, cx| {
+            let bounds = window.window_bounds().get_bounds();
+            if let Some(display) = window.display(cx) {
+                cx.global_mut::<WindowManager>().settings_bounds = Some((display.id(), bounds));
+            }
+        }));
+        // The control that had the keyboard is gone, and Escape with it.
+        subs.push(cx.on_focus_lost(window, |this, window, cx| {
+            if !window.has_active_dialog(cx) {
+                this.focus_search(window, cx);
+            }
+        }));
         for (period, dir_input, format_input) in &periodic_inputs {
             let period = *period;
             subs.push(cx.subscribe_in(
@@ -478,6 +508,8 @@ impl SettingsView {
         ));
 
         Self {
+            focus: cx.focus_handle(),
+            title: SharedString::default(),
             nav: Navigation::new(search, cx.focus_handle()),
             app_defaults: false,
             preview: Preview::default(),
@@ -522,6 +554,14 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.settings_cache.last_vault != settings.last_vault {
+            // Nothing here belongs to the new vault: not the scope, not what
+            // can be cancelled and not a prompt that is open.
+            window.close_all_dialogs(cx);
+            let page = self.nav.page.filter(|page| page.available(settings));
+            self.open(page, settings, window, cx);
+            return;
+        }
         let app = &cx.global::<WindowManager>().settings;
         let defaults = app_controls(app, settings);
         let (active, other) = if self.app_defaults {
@@ -547,6 +587,11 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         self.preview.reconcile(settings);
+        let title = window_title(settings);
+        if self.title != title {
+            window.set_window_title(&title);
+            self.title = title;
+        }
         let previous = &self.settings_cache;
         if previous.spellcheck_languages != settings.spellcheck_languages {
             self.choosing_spell_languages = false;
@@ -772,8 +817,9 @@ impl SettingsView {
     }
 
     fn apply_hotkey_result(&mut self, result: Result<(), HotkeyNotice>, cx: &mut Context<Self>) {
-        if result.is_ok() && self.app_defaults {
-            // Editing the app keymap must not switch dispatch away from this vault.
+        if result.is_ok() {
+            // The keymap in force is the vault's, over the app's own. Its
+            // workspace only renews it while that window is in front.
             hotkeys::activate(self.settings_cache.last_vault.as_deref(), cx);
         }
         self.hotkey_notice = result.err();
@@ -791,6 +837,12 @@ impl SettingsView {
         self.recording = Some(id);
         self.hotkey_notice = None;
         self.capture_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn stop_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.recording = None;
+        self.focus_search(window, cx);
         cx.notify();
     }
 
@@ -838,11 +890,8 @@ impl SettingsView {
             return;
         }
         if matches!(key.as_str(), "escape" | "esc") {
-            self.recording = None;
             self.hotkey_notice = None;
-            self.active_search()
-                .update(cx, |input, cx| input.focus(window, cx));
-            cx.notify();
+            self.stop_recording(window, cx);
             return;
         }
         let shortcut = event.keystroke.unparse();
@@ -958,18 +1007,6 @@ impl SettingsView {
         div()
             .id("hotkeys-capture-root")
             .track_focus(&self.capture_focus)
-            .when(self.recording.is_some(), |capture| {
-                // The sheet handles Escape as an action before raw key events.
-                capture.on_action(cx.listener(
-                    |this, _: &gpui_kit::base::actions::Cancel, window, cx| {
-                        this.recording = None;
-                        this.active_search()
-                            .update(cx, |input, cx| input.focus(window, cx));
-                        cx.stop_propagation();
-                        cx.notify();
-                    },
-                ))
-            })
             .capture_key_down(
                 cx.listener(|this, event, window, cx| this.capture_hotkey(event, window, cx)),
             )
@@ -1315,13 +1352,16 @@ impl SettingsView {
             } else {
                 settings
             };
-            ws.update(cx, |ws, cx| {
+            let applied = in_workspace(&self.workspace, cx, |ws, window, cx| {
                 if preserve_edits && before.toolbar_layout != values.toolbar_layout {
                     ws.apply_toolbar_layout(values.toolbar_layout, cx);
                 } else {
                     ws.apply_settings(values, window, cx);
                 }
             });
+            if applied.is_none() {
+                return;
+            }
         }
         let applied = self.control_values(ws.read(cx).settings(), cx);
         self.preview.record(&before, &applied);
@@ -2806,8 +2846,12 @@ impl SettingsView {
                     Button::new("agent-setup").small()
                         .label(language.text("Set up…", "Sett opp…"))
                         .accessibility_label(label)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            let _ = this.workspace.update(cx, |ws, cx| ws.show_agent_setup(window, cx));
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            // Agents are set up beside their conversation.
+                            in_workspace(&this.workspace, cx, |ws, window, cx| {
+                                window.activate_window();
+                                ws.show_agent_setup(window, cx);
+                            });
                         })),
                 )),
                 Setting::Plugins | Setting::Config => {
@@ -2969,6 +3013,19 @@ fn spell_language_name(code: &str, language: Language) -> String {
         }
     }
     crate::prose::language_name(code, language)
+}
+
+/// Two workspaces can have their Settings open, so the vault is in the name.
+fn window_title(settings: &Settings) -> SharedString {
+    let name = settings.language.text("Settings", "Innstillinger");
+    match settings
+        .last_vault
+        .as_deref()
+        .and_then(|root| root.file_name())
+    {
+        Some(vault) => format!("{name} – {}", vault.to_string_lossy()).into(),
+        None => name.into(),
+    }
 }
 
 // Editing defaults must never replace the active pane, panel or toolbar layout.

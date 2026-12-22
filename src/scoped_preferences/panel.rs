@@ -6,7 +6,7 @@ use crate::properties::frontmatter_cssclasses;
 use crate::settings::{Language, Settings};
 use crate::settings_panel::{field_page, Category, Target};
 use crate::style_snippets::StyleSnippetCatalog;
-use crate::windows::{save_preferences, WindowManager};
+use crate::windows::{save_preferences, workspace_window, WindowManager};
 use crate::workspace_design::TypeScale as _;
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -94,7 +94,7 @@ impl Panel {
         }
     }
 
-    fn save_style(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn save_style(&mut self, cx: &mut Context<Self>) {
         let Some(doc) = &self.document else { return };
         let Some(ws) = self.workspace.upgrade() else {
             return;
@@ -111,11 +111,20 @@ impl Panel {
                 && !doc.read(cx).is_read_only()
                 && self.original == frontmatter_cssclasses(&text)
         });
-        if let Some((range, replacement)) = edit {
-            editor.update(cx, |editor, cx| {
-                editor.set_selected_range(range, cx);
-                editor.replace(replacement, window, cx);
-            });
+        // The note is in the other window, and an edit there is made with it.
+        let edited = edit.zip(workspace_window(&self.workspace, cx)).is_some_and(
+            |((range, replacement), window)| {
+                window
+                    .update(cx, |_, window, cx| {
+                        editor.update(cx, |editor, cx| {
+                            editor.set_selected_range(range, cx);
+                            editor.replace(replacement, window, cx);
+                        })
+                    })
+                    .is_ok()
+            },
+        );
+        if edited {
             // The page stays open and now matches the note.
             self.original = self.selected.clone();
             self.error = None;
@@ -285,9 +294,7 @@ impl Panel {
                             .primary()
                             .disabled(self.selected == self.original)
                             .label(language.text("Save classes to note", "Lagre klasser i notatet"))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.save_style(window, cx)),
-                            ),
+                            .on_click(cx.listener(|this, _, _, cx| this.save_style(cx))),
                     ),
             )
     }
@@ -619,8 +626,61 @@ impl Render for Panel {
 
 #[cfg(test)]
 mod tests {
-    use super::{typography_summary, value_label, Language};
+    use super::{typography_summary, value_label, Language, Panel};
+    use crate::headless::{open_note, open_settings, start};
+    use crate::settings::Settings;
+    use gpui_kit::{AppContext, TestAppContext};
     use serde_json::json;
+
+    #[gpui_kit::test]
+    fn a_note_gets_its_classes_from_the_page_in_settings(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        std::fs::write(root.join("Note.md"), "One line.\n").unwrap();
+        start(&Settings::default(), cx);
+        let record = open_note(&root, "Note.md", cx);
+        let settings = open_settings(record.id, cx);
+        let ws = record.workspace.upgrade().unwrap();
+        let doc = ws.read_with(cx, |ws, _| ws.active_doc().unwrap().clone());
+        let text = |cx: &TestAppContext| {
+            doc.read_with(cx, |doc, cx| doc.editor.read(cx).value().to_string())
+        };
+        let page = cx
+            .update_window(settings, |_, _, cx| {
+                cx.new(|cx| Panel::new(ws.downgrade(), cx))
+            })
+            .unwrap();
+        let save = |classes: &[&str], cx: &mut TestAppContext| {
+            cx.update_window(settings, |_, _, cx| {
+                page.update(cx, |page, cx| {
+                    page.selected = classes.iter().map(|class| class.to_string()).collect();
+                    page.save_style(cx);
+                    page.error
+                })
+            })
+            .unwrap()
+        };
+        assert_eq!(save(&["wide"], cx), None);
+        cx.run_until_parked();
+        assert!(text(cx).starts_with("---\n") && text(cx).contains("wide"));
+        assert!(text(cx).ends_with("One line.\n"));
+        assert!(doc.read_with(cx, |doc, _| doc.dirty));
+
+        // Classes typed in the note since then are not written over.
+        cx.update_window(record.window, |_, window, cx| {
+            let editor = doc.read(cx).editor.clone();
+            editor.update(cx, |editor, cx| {
+                let wide = editor.value().find("wide").unwrap();
+                editor.set_selected_range(wide..wide + 4, cx);
+                editor.replace("narrow", window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let typed = text(cx);
+        assert!(save(&["readable"], cx).is_some());
+        assert_eq!(text(cx), typed);
+    }
 
     #[test]
     fn preferences_describe_inheritance_without_dumping_internal_keys() {

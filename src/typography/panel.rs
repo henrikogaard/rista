@@ -110,9 +110,9 @@ impl Panel {
             let subscription = cx.subscribe_in(
                 &state,
                 window,
-                move |this, _, event: &SelectEvent<SearchableVec<String>>, window, cx| {
+                move |this, _, event: &SelectEvent<SearchableVec<String>>, _, cx| {
                     if let SelectEvent::Confirm(Some(v)) = event {
-                        this.change(|s| apply(s, (v != auto).then(|| v.clone())), window, cx);
+                        this.change(|s| apply(s, (v != auto).then(|| v.clone())), cx);
                     }
                 },
             );
@@ -353,13 +353,9 @@ impl Panel {
         self.rows = rows;
     }
 
-    fn change(
-        &mut self,
-        patch: impl FnOnce(&mut Settings),
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let _ = self.workspace.update(cx, |ws, cx| {
+    fn change(&mut self, patch: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
+        let workspace = self.workspace.clone();
+        crate::windows::in_workspace(&workspace, cx, |ws, window, cx| {
             let mut settings = ws.preference_settings(cx).clone();
             let before = Choices::from(&settings);
             patch(&mut settings);
@@ -560,7 +556,7 @@ impl Render for Panel {
                         .disabled(target.is_none())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if let Some(source) = &target {
-                                this.change(|s| source.apply(s), window, cx);
+                                this.change(|s| source.apply(s), cx);
                                 this.controls(window, cx);
                                 this.rows[0].1[0]
                                     .state
@@ -643,7 +639,36 @@ impl Render for Panel {
 
 #[cfg(test)]
 mod tests {
-    use super::{set_choice, set_level, Choices, Settings};
+    use super::{panel, set_choice, set_level, Choices, Panel, Settings};
+    use crate::headless::{open_note, open_settings, start};
+    use gpui_kit::{AppContext, TestAppContext};
+
+    #[gpui_kit::test]
+    fn a_choice_in_settings_reaches_the_workspace(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        std::fs::write(root.join("Note.md"), "One line.\n").unwrap();
+        start(&Settings::default(), cx);
+        let record = open_note(&root, "Note.md", cx);
+        let settings = open_settings(record.id, cx);
+        cx.update_window(settings, |_, window, cx| {
+            let page = panel(record.workspace.clone(), window, cx).unwrap();
+            page.downcast::<Panel>().unwrap().update(cx, |page, cx| {
+                page.change(|s| s.column_width = Some(680.), cx)
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let ws = record.workspace.upgrade().unwrap();
+        assert_eq!(
+            ws.read_with(cx, |ws, _| ws.settings().column_width),
+            Some(680.)
+        );
+        assert_eq!(
+            Settings::load().vault_preferences[&root].values["column_width"],
+            680.
+        );
+    }
 
     #[test]
     fn confirming_or_returning_to_auto_preserves_implicit_defaults() {

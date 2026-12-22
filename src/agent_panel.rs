@@ -1574,7 +1574,6 @@ impl AgentPanel {
 
 impl Workspace {
     pub(crate) fn show_agent_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_settings(window, cx);
         let panel = self.agent_panel.clone();
         window.defer(cx, move |window, cx| {
             panel.update(cx, |panel, cx| {

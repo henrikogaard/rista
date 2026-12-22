@@ -259,7 +259,7 @@ impl Picker {
                 next
             }
         };
-        workspace.update(cx, |this, cx| {
+        let applied = crate::windows::in_workspace(&self.workspace, cx, |this, window, cx| {
             // Other windows may have published new entries while this one was idle.
             let all = &cx
                 .global::<crate::windows::WindowManager>()
@@ -272,6 +272,9 @@ impl Picker {
                 .insert(self.root.clone(), catalog);
             this.project_preset(preset, window, cx);
         });
+        if applied.is_none() {
+            return;
+        }
         // The page stays open, so follow what was just published.
         self.catalog = catalog_for(&self.root, cx);
         if let Some(draft) = self.catalog.get(&self.selected) {
@@ -1268,5 +1271,60 @@ impl Picker {
                         ),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Commit, Kind, Picker};
+    use crate::headless::{open_note, open_settings, start};
+    use crate::settings::{Language, Settings};
+    use gpui_kit::{AppContext, TestAppContext};
+
+    #[gpui_kit::test]
+    fn a_preset_is_applied_to_the_workspace_and_taken_back(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        std::fs::write(root.join("Note.md"), "One line.\n").unwrap();
+        start(&Settings::default(), cx);
+        let record = open_note(&root, "Note.md", cx);
+        let settings = open_settings(record.id, cx);
+        let ws = record.workspace.upgrade().unwrap();
+        let shown = |cx: &mut TestAppContext| {
+            cx.run_until_parked();
+            ws.read_with(cx, |ws, _| {
+                let settings = ws.settings();
+                (settings.view_mode, settings.sidebar_collapsed)
+            })
+        };
+        let before = shown(cx);
+        let page = cx
+            .update_window(settings, |_, window, cx| {
+                ws.update(cx, |ws, cx| ws.presets_page(window, cx))
+                    .unwrap()
+                    .downcast::<Picker>()
+                    .unwrap()
+            })
+            .unwrap();
+        let commit = |action, cx: &mut TestAppContext| {
+            cx.update_window(settings, |_, window, cx| {
+                page.update(cx, |page, cx| {
+                    page.commit(action, window, cx);
+                    assert_eq!(page.error, None);
+                    assert!(page.applied);
+                })
+            })
+            .unwrap();
+        };
+        let (mode, collapsed) = page.update(cx, |page, _| {
+            page.selected = Kind::Developer.label(Language::English).into();
+            page.draft = page.catalog.get(&page.selected).unwrap();
+            (page.draft.mode, page.draft.panels.sidebar_collapsed)
+        });
+        assert_ne!((mode, collapsed), before);
+        commit(Commit::Apply, cx);
+        assert_eq!(shown(cx), (mode, collapsed));
+        commit(Commit::Restore, cx);
+        assert_eq!(shown(cx), before);
     }
 }

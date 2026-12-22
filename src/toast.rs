@@ -205,6 +205,16 @@ impl Workspace {
         self.status_held = None;
     }
 
+    /// A problem as a card for the Settings window as well. What failed may
+    /// have been asked for there, with this window behind it.
+    pub(crate) fn problem_card(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let problem = self
+            .status_note
+            .clone()
+            .filter(|toast| toast.tone == Tone::Problem)?;
+        Some(self.render_message(problem, cx).into_any_element())
+    }
+
     /// The card. It never takes the keyboard; a click puts it away.
     pub(super) fn render_message(&self, toast: Toast, cx: &Context<Self>) -> impl IntoElement {
         let ui = Metrics::get(cx);

@@ -182,7 +182,7 @@ impl Browser {
         }
     }
 
-    fn apply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn apply(&mut self, cx: &mut Context<Self>) {
         let Some(item) = self.current() else { return };
         let Some(variant) = item.entry.variant(MODES[self.side]) else {
             return;
@@ -200,7 +200,7 @@ impl Browser {
         }
         self.cancel(cx);
         cx.set_global(catalog);
-        let _ = self.workspace.update(cx, |ws, cx| {
+        crate::windows::in_workspace(&self.workspace, cx, |ws, window, cx| {
             let mut settings = ws.preference_settings(cx).clone();
             if self.side == 0 {
                 settings.dark_theme = name;
@@ -549,7 +549,7 @@ impl Browser {
                         l.text("Use", "Bruk"),
                         side_name(self.side, l)
                     ))
-                    .on_click(cx.listener(|view, _, w, cx| view.apply(w, cx))),
+                    .on_click(cx.listener(|view, _, _, cx| view.apply(cx))),
             )
         }
     }
@@ -564,8 +564,8 @@ impl Render for Browser {
         let compact = viewport.width < px(880.);
         // The filters share the search row unless the window is narrow.
         let chrome = if compact { 270. } else { 240. };
-        let height =
-            ((viewport.height - px(72.)).min(px(660.)) - px(chrome)).clamp(px(230.), px(424.));
+        let height = (viewport.height - Metrics::get(cx).title_height() - px(chrome))
+            .clamp(px(230.), px(424.));
         let search = Input::new(&self.search)
             .small()
             .aria_label(l.text("Search themes", "Søk etter tema"));
