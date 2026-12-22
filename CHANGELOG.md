@@ -2,7 +2,32 @@
 
 ## Unreleased
 
-- For development: `design/tokens.css` starts with the default palette. A web page that sets `data-rista-theme` on its root element now gets the palette it names. Before, Graphite replaced every palette written before it in the file, and only Mono came after.
+### Settings beside the note
+
+- Settings opens in its own window. Move it, resize it and keep writing while it is open. Each vault has its own, named in the title, and it closes with its workspace. Escape, **⌘W** and the close button keep what you have chosen.
+- **Note style** in **Vault preferences** follows the open note. Classes you have chosen but not saved stay with their note, and saving keeps your place in the text.
+- **Preview on note** in the **Theme gallery** keeps the gallery open, and the next theme you pick shows at once. **Stop preview** or Escape takes it off.
+- The scope for toolbars and panels is now called **Workspace window**.
+- Fixed: a folder or date format still being typed in Settings was lost when the window closed, when Rísta quit, or when the vault or scope changed.
+
+### iPhone, iPad and Android
+
+- iPhone and iPad: if a saved workspace can't be read after an update, Rísta keeps the old file, says so and opens a new workspace. Unsaved edits stay under **Recover drafts**.
+- iPhone and iPad: the app icon fills its shape, and iOS can ask for permission when you save a picture from a preview.
+- Android: the launcher icon is the carved R, with a themed version on Android 13 and later. The navigation buttons on Android 8.0 are visible in the light appearance.
+- Android: drafts, history and copies of opened notes are left out of backup and of transfer to a new phone. Save your drafts before you change phones.
+
+### Linux and Windows
+
+- Windows: Rísta needs no separate Visual C++ runtime, and starting it from the Start menu does not leave a console window open.
+
+### For development
+
+- Pull requests and main build and test Rísta on Ubuntu 24.04 and Windows as well as macOS, and the Android app on Android 8.0 and 16.
+- Linux and Windows packages are built, installed, updated and removed on a runner before anyone can publish them. They are experimental and unsigned, and publishing them takes a separate approval.
+- Local scripts check, sign and send an exact commit on `main` to TestFlight and to internal testing on Google Play, with separate approval for upload and distribution. No build has been sent yet.
+- `scripts/dev/acceptance.py` guides the checks that need a trackpad, a temporary macOS account or two Macs with a sync provider. See [physical checks](docs/physical-checks.md).
+- `design/tokens.css` starts with the default palette. A web page that sets `data-rista-theme` on its root element now gets the palette it names. Before, Graphite replaced every palette written before it in the file, and only Mono came after.
 
 ## v0.7.0 — 2026-12-19
 
