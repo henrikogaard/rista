@@ -41,6 +41,8 @@ pub(crate) struct Toast {
     tone: Tone,
     /// The one thing to do about it: undo it, open it, show it.
     action: Option<(SharedString, Run)>,
+    /// The note that waits to be saved. The card leaves once it can be.
+    paused: Option<EntityId>,
 }
 
 /// An action needs longer than its message takes to read: the hand has to
@@ -53,7 +55,13 @@ impl Toast {
             message: message.into(),
             tone,
             action: None,
+            paused: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn message(&self) -> &str {
+        &self.message
     }
 
     /// Whether the card waits to be put away instead of leaving by itself.
@@ -87,15 +95,22 @@ fn held(before: Option<Toast>, held: Option<Toast>, new_problem: bool) -> Option
     before.filter(Toast::stays).or(held)
 }
 
-/// The card shown and the card held once an offer among them is answered.
-/// A card the offer covered comes back, as when the offer is closed.
-fn without_offer(shown: Option<Toast>, held: Option<Toast>) -> (Option<Toast>, Option<Toast>) {
-    let offer = |toast: &Toast| toast.tone == Tone::Offer;
-    let held = held.filter(|toast| !offer(toast));
+/// The card shown and the card held once what one of them says is over.
+/// A card it covered comes back, as when it is closed.
+fn without(
+    shown: Option<Toast>,
+    held: Option<Toast>,
+    over: impl Fn(&Toast) -> bool,
+) -> (Option<Toast>, Option<Toast>) {
+    let held = held.filter(|toast| !over(toast));
     match shown {
-        Some(toast) if offer(&toast) => (held, None),
+        Some(toast) if over(&toast) => (held, None),
         shown => (shown, held),
     }
+}
+
+fn without_offer(shown: Option<Toast>, held: Option<Toast>) -> (Option<Toast>, Option<Toast>) {
+    without(shown, held, |toast| toast.tone == Tone::Offer)
 }
 
 impl Workspace {
@@ -111,6 +126,27 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.show_toast(Toast::new(message, Tone::Problem), cx);
+    }
+
+    /// Say that `doc` is not saved for now. The card stays until it can be.
+    pub(super) fn note_paused(
+        &mut self,
+        doc: EntityId,
+        message: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut toast = Toast::new(message, Tone::Problem);
+        toast.paused = Some(doc);
+        self.show_toast(toast, cx);
+    }
+
+    /// `doc` can be saved again, so the card that said otherwise leaves, also
+    /// from under a note that covers it.
+    pub(super) fn saving_resumed(&mut self, doc: EntityId) {
+        (self.status_note, self.status_held) =
+            without(self.status_note.take(), self.status_held.take(), |toast| {
+                toast.paused == Some(doc)
+            });
     }
 
     /// Say what just happened and offer one thing to do about it.

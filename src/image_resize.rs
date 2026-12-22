@@ -79,6 +79,11 @@ impl ImagePreview {
         true
     }
 
+    /// The widest an image may be drawn, once the text column is measured.
+    pub(crate) fn max_width(&self) -> Option<Pixels> {
+        self.max_width.lock().ok().and_then(|width| *width)
+    }
+
     pub(crate) fn anchor(&self, preview: Range<usize>, rendered: &str) -> Option<ResizeAnchor> {
         let index = self
             .spans

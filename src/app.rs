@@ -38,7 +38,7 @@ use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
 use gpui_kit::component::date_picker::{DatePicker, DatePickerEvent, DatePickerState, DateTime};
-use gpui_kit::component::dialog::{DialogClose, DialogFooter};
+use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{self, Editor, Input, InputState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::list::ListItem;
@@ -2790,6 +2790,15 @@ impl Workspace {
         } else {
             format!("The requested action will affect:\n{destination_display}")
         };
+        // It comes from another program, so all of it is shown, as plain text.
+        let added = match &request.command {
+            crate::cli::Command::Append { text, .. } | crate::cli::Command::Inbox { text, .. } => {
+                text.clone()
+            }
+            _ => None,
+        }
+        .filter(|text| !text.is_empty());
+        let scroll = ScrollHandle::new();
         let view = cx.entity();
         window.open_alert_dialog(cx, move |dialog, _window, cx| {
             let request = request.clone();
@@ -2800,16 +2809,28 @@ impl Workspace {
             dialog
                 .question(title, action, ButtonVariant::Primary, language, cx)
                 .description(description.clone())
+                .when_some(added.as_deref(), |dialog, text| {
+                    dialog.child(crate::dialogs::outside_text(
+                        "cli-write-text",
+                        language.text("Text to add", "Tekst som legges til"),
+                        text,
+                        &scroll,
+                        cx,
+                    ))
+                })
                 .on_ok(|_, _, _| true)
                 .footer(
                     DialogFooter::new()
-                        .child(DialogClose::new().trigger(|button| {
-                            button
+                        .child(
+                            Button::new("cancel-cli-write")
+                                .debug_selector(|| "cancel-cli-write".into())
                                 .label(language.text("Cancel", "Avbryt"))
                                 .with_variant(ButtonVariant::Primary)
-                        }))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
                         .child(
                             Button::new("confirm-cli-write")
+                                .debug_selector(|| "confirm-cli-write".into())
                                 .label(action)
                                 .with_variant(ButtonVariant::Secondary)
                                 .on_click(move |_, window, cx| {
@@ -2827,22 +2848,32 @@ impl Workspace {
                                             now,
                                             cx,
                                         );
-                                        view.update(cx, |workspace, cx| match result {
-                                            Ok(paths) => {
-                                                let paths = paths.join(", ");
-                                                let message = if language
-                                                    == crate::settings::Language::Norwegian
-                                                {
-                                                    format!("Lagret {paths}")
-                                                } else {
-                                                    format!("Saved {paths}")
-                                                };
-                                                workspace.note_status(message, cx)
-                                            }
-                                            Err(error) => workspace.note_problem(
-                                                error.message(language).to_owned(),
-                                                cx,
-                                            ),
+                                        // The save is news of its own, and puts a message away.
+                                        cx.defer(move |cx| {
+                                            view.update(cx, |workspace, cx| match result {
+                                                Ok(paths) => {
+                                                    let paths = paths
+                                                        .iter()
+                                                        .map(|path| {
+                                                            workspace
+                                                                .shown_path(Path::new(path), cx)
+                                                        })
+                                                        .collect::<Vec<_>>()
+                                                        .join(", ");
+                                                    let message = if language
+                                                        == crate::settings::Language::Norwegian
+                                                    {
+                                                        format!("Lagret {paths}")
+                                                    } else {
+                                                        format!("Saved {paths}")
+                                                    };
+                                                    workspace.note_status(message, cx)
+                                                }
+                                                Err(error) => workspace.note_problem(
+                                                    error.message(language).to_owned(),
+                                                    cx,
+                                                ),
+                                            });
                                         });
                                     });
                                 }),
@@ -3792,6 +3823,9 @@ impl Workspace {
                         }
                     }
                     this.follow_table_cell(changed_doc, window, cx);
+                    if !changed_doc.read(cx).conflict {
+                        this.saving_resumed(changed_doc.entity_id());
+                    }
                     this.settle_note();
                     cx.notify();
                 }
@@ -6128,16 +6162,17 @@ impl Workspace {
                 return;
             }
             if let Err(err) = doc.update(cx, |doc, cx| doc.save(cx)) {
-                let message = if doc.read(cx).conflict {
-                    self.tr(
+                if doc.read(cx).conflict {
+                    let message = self.tr(
                         "Saving paused. Check the file or save a copy.",
                         "Lagring satt på pause. Kontroller filen eller lagre en kopi.",
-                    )
-                    .to_string()
+                    );
+                    self.note_paused(doc.entity_id(), message, cx);
                 } else {
-                    format!("{}: {err}", self.tr("Could not save", "Kunne ikke lagre"))
-                };
-                self.note_problem(message, cx);
+                    let message =
+                        format!("{}: {err}", self.tr("Could not save", "Kunne ikke lagre"));
+                    self.note_problem(message, cx);
+                }
             }
         }
     }
@@ -8449,6 +8484,9 @@ impl Workspace {
     pub(crate) fn retheme_notes(&self, cx: &mut Context<Self>) {
         for doc in &self.docs {
             doc.entity.update(cx, |doc, cx| doc.retheme(cx));
+            if let Some(live) = &doc.live {
+                live.update(cx, |live, cx| live.retheme(cx));
+            }
         }
     }
 

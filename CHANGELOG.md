@@ -8,6 +8,7 @@
 - The insertion point, the selection and the scroll position stay where you were when the open note is reloaded. Before, they jumped to the top.
 - A table cell you are writing in goes with its row when a row is added above it. If the row itself changed, what you typed is not written over it, and a message says so.
 - Editing a property, a database cell or all properties no longer replaces what another program wrote to them meanwhile. A menu on a table or a database asks you to try again when the rows or views have moved since it opened.
+- **Saving paused** goes away once you have chosen a version. When a link or a script asks to add text to a note, you see the text before you agree.
 
 ### Settings beside the note
 
@@ -36,6 +37,7 @@
 - Windows: a terminal tab with Git Bash or cmd.exe starts, in the vault. Agents installed with npm start. The terminal uses Consolas by default.
 - Windows: publishing also stops when text names the vault's own folder in quotes or brackets, as on a Mac. Web page names for notes in folders are the same on every system.
 - The Linux package says how much space it needs, and removing Rísta on Windows leaves no empty registry keys.
+- Fixed on every system: a wide picture in Live fits the text column, and links in the paragraph you are writing take the colours of a theme you switch to.
 - Fixed on every system: text files other than notes open in the fixed-width font. A link to a note on a board card opens the note, and a tag in a folder's introduction searches for it.
 
 ### For development

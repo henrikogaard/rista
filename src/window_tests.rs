@@ -630,3 +630,174 @@ fn a_right_click_on_a_tab_does_not_reach_the_title_bar(cx: &mut TestAppContext) 
     assert!(!goes_on(tab));
     assert!(goes_on(point(tabs.bounds().right() + px(80.), tab.y)));
 }
+
+/// The Live view of the note in front.
+fn live(open: &Open, cx: &mut TestAppContext) -> Entity<crate::live_editor::LiveView> {
+    open.workspace.read_with(cx, |ws, _| {
+        ws.docs[ws.active.unwrap()]
+            .live
+            .clone()
+            .expect("Live is open")
+    })
+}
+
+fn in_view(view_mode: crate::settings::ViewMode) -> Settings {
+    Settings {
+        view_mode,
+        ..Default::default()
+    }
+}
+
+#[gpui_kit::test]
+fn a_wide_image_fits_the_column_in_live(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Before.\n\n![[wide.png]]\n");
+    image::RgbImage::new(3000, 300)
+        .save(root.join("wide.png"))
+        .unwrap();
+    start(&in_view(crate::settings::ViewMode::Live), cx);
+    let open = Open::new(&root, cx);
+    // As large as the picture is, then with a width of its own.
+    for note in [
+        "Before.\n\n![[wide.png]]\n",
+        "Before.\n\n![[wide.png|2600]]\n",
+        "Before.\n\n![[wide.png|2600x520]]\n",
+    ] {
+        save_outside(&open, &root, note, cx);
+        let mut drawn = VisualTestContext::from_window(open.record.window, cx);
+        for width in [1200., 900., 1200.] {
+            drawn.simulate_resize(size(px(width), px(800.)));
+            // The picture loads first, then the column is measured.
+            for _ in 0..3 {
+                drawn.update(|window, _| window.refresh());
+                drawn.run_until_parked();
+            }
+            let image = drawn.debug_bounds("local-image").unwrap();
+            let column = drawn.debug_bounds("live-column").unwrap();
+            assert!(
+                image.size.width > px(100.) && image.right() <= column.right(),
+                "{note:?}: {image:?} in {column:?}"
+            );
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn the_active_paragraph_takes_a_new_theme(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("See [Quay](quay.md).\n");
+    start(&in_view(crate::settings::ViewMode::Live), cx);
+    let open = Open::new(&root, cx);
+    let live = live(&open, cx);
+    open.update(cx, |_, window, cx| {
+        live.update(cx, |live, cx| live.focus_block_for_line(1, window, cx))
+    });
+    let repaints = Rc::new(Cell::new(0));
+    let seen = repaints.clone();
+    let block = live.read_with(cx, |live, _| live.block_editor().clone());
+    let _subscription = cx.update(|cx| cx.observe(&block, move |_, _| seen.set(seen.get() + 1)));
+    open.update(cx, |ws, window, cx| {
+        ws.on_toggle_theme(&ToggleTheme, window, cx)
+    });
+    assert!(repaints.get() > 0, "the paragraph keeps the old colours");
+}
+
+/// The question a `rista:` link raises for `text`.
+fn ask_to_append(open: &Open, note: &Path, text: &str, cx: &mut TestAppContext) {
+    let request = crate::cli::CliRequest {
+        command: crate::cli::Command::Append {
+            vault: note.parent().unwrap().to_owned(),
+            note: note.file_name().unwrap().into(),
+            text: Some(text.to_owned()),
+        },
+        origin: crate::cli::RequestOrigin::Url,
+    };
+    open.update(cx, |ws, window, cx| {
+        let now = chrono::Local::now().naive_local();
+        let settings = ws.settings.clone();
+        ws.confirm_cli_write(request, settings, now, note.to_owned(), window, cx)
+    });
+}
+
+#[gpui_kit::test]
+fn a_link_shows_the_text_it_wants_to_add(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("One line.\n");
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    std::fs::write(root.join("Other.md"), "Two.\n").unwrap();
+    let long = "# A *line* from outside\n".repeat(400);
+    ask_to_append(&open, &root.join("Other.md"), &long, cx);
+    let mut drawn = VisualTestContext::from_window(open.record.window, cx);
+    let text = drawn
+        .debug_bounds("outside-text")
+        .expect("the text is shown");
+    let confirm = drawn.debug_bounds("confirm-cli-write").unwrap();
+    assert!(text.size.height <= px(200.), "{text:?}");
+    assert!(text.bottom() <= confirm.top());
+    let cancel = drawn.debug_bounds("cancel-cli-write").unwrap();
+    assert!(cancel.size.width < px(120.), "{cancel:?}");
+
+    drawn.simulate_click(confirm.center(), Default::default());
+    drawn.run_until_parked();
+    assert_eq!(
+        std::fs::read_to_string(root.join("Other.md")).unwrap(),
+        format!("Two.\n{long}")
+    );
+    let message = open.workspace.read_with(cx, |ws, _| {
+        ws.status_note
+            .as_ref()
+            .map(|toast| toast.message().to_string())
+    });
+    assert_eq!(message.as_deref(), Some("Saved Other.md"));
+}
+
+#[gpui_kit::test]
+fn saving_paused_leaves_when_the_conflict_is_solved(cx: &mut TestAppContext) {
+    use crate::external_file::Choice;
+    for choice in [Choice::Both("local"), Choice::Disk, Choice::Local] {
+        let (_folder, root) = vault("One line.\n");
+        if cx.read(|cx| !cx.has_global::<crate::windows::WindowManager>()) {
+            start(&Settings::default(), cx);
+        }
+        let open = Open::new(&root, cx);
+        open.type_text("Mine. ", cx);
+        std::fs::write(root.join("Note.md"), "Theirs.\n").unwrap();
+        open.update(cx, |ws, window, cx| {
+            ws.on_save(&super::SaveFile, window, cx)
+        });
+        let cards = |cx: &mut TestAppContext| {
+            open.workspace.read_with(cx, |ws, _| {
+                (ws.status_note.is_some(), ws.status_held.is_some())
+            })
+        };
+        assert_eq!(cards(cx), (true, false), "{choice:?}");
+        open.update(cx, |ws, _, cx| ws.note_status("Copied", cx));
+        assert_eq!(cards(cx), (true, true), "{choice:?}");
+        let mine = open.text(cx);
+        open.update(cx, |_, window, cx| {
+            open.doc.update(cx, |doc, cx| {
+                let path = doc.path.clone();
+                doc.resolve_comparison(&path, &mine, "Theirs.\n", choice, window, cx)
+                    .unwrap()
+            })
+        });
+        assert_eq!(cards(cx), (false, false), "{choice:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_link_says_what_it_saved_in_the_open_note(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("One line.\n");
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    ask_to_append(&open, &root.join("Note.md"), "More.", cx);
+    let mut drawn = VisualTestContext::from_window(open.record.window, cx);
+    let confirm = drawn.debug_bounds("confirm-cli-write").unwrap();
+    drawn.simulate_click(confirm.center(), Default::default());
+    drawn.run_until_parked();
+    assert_eq!(open.text(cx), "One line.\nMore.");
+    let message = open.workspace.read_with(cx, |ws, _| {
+        ws.status_note
+            .as_ref()
+            .map(|toast| toast.message().to_string())
+    });
+    assert_eq!(message.as_deref(), Some("Saved Note.md"));
+}

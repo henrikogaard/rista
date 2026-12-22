@@ -928,6 +928,8 @@ pub struct LiveView {
     /// The suggestions under the caret of `block_editor`.
     completion_menu: Entity<crate::completion_menu::CompletionMenu>,
     block_decorations: Option<TextDecorationCollection>,
+    /// Only the column's width is used: images are resized in Preview.
+    images: crate::image_resize::ImagePreview,
     focus_layer: FocusLayer,
     typewriter: Typewriter,
     searching: bool,
@@ -965,6 +967,11 @@ impl LiveView {
     #[cfg(feature = "perf-probe")]
     pub(crate) fn scroll_y(&self) -> Pixels {
         self.scroll.offset().y
+    }
+
+    #[cfg(test)]
+    pub(crate) fn block_editor(&self) -> &Entity<EditorState> {
+        &self.block_editor
     }
 
     pub fn new(
@@ -1079,12 +1086,14 @@ impl LiveView {
             }
         });
 
+        let images = crate::image_resize::ImagePreview::new(doc.downgrade(), "", 0, Vec::new());
         Self {
             workspace,
             doc,
             block_editor,
             completion_menu,
             block_decorations: None,
+            images,
             focus_layer: Default::default(),
             typewriter: Default::default(),
             searching: false,
@@ -1316,6 +1325,12 @@ impl LiveView {
         {
             cx.notify();
         }
+    }
+
+    /// The active block has the theme's colours in its editor, as the note does.
+    pub(crate) fn retheme(&mut self, cx: &mut Context<Self>) {
+        self.refresh_block_decorations(cx);
+        cx.notify();
     }
 
     fn refresh_block_decorations(&mut self, cx: &mut Context<Self>) {
@@ -2621,7 +2636,7 @@ impl Render for LiveView {
                 doc.base_embeds.clone(),
                 doc.query_embeds.clone(),
                 doc.pdf_embeds.clone(),
-                doc.image_preview.clone(),
+                self.images.clone(),
                 doc.resolved_style.clone(),
                 doc.css_classes.clone(),
             )
@@ -3274,6 +3289,7 @@ impl Render for LiveView {
         column = column.child(
             div()
                 .id("live-tail-canvas")
+                .debug_selector(|| "live-column".into())
                 .on_prepaint(Self::finish_sections(cx))
                 .w_full()
                 .flex_1()

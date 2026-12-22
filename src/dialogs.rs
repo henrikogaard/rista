@@ -613,6 +613,31 @@ pub(crate) fn facts(rows: impl IntoIterator<Item = (&'static str, String)>, cx: 
         }))
 }
 
+/// Text from outside the app, exactly as it is, before someone agrees to it.
+/// All of it is there; a long one scrolls.
+pub(crate) fn outside_text(
+    id: &'static str,
+    name: &'static str,
+    text: &str,
+    scroll: &ScrollHandle,
+    cx: &App,
+) -> Div {
+    div()
+        .relative()
+        .w_full()
+        .child(
+            div()
+                .id(id)
+                .debug_selector(|| "outside-text".into())
+                .w_full()
+                .max_h(px(200.))
+                .track_scroll(scroll)
+                .overflow_y_scroll()
+                .child(facts([(name, text.replace("\r\n", "\n"))], cx)),
+        )
+        .vertical_scrollbar(scroll)
+}
+
 /// A program and its arguments as one line someone could type in a terminal.
 /// Every argument stays visible, quoted when its edges would be unclear.
 pub(crate) fn command_line<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {

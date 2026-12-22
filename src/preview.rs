@@ -1717,20 +1717,27 @@ impl MarkdownPlugin for LocalImagePlugin {
                 return Some(InlineElement::new(view));
             }
         }
-        let mut element = img(image_source(&image.url));
-        match image.size {
-            Some((width, Some(height))) => {
-                element = element
-                    .w(px(width))
-                    .h(px(height))
-                    .object_fit(ObjectFit::Cover);
-            }
-            Some((width, None)) => element = element.w(px(width)),
-            // Unsized: natural dimensions, capped at the column width.
-            None => element = element.max_w_full(),
-        }
+        // Inline content is measured without the column, so a share of its
+        // width means nothing here. The view gives the width it has.
+        let column = self
+            .ctx
+            .as_ref()
+            .and_then(|context| context.images.as_ref()?.max_width());
+        let element = img(image_source(&image.url))
+            .max_w_full()
+            // The border takes a pixel on each side.
+            .when_some(column, |image, width| image.max_w(width - px(2.)))
+            .when_some(image.size, |image, (width, height)| {
+                image.w(px(width)).when_some(height, |image, height| {
+                    image
+                        .h(px(height))
+                        .aspect_ratio(width / height)
+                        .object_fit(ObjectFit::Cover)
+                })
+            });
         Some(InlineElement::new(
             div()
+                .debug_selector(|| "local-image".into())
                 .rounded(px(8.))
                 .border_1()
                 .border_color(cx.theme().border.opacity(0.45))
