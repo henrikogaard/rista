@@ -93,7 +93,9 @@ impl PdfTarget {
         root: Option<&Path>,
         files: &[PathBuf],
     ) -> Option<PathBuf> {
-        if crate::native_path::names_a_server(&self.file) {
+        // A vault on a server may name its own files in full.
+        let in_vault = root.is_some_and(|root| Path::new(&self.file).starts_with(root));
+        if !in_vault && crate::native_path::names_a_server(&self.file) {
             return None;
         }
         if let Some(path) = document

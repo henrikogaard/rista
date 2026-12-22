@@ -2924,7 +2924,8 @@ fn compute(
                             },
                             None => Cell {
                                 text: stem_of(s),
-                                link: Some(PathBuf::from(s)),
+                                link: (!crate::native_path::names_a_server(s))
+                                    .then(|| PathBuf::from(s)),
                                 lit: cell.clone(),
                             },
                         },

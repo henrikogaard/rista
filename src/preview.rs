@@ -821,6 +821,14 @@ mod navigation_tests {
             "[chart](missing:chart.png)"
         );
         assert_eq!(render_embed("Plan", dir, &none), "![](<transclude:Plan>)");
+        // Windows would connect to the server to find these.
+        #[cfg(windows)]
+        for target in ["//server/share/chart.png", r"\\server\share\chart.png"] {
+            let looked = |_: &str| -> Option<PathBuf> { panic!("looked for {target}") };
+            let rendered = render_embed(target, dir, &looked);
+            assert!(rendered.contains("missing:"), "{rendered}");
+            assert!(super::resolve_banner_value(target, dir, &looked).is_none());
+        }
     }
 
     #[test]
@@ -1389,14 +1397,15 @@ fn render_embed(
     } else {
         caption.to_string()
     };
-    let resolved = image_resolver(target).or_else(|| {
-        if crate::native_path::names_a_server(target) {
-            return None;
-        }
-        // Try a path relative to the document before giving up.
-        let local = doc_dir.join(target);
-        local.exists().then_some(local)
-    });
+    let resolved = if crate::native_path::names_a_server(target) {
+        None
+    } else {
+        image_resolver(target).or_else(|| {
+            // Try a path relative to the document before giving up.
+            let local = doc_dir.join(target);
+            local.exists().then_some(local)
+        })
+    };
     match resolved {
         Some(path) => {
             // The size rides on the title so SizedImagePlugin can pick it up
@@ -1841,14 +1850,11 @@ fn resolve_banner_value(
         .next()
         .unwrap_or(value)
         .trim();
-    if name.is_empty() {
+    if name.is_empty() || crate::native_path::names_a_server(name) {
         return None;
     }
     image_resolver(name)
         .or_else(|| {
-            if crate::native_path::names_a_server(name) {
-                return None;
-            }
             let local = doc_dir.join(name);
             local.exists().then_some(local)
         })

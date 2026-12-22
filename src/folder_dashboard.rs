@@ -662,11 +662,12 @@ impl Workspace {
                     .scrollable(false)
                     .w_full()
                     .on_link_click(move |link, _, window, cx| {
-                        if let Some(target) = link.strip_prefix("wiki:") {
-                            view.update(cx, |this, cx| this.open_wikilink(target, window, cx));
-                        } else {
-                            cx.open_url(link);
-                        }
+                        crate::live_editor::LiveView::handle_link_click(
+                            view.downgrade(),
+                            link.clone(),
+                            window,
+                            cx,
+                        );
                     })
                     .into_any_element(),
             );

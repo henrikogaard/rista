@@ -2238,7 +2238,7 @@ impl LiveView {
             let query = format!("#{tag}");
             crate::search::open_project_search_for(ws, Some(query.as_str()), window, cx);
         } else {
-            cx.open_url(&url);
+            ws.update(cx, |this, cx| this.open_link_outside(&url, cx));
         }
     }
 
@@ -2644,9 +2644,6 @@ impl Render for LiveView {
             let images_map = vault_ref.images.clone();
             let root_for_img = vault_root.clone();
             move |name: &str| -> Option<PathBuf> {
-                if crate::native_path::names_a_server(name) {
-                    return None;
-                }
                 let candidate = PathBuf::from(name);
                 if candidate.is_absolute() && candidate.is_file() {
                     return Some(candidate);

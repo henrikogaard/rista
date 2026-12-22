@@ -48,7 +48,7 @@ Note-formatting, template, and property commands do not modify Canvas JSON.
   frames the board; **More → Fit selection** frames selected cards.
 
 Text cards and Markdown file-card excerpts use the existing Markdown preview
-pipeline. File cards show supported image and PDF previews, note excerpts, and
+pipeline. A link in a card opens what the same link in a note opens. File cards show supported image and PDF previews, note excerpts, and
 heading or block subpaths; unavailable and unsupported files retain an
 actionable title/open fallback. Opening a file card honors Markdown
 heading/block subpaths and PDF page subpaths. Link cards open only validated HTTP(S) URLs.

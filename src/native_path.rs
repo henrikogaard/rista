@@ -47,9 +47,19 @@ pub(crate) fn name(path: &Path) -> String {
 /// server with the user's login, so ask before touching the disk. Always false
 /// on macOS and Linux, where it is an ordinary path.
 pub(crate) fn names_a_server(target: &str) -> bool {
-    use std::path::{Component, Prefix};
-    matches!(Path::new(target).components().next(), Some(Component::Prefix(p))
-        if !matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+    let target = target.trim_start();
+    // Rust sees no server in `//server//share`. Windows may.
+    let doubled = target.starts_with(['/', '\\']) && target[1..].starts_with(['/', '\\']);
+    cfg!(windows) && (target.starts_with(r"\??\") || doubled && !local_absolute(Path::new(target)))
+}
+
+/// As [`names_a_server`], for a link someone follows: a file URL may name a
+/// server too, and Windows would start a program it finds there.
+pub(crate) fn link_names_a_server(link: &str) -> bool {
+    cfg!(windows)
+        && (names_a_server(link)
+            || Url::parse(link)
+                .is_ok_and(|url| url.scheme() == "file" && local_file(&url).is_none()))
 }
 
 pub(crate) fn local_file(url: &Url) -> Option<PathBuf> {
@@ -105,8 +115,30 @@ mod tests {
             r"/\server/share/tide.mp3",
             r"\\?\UNC\server\share\tide.mp3",
             r"\\.\pipe\tide",
+            "//server//share/tide.mp3",
+            "///server/share/tide.mp3",
+            r"\??\UNC\server\share\tide.mp3",
+            " //server/share/tide.mp3",
         ] {
             assert_eq!(names_a_server(target), cfg!(windows), "{target}");
+            assert_eq!(link_names_a_server(target), cfg!(windows), "{target}");
+        }
+        for link in [
+            "file://server/share/tide.exe",
+            "file:////server/share/tide.exe",
+        ] {
+            assert_eq!(link_names_a_server(link), cfg!(windows), "{link}");
+        }
+        for link in [
+            "https://example.com//a",
+            "mailto:a@example.com",
+            "obsidian://open",
+        ] {
+            assert!(!link_names_a_server(link), "{link}");
+        }
+        #[cfg(windows)]
+        for local in [r"\\?\C:\Notes\tide.mp3", "file:///C:/Notes/tide.mp3"] {
+            assert!(!link_names_a_server(local), "{local}");
         }
         for target in [
             "tide.mp3",

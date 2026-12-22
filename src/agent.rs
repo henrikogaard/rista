@@ -475,6 +475,10 @@ const LAUNCHERS: &[&str] = &["npx", "bunx", "pnpx", "uvx"];
 /// Finds `program` with stat calls only: an absolute path must be an
 /// executable file, and a bare name must be one in a `search_path` directory.
 pub fn resolve_program(program: &str, search_path: &std::ffi::OsStr) -> Option<PathBuf> {
+    // A manifest that came with the vault is looked up before anyone chooses it.
+    if crate::native_path::names_a_server(program) {
+        return None;
+    }
     let program_path = Path::new(program);
     if program_path.is_absolute() {
         return is_executable_file(program_path).then(|| program_path.to_path_buf());

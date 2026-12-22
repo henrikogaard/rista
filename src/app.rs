@@ -4025,6 +4025,22 @@ impl Workspace {
         self.nav_back(window, cx);
     }
 
+    /// Hands a link someone followed to the system, unless it would make
+    /// Windows contact a server or start a program from one.
+    pub(crate) fn open_link_outside(&mut self, url: &str, cx: &mut Context<Self>) {
+        if crate::native_path::link_names_a_server(url) {
+            self.note_problem(
+                self.tr(
+                    "Rísta doesn't open files on a server from a link.",
+                    "Rísta åpner ikke filer på en tjener fra en lenke.",
+                ),
+                cx,
+            );
+            return;
+        }
+        cx.open_url(url);
+    }
+
     /// ⌥⏎ — open the `[[wikilink]]`, `[..](..)`, or bare URL the caret
     /// sits on. Note links route through the vault resolver (records
     /// nav history); URLs go to the system browser.
@@ -4033,7 +4049,7 @@ impl Workspace {
             return;
         };
         match doc.update(cx, |doc, cx| doc.link_at_cursor(cx)) {
-            Some(crate::document::LinkTarget::Url(url)) => cx.open_url(&url),
+            Some(crate::document::LinkTarget::Url(url)) => self.open_link_outside(&url, cx),
             Some(crate::document::LinkTarget::Note(name)) => {
                 // Resolution, `#anchor` jump, and create-on-click all
                 // live in open_wikilink now.
@@ -13963,38 +13979,12 @@ impl Workspace {
                             .on_link_click({
                                 let view = view.clone();
                                 move |link, _event, window, cx| {
-                                    let url = link.to_string();
-                                    if let Some(target) = url.strip_prefix("wiki:") {
-                                        let target = target.to_string();
-                                        view.update(cx, |this, cx| {
-                                            this.open_wikilink(&target, window, cx);
-                                        });
-                                    } else if let Some(target) = url.strip_prefix("missing:") {
-                                        // Unresolved `![[file]]` embed — not a note.
-                                        let target = target.to_string();
-                                        view.update(cx, |this, cx| {
-                                            this.note_status(
-                                                this.settings.language.pick(
-                                                    format!("No file named “{target}”"),
-                                                    format!("Ingen filer heter «{target}»"),
-                                                ),
-                                                cx,
-                                            );
-                                        });
-                                    } else if let Some(tag) = url.strip_prefix("tag:") {
-                                        // `#tag` in the note — project search for it,
-                                        // same as the sidebar tag pane.
-                                        let query = format!("#{tag}");
-                                        let view = view.clone();
-                                        crate::search::open_project_search_for(
-                                            view,
-                                            Some(query.as_str()),
-                                            window,
-                                            cx,
-                                        );
-                                    } else {
-                                        cx.open_url(&url);
-                                    }
+                                    crate::live_editor::LiveView::handle_link_click(
+                                        view.downgrade(),
+                                        link.clone(),
+                                        window,
+                                        cx,
+                                    );
                                 }
                             })
                             .w_full()
@@ -15077,7 +15067,7 @@ impl Workspace {
                         let target = doc.update(cx, |doc, cx| doc.link_at_cursor(cx));
                         if let Some(target) = target {
                             view.update(cx, |ws, cx| match target {
-                                crate::document::LinkTarget::Url(url) => cx.open_url(&url),
+                                crate::document::LinkTarget::Url(url) => ws.open_link_outside(&url, cx),
                                 crate::document::LinkTarget::Note(name) => {
                                     ws.open_wikilink(&name, window, cx);
                                 }
@@ -16725,6 +16715,9 @@ fn vault_rel(root: &Path, path: &Path) -> String {
 /// the exact path first, then the first basename match, skipping
 /// hidden folders like `.rista`.
 fn find_vault_file(root: &Path, name: &str) -> Option<PathBuf> {
+    if crate::native_path::names_a_server(name) {
+        return None;
+    }
     let exact = root.join(name);
     if exact.is_file() {
         return Some(exact);
@@ -16984,7 +16977,7 @@ fn is_note(path: &Path) -> bool {
 /// The name or path someone typed to rename `path`, with `.md` back on a
 /// note. `None` when it can't be a file name or would leave the vault.
 fn renamed(path: &Path, typed: &str) -> Option<String> {
-    let typed = typed.replace('\\', "/");
+    let typed = crate::native_path::portable(Path::new(typed));
     let name = typed.trim();
     let refused = name.is_empty()
         || name.starts_with('/')
@@ -17262,14 +17255,19 @@ mod preview_tab_tests {
             ("v1.2 notes", Some("v1.2 notes.md")),
             (" Plan.md ", Some("Plan.md")),
             ("Projects/Plan", Some("Projects/Plan.md")),
-            (r"Projects\Plan", Some("Projects/Plan.md")),
-            (r"\Plan", None),
             ("../Plan", None),
             ("Why?", None),
             ("", None),
         ] {
             assert_eq!(renamed(note, typed).as_deref(), saved, "{typed}");
         }
+        // A backslash names a folder on Windows and is a letter elsewhere.
+        let expected = if cfg!(windows) {
+            "Music/AC/DC.md"
+        } else {
+            r"Music/AC\DC.md"
+        };
+        assert_eq!(renamed(note, r"Music/AC\DC").as_deref(), Some(expected));
         let image = std::path::Path::new("/vault/coast.png");
         assert_eq!(renamed(image, "shore.png").as_deref(), Some("shore.png"));
         assert_eq!(renamed(image, "shore").as_deref(), Some("shore"));
