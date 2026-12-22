@@ -499,13 +499,14 @@ def finder(args):
     quarantine = subprocess.run(["xattr", "-p", "com.apple.quarantine", app], capture_output=True)
     note("First launch of a downloaded app",
          said.lower() == "normal" and quarantine.returncode == 0 and pid(), said)
+    installed = handlers()
     after = handlers(app)
     if any(after[kind][1] != str(app) for kind in ("md", "markdown")):
         ask("In Finder, select Cold.md in Rista check, press ⌘I, choose Rísta under Open with and click "
             "Change All. Press Return here afterwards.")
         after = handlers()
     note("Default app for .md and .markdown", all(after[kind][1] == str(app) for kind in ("md", "markdown")),
-         f"was {before['md'][1]}")
+         f"{before['md'][1]} before Rísta, {installed['md'][1]} after installing, then set by this script")
     subprocess.run(["open", desk], check=True)
     for name in ("Cold.md", "Cold.markdown"):
         ask("Quit Rísta with ⌘Q, then press Return here.")
@@ -593,11 +594,18 @@ def scan(root, drafts=None):
 
 
 def shared(files):
-    return {name: value for name, value in files.items() if not name.startswith(PRIVATE)}
+    # Finder writes .DS_Store on the Mac where someone looks at the folder.
+    return {name: value for name, value in files.items()
+            if not name.startswith(PRIVATE) and Path(name).name != ".DS_Store"}
 
 
 def folder_digest(files):
     return digest(json.dumps(sorted(shared(files).items())).encode())[:12]
+
+
+def found(snapshot, key):
+    """The files a command listed, or None when it failed or never ran."""
+    return snapshot[key] if isinstance(snapshot.get(key), list) else None
 
 
 def compare(a, b, start=None, expect=(), apart=False):
@@ -632,12 +640,14 @@ def compare(a, b, start=None, expect=(), apart=False):
             if not name.endswith((".md", ".markdown")) and name != MARKER:
                 ok = value in left.values() and value in right.values()
                 checks.append((f"{name} kept its bytes", ok, value[:12]))
-        checks.append(("Links still lead to the route", bool(a.get("backlinks") and b.get("backlinks"))
-                       or not start.get("backlinks"), "use Update links in Rísta after a move"))
+        checks.append(("Links still lead to the route", bool(found(a, "backlinks") and found(b, "backlinks"))
+                       or start.get("backlinks") == [], "use Update links in Rísta after a move"))
         added = [n for n in names if n not in known]
         checks.append(("New or renamed files, for information", True, ", ".join(added) or "none"))
     for key in ("backlinks", "search"):
-        checks.append((f"Same {key} on both", key in a and a.get(key) == b.get(key),
+        # The sample always holds the searched word. A move can leave the route without backlinks.
+        ok = found(a, key) is not None and a[key] == b.get(key) and (key == "backlinks" or bool(a[key]))
+        checks.append((f"Same {key} on both", ok,
                        json.dumps(a.get(key)) if a.get(key) == b.get(key)
                        else f"{a.get(key)} and {b.get(key)}"))
     return rows, checks
@@ -815,8 +825,7 @@ def prepare(run, args):
             sys.exit(f"{vault} exists. Choose a fresh name.")
         shutil.copytree(FIXTURE, vault, ignore=shutil.ignore_patterns(".DS_Store"))
         (vault / MARKER).write_text(run.name + "\n")
-    expected = {**scan(FIXTURE)[0], MARKER: digest(f"{run.name}\n".encode())}
-    expected.pop(".DS_Store", None)
+    expected = {**shared(scan(FIXTURE)[0]), MARKER: digest(f"{run.name}\n".encode())}
 
     def arrived():
         if not vault.is_dir():
@@ -825,7 +834,6 @@ def prepare(run, args):
             fetch(args.provider, vault)
             return False
         files = shared(scan(vault)[0])
-        files.pop(".DS_Store", None)
         for name in (name for name, value in files.items() if value == "pending"):
             fetch(args.provider, vault / name)
         return files == expected
@@ -891,7 +899,7 @@ def snap(run, args):
                              ("search", ("search", root, "signal"))):
             answer = run.cli(*command)
             record[key] = sorted(str(Path(p).relative_to(root)) for p in answer["results"]) \
-                if answer["ok"] else answer["message"]
+                if answer["ok"] else {"error": answer["message"]}
     path = run.local / "evidence" / f"{args.label}-{record['client']}.json"
     if path.exists():
         sys.exit(f"{path.name} exists. Use a new label.")
@@ -1007,7 +1015,10 @@ def pause(run, args):
         sys.exit("iCloud Drive cannot be paused. Turn the network off on this Mac.")
     if args.step == "resume":
         subprocess.run(["open", "-g", "-a", "Dropbox"], check=True)
-        return {"ok": until(lambda: processes("Dropbox"), 30) is not None, "syncing": True}
+        running = until(lambda: processes("Dropbox"), 30) is not None
+        run.store(paused=not running)
+        return {"ok": running, "syncing": running}
+    run.store(paused=True)
     for pid in processes("Dropbox"):
         os.kill(pid, signal.SIGTERM)
     time.sleep(5)
@@ -1019,12 +1030,16 @@ def clean(run, args):
         sys.exit("Quit Rísta first.")
     if not list((run.local / "evidence").glob("*.json")):
         sys.exit("There is no snapshot of this run. Nothing was removed.")
+    if run.data.get("paused"):
+        sys.exit("Dropbox is still stopped for all folders on this Mac. Use pause resume first.")
     if run.vault.exists():
         if not run.owned():
             sys.exit(f"{run.vault} was not made by this script. Nothing was removed.")
         shutil.rmtree(run.vault)
     for name in ("home", "outside", "tmp"):
         shutil.rmtree(run.local / name, ignore_errors=True)
+    # Other runs may still use the copy. macOS must not pick it when someone opens a note.
+    subprocess.run([LSREGISTER, "-u", run.data["app"]], capture_output=True)
     return {"ok": True, "removed": str(run.vault), "kept": str(run.local)}
 
 

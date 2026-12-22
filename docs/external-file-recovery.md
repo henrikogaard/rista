@@ -182,8 +182,9 @@ kit snap $run --label apart --at $((at + 30))       # A and B
 
 Turn the network off on both before that time. Afterwards turn it on for A, wait
 two minutes, then B. For the other run, turn it on for B first. On Dropbox,
-`pause` and `resume` stop and start the Dropbox app instead. Record that as a
-paused client, not as a lost network. This comparison shows that neither edit
+`pause` and `resume` stop and start the Dropbox app instead. That stops syncing
+for every Dropbox folder on the Mac until you resume, and `clean` refuses while
+it is stopped. Record it as a paused client, not as a lost network. This comparison shows that neither edit
 had travelled before the reconnect.
 
 ```sh
@@ -218,14 +219,16 @@ kit clean $run                                      # A, then B, after quitting 
 
 A run passes when the comparison does: the same files and bytes on both Macs,
 every mark in a file in the folder, attachments unchanged, links that still
-lead to the moved note, and equal backlinks and search. A mark that is only in
+lead to the moved note, and equal backlinks and search. A command that failed
+on both Macs is not a result. A mark that is only in
 history or a local draft has to be restored first. Provider conflict copies are
 listed as new files. Record their names, the delays, whether **Moved outside
 Rísta** appeared on B, and anything the provider would not do. A provider that
 delivers a move as a removal and a new file gives B nothing to suggest.
 
-`clean` removes the shared folder and the test profile. The evidence stays in
-`~/rista-recovery-local` until you delete it. Post the comparisons and the
+`clean` removes the shared folder and the test profile, and tells macOS to
+forget the test copy of the app. The evidence and that copy stay in
+`~/rista-recovery-local` until you delete them. Post the comparisons and the
 report on #407.
 
 On 22 December 2026 the steps that need neither a window nor a provider were

@@ -215,6 +215,26 @@ class Snapshots(unittest.TestCase):
         self.assertIn("Everything is downloaded", self.failed(a, pending))
         self.assertIn("Same search on both", self.failed(a, {**b, "search": []}))
 
+    def test_two_equal_failures_are_not_a_result(self):
+        base = self.snapshot("A", {"Report.md": "1"})
+        a, b = (self.snapshot(client, {"Report.md": "1"}) for client in "AB")
+        self.assertEqual(self.failed(a, b, base), [])
+        gone = {"error": "Could not read note 'Logbook/Route.md'"}
+        both = [{**one, "backlinks": gone, "search": gone} for one in (a, b)]
+        rows = ["Same backlinks on both", "Same search on both"]
+        self.assertEqual(self.failed(*both, base), ["Links still lead to the route", *rows])
+        self.assertEqual(self.failed(a, b, {**base, "backlinks": gone}), [])
+        self.assertEqual(self.failed(*({**one, "search": []} for one in (a, b))), rows[1:])
+        for one in both:
+            del one["backlinks"], one["search"]
+        self.assertEqual(self.failed(*both), rows)
+
+    def test_finder_leaves_no_difference(self):
+        plain = {"Logbook/Report.md": "1"}
+        seen = {**plain, ".DS_Store": "2", "Logbook/.DS_Store": "3"}
+        self.assertEqual(kit.folder_digest(seen), kit.folder_digest(plain))
+        self.assertEqual(self.failed(self.snapshot("A", seen), self.snapshot("B", plain)), [])
+
     def test_the_report_keeps_paths_out(self):
         text = kit.brief({"ok": False, "file": "/Users/someone/x", "seconds": 2.0, "pending": ["a.md"],
                           "marks": {}, "online": False})
@@ -293,6 +313,10 @@ class Runs(unittest.TestCase):
         self.refused(kit.clean, run, None)
         self.assertTrue(self.vault.is_dir())
         (self.vault / "aside").rename(self.vault / kit.MARKER)
+        run.store(paused=True)
+        self.refused(kit.clean, run, None)
+        self.assertTrue(self.vault.is_dir())
+        run.store(paused=False)
         self.assertTrue(kit.clean(run, None)["ok"])
         self.assertFalse(self.vault.exists())
         self.assertTrue((run.local / "evidence/end-A.json").exists())
