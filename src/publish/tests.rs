@@ -188,6 +188,23 @@ fn publish_maps_only_unambiguous_included_links_and_tracks_anchors() {
     assert!(!page.html.contains("/vault"));
 }
 
+/// The vault's own path is `\\?\D:\…` once Windows has opened it.
+#[cfg(windows)]
+#[test]
+fn publish_rejects_the_vault_path_in_quotes_on_windows() {
+    let root = Path::new(r"\\?\D:\Notes");
+    let err = render(
+        r"Kept in “D:\Notes\Plan.md”",
+        &root.join("Story.md"),
+        Some(root),
+        &[],
+        &style(),
+        &HashMap::new(),
+    )
+    .err();
+    assert_eq!(err, Some(ExportError::PrivatePath));
+}
+
 #[test]
 fn publish_rejects_device_paths_in_visible_text_and_code() {
     for text in [

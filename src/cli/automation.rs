@@ -25,8 +25,8 @@ fn revision(mut state: DefaultHasher, line: Option<usize>) -> String {
 fn relative(root: &Path, path: &Path) -> Result<String, CliError> {
     path.strip_prefix(root)
         .ok()
-        .and_then(Path::to_str)
-        .map(str::to_owned)
+        .filter(|path| path.to_str().is_some())
+        .map(crate::native_path::portable)
         .ok_or_else(|| {
             CliError::new(
                 format!(

@@ -743,10 +743,9 @@ impl Render for Agenda {
                 }
                 if !query.is_empty()
                     && !task.text.to_lowercase().contains(&query)
-                    && !relative(task)
-                        .to_string_lossy()
+                    && !crate::native_path::portable(&relative(task))
                         .to_lowercase()
-                        .contains(&query)
+                        .contains(&crate::native_path::portable(Path::new(&query)))
                     && !plan.is_some_and(|p| {
                         priorities(lang).into_iter().any(|(value, name)| {
                             p.priority == value && name.to_lowercase().contains(&query)

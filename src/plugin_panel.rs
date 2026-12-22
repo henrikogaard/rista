@@ -474,10 +474,11 @@ impl Render for PluginForm {
             body = body
                 .child(div().font_semibold().child(self.target.label(lang)))
                 .child(
-                    div()
-                        .text_caption()
-                        .text_color(muted)
-                        .child(self.target.item.path.display().to_string()),
+                    div().text_caption().text_color(muted).child(
+                        crate::native_path::desktop(&self.target.item.path)
+                            .display()
+                            .to_string(),
+                    ),
                 );
             if self.removing {
                 body = body.child(lang.text(

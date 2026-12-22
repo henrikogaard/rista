@@ -52,6 +52,15 @@ fn structured_queries_filter_typed_properties_and_keep_legacy_output() {
     assert_eq!(rows[0]["properties"]["ready"], true);
     assert_eq!(rows[0]["tags"][0], "港");
     assert_eq!(report(&root, "query", &["[absent]"]), serde_json::json!([]));
+    // A path in a folder has `/` on every system.
+    fs::create_dir(root.join("Coast")).unwrap();
+    fs::write(root.join("Coast").join("Log.md"), "- [ ] tide\n").unwrap();
+    let rows = report(&root, "query", &["path:Coast/Log"]);
+    assert_eq!(rows[0]["path"], "Coast/Log.md");
+    assert_eq!(
+        report(&root, "tasks", &["coast/log"])[0]["path"],
+        "Coast/Log.md"
+    );
     assert!(run_read_only(&request(&root, "query", &["[bad"]).command, true).is_err());
     let search = request(&root, "search", &["[rank>=2]"]);
     assert_eq!(
@@ -260,6 +269,8 @@ fn url_and_ipc_retain_the_action_origin_target_and_revision() {
         assert!(parse_url(&bad).is_err());
     }
     assert!(parse_url("rista://tasks?vault=relative").is_err());
+    // A path without a drive is not absolute on Windows.
+    let vault = if cfg!(windows) { "C:/v" } else { "/v" };
     for (url, action, args) in [
         (
             "query?vault=/v&query=%5Brank%3E2%5D",
@@ -273,11 +284,12 @@ fn url_and_ipc_retain_the_action_origin_target_and_revision() {
             vec!["A.md", "Río", "--expect", "0123456789abcdef"],
         ),
     ] {
+        let url = url.replace("/v", vault);
         let parsed = parse_url(&format!("rista://{url}")).unwrap();
         assert_eq!(parsed.origin, RequestOrigin::Url);
         assert_eq!(
             parsed.command,
-            request(Path::new("/v"), action, &args).command
+            request(Path::new(vault), action, &args).command
         );
     }
     assert!(!root.join(".rista").exists());

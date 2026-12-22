@@ -20,6 +20,12 @@
 ### Linux and Windows
 
 - Windows: Rísta needs no separate Visual C++ runtime, and starting it from the Start menu does not leave a console window open. Opening a note from Explorer while Rísta already runs says why it cannot.
+- Windows: a note that names a file on a server, such as `//server/share/tide.mp3`, no longer makes Rísta connect to that server with your login. Such files are shown as not found.
+- Windows: search, the file filter, the agenda filter, the quick switcher and `rista query` find a note by its folder when you type `/`. A folder typed with `\` in Settings, a template or a rename is understood, and attachments in folders can be renamed.
+- Windows: paths are shown without `\\?\` and with `~` for your own folder. **Show in folder** works after a site export, and so does **Open extensions folder** with a vault open.
+- Windows: a terminal tab with Git Bash or cmd.exe starts, in the vault. Agents installed with npm start. The terminal uses Consolas by default.
+- Windows: publishing also stops when text names the vault's own folder in quotes or brackets, as on a Mac. Web page names for notes in folders are the same on every system.
+- Fixed on every system: text files other than notes open in the fixed-width font.
 
 ### For development
 

@@ -382,12 +382,7 @@ impl Workspace {
 /// Vault names for a menu. Two folders with the same name also say which
 /// folder they are in.
 fn vault_names(vaults: &[PathBuf]) -> Vec<String> {
-    let name = |path: &Path| {
-        path.file_name()
-            .unwrap_or(path.as_os_str())
-            .to_string_lossy()
-            .into_owned()
-    };
+    use crate::native_path::name;
     vaults
         .iter()
         .map(|vault| {

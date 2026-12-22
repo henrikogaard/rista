@@ -2,6 +2,7 @@
 //! Creating once never changes preferences. Saving a rule never creates a file.
 use super::*;
 use crate::dialogs::{facts, problem};
+use crate::native_path::portable;
 use crate::templater::{self, Diagnostic, Expanded};
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
@@ -244,7 +245,7 @@ impl Form {
         let rule = TemplateRule {
             period: self.period,
             template,
-            folder: self.folder.read(cx).value().trim().to_owned(),
+            folder: portable(Path::new(self.folder.read(cx).value().trim())),
             name: self.name.read(cx).value().trim().to_owned(),
         };
         let now = chrono::Local::now().naive_local();
@@ -467,7 +468,7 @@ impl Render for Form {
             let becomes = TemplateRule {
                 period: self.period,
                 template: None,
-                folder: self.folder.read(cx).value().trim().to_owned(),
+                folder: portable(Path::new(self.folder.read(cx).value().trim())),
                 name: self.name.read(cx).value().trim().to_owned(),
             }
             .destination(&self.root, chrono::Local::now().date_naive())

@@ -854,6 +854,12 @@ impl Document {
         self.disk_stamp = None;
     }
 
+    /// Autosave waits on a real clock, which a slow test can run past.
+    #[cfg(test)]
+    pub(crate) fn hold_autosave(&mut self) {
+        self.save_task.take();
+    }
+
     pub fn file_name(&self) -> String {
         if self.is_untitled() {
             return format!("{}.md", self.title());

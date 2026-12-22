@@ -549,7 +549,7 @@ impl AgentPanel {
             .label(self.tr(cx, "Open extensions folder", "Åpne utvidelsesmappen"))
             .on_click(move |_, _, cx| {
                 if std::fs::create_dir_all(&dir).is_ok() {
-                    cx.reveal_path(&dir);
+                    cx.reveal_path(crate::native_path::desktop(&dir));
                 }
             })
     }

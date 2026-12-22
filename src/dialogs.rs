@@ -636,7 +636,7 @@ pub(crate) fn command_line<'a>(parts: impl IntoIterator<Item = &'a str>) -> Stri
 /// A path the way people write it, with `~` for their own folder.
 pub(crate) fn home_path(path: &std::path::Path) -> String {
     let home = directories::UserDirs::new().map(|dirs| dirs.home_dir().to_owned());
-    tilde(path, home.as_deref())
+    tilde(crate::native_path::desktop(path), home.as_deref())
 }
 
 /// A path to read, not to type: from the vault's own folder when it is
@@ -650,11 +650,13 @@ pub(crate) fn shown_path(path: &std::path::Path, vault: Option<&std::path::Path>
 
 /// As [`shown_path`], with every folder kept.
 pub(crate) fn whole_path(path: &std::path::Path, vault: Option<&std::path::Path>) -> String {
+    use crate::native_path::{desktop, portable};
+    // Windows opens a vault as `\\?\C:\…`. A folder someone picks or types is `C:\…`.
     let inside = vault
-        .and_then(|root| path.strip_prefix(root).ok())
+        .and_then(|root| desktop(path).strip_prefix(desktop(root)).ok())
         .filter(|rest| !rest.as_os_str().is_empty());
     match inside {
-        Some(rest) => rest.display().to_string(),
+        Some(rest) => portable(rest),
         None => home_path(path),
     }
 }
@@ -666,13 +668,19 @@ fn shortened(path: &str) -> String {
     if path.chars().count() <= PATH_LENGTH {
         return path.to_owned();
     }
-    let parts: Vec<&str> = path.split('/').collect();
+    // Only a Windows path outside the vault and the home folder has `\`.
+    let slash = if cfg!(windows) && !path.contains('/') {
+        "\\"
+    } else {
+        "/"
+    };
+    let parts: Vec<&str> = path.split(slash).collect();
     // `/Volumes/…` keeps its first folder, `~/…` its tilde.
     let lead = if parts[0].is_empty() { 2 } else { 1 };
     if parts.len() <= lead + 1 {
         return path.to_owned();
     }
-    let head = parts[..lead].join("/");
+    let head = parts[..lead].join(slash);
     let mut used = head.chars().count() + 2;
     let mut kept = 0;
     for part in parts[lead..].iter().rev() {
@@ -686,13 +694,17 @@ fn shortened(path: &str) -> String {
     if kept == parts.len() - lead {
         return path.to_owned();
     }
-    format!("{head}/…/{}", parts[parts.len() - kept..].join("/"))
+    let end = parts[parts.len() - kept..].join(slash);
+    format!("{head}{slash}…{slash}{end}")
 }
 
 /// The path someone wrote, with `~` read as their own folder.
 pub(crate) fn from_home_path(text: &str) -> std::path::PathBuf {
     let text = text.trim();
-    let rest = (text == "~").then_some("").or(text.strip_prefix("~/"));
+    let rest = (text == "~")
+        .then_some("")
+        .or(text.strip_prefix("~/"))
+        .or(text.strip_prefix("~\\").filter(|_| cfg!(windows)));
     match rest.zip(directories::UserDirs::new()) {
         Some(("", dirs)) => dirs.home_dir().to_owned(),
         Some((rest, dirs)) => dirs.home_dir().join(rest),
@@ -703,7 +715,7 @@ pub(crate) fn from_home_path(text: &str) -> std::path::PathBuf {
 fn tilde(path: &std::path::Path, home: Option<&std::path::Path>) -> String {
     match home.and_then(|home| path.strip_prefix(home).ok()) {
         Some(rest) if rest.as_os_str().is_empty() => "~".into(),
-        Some(rest) => format!("~/{}", rest.display()),
+        Some(rest) => format!("~/{}", crate::native_path::portable(rest)),
         None => path.display().to_string(),
     }
 }
@@ -711,6 +723,8 @@ fn tilde(path: &std::path::Path, home: Option<&std::path::Path>) -> String {
 #[cfg(test)]
 mod tests {
     use super::{command_line, shortened, shown_path, tilde, whole_path, DialogSize};
+    #[cfg(windows)]
+    use super::{from_home_path, home_path};
     use std::path::Path;
 
     #[test]
@@ -779,6 +793,28 @@ mod tests {
         // Nothing to drop between the two ends.
         let flat = format!("~/{name}");
         assert_eq!(shortened(&flat), flat);
+    }
+
+    /// A vault opened on Windows has a `\\?\` path, and home has not.
+    #[cfg(windows)]
+    #[test]
+    fn windows_paths_read_like_any_other() {
+        let home = directories::UserDirs::new().unwrap().home_dir().to_owned();
+        let vault = std::path::PathBuf::from(format!(r"\\?\{}\Notes", home.display()));
+        assert_eq!(home_path(&vault), "~/Notes");
+        assert_eq!(from_home_path(r"~\Notes"), home.join("Notes"));
+        assert_eq!(
+            shown_path(
+                &vault.join("Inbox").join("Clip.md"),
+                Some(&home.join("Notes"))
+            ),
+            "Inbox/Clip.md"
+        );
+        assert_eq!(
+            shortened(r"D:\Archive\2024\Field recordings\Outer islands\Herføl.md"),
+            r"D:\…\Field recordings\Outer islands\Herføl.md"
+        );
+        assert_eq!(home_path(Path::new(r"\\?\D:\Notes")), r"D:\Notes");
     }
 
     #[test]

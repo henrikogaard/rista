@@ -148,7 +148,8 @@ pub(super) fn path_item(path: &Path, root: Option<&Path>) -> CommandItem {
     let label = relative_path.to_string_lossy().into_owned();
     CommandItem::new()
         .label(label.clone())
-        .keywords([title.clone()])
+        // Links are written with `/`, and Windows shows the path with `\`.
+        .keywords([title.clone(), crate::native_path::portable(relative_path)])
         .child(move |_, cx| {
             let snippet =
                 preview.get_or_init(|| (!is_dir).then(|| note_preview_snippet(&path)).flatten());

@@ -255,7 +255,7 @@ impl Directory {
             format!(
                 "{} · {}",
                 l.text("Destination", "Mål"),
-                plan.target.display()
+                crate::native_path::desktop(&plan.target).display()
             ),
             format!(
                 "{} · {}",

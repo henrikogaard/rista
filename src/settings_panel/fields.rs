@@ -84,7 +84,19 @@ impl Field {
             Self::PeriodFolder(period) => settings.period_mut(period).0,
             Self::PeriodFormat(period) => settings.period_mut(period).1,
         };
-        *value = text.to_owned();
+        let folder = matches!(
+            self,
+            Self::Attachments
+                | Self::Templates
+                | Self::DailyFolder
+                | Self::UniqueFolder
+                | Self::PeriodFolder(_)
+        );
+        *value = if folder {
+            crate::native_path::portable(std::path::Path::new(text))
+        } else {
+            text.to_owned()
+        };
     }
 }
 
@@ -172,6 +184,9 @@ mod tests {
             .chain([Field::UniqueFolder, Field::PeriodFolder(Period::Week)]);
         for field in folders {
             assert_eq!(edit(field, " Notes/New ").as_deref(), Some("Notes/New"));
+            // Vault paths use `/`, also when a folder is typed the Windows way.
+            #[cfg(windows)]
+            assert_eq!(edit(field, r"Notes\New").as_deref(), Some("Notes/New"));
             for outside in ["/tmp", "..", "Notes/../..", "C:\\Notes"] {
                 assert_eq!(edit(field, outside), None, "{field:?} {outside}");
             }

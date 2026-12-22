@@ -169,7 +169,7 @@ impl Site {
             } else {
                 let slug = slug(source);
                 *counts.entry(slug.clone()).or_insert(0usize) += 1;
-                let hash = digest(source.as_os_str().as_encoded_bytes());
+                let hash = digest(crate::native_path::portable(source).as_bytes());
                 format!("page-{slug}-{}.html", &hash[..12])
             };
             included.insert(path, name);

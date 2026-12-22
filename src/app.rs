@@ -2773,7 +2773,10 @@ impl Workspace {
             ),
             _ => return,
         };
-        let destination_display = format!("{}{detail}", destination.display());
+        let destination_display = format!(
+            "{}{detail}",
+            crate::native_path::desktop(&destination).display()
+        );
         let description = if language == crate::settings::Language::Norwegian {
             format!("Den forespurte handlingen påvirker:\n{destination_display}")
         } else {
@@ -5238,10 +5241,7 @@ impl Workspace {
                 ));
             }
             for (index, vault) in vaults.iter().enumerate() {
-                let name = vault
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| vault.display().to_string());
+                let name = crate::native_path::name(vault);
                 let view = view.clone();
                 let chosen = vault.clone();
                 list = list.child(
@@ -14907,7 +14907,7 @@ impl Workspace {
                     .overflow_y_scroll()
                     .p_4()
                     .text_label()
-                    .font_family("monospace")
+                    .font_family(cx.theme().mono_font_family.clone())
                     .child(text.unwrap_or_else(|| message.into())),
             )
             .into_any_element()
@@ -16984,6 +16984,7 @@ fn is_note(path: &Path) -> bool {
 /// The name or path someone typed to rename `path`, with `.md` back on a
 /// note. `None` when it can't be a file name or would leave the vault.
 fn renamed(path: &Path, typed: &str) -> Option<String> {
+    let typed = typed.replace('\\', "/");
     let name = typed.trim();
     let refused = name.is_empty()
         || name.starts_with('/')
@@ -17261,6 +17262,8 @@ mod preview_tab_tests {
             ("v1.2 notes", Some("v1.2 notes.md")),
             (" Plan.md ", Some("Plan.md")),
             ("Projects/Plan", Some("Projects/Plan.md")),
+            (r"Projects\Plan", Some("Projects/Plan.md")),
+            (r"\Plan", None),
             ("../Plan", None),
             ("Why?", None),
             ("", None),

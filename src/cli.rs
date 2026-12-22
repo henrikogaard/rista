@@ -1900,16 +1900,13 @@ fn expand_cli_template(
         .file_stem()
         .and_then(|stem| stem.to_str())
         .unwrap_or_default();
-    let relative = destination
-        .strip_prefix(root)
-        .map_err(|_| {
-            CliError::new(
-                "Destination is outside the vault",
-                "Målet er utenfor hvelvet",
-            )
-        })?
-        .to_string_lossy();
-    let absolute = destination.to_string_lossy();
+    let relative = crate::native_path::portable(destination.strip_prefix(root).map_err(|_| {
+        CliError::new(
+            "Destination is outside the vault",
+            "Målet er utenfor hvelvet",
+        )
+    })?);
+    let absolute = crate::native_path::desktop(destination).to_string_lossy();
     let included = index.as_ref().map(|index| {
         move |name: &str| {
             let target = index

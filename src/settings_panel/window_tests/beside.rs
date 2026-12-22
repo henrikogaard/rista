@@ -68,6 +68,11 @@ fn a_workspace_stays_as_it_was_beside_settings(cx: &mut TestAppContext) {
                 editor.set_selected_range(at + 4..at + 9, cx);
             });
         });
+        open.update(cx, |ws, _, cx| {
+            ws.active_doc()
+                .unwrap()
+                .update(cx, |doc, _| doc.hold_autosave())
+        });
     };
     write(long.len() / 2, cx);
     cx.dispatch_action(open.window, SplitPaneRight);
