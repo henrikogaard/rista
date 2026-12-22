@@ -241,12 +241,16 @@ fn url_and_ipc_retain_the_action_origin_target_and_revision() {
         )
         .command
     );
-    let mut frame = vec![];
-    crate::cli_ipc::write_frame(&mut frame, &parsed).unwrap();
-    assert_eq!(
-        crate::cli_ipc::read_frame::<CliRequest>(&mut frame.as_slice()).unwrap(),
-        parsed
-    );
+    // Windows does not forward requests to a running app.
+    #[cfg(unix)]
+    {
+        let mut frame = vec![];
+        crate::cli_ipc::write_frame(&mut frame, &parsed).unwrap();
+        assert_eq!(
+            crate::cli_ipc::read_frame::<CliRequest>(&mut frame.as_slice()).unwrap(),
+            parsed
+        );
+    }
     for bad in [
         format!("{url}&line=2"),
         url.replace("line=1", "line=0"),

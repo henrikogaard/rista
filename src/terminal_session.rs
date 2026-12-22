@@ -563,8 +563,11 @@ pub(crate) fn build_macos_path(
 #[cfg(test)]
 mod tests {
     use super::{DeviceQuery, DeviceQueryScanner};
+    #[cfg(unix)]
     use std::path::Path;
+    #[cfg(unix)]
     use std::thread;
+    #[cfg(unix)]
     use std::time::{Duration, Instant};
 
     #[cfg(target_os = "macos")]
