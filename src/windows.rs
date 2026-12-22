@@ -911,9 +911,13 @@ fn create_workspace(
     let result = gpui_kit::open_window(options, cx, move |window, cx| {
         // GPUI asks for this before the window is on screen, and X11 window
         // managers do not hear it then.
-        let maximized = matches!(window_bounds, WindowBounds::Maximized(_));
-        if cfg!(target_os = "linux") && maximized && !window.is_maximized() {
-            window.zoom_window();
+        // The request is a toggle, so first let the manager say what it did.
+        if cfg!(target_os = "linux") && matches!(window_bounds, WindowBounds::Maximized(_)) {
+            window.on_next_frame(|window, _| {
+                if !window.is_maximized() {
+                    window.zoom_window();
+                }
+            });
         }
         cx.new(|cx| {
             Workspace::new(

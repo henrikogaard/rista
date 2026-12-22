@@ -2286,6 +2286,9 @@ impl Render for AgentPanel {
                                                             text.clone(),
                                                         )
                                                         .style(md_style)
+                                                        .on_link_click(crate::preview::follow_link(
+                                                            &self.workspace,
+                                                        ))
                                                         .text_prose()
                                                         .line_height(relative(1.5))
                                                         .selectable(true),

@@ -116,6 +116,17 @@ pub(crate) fn link_names_a_server(link: &str) -> bool {
                 .is_ok_and(|url| url.scheme() == "file" && local_file(&url).is_none()))
 }
 
+/// The file a database cell opens. A row holds the whole path written with `/`,
+/// and `//?/C:/Vault` would be a server to Windows.
+pub(crate) fn row_file(text: &str) -> Option<PathBuf> {
+    let path = if cfg!(windows) {
+        text.replace('/', "\\")
+    } else {
+        text.to_owned()
+    };
+    (!names_a_server(&path)).then(|| PathBuf::from(path))
+}
+
 pub(crate) fn local_file(url: &Url) -> Option<PathBuf> {
     if url.scheme() != "file" || url.host_str().is_some() {
         return None;
@@ -204,6 +215,15 @@ mod tests {
         ] {
             assert!(!names_a_server(target), "{target}");
         }
+    }
+
+    #[test]
+    fn a_row_opens_its_note_and_no_server() {
+        let note = std::env::temp_dir().canonicalize().unwrap().join("Æ.md");
+        let written = note.to_string_lossy().replace('\\', "/");
+        assert_eq!(row_file(&written), Some(note));
+        assert_eq!(row_file("//server/share/tide.exe").is_none(), cfg!(windows));
+        assert_eq!(row_file("//?/UNC/server/tide.exe").is_none(), cfg!(windows));
     }
 
     #[test]

@@ -562,16 +562,6 @@ impl BoardFit {
     }
 }
 
-/// A link in a card goes where the same link in a note goes.
-fn follow_link(
-    workspace: &WeakEntity<crate::app::Workspace>,
-) -> impl Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + 'static {
-    let workspace = workspace.clone();
-    move |link, _, window, cx| {
-        crate::live_editor::LiveView::handle_link_click(workspace.clone(), link.clone(), window, cx)
-    }
-}
-
 fn fitted_viewport(
     model: &CanvasDocument,
     selected: Option<&HashSet<String>>,
@@ -2821,7 +2811,7 @@ impl CanvasView {
                             Some(&self.preview_context),
                             false,
                         ))
-                        .on_link_click(follow_link(&self.workspace))
+                        .on_link_click(crate::preview::follow_link(&self.workspace))
                         .selectable(true)
                         .scrollable(true),
                 );
@@ -2884,7 +2874,7 @@ impl CanvasView {
                             Some(&preview_context),
                             false,
                         ))
-                        .on_link_click(follow_link(&self.workspace))
+                        .on_link_click(crate::preview::follow_link(&self.workspace))
                         .selectable(true)
                         .scrollable(true),
                 );

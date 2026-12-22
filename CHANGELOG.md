@@ -7,8 +7,8 @@
 - Fixed: in Live, typing could overwrite other text in the note after a sync service or another program had changed the open file. Rísta wrote the paragraph back where it used to be. This was also in 0.6.0 and 0.7.0. If a note lost text this way, open **Page history** and restore the version before it.
 - The insertion point, the selection and the scroll position stay where you were when the open note is reloaded. Before, they jumped to the top.
 - A table cell you are writing in goes with its row when a row is added above it. If the row itself changed, what you typed is not written over it, and a message says so.
-- Editing a property, a database cell or all properties no longer replaces what another program wrote to them meanwhile. A menu on a table or a database asks you to try again when the rows or views have moved since it opened.
-- **Saving paused** goes away once you have chosen a version. When a link or a script asks to add text to a note, you see the text before you agree.
+- Editing a property, a database cell or all properties no longer replaces what another program wrote to them meanwhile. A menu on a table or a database asks you to try again when the rows or views have moved since it opened. When the properties of a note can't be read, for example because of a merge conflict, setting one no longer removes the others.
+- **Saving paused** goes away once you have chosen a version. When a `rista:` link asks to add text to a note, you see the text before you agree.
 
 ### Settings beside the note
 
@@ -31,7 +31,7 @@
 - Linux: the close button is whole when the window does not fill the screen. A right-click on a tab opens only the tab's menu, and lines from a file with Windows line endings no longer end in a small box.
 - Windows: `rista://` links open the note they name. Before, every such link was refused without a word.
 - Windows: Rísta needs no separate Visual C++ runtime, and starting it from the Start menu does not leave a console window open. Opening a note from Explorer while Rísta already runs says why it cannot.
-- Windows: a note, board or plugin in a vault can no longer make Rísta connect to a server with your login by naming a file there, such as `//server/share/tide.mp3`. The file is shown as not found, and a link to it is not opened.
+- Windows: a note, board or plugin in a vault can no longer make Rísta connect to a server with your login by naming a file there, such as `//server/share/tide.mp3`. The file is shown as not found, and a link to it is not opened. An SVG picture is an exception for now: text inside it can still name such a file.
 - Windows: search, the file filter, the agenda filter, the quick switcher and `rista query` find a note by its folder when you type `/`. A folder typed with `\` in Settings, a template or a rename is understood, and attachments in folders can be renamed.
 - Windows: paths on a drive are shown without `\\?\`, and your own folder as `~`. **Show in folder** works after a site export, and so does **Open extensions folder** with a vault open.
 - Windows: a terminal tab with Git Bash or cmd.exe starts, in the vault. Agents installed with npm start. The terminal uses Consolas by default.

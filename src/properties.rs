@@ -79,6 +79,24 @@ pub fn properties(text: &str) -> Vec<(String, Value)> {
         .unwrap_or_default()
 }
 
+pub(crate) fn unreadable_message(language: Language) -> &'static str {
+    language.text(
+        "The properties of this note can't be read. Correct them in Source first.",
+        "Egenskapene i notatet kan ikke leses. Rett dem i Kilde først.",
+    )
+}
+
+/// Whether a note begins with a properties block that can't be read, such as
+/// one with a merge conflict in it. Writing one property would drop the rest.
+pub(crate) fn unreadable(text: &str) -> bool {
+    frontmatter_yaml(text).is_some_and(|body| {
+        !matches!(
+            serde_yaml::from_str::<Value>(&body),
+            Ok(Value::Null | Value::Mapping(_))
+        )
+    })
+}
+
 /// The frontmatter body of `text` with `key` set to `value` (`Null`
 /// removes the key), serialized back to YAML. `None` when the block
 /// would be left empty. Existing keys keep their order; new keys append.
@@ -741,29 +759,40 @@ pub(crate) fn add_property_row(id: &'static str, language: Language, cx: &App) -
 // ------------------------------------------------------------------
 
 /// What the dialog writes. Another program can have changed the note while
-/// it was open: only what was changed in the dialog is taken from it.
+/// it was open: only what was changed in the dialog is taken from it. `None`
+/// when both changed the same property.
 fn merged(
     before: &[(String, Value)],
     opened: &Mapping,
     edited: Mapping,
     now: Vec<(String, Value)>,
-) -> Mapping {
+) -> Option<Mapping> {
     if now == before {
-        return edited;
+        return Some(edited);
     }
+    let value_in = |list: &[(String, Value)], key: &Value| {
+        let found = list.iter().find(|(name, _)| key.as_str() == Some(name));
+        found.map(|(_, value)| value.clone())
+    };
     let mut out: Mapping = now
-        .into_iter()
-        .map(|(key, value)| (Value::String(key), value))
+        .iter()
+        .map(|(key, value)| (Value::String(key.clone()), value.clone()))
         .collect();
-    for key in opened.keys().filter(|key| !edited.contains_key(*key)) {
-        out.shift_remove(key);
-    }
-    for (key, value) in edited {
-        if opened.get(&key) != Some(&value) {
-            out.insert(key, value);
+    for key in opened.keys().chain(edited.keys()) {
+        let mine = edited.get(key);
+        if mine == opened.get(key) {
+            continue;
         }
+        let theirs = value_in(&now, key);
+        if theirs != value_in(before, key) && theirs.as_ref() != mine {
+            return None;
+        }
+        match mine {
+            Some(value) => out.insert(key.clone(), value.clone()),
+            None => out.shift_remove(key),
+        };
     }
-    out
+    Some(out)
 }
 
 struct PropRow {
@@ -782,6 +811,8 @@ pub struct PropertiesPanel {
     /// rows had them, to tell what was changed here.
     before: Vec<(String, Value)>,
     opened: Mapping,
+    /// Why **Apply** wrote nothing.
+    problem: Option<&'static str>,
     schema: PropertySchema,
     _subscriptions: Vec<Subscription>,
 }
@@ -824,6 +855,7 @@ impl PropertiesPanel {
             rows,
             before,
             opened,
+            problem: None,
             language,
             schema,
             _subscriptions: subscriptions,
@@ -969,13 +1001,29 @@ impl PropertiesPanel {
     }
 
     fn apply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let now = properties(&self.doc.read(cx).editor.read(cx).value());
-        let map = merged(
-            &self.before,
-            &self.opened,
-            Self::mapping(&self.rows, cx),
-            now,
-        );
+        let text = self.doc.read(cx).editor.read(cx).value();
+        let map = (!unreadable(&text))
+            .then(|| {
+                merged(
+                    &self.before,
+                    &self.opened,
+                    Self::mapping(&self.rows, cx),
+                    properties(&text),
+                )
+            })
+            .flatten();
+        let Some(map) = map else {
+            self.problem = Some(if unreadable(&text) {
+                unreadable_message(self.language)
+            } else {
+                self.language.text(
+                    "A property you changed here also changed in the note. Close this and open it again.",
+                    "En egenskap du endret her, ble også endret i notatet. Lukk og åpne på nytt.",
+                )
+            });
+            cx.notify();
+            return;
+        };
         let body = if map.is_empty() {
             None
         } else {
@@ -1201,6 +1249,10 @@ impl Render for PropertiesPanel {
                     list.max_h(px(320.)),
                 ),
             )
+            .children(
+                self.problem
+                    .map(|problem| crate::dialogs::problem("properties-problem", problem, cx)),
+            )
             .child(
                 h_flex()
                     .w_full()
@@ -1400,6 +1452,30 @@ mod tests {
     }
 
     #[test]
+    fn a_block_that_is_not_properties_is_left_alone() {
+        for text in [
+            "",
+            "Text.\n",
+            "---\n---\n",
+            "---\n# note\n---\n",
+            "---\na: 1\n---\n",
+        ] {
+            assert!(!super::unreadable(text), "{text:?}");
+        }
+        for body in [
+            "a: 1\na: 2",
+            "<<<<<<< mine\na: 1\n=======",
+            "a: b: c",
+            "Just text.",
+        ] {
+            assert!(
+                super::unreadable(&format!("---\n{body}\n---\nText.\n")),
+                "{body:?}"
+            );
+        }
+    }
+
+    #[test]
     fn the_dialog_writes_only_what_was_changed_in_it() {
         let map = |text: &str| serde_yaml::from_str::<Mapping>(text).unwrap();
         let note = |yaml: &str| super::properties(&format!("---\n{yaml}\n---\n"));
@@ -1408,12 +1484,17 @@ mod tests {
         let before = note(opened);
         assert_eq!(
             merged(&before, &map(opened), edited.clone(), before.clone()),
-            edited
+            Some(edited.clone())
         );
+        // The same property changed on both sides, or was removed here.
+        let both = note("status: review\ntags: [a]\nold: 1");
+        assert_eq!(merged(&before, &map(opened), edited.clone(), both), None);
+        let both = note("status: draft\ntags: [a]\nold: 2");
+        assert_eq!(merged(&before, &map(opened), edited.clone(), both), None);
         // Another program added a tag and a key.
         let now = note("status: draft\ntags: [a, b]\nold: 1\nadded: true");
         assert_eq!(
-            serde_yaml::to_string(&merged(&before, &map(opened), edited, now)).unwrap(),
+            serde_yaml::to_string(&merged(&before, &map(opened), edited, now).unwrap()).unwrap(),
             "status: done\ntags:\n- a\n- b\nadded: true\nmine: 2\n"
         );
     }

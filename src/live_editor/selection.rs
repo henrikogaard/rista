@@ -311,6 +311,9 @@ impl LiveView {
         cx: &mut Context<Self>,
     ) {
         let range = anchor.min(head)..anchor.max(head);
+        // Text above the properties would stop them from being properties.
+        let range = crate::properties::caret_below_frontmatter(&self.last_doc_text, &range)
+            .map_or(range, |at| at..at);
         let Some(view) = project(&self.last_doc_text, range.clone()) else {
             return;
         };

@@ -10,7 +10,7 @@ use gpui_kit::component::{
     dialog::{AlertDialog, Dialog, DialogClose, DialogFooter},
     h_flex,
     input::{Input, InputState},
-    scroll::ScrollableElement as _,
+    scroll::{ScrollableElement as _, Scrollbar, ScrollbarMode},
     switch::Switch,
     v_flex, ActiveTheme, Disableable, Icon, Sizable, WindowExt as _,
 };
@@ -585,7 +585,10 @@ pub(crate) fn result_lines(
 
 /// Named values someone should read before agreeing, such as the command and
 /// the folder it runs in.
-pub(crate) fn facts(rows: impl IntoIterator<Item = (&'static str, String)>, cx: &App) -> Div {
+pub(crate) fn facts<N: Into<SharedString>>(
+    rows: impl IntoIterator<Item = (N, String)>,
+    cx: &App,
+) -> Div {
     let ui = Metrics::get(cx);
     let theme = cx.theme();
     v_flex()
@@ -601,7 +604,7 @@ pub(crate) fn facts(rows: impl IntoIterator<Item = (&'static str, String)>, cx: 
                     div()
                         .text_size(ui.caption)
                         .text_color(theme.muted_foreground)
-                        .child(name),
+                        .child(name.into()),
                 )
                 .child(
                     div()
@@ -613,15 +616,45 @@ pub(crate) fn facts(rows: impl IntoIterator<Item = (&'static str, String)>, cx: 
         }))
 }
 
-/// Text from outside the app, exactly as it is, before someone agrees to it.
-/// All of it is there; a long one scrolls.
+/// `text` with a name for each character that would hide, or turn around what
+/// stands beside it.
+fn with_hidden_named(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        let hidden = c.is_control() && !matches!(c, '\n' | '\t')
+            || matches!(
+                c,
+                '\u{ad}' | '\u{61c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{feff}'
+                    | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}'
+                    | '\u{e0000}'..='\u{e007f}'
+            );
+        if hidden {
+            out.push_str(&format!("[U+{:04X}]", u32::from(c)));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Text from outside the app before someone agrees to it. All of it is there:
+/// a long one says how many lines it has and shows its scrollbar at once.
 pub(crate) fn outside_text(
     id: &'static str,
-    name: &'static str,
+    language: Language,
     text: &str,
     scroll: &ScrollHandle,
     cx: &App,
 ) -> Div {
+    let text = with_hidden_named(&text.replace("\r\n", "\n"));
+    let name = language.text("Text to add", "Tekst som legges til");
+    let name = match text.lines().count() {
+        0 | 1 => name.to_owned(),
+        lines => language.pick(
+            format!("{name} · {lines} lines"),
+            format!("{name} · {lines} linjer"),
+        ),
+    };
     div()
         .relative()
         .w_full()
@@ -633,9 +666,15 @@ pub(crate) fn outside_text(
                 .max_h(px(200.))
                 .track_scroll(scroll)
                 .overflow_y_scroll()
-                .child(facts([(name, text.replace("\r\n", "\n"))], cx)),
+                .child(facts([(name, text)], cx)),
         )
-        .vertical_scrollbar(scroll)
+        .child(
+            div().absolute().inset_0().child(
+                Scrollbar::vertical(scroll)
+                    .mode(ScrollbarMode::Always)
+                    .viewport_from_layout(),
+            ),
+        )
 }
 
 /// A program and its arguments as one line someone could type in a terminal.
@@ -748,7 +787,9 @@ fn tilde(path: &std::path::Path, home: Option<&std::path::Path>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{command_line, shortened, shown_path, tilde, whole_path, DialogSize};
+    use super::{
+        command_line, shortened, shown_path, tilde, whole_path, with_hidden_named, DialogSize,
+    };
     #[cfg(windows)]
     use super::{from_home_path, home_path};
     use std::path::Path;
@@ -759,6 +800,16 @@ mod tests {
         assert_eq!(
             command_line(["run", "two words", "", "it's; rm"]),
             "run 'two words' '' 'it'\\''s; rm'"
+        );
+    }
+
+    #[test]
+    fn text_from_outside_hides_nothing() {
+        let plain = "Blå øy 東京 👩‍👩‍👧\n\t- [ ] *One*";
+        assert_eq!(with_hidden_named(plain), plain);
+        assert_eq!(
+            with_hidden_named("a\u{202e}b\u{200b}c\rd\u{1b}e\u{e0041}"),
+            "a[U+202E]b[U+200B]c[U+000D]d[U+001B]e[U+E0041]"
         );
     }
 

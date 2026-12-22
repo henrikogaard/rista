@@ -177,6 +177,24 @@ pub(crate) fn done_style(ctx: &PreviewCtx, cx: &App) -> gpui_kit::base::TextView
     style.with_foreground(muted)
 }
 
+/// A link outside the paragraphs of a note, such as in a callout, a table, a
+/// card or an answer, goes where the same link in a paragraph goes.
+pub(crate) fn follow_link(
+    workspace: &WeakEntity<crate::app::Workspace>,
+) -> impl Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + 'static {
+    let workspace = workspace.clone();
+    move |link, event, window, cx| {
+        if !event.is_right_click() {
+            crate::live_editor::LiveView::handle_link_click(
+                workspace.clone(),
+                link.clone(),
+                window,
+                cx,
+            )
+        }
+    }
+}
+
 pub fn styled_text_view(
     id: impl Into<ElementId>,
     markdown: impl Into<SharedString>,
@@ -188,6 +206,7 @@ pub fn styled_text_view(
             .style(text_style(ctx, cx))
             .map(|view| ctx.style.typography.spaced(view))
             .selectable(!ctx.live_mode)
+            .on_link_click(follow_link(&ctx.workspace))
             .when_some(ctx.style.typography.body_font.clone(), |view, font| {
                 view.font_family(font)
             })
@@ -5883,17 +5902,6 @@ impl MarkdownPlugin for TaskListPlugin {
                                         .with_paragraph_gap(rems(gap / f32::from(theme.font_size)));
                                 }
                                 view.style(style)
-                            })
-                            .when_some(self.ctx.as_ref(), |view, ctx| {
-                                let workspace = ctx.workspace.clone();
-                                view.on_link_click(move |link, _, window, cx| {
-                                    crate::live_editor::LiveView::handle_link_click(
-                                        workspace.clone(),
-                                        link.clone(),
-                                        window,
-                                        cx,
-                                    );
-                                })
                             })
                             .markdown_extensions(extensions(&self.folds, self.ctx.as_ref(), false)),
                         ),

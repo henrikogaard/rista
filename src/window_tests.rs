@@ -7,9 +7,9 @@ use crate::vault::VaultEvent;
 use crate::windows::WindowRecord;
 use gpui_kit::component::input::InputEvent;
 use gpui_kit::{
-    div, point, px, size, AnyWindowHandle, AppContext, Context, Entity, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, PlatformInput, Render, Styled, TestAppContext,
-    VisualTestContext, Window,
+    div, point, px, size, AnyWindowHandle, AppContext, Context, Entity, IntoElement, KeyDownEvent,
+    Keystroke, MouseButton, MouseDownEvent, ParentElement, PlatformInput, Render, Styled,
+    TestAppContext, VisualTestContext, Window,
 };
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -220,6 +220,71 @@ fn norwegian_letters_on_linux_are_not_quotes_and_brackets(cx: &mut TestAppContex
     assert_eq!(open.text(cx), "æåÆÅ¨ø");
     cx.simulate_keystrokes(window, "[ ' x");
     assert_eq!(open.text(cx), "æåÆÅ¨ø['x']");
+    // A dead key types nothing until the next one.
+    for key in ["]", "'"] {
+        cx.update_window(window, |_, window, cx| {
+            let press = PlatformInput::KeyDown(KeyDownEvent {
+                keystroke: Keystroke {
+                    key: key.into(),
+                    ..Default::default()
+                },
+                is_held: false,
+                prefer_character_input: false,
+            });
+            window.dispatch_event(press, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+    assert_eq!(open.text(cx), "æåÆÅ¨ø['x']");
+}
+
+#[gpui_kit::test]
+fn an_untouched_note_in_live_keeps_its_properties_on_top(cx: &mut TestAppContext) {
+    let note = "---\ntags: [a]\n---\nText.\n";
+    let (_folder, root) = vault(note);
+    start(&in_view(crate::settings::ViewMode::Live), cx);
+    let open = Open::new(&root, cx);
+    save_outside(&open, &root, &note.replace("Text", "More text"), cx);
+    cx.simulate_input(open.record.window, "x");
+    assert!(open.text(cx).starts_with("---\ntags: [a]\n---\n"));
+
+    // Nor does a caret from Source go above them.
+    let live = live(&open, cx);
+    open.update(cx, |_, window, cx| {
+        live.update(cx, |live, cx| live.focus_block_for_line(4, window, cx));
+        let editor = open.doc.read(cx).editor.clone();
+        editor.update(cx, |editor, cx| editor.set_selected_range(0..0, cx));
+        live.update(cx, |live, cx| live.focus_active_or_first(window, cx))
+    });
+    cx.simulate_input(open.record.window, "y");
+    let text = open.text(cx);
+    assert!(text.starts_with("---\ntags: [a]\n---\n"), "{text}");
+    assert!(text.contains('y'), "{text}");
+}
+
+#[gpui_kit::test]
+fn a_property_is_not_written_into_a_block_that_cannot_be_read(cx: &mut TestAppContext) {
+    let broken = "---\n<<<<<<< mine\ntags: [a]\n=======\ntags: [b]\n>>>>>>> theirs\n---\nText.\n";
+    let (_folder, root) = vault(broken);
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    std::fs::write(root.join("Other.md"), broken).unwrap();
+    for name in ["Note.md", "Other.md"] {
+        let path = root.join(name);
+        open.update(cx, |ws, window, cx| {
+            ws.status_note = None;
+            ws.set_note_property(path.clone(), "status", "done".into(), window, cx)
+        });
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+        let message = open.workspace.read_with(cx, |ws, _| {
+            ws.status_note
+                .as_ref()
+                .map(|toast| toast.message().to_string())
+        });
+        assert!(message.unwrap().contains("can't be read"), "{name}");
+    }
+    assert_eq!(open.text(cx), broken);
 }
 
 #[gpui_kit::test]

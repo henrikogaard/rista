@@ -5167,39 +5167,85 @@ pub fn build_conflict_diff(label: &str, disk: &str, local: &str) -> ConflictDiff
 /// What the two share at the start and at the end holds it. Between those it
 /// stays in its line if that line is still there, and else as near as it can.
 fn same_place(old: &str, new: &str, at: usize) -> usize {
+    found_place(old, new, at).0
+}
+
+/// As [`same_place`], and whether it is that place for certain. Equal lines
+/// are told apart by their order and the text above them. The order says
+/// nothing once their number changed.
+fn found_place(old: &str, new: &str, at: usize) -> (usize, bool) {
     fn shared(a: impl Iterator<Item = u8>, b: impl Iterator<Item = u8>) -> usize {
         a.zip(b).take_while(|(a, b)| a == b).count()
     }
     let head = shared(old.bytes(), new.bytes());
     let head = old.floor_char_boundary(head);
-    if at <= head {
-        return at;
-    }
     let (old_rest, new_rest) = (&old[head..], &new[head..]);
     let tail = shared(old_rest.bytes().rev(), new_rest.bytes().rev());
     let tail = old_rest.len() - old_rest.ceil_char_boundary(old_rest.len() - tail);
-    if at >= old.len() - tail {
-        return new.len() - (old.len() - at);
+    let from_end = |at: usize| new.len() - (old.len() - at);
+
+    // Whole lines first: a line can begin or end as its new neighbour does.
+    let whole_head = old[..head].rfind('\n').map_or(0, |end| end + 1);
+    let begins_line = |text: &str| text.is_empty() || text.ends_with('\n');
+    let tail_start = old.len() - tail;
+    let whole_tail = if begins_line(&old[..tail_start]) && begins_line(&new[..new.len() - tail]) {
+        tail_start
+    } else {
+        old[tail_start..]
+            .find('\n')
+            .map_or(old.len(), |end| tail_start + end + 1)
+    };
+    if at < whole_head {
+        return (at, true);
+    }
+    if at >= whole_tail && whole_tail < old.len() {
+        return (from_end(at), true);
     }
     let start = old[..at].rfind('\n').map_or(0, |end| end + 1);
     let line = old[start..].split('\n').next().unwrap_or_default();
-    let mut next = 0;
-    let same_line = new
-        .split('\n')
-        .filter_map(|candidate| {
-            let start = next;
-            next += candidate.len() + 1;
-            (candidate == line && !line.trim().is_empty()).then_some(start)
-        })
-        .min_by_key(|candidate| candidate.abs_diff(start));
-    match same_line {
-        Some(line) => line + (at - start),
-        None => new.floor_char_boundary(at.min(new.len() - tail)),
+    let equal_lines = |text: &str| -> Vec<usize> {
+        let mut next = 0;
+        text.split('\n')
+            .filter_map(|candidate| {
+                let start = next;
+                next += candidate.len() + 1;
+                (candidate == line && !line.trim().is_empty()).then_some(start)
+            })
+            .collect()
+    };
+    let above = |text: &str, place: usize| {
+        let mut lines = text[..place].lines().rev();
+        lines
+            .find(|line| !line.trim().is_empty())
+            .map(str::to_owned)
+    };
+    let (before, now) = (equal_lines(old), equal_lines(new));
+    let in_order = before
+        .iter()
+        .position(|&place| place == start)
+        .filter(|_| before.len() == now.len())
+        .map(|order| now[order])
+        .filter(|&place| now.len() == 1 || above(old, start) == above(new, place));
+    if let Some(place) = in_order {
+        return (place + (at - start), true);
     }
+
+    let nearest = now.into_iter().min_by_key(|place| place.abs_diff(start));
+    let place = if at <= head {
+        at
+    } else if at >= old.len() - tail {
+        from_end(at)
+    } else if let Some(place) = nearest {
+        place + (at - start)
+    } else {
+        new.floor_char_boundary(at.min(new.len() - tail))
+    };
+    (place, false)
 }
 
 /// The number of the line in `new` that is line `line` of `old`, counted
-/// from 1. `None` when that line is not the same any more.
+/// from 1. `None` when that line is not the same any more, or when it can't
+/// be told from others like it.
 pub(crate) fn same_line(old: &str, new: &str, line: usize) -> Option<usize> {
     let text = old.split('\n').nth(line.checked_sub(1)?)?;
     let end = old
@@ -5208,9 +5254,9 @@ pub(crate) fn same_line(old: &str, new: &str, line: usize) -> Option<usize> {
         .map(|line| line.len() + 1)
         .sum::<usize>()
         - 1;
-    let at = same_place(old, new, end);
+    let (at, certain) = found_place(old, new, end);
     let number = new[..at].matches('\n').count() + 1;
-    (new.split('\n').nth(number - 1) == Some(text)).then_some(number)
+    (certain && new.split('\n').nth(number - 1) == Some(text)).then_some(number)
 }
 
 fn markdown_heading_level(line: &str) -> Option<usize> {
@@ -5378,7 +5424,7 @@ mod tests {
         block_anchor, block_candidates, block_link_targets, composer_history_boundary_matches,
         composer_history_buffer_conflicts, file_stamp, format_table_md, guarded_write,
         highlight_color_edit, is_embed_source_path, is_note_like_path, linked_block_id_edit,
-        new_block_id, same_place, ComposerHistoryDirection,
+        new_block_id, same_line, same_place, ComposerHistoryDirection,
     };
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -5486,6 +5532,65 @@ mod tests {
         }
         assert_eq!(same_place(old, "Ås\n", old.len()), "Ås\n".len());
         assert_eq!(same_place("", "New.", 0), 0);
+    }
+
+    #[test]
+    fn equal_lines_are_not_mixed_up() {
+        let table = "| A |\n| --- |\n|  |\n";
+        let old = format!("# One\n{table}# Two\n{table}# Three\n{table}End.\n");
+        let around = |old: &str| format!("New.\nNew.\nNew.\nNew.\n{old}New.\n");
+        for line in 1..=13 {
+            assert_eq!(same_line(&old, &around(&old), line), Some(line + 4));
+        }
+        // The caret stays in its own table too.
+        let two = old.find("# Two").unwrap() + "# Two\n| A".len();
+        let moved = same_place(&old, &around(&old), two);
+        assert_eq!(moved, two + "New.\n".len() * 4);
+
+        // Lines that begin or end as the new ones beside them do.
+        let list = "- one\n- two\nLast.\n";
+        let longer = "- zero\n- one\n- two\nLast.\nNew.\n";
+        for (at, expected) in [(2, 9), (5, 12), (list.len() - 1, longer.len() - 6)] {
+            assert_eq!(same_place(list, longer, at), expected);
+        }
+        // Whatever goes and comes, a line that is still there is found.
+        let lines = ["- one.", "- two.", "Three.", "- one, too."];
+        let before = lines.join("\n") + "\n";
+        for kept in 0..16 {
+            for added in 0..32 {
+                let mut new = Vec::new();
+                for at in 0..5 {
+                    if added >> at & 1 == 1 {
+                        new.push("- on.");
+                    }
+                    if at < 4 && kept >> at & 1 == 1 {
+                        new.push(lines[at]);
+                    }
+                }
+                let text = new.join("\n") + "\n";
+                for (at, line) in lines.iter().enumerate() {
+                    let place = new.iter().position(|other| other == line);
+                    let found = same_line(&before, &text, at + 1);
+                    assert_eq!(found, place.map(|at| at + 1), "{line} in {text:?}");
+                }
+            }
+        }
+        // A line that grew where it stands, beside one like it.
+        assert_eq!(
+            same_place("Notes\n\nNotes\n", "Notes more\n\nNotes\n", 5),
+            5
+        );
+
+        // A blank row more: nobody can say which one it was.
+        let more = around(&old.replacen("# Two\n", "# Two\n|  |\n", 1));
+        assert_eq!(same_line(&old, &more, 8), None);
+        assert_eq!(same_line(&old, &more, 5), Some(9));
+
+        // As many as before, but one went and another came.
+        let old = "Mon\n- Notes:\nTue\n- Notes:\nWed\n";
+        let new = "Mon.\nTue\n- Notes:\nWed\n- Notes:\nThu\n";
+        assert_eq!(same_line(old, new, 4), None);
+        assert_eq!(same_line(old, new, 3), Some(2));
     }
 
     #[test]

@@ -2812,7 +2812,7 @@ impl Workspace {
                 .when_some(added.as_deref(), |dialog, text| {
                     dialog.child(crate::dialogs::outside_text(
                         "cli-write-text",
-                        language.text("Text to add", "Tekst som legges til"),
+                        language,
                         text,
                         &scroll,
                         cx,
@@ -3287,9 +3287,13 @@ impl Workspace {
 
     /// Whether the key types a character of `pair`. Linux names a key that
     /// types no ASCII after the US key in that place, so with a Norwegian
-    /// layout `æ` matches the shortcut for `'`. Such a key types itself.
+    /// layout `æ` matches the shortcut for `'`. Such a key types itself, and a
+    /// dead key such as `¨` nothing yet.
     fn typed_pair(&mut self, pair: &str, cx: &mut Context<Self>) -> bool {
-        let types_it = self.typed.take().is_none_or(|typed| pair.contains(&typed));
+        let types_it = self
+            .typed
+            .take()
+            .is_some_and(|typed| !typed.is_empty() && pair.contains(&typed));
         if !types_it {
             cx.propagate();
         }
@@ -10291,17 +10295,28 @@ impl Workspace {
         };
         let date_state = cx.new(|cx| DatePickerState::new(window, cx));
         date_state.update(cx, |s, cx| s.set_date(date, window, cx));
+        let before = self.note_property(&path, &prop, cx);
         self.date_sub = Some(subscribe_here(&date_state, window, cx, {
             let prop = prop.clone();
             move |this, _state, ev: &DatePickerEvent, window, cx| {
                 if let DatePickerEvent::Change(DateTime::Single(Some(dt))) = ev {
-                    this.set_note_property(
-                        path.clone(),
-                        &prop,
-                        serde_yaml::Value::String(dt.date().format("%Y-%m-%d").to_string()),
-                        window,
-                        cx,
-                    );
+                    if this.note_property(&path, &prop, cx) == before {
+                        this.set_note_property(
+                            path.clone(),
+                            &prop,
+                            serde_yaml::Value::String(dt.date().format("%Y-%m-%d").to_string()),
+                            window,
+                            cx,
+                        );
+                    } else {
+                        this.note_problem(
+                            this.tr(
+                                "This property changed in the note. Open it again.",
+                                "Egenskapen ble endret i notatet. Åpne den på nytt.",
+                            ),
+                            cx,
+                        );
+                    }
                     window.close_dialog(cx);
                 }
             }
@@ -10627,7 +10642,9 @@ impl Workspace {
                     .checked(icon == current)
                     .on_click(move |_, window, cx| {
                         let _ = workspace.update(cx, |this, cx| {
-                            let Some(path) = this.active_document_path(cx) else {
+                            // A new note without a file has properties too.
+                            let Some(path) = this.active_doc().map(|d| d.read(cx).path.clone())
+                            else {
                                 return;
                             };
                             // The value as the note has it now, not as drawn.
@@ -11718,7 +11735,19 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let closed = !self.docs.iter().any(|d| d.entity.read(cx).path == path);
-        if self.write_note_property(path, key, value, window, cx) && closed {
+        if !self.write_note_property(path.clone(), key, value, window, cx) {
+            let language = self.settings.language;
+            let problem = match self.note_text(&path, cx) {
+                Some(text) if crate::properties::unreadable(&text) => {
+                    crate::properties::unreadable_message(language).to_owned()
+                }
+                _ => language.pick(
+                    format!("Could not change {key}"),
+                    format!("Kunne ikke endre {key}"),
+                ),
+            };
+            self.note_problem(problem, cx);
+        } else if closed {
             self.note_status(
                 self.settings
                     .language
@@ -11730,7 +11759,7 @@ impl Workspace {
 
     /// Sets `key` in the note's frontmatter without a word about it: an
     /// open note in its editor, any other on disk. `false` when the file
-    /// could not be read or written.
+    /// could not be read or written, or its properties could not be read.
     pub(crate) fn write_note_property(
         &mut self,
         path: PathBuf,
@@ -11739,6 +11768,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self
+            .note_text(&path, cx)
+            .is_some_and(|text| crate::properties::unreadable(&text))
+        {
+            return false;
+        }
         if let Some(doc) = self
             .docs
             .iter()

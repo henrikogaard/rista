@@ -374,7 +374,9 @@ open there, so a saved position isn't restored.
 On Windows a console window shows for a moment when Rísta starts from the
 Start menu, because the same program answers in a terminal. A screen reader
 there is told that Rísta has the keyboard, but not which text field. The
-library that draws the fields corrects that in a later version.
+library that draws the fields corrects that in a later version. An SVG picture
+can still make Windows contact a server that is named inside it. The library
+that draws pictures looks such a file up before Rísta can refuse it.
 
 | | macOS | Linux | Windows |
 | --- | --- | --- | --- |

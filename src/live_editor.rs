@@ -1148,6 +1148,8 @@ impl LiveView {
             return;
         }
         self.update_document_text(current);
+        // Nobody has put the caret anywhere yet, so there is no place to keep.
+        let untouched = self.is_untouched(cx);
         let focused = self
             .block_editor
             .read(cx)
@@ -1160,7 +1162,7 @@ impl LiveView {
         self.completion_menu.update(cx, |menu, cx| {
             menu.dismiss(cx);
         });
-        if focused {
+        if focused && !untouched {
             let selection = editor.read(cx).selected_range();
             self.select_document(selection.start, selection.end, window, cx);
         }

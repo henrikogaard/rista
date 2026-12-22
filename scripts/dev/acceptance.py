@@ -1034,7 +1034,7 @@ def clean(run, args):
     if not list((run.local / "evidence").glob("*.json")):
         sys.exit("There is no snapshot of this run. Nothing was removed.")
     if run.data.get("paused"):
-        sys.exit("Dropbox is still stopped for all folders on this Mac. Use pause resume first.")
+        sys.exit("Dropbox is still stopped for all folders on this Mac. Use resume first.")
     if run.vault.exists():
         if not run.owned():
             sys.exit(f"{run.vault} was not made by this script. Nothing was removed.")

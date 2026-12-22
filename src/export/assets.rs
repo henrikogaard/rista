@@ -40,7 +40,7 @@ impl<'a> Assets<'a> {
             return None;
         }
         let base = url::Url::from_directory_path(self.directory).ok()?;
-        let local = base.join(target).ok()?.to_file_path().ok()?;
+        let local = crate::native_path::local_file(&base.join(target).ok()?)?;
         if !matches!(
             crate::file_preview::extension(&local).as_str(),
             "png" | "jpg" | "jpeg" | "gif" | "webp"
