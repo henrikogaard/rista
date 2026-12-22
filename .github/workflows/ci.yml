@@ -172,9 +172,13 @@ jobs:
         name: Tests
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
+        # GPUI only tells tests where a control is when it has debug assertions.
         run: |
           mkdir -p out/ci
-          cargo test --release --locked --no-fail-fast 2>&1 | tee out/ci/tests.log
+          cargo test --release --locked --no-fail-fast \
+            --config profile.release.package.gpui-pre.debug-assertions=true \
+            --config profile.release.package.gpui-pre-macros.debug-assertions=true \
+            2>&1 | tee out/ci/tests.log
       - &report
         name: Record the result
         if: ${{ !cancelled() }}

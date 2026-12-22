@@ -52,9 +52,8 @@ have read-only access, no secrets, a 40-minute limit, and stop when a newer
 push replaces them.
 
 GitHub doesn't charge for standard runners in a public repository. Without
-a cache the Linux checks took 11 minutes on 22 December 2026. The packages
-took 12 minutes on Linux and 20 on Windows. The Windows checks stopped early
-in that run, so their time isn't recorded yet.
+a cache the checks took 14 minutes on Linux and 18 on Windows on 22 December
+2026. The packages took 12 minutes on Linux and 20 on Windows.
 
 To run the same checks locally:
 
@@ -64,9 +63,15 @@ export CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
 mkdir -p out/ci
 cargo build --release --locked --bin rista
 python3 scripts/native.py smoke target/release/rista --record out/ci/smoke.json
-cargo test --release --locked --no-fail-fast 2>&1 | tee out/ci/tests.log
+cargo test --release --locked --no-fail-fast \
+  --config profile.release.package.gpui-pre.debug-assertions=true \
+  --config profile.release.package.gpui-pre-macros.debug-assertions=true \
+  2>&1 | tee out/ci/tests.log
 python3 scripts/native.py report out/ci
 ```
+
+Without the two `--config` lines GPUI doesn't record where controls are, and
+the tests that click on one fail. The built app never has these assertions.
 
 On Windows use Git Bash, `python` and `target/release/rista.exe`, and add
 `python scripts/native.py runtime target/release/rista.exe`. Clone with

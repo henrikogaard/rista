@@ -2389,8 +2389,9 @@ mod tests {
                 text: Some("hei verden".into()),
             }
         );
-        assert!(parse_url("rista://inbox?vault=%2Ftmp%2FNotes").is_err());
-        assert!(parse_url("rista://inbox?vault=%2Ftmp&text=x&file=a.md").is_err());
+        let vault = std::env::temp_dir();
+        assert!(parse_url(&vault_url("inbox", &vault, "")).is_err());
+        assert!(parse_url(&vault_url("inbox", &vault, "&text=x&file=a.md")).is_err());
     }
 
     #[test]
@@ -2497,8 +2498,10 @@ mod tests {
             }
         );
         assert_eq!(parsed.origin, RequestOrigin::Url);
+        // A path without a drive is not absolute on Windows.
+        let vault = if cfg!(windows) { "C:/x" } else { "/x" };
         for action in ["open?file=a.md&", "search?query=q&", "daily?"] {
-            let link = format!("rista://{action}vault=%2Ftmp");
+            let link = format!("rista://{action}vault={vault}");
             assert_eq!(
                 parse_url(&link.replace('?', "/?")).unwrap().command,
                 parse_url(&link).unwrap().command,
@@ -2508,16 +2511,17 @@ mod tests {
         for invalid in [
             "rista://open//?vault=/x",
             "rista://open/a?vault=/x",
-            "rista://open?vault=/x&vault=/y",
+            "rista://open?vault=/x&vault=/x",
             "rista://open?vault=/x&file=a#fragment",
             "rista://open:user@host?vault=/x",
             "rista://search?vault=/x&query=q&unexpected=true",
             "rista://daily?vault=%",
             "rista://daily?vault=relative",
-            "rista://open?vault=%2Ftmp&file=%FF",
+            "rista://open?vault=/x&file=%FF",
             "rista://nope?vault=/x",
         ] {
-            assert!(parse_url(invalid).is_err(), "{invalid}");
+            let invalid = invalid.replace("/x", vault);
+            assert!(parse_url(&invalid).is_err(), "{invalid}");
         }
     }
 
