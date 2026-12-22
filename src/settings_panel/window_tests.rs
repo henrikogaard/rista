@@ -447,6 +447,9 @@ fn a_shortcut_that_closes_settings_can_still_be_recorded(cx: &mut TestAppContext
     record(cx);
     open.update(cx, |_, window, _| window.activate_window());
     assert!(shown.update(cx, |view, _, _| view.recording.is_none()));
+
+    cx.simulate_keystrokes(shown.0.window, close_key);
+    assert!(open.shown(cx).is_none());
 }
 
 #[gpui_kit::test]
@@ -685,4 +688,59 @@ fn typed_text_stays_in_the_scope_it_was_typed_in(cx: &mut TestAppContext) {
     assert_eq!(own_folder(&root).as_deref(), Some("Work files"));
     assert_eq!(Settings::load().attachments_dir, "All files");
     assert_eq!(shown.folder(cx), "Work files");
+}
+
+#[gpui_kit::test]
+fn a_problem_shows_in_the_window_in_front(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Work");
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    let shown = open.settings(None, cx);
+    let painted = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        cx.update_window(shown.0.window, |_, window, _| window.painted_quads().len())
+            .unwrap()
+    };
+    let quiet = painted(cx);
+    open.update(cx, |ws, _, cx| ws.note_problem("Could not save.", cx));
+    assert!(painted(cx) > quiet);
+    open.update(cx, |_, window, _| window.activate_window());
+    assert_eq!(painted(cx), quiet);
+}
+
+#[gpui_kit::test]
+fn settings_stay_when_their_workspace_cannot_go(cx: &mut TestAppContext) {
+    let (_first, first) = vault("Work");
+    let (_second, second) = vault("Home");
+    start(&Settings::default(), cx);
+    let open = Open::new(&first, cx);
+    let shown = open.settings(None, cx);
+    // The note was changed here and on disk, so it cannot be saved.
+    open.update(cx, |ws, window, cx| {
+        let editor = ws.active_doc().unwrap().read(cx).editor.clone();
+        editor.update(cx, |editor, cx| editor.insert("Mine. ", window, cx));
+    });
+    std::fs::write(first.join("Note.md"), "Theirs.\n").unwrap();
+
+    shown.type_folder("Work files", cx);
+    assert!(!VisualTestContext::from_window(open.window, cx).simulate_close());
+    open.update(cx, |ws, window, cx| {
+        ws.open_path(second.clone(), window, cx)
+    });
+    assert_eq!(shown.title(cx), "Settings – Work");
+    assert_eq!(shown.folder(cx), "Work files");
+    assert_eq!(own_folder(&first), None, "still being typed");
+
+    cx.update(|cx| cx.defer(windows::quit));
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 2);
+    assert_eq!(own_folder(&first).as_deref(), Some("Work files"));
+    // The app goes on, and so does saving.
+    shown.type_folder("Later files", cx);
+    cx.simulate_keystrokes(shown.0.window, "enter");
+    assert_eq!(own_folder(&first).as_deref(), Some("Later files"));
+    assert_eq!(
+        std::fs::read_to_string(first.join("Note.md")).unwrap(),
+        "Theirs.\n"
+    );
 }
