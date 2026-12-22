@@ -2829,8 +2829,11 @@ impl Document {
             // The editor starts over with a new text. Stay where the writer was.
             let selection = editor.selected_range();
             let old = editor.value();
-            let [start, end] =
-                [selection.start, selection.end].map(|at| same_place(&old, &content, at));
+            let start = same_place(&old, &content, selection.start);
+            let end = match selection.is_empty() {
+                true => start,
+                false => same_place(&old, &content, selection.end),
+            };
             // The next key replaces what is selected, so it must be the same.
             let same = start <= end && content[start..end] == old[selection.clone()];
             let scroll = editor.scroll_offset();
@@ -5205,19 +5208,47 @@ fn same_place(old: &str, new: &str, at: usize) -> usize {
     if certain {
         return place;
     }
-    let line_start = |text: &str, at: usize| text[..at].rfind('\n').map_or(0, |end| end + 1);
-    let start = line_start(old, at);
+    let line_start = |at: usize| old[..at].rfind('\n').map_or(0, |end| end + 1);
+    let line_at = |start: usize| old[start..].split('\n').next().unwrap_or_default();
+    let start = line_start(at);
+    // The line changed before this place, and goes on as it did.
+    let ends = shared_length(old.bytes().rev(), new.bytes().rev());
+    if ends >= old.len() - at {
+        let kept = line_at(old.ceil_char_boundary(old.len() - ends).max(start));
+        if kept.chars().filter(|c| c.is_alphanumeric()).count() > 2 {
+            return new.len() - (old.len() - at);
+        }
+    }
+
+    // How often each line stands in both, and where in the new one.
+    let mut lines = std::collections::HashMap::<&str, [usize; 3]>::new();
+    for line in old.split('\n') {
+        lines.entry(line).or_default()[0] += 1;
+    }
+    let mut next = 0;
+    for line in new.split('\n') {
+        let known = lines.entry(line).or_default();
+        known[1] += 1;
+        known[2] = next;
+        next += line.len() + 1;
+    }
+    let head = shared_length(old.bytes(), new.bytes());
     let mut above = start;
-    let anchor = (1..=20).find_map(|lines| {
-        above = line_start(old, above.checked_sub(1)?);
-        let (place, certain) = found_place(old, new, above);
-        let blank = old[above..].split('\n').next()?.trim().is_empty();
-        (certain && !blank).then_some((place, lines))
+    let anchor = (1..=20).find_map(|count| {
+        above = line_start(above.checked_sub(1)?);
+        let line = line_at(above);
+        if line.trim().is_empty() {
+            return None;
+        }
+        match lines.get(line) {
+            Some([1, 1, place]) => Some((*place, count)),
+            _ => (above + line.len() < head).then_some((above, count)),
+        }
     });
-    let Some((mut beside, lines)) = anchor else {
+    let Some((mut beside, count)) = anchor else {
         return place;
     };
-    for _ in 0..lines {
+    for _ in 0..count {
         match new[beside..].find('\n') {
             Some(end) => beside += end + 1,
             None => return place,
@@ -5230,15 +5261,17 @@ fn same_place(old: &str, new: &str, at: usize) -> usize {
     new.floor_char_boundary(beside + (at - start).min(length))
 }
 
+/// How many bytes two texts have in common before the first that differs.
+fn shared_length(a: impl Iterator<Item = u8>, b: impl Iterator<Item = u8>) -> usize {
+    a.zip(b).take_while(|(a, b)| a == b).count()
+}
+
 /// As [`same_place`], and whether it is that place for certain.
 fn found_place(old: &str, new: &str, at: usize) -> (usize, bool) {
-    fn shared(a: impl Iterator<Item = u8>, b: impl Iterator<Item = u8>) -> usize {
-        a.zip(b).take_while(|(a, b)| a == b).count()
-    }
     let begins_line = |text: &str| text.is_empty() || text.ends_with('\n');
-    let head = old.floor_char_boundary(shared(old.bytes(), new.bytes()));
+    let head = old.floor_char_boundary(shared_length(old.bytes(), new.bytes()));
     let (old_rest, new_rest) = (&old[head..], &new[head..]);
-    let tail = shared(old_rest.bytes().rev(), new_rest.bytes().rev());
+    let tail = shared_length(old_rest.bytes().rev(), new_rest.bytes().rev());
     let tail_start = old.ceil_char_boundary(old.len() - tail);
     let from_end = |at: usize| new.len() - (old.len() - at);
     let start = old[..at].rfind('\n').map_or(0, |end| end + 1);
@@ -5248,11 +5281,18 @@ fn found_place(old: &str, new: &str, at: usize) -> (usize, bool) {
     if at < whole_head {
         // An entry like the first one, added above it, shares its start with
         // it and leaves it at the end.
-        let ends = shared(old.bytes().rev(), new.bytes().rev());
+        let ends = shared_length(old.bytes().rev(), new.bytes().rev());
         let either = old.len() != new.len()
             && start >= old.len() - ends
             && begins_line(&new[..from_end(start)])
-            && !new.starts_with(old);
+            && !new.starts_with(old)
+            && {
+                // Among rows that all read the same it can be any of them.
+                let there = from_end(start);
+                let line = new[start..].split('\n').next();
+                let mut between = new[start.min(there)..start.max(there)].lines();
+                between.any(|other| Some(other) != line)
+            };
         return (at, !either);
     }
     let whole_tail = if begins_line(&old[..tail_start]) && begins_line(&new[..from_end(tail_start)])
@@ -5281,6 +5321,18 @@ fn found_place(old: &str, new: &str, at: usize) -> (usize, bool) {
             let order = before.iter().position(|&place| place == start)?;
             (before.len() == now.len()).then(|| now[order])
         });
+    // Order alone is not enough where rows traded places.
+    fn next_to(text: &str, place: usize) -> [Option<&str>; 2] {
+        let full = |line: &&str| !line.trim().is_empty();
+        [
+            text[..place].lines().rev().find(full),
+            text[place..].lines().skip(1).find(full),
+        ]
+    }
+    let in_order = in_order.filter(|&place| {
+        let (was, is) = (next_to(old, start), next_to(new, place));
+        now.len() == 1 || was[0] == is[0] || was[1] == is[1]
+    });
     if let Some(place) = in_order {
         return (place + (at - start), true);
     }
@@ -5708,6 +5760,21 @@ mod tests {
         assert_eq!(same_line(&old, &new, 7), None);
         let below = format!("{old}\n{}", entry("Bo called."));
         assert_eq!(same_line(&old, &below, 7), Some(7));
+
+        // Rows that traded places among weeks with the same tasks.
+        let old = "# W1\n| rope |\n|  |\n| sail |\n# W2\n| rope |\n|  |\n| sail |\n";
+        let new = "# W1\n| rope |\n| sail |\n|  |\n# W2\n| rope |\n|  |\n| sail |\n";
+        assert_ne!(same_line(old, new, 4), Some(4));
+        let rows =
+            |rows: &[&str]| -> String { rows.iter().map(|row| format!("| {row} |\n")).collect() };
+        let two = format!("# W2\n{}", rows(&["rope", "sail", "oar"]));
+        let old = format!("# W1\n{}{two}", rows(&["rope", "", "sail", "", "oar"]));
+        let new = format!("# W1\n{}{two}", rows(&["rope", "sail", "", "oar", ""]));
+        assert_eq!(same_line(&old, &new, 3), None);
+        // One more empty row beside the others: any of them will do.
+        let old = format!("{}Text.\n", rows(&["rope", "", ""]));
+        let new = format!("{}Text.\n", rows(&["rope", "", "", ""]));
+        assert_eq!(same_line(&old, &new, 2), Some(2));
     }
 
     #[test]
@@ -5725,6 +5792,21 @@ mod tests {
                 "# Day\n\nSome idea added.\n\nIdea one.\n\n\n\n## Log\n- a\n- b\n"
             ),
             "# Day\n\nSome idea added.\n\nIdea one.\n\n|\n\n## Log\n- a\n- b\n"
+        );
+        // A line that changed before the caret, below a new one like it.
+        assert_eq!(
+            moved(
+                "# Log\n\n- [ ] buy rope|\n- [ ] call Al\n",
+                "# Log\n\n- [ ] new one\n- [x] buy rope\n- [ ] call Al\n"
+            ),
+            "# Log\n\n- [ ] new one\n- [x] buy rope|\n- [ ] call Al\n"
+        );
+        assert_eq!(
+            moved(
+                "Intro.\n\nAlpha beta |gamma.\n\nEnd.\n",
+                "Intro.\n\nNew paragraph.\n\nAlpha two beta gamma.\n\nEnd.\n"
+            ),
+            "Intro.\n\nNew paragraph.\n\nAlpha two beta |gamma.\n\nEnd.\n"
         );
         // A line that changed itself.
         assert_eq!(

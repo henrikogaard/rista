@@ -620,7 +620,18 @@ pub(crate) fn facts<N: Into<SharedString>>(
 /// stands beside it.
 fn with_hidden_named(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
+    let mut before = ' ';
     for c in text.chars() {
+        // A sign that chooses the form of the letter before it.
+        let form = match c {
+            '\u{180b}'..='\u{180f}' => matches!(before, '\u{1820}'..='\u{18aa}'),
+            '\u{e0100}'..='\u{e01ef}' => matches!(
+                before,
+                '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{3ffff}'
+            ),
+            _ => false,
+        };
+        before = c;
         let hidden = c.is_control() && !matches!(c, '\n' | '\t')
             || matches!(
                 c,
@@ -630,7 +641,7 @@ fn with_hidden_named(text: &str) -> String {
                     | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}'
                     | '\u{e0000}'..='\u{e0fff}'
             );
-        if hidden {
+        if hidden && !form {
             out.push_str(&format!("[U+{:04X}]", u32::from(c)));
         } else {
             out.push(c);
@@ -807,7 +818,7 @@ mod tests {
 
     #[test]
     fn text_from_outside_hides_nothing() {
-        let plain = "Blå øy 東京 👩‍👩‍👧\n\t- [ ] *One*";
+        let plain = "Blå øy 東京 👩‍👩‍👧 葛\u{e0100}城 ᠪᠠᠢᠨ\u{180e}ᠠ\n\t- [ ] *One*";
         assert_eq!(with_hidden_named(plain), plain);
         assert_eq!(
             with_hidden_named("a\u{202e}b\u{200b}c\rd\u{1b}e\u{e0041}f\u{e0149}"),

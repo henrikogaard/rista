@@ -3798,9 +3798,12 @@ impl Render for CanvasView {
                     }
                 }),
             )
-            .on_mouse_up(
-                MouseButton::Left,
+            // Before a link in a card can keep the event to itself.
+            .capture_any_mouse_up(
                 cx.listener(|this, event: &MouseUpEvent, window, cx| {
+                    if event.button != MouseButton::Left {
+                        return;
+                    }
                     this.snap_drag = !event.modifiers.alt;
                     match take_finished_drag(&mut this.drag) {
                         Some(FinishedDrag::Edge { from_id }) => {

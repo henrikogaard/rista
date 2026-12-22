@@ -114,14 +114,18 @@ pub(crate) fn fits_a_field(value: &Value) -> bool {
     }
 }
 
-/// How a value in a dialog is written back. Text that looks like a number
-/// stays text.
-pub(crate) fn typed_kind(value: Option<&Value>) -> CellKind {
-    match value {
-        Some(Value::Sequence(_)) => CellKind::List,
-        Some(Value::String(text)) if !matches!(scalar(text), Value::String(_)) => CellKind::Text,
-        _ => CellKind::Open,
+/// What the text in a dialog is written back as, where `was` was the value.
+/// A list stays one, and text that looks like a number stays text.
+pub(crate) fn typed_over(was: Option<&Value>, text: &str) -> Value {
+    if let Some(list) = bracketed(text.trim()) {
+        return list;
     }
+    let kind = match was {
+        Some(Value::Sequence(_)) => CellKind::List,
+        Some(Value::String(was)) if !matches!(scalar(was), Value::String(_)) => CellKind::Text,
+        _ => CellKind::Open,
+    };
+    typed(kind, text)
 }
 
 fn start(control: PropertyControl, value: &Value) -> Start {
@@ -208,14 +212,7 @@ pub(crate) fn typed(kind: CellKind, text: &str) -> Value {
     }
     match kind {
         CellKind::Text | CellKind::Date => Value::String(text.to_string()),
-        // `[a, b]` starts a list; `[[a]]` is a link.
-        CellKind::Open if text.starts_with('[') && !text.starts_with("[[") => {
-            match serde_yaml::from_str::<Value>(text) {
-                Ok(list @ Value::Sequence(_)) => list,
-                _ => Value::String(text.to_string()),
-            }
-        }
-        CellKind::Open => scalar(text),
+        CellKind::Open => bracketed(text).unwrap_or_else(|| scalar(text)),
         CellKind::Number => match scalar(text) {
             number @ Value::Number(_) => number,
             _ => Value::String(text.to_string()),
@@ -229,6 +226,15 @@ pub(crate) fn typed(kind: CellKind, text: &str) -> Value {
             }
         }
     }
+}
+
+/// A list typed in brackets. `[a, b]` is one, and `[[a]]` is a link.
+fn bracketed(text: &str) -> Option<Value> {
+    if !text.starts_with('[') || text.starts_with("[[") {
+        return None;
+    }
+    let list = serde_yaml::from_str::<Value>(text).ok()?;
+    list.is_sequence().then_some(list)
 }
 
 /// The values of a list as typed, without the commas. A comma inside a
@@ -910,9 +916,9 @@ impl BaseView {
 mod tests {
     // Not `super::*`: the GPUI glob import there shadows `#[test]`.
     use super::{
-        column_choices, day_text, offered, scalar, start, step_from, typed, with_choice, Cell,
-        CellAt, CellKind, Grid, Lit, PathBuf, PropertyControl, Row, Start, Step, Value,
-        CHOICE_CHARS, OFFERED, SELECT_VALUES,
+        column_choices, day_text, offered, scalar, start, step_from, typed, typed_over,
+        with_choice, Cell, CellAt, CellKind, Grid, Lit, PathBuf, PropertyControl, Row, Start, Step,
+        Value, CHOICE_CHARS, OFFERED, SELECT_VALUES,
     };
 
     fn cell(lit: Lit) -> Cell {
@@ -1076,6 +1082,21 @@ mod tests {
             ])
         );
         assert_eq!(typed(CellKind::List, " , "), Value::Null);
+        assert_eq!(
+            typed(CellKind::List, "[x] rope, sail"),
+            Value::Sequence(vec![text("[x] rope"), text("sail")])
+        );
+        let list = Value::Sequence(vec![text("a")]);
+        for (typed, items) in [
+            ("['Smith, John', '7']", vec![text("Smith, John"), text("7")]),
+            ("[]", vec![]),
+            ("[x] rope, sail", vec![text("[x] rope"), text("sail")]),
+            ("[[A]], [[B]]", vec![text("[[A]]"), text("[[B]]")]),
+        ] {
+            assert_eq!(typed_over(Some(&list), typed), Value::Sequence(items));
+        }
+        assert_eq!(typed_over(Some(&text("12")), "13"), text("13"));
+        assert_eq!(typed_over(Some(&text("a")), "13"), Value::Number(13.into()));
     }
 
     #[test]

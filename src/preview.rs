@@ -195,6 +195,13 @@ pub(crate) fn follow_link(
     }
 }
 
+/// A click on a link does nothing else. The selection that the press began
+/// ends here, since the view around it doesn't hear of the release.
+fn keep_click(window: &mut Window, cx: &mut App) {
+    gpui_kit::base::TextSelection::end(window, cx);
+    cx.stop_propagation();
+}
+
 pub fn styled_text_view(
     id: impl Into<ElementId>,
     markdown: impl Into<SharedString>,
@@ -4864,7 +4871,7 @@ impl MarkdownPlugin for TranscludePlugin {
                     .cursor_pointer()
                     .child(embed.target.clone())
                     .on_click(move |ev, window, cx| {
-                        cx.stop_propagation();
+                        keep_click(window, cx);
                         let target = target.clone();
                         let _ = workspace.update(cx, |ws, cx| {
                             if ev.modifiers().secondary() {
@@ -4932,7 +4939,7 @@ impl MarkdownPlugin for TagLinkPlugin {
             .child(label)
             .on_click(move |_, window, cx| {
                 // Or the cell or callout around it would open to be edited.
-                cx.stop_propagation();
+                keep_click(window, cx);
                 if let Some(workspace) = workspace.upgrade() {
                     crate::search::open_project_search_for(workspace, Some(&query), window, cx);
                 }
@@ -5055,6 +5062,7 @@ impl MarkdownPlugin for WikiLinkPlugin {
         let color = if resolved { color } else { color.opacity(0.45) };
         let mut el = div()
             .id(("wiki-link", key))
+            .debug_selector(|| "wiki-link".into())
             .text_color(color)
             .underline()
             .text_decoration_color(color.opacity(0.35))
@@ -5062,7 +5070,7 @@ impl MarkdownPlugin for WikiLinkPlugin {
             .hover(move |d| d.text_decoration_color(color))
             .child(link.label.clone())
             .on_click(move |ev, window, cx| {
-                cx.stop_propagation();
+                keep_click(window, cx);
                 let target = target.clone();
                 let source_path = source_path.clone();
                 let _ = workspace.update(cx, |ws, cx| {

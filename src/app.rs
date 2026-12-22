@@ -10343,10 +10343,18 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let before = self.note_property(&path, &prop, cx);
-        if before
-            .as_ref()
-            .is_some_and(|value| !crate::bases::fits_a_field(value))
-        {
+        let shown = match &before {
+            None => Some(current),
+            Some(value) if crate::bases::fits_a_field(value) => {
+                Some(properties::display_value(value))
+            }
+            // In brackets a list can hold a comma, or a number in quotes.
+            Some(value) => Some(preview::prop_edit_text(value)).filter(|text| {
+                let read = crate::bases::typed_over(Some(value), text);
+                value.is_sequence() && !text.contains('\n') && read == *value
+            }),
+        };
+        let Some(shown) = shown else {
             self.note_status(
                 self.settings.language.pick(
                     format!("{prop} has several lines or parts. Change it in the note."),
@@ -10355,10 +10363,9 @@ impl Workspace {
                 cx,
             );
             return;
-        }
-        let current = before.as_ref().map_or(current, properties::display_value);
+        };
         let input = self.cell_input.clone();
-        input.update(cx, |input, cx| input.set_value(current, window, cx));
+        input.update(cx, |input, cx| input.set_value(shown, window, cx));
         let opened = input.read(cx).value().trim().to_string();
         let view = cx.entity();
         let title = format!("{} {prop}", self.tr("Edit", "Rediger"));
@@ -10424,7 +10431,7 @@ impl Workspace {
         // `2`, `true` and `[a, b]` get their own types, and a list is typed
         // with commas. All else is text, as in a database cell. An empty
         // field clears the property.
-        let value = crate::bases::typed(crate::bases::typed_kind(before), text);
+        let value = crate::bases::typed_over(before, text);
         self.set_note_property(path, &prop, value, window, cx);
         Ok(())
     }
@@ -17250,6 +17257,7 @@ fn coerce_property_value(v: serde_yaml::Value, kind: &str) -> serde_yaml::Value 
         "list" => match v {
             V::Sequence(_) => v,
             V::Null => V::Sequence(Vec::new()),
+            V::String(text) if text.trim().is_empty() => V::Sequence(Vec::new()),
             other => V::Sequence(vec![other]),
         },
         "number" => match &v {

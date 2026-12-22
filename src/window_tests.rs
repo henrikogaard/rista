@@ -308,6 +308,48 @@ fn a_selection_never_grows_over_what_another_program_wrote(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn a_click_on_a_link_leaves_no_selection_behind(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("# Top\n\nSee [[#Top]] here.\n\nSecond.\n\nThird.\n");
+    start(&in_view(crate::settings::ViewMode::Preview), cx);
+    let open = Open::new(&root, cx);
+    let mut drawn = VisualTestContext::from_window(open.record.window, cx);
+    let link = drawn.debug_bounds("wiki-link").unwrap().center();
+    drawn.simulate_click(link, Default::default());
+    for down in [20., 60., 120.] {
+        let at = link + point(px(90.), px(down));
+        drawn.simulate_mouse_move(at, None, Default::default());
+        drawn.run_until_parked();
+    }
+    let selected =
+        drawn.update(|window, cx| gpui_kit::base::TextSelection::selected_text(window, cx));
+    assert_eq!(selected, "");
+}
+
+#[gpui_kit::test]
+fn a_card_is_moved_by_the_link_in_it(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Text.\n");
+    let board = r#"{"nodes":[{"id":"a","type":"text","text":"See [[Other]] here","x":0,"y":0,"width":300,"height":120}],"edges":[]}"#;
+    std::fs::write(root.join("Board.canvas"), board).unwrap();
+    start(&Settings::default(), cx);
+    let record = open_note(&root, "Board.canvas", cx);
+    let workspace = record.workspace.upgrade().unwrap();
+    let doc = workspace.read_with(cx, |ws, _| ws.active_doc().unwrap().clone());
+    let mut drawn = VisualTestContext::from_window(record.window, cx);
+    let mut at = drawn.debug_bounds("wiki-link").unwrap().center();
+    drawn.simulate_mouse_down(at, MouseButton::Left, Default::default());
+    for _ in 0..5 {
+        at += point(px(8.), px(8.));
+        drawn.simulate_mouse_move(at, MouseButton::Left, Default::default());
+        drawn.run_until_parked();
+    }
+    drawn.simulate_mouse_up(at, MouseButton::Left, Default::default());
+    drawn.run_until_parked();
+    let text = doc.read_with(&drawn, |doc, cx| doc.editor.read(cx).value().to_string());
+    let board: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_ne!(board["nodes"][0]["x"], 0);
+}
+
+#[gpui_kit::test]
 fn a_property_goes_into_the_unsaved_note_in_front(cx: &mut TestAppContext) {
     let (_folder, root) = vault("One line.\n");
     start(&in_view(crate::settings::ViewMode::Source), cx);
@@ -370,6 +412,18 @@ fn a_property_typed_in_the_dialog_keeps_its_text(cx: &mut TestAppContext) {
             "[[A]], [[B, last]], [[C]]",
             "related:\n- '[[A]]'\n- '[[B, last]]'\n- '[[C]]'",
         ),
+        (
+            "related",
+            "[[A]], [[B, last]], [[C]]",
+            "['Smith, John', B]",
+            "related:\n- Smith, John\n- B",
+        ),
+        (
+            "related",
+            "[\"Smith, John\", B]",
+            "[\"Smith, John\", B, C]",
+            "related:\n- Smith, John\n- B\n- C",
+        ),
     ] {
         open.update(cx, |ws, window, cx| {
             ws.show_cell_dialog(path.clone(), key.into(), "?".into(), window, cx);
@@ -396,6 +450,7 @@ fn another_type_keeps_what_the_property_says() {
         ("['[[A]]', '[[B]]']", "text", "'[[A]], [[B]]'"),
         ("'Sprint #3'", "text", "'Sprint #3'"),
         ("'Sprint #3'", "list", "['Sprint #3']"),
+        ("''", "list", "[]"),
         ("'5'", "number", "5"),
         ("5", "text", "'5'"),
         ("'true'", "checkbox", "true"),

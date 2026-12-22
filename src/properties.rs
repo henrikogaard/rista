@@ -148,22 +148,34 @@ pub(crate) fn value_end(raw: &str, value: &Value) -> Option<usize> {
 
 /// The lines of one property and where its value starts, after the colon.
 fn lines_of(raw: &str, key: &Value) -> Option<(Range<usize>, usize)> {
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    let first = raw.lines().find(|line| {
+        let line = line.trim_start();
+        !line.is_empty() && !line.starts_with('#')
+    });
+    let own = first.map_or(0, indent);
     let mut found: Option<(Range<usize>, usize)> = None;
     let mut next = 0;
     for line in raw.split_inclusive('\n') {
         let start = next;
         next += line.len();
-        // A list may stand as far out as its name does.
-        let belongs =
-            line.starts_with([' ', '\t']) || line.starts_with("- ") || line.trim_end() == "-";
+        // A list may stand as far out as its name does, and so may the
+        // bracket that ends one.
+        let inner = line.trim_start();
+        let belongs = indent(line) > own
+            || inner.starts_with("- ")
+            || inner.trim_end() == "-"
+            || inner.starts_with([']', '}']);
         match &mut found {
             Some((lines, _)) if belongs => {
-                if !line.trim().is_empty() {
+                if !inner.is_empty() {
                     lines.end = next;
                 }
             }
-            Some(_) if line.trim().is_empty() || line.starts_with('#') => {}
+            Some(_) if inner.is_empty() || inner.starts_with('#') => {}
             Some(_) => break,
+            // The same name can stand in a part of another property.
+            None if indent(line) != own => {}
             None => {
                 let colon = line.match_indices(':').map(|(at, _)| at).find(|&at| {
                     line[at + 1..].starts_with([' ', '\t', '\r', '\n'])
@@ -240,7 +252,9 @@ pub(crate) fn property_edit(
                     ""
                 };
                 let until = value_at + written.len() - value.len() + length;
-                return Some((lines.start..until, new.trim_end().to_owned() + rest));
+                let line = &raw[lines.clone()];
+                let start = lines.start + line.len() - line.trim_start().len();
+                return Some((start..until, new.trim_end().to_owned() + rest));
             }
         }
         Some((lines, new))
@@ -991,8 +1005,10 @@ fn changes(
             None => set.push((key.clone(), to)),
         }
     }
-    // Two properties can have traded names.
-    Some([gone, renames, set].concat())
+    // Two properties can have traded names. What goes, goes last: the block
+    // is taken away with its last property.
+    gone.retain(|(key, _): &Change| set.iter().all(|(name, _): &Change| name != key));
+    Some([renames, set, gone].concat())
 }
 
 /// The note with every change made. `None` when one of them can't be.
@@ -1826,6 +1842,38 @@ mod tests {
     }
 
     #[test]
+    fn a_property_is_told_from_the_parts_of_another() {
+        for (note, key, expected) in [
+            (
+                "---\nauthor:\n  name: Kari\n  url: https://a.no/#kari\nname: Report\n---\n",
+                "name",
+                "---\nauthor:\n  name: Kari\n  url: https://a.no/#kari\nname: done\n---\n",
+            ),
+            (
+                "---\nsteps:\n- status: a\n  text: x\nstatus: draft # c\n---\n",
+                "status",
+                "---\nsteps:\n- status: a\n  text: x\nstatus: done # c\n---\n",
+            ),
+            (
+                "---\ntags: [\n  a,\n  b\n]\nstatus: draft # c\n---\n",
+                "tags",
+                "---\ntags: done\nstatus: draft # c\n---\n",
+            ),
+            (
+                "---\n  # whole\n  a: 1\n  b: 2\n---\n",
+                "a",
+                "---\n  # whole\n  a: done\n  b: 2\n---\n",
+            ),
+        ] {
+            assert_eq!(
+                set(note, key, Some("done")).as_deref(),
+                Some(expected),
+                "{note:?}"
+            );
+        }
+    }
+
+    #[test]
     fn typing_goes_below_properties_without_a_line_end() {
         let note = "---\na: 1\n---";
         assert!(super::ends_properties(note, note.len()));
@@ -1899,6 +1947,13 @@ mod tests {
         // The same property changed on both sides, or was removed here.
         assert_eq!(apply(&rows, &yaml.replace("draft", "review")), None);
         assert_eq!(apply(&rows, &yaml.replace("old: 1", "old: 2")), None);
+        // All go and one comes: the text below is not touched.
+        let only = map("a: 1");
+        let found = super::changes(&only, &only, &[row(None, "b", "2")], &only).unwrap();
+        assert_eq!(
+            super::with_changes("---\na: 1\n---\n\n---\nx: y\n---\n", &found).as_deref(),
+            Some("---\nb: 2\n---\n\n---\nx: y\n---\n")
+        );
         // Two properties trade names.
         let rows = [
             row(Some("status"), "old", "draft"),
