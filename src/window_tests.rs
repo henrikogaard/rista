@@ -198,6 +198,27 @@ fn the_caret_stays_in_source_after_an_outside_change(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn norwegian_letters_on_linux_are_not_quotes_and_brackets(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("");
+    let settings = Settings {
+        view_mode: crate::settings::ViewMode::Source,
+        ..Default::default()
+    };
+    start(&settings, cx);
+    let open = Open::new(&root, cx);
+    open.update(cx, |_, window, cx| {
+        let editor = open.doc.read(cx).editor.clone();
+        editor.update(cx, |editor, cx| editor.focus(window, cx))
+    });
+    // The key's name on Linux, and what it types.
+    let window = open.record.window;
+    cx.simulate_keystrokes(window, "'->æ [->å \"->Æ {->Å ]->¨ ;->ø");
+    assert_eq!(open.text(cx), "æåÆÅ¨ø");
+    cx.simulate_keystrokes(window, "[ ' x");
+    assert_eq!(open.text(cx), "æåÆÅ¨ø['x']");
+}
+
+#[gpui_kit::test]
 fn two_workspaces_settle_after_they_paint(cx: &mut TestAppContext) {
     let (_first, first) = vault("First.\n");
     let (_second, second) = vault("Second.\n");

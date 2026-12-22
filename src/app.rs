@@ -338,6 +338,8 @@ pub struct Workspace {
     folder_search: Entity<InputState>,
     explorer_search: Entity<InputState>,
     explorer_search_open: bool,
+    /// What the key being handled types, for [`Self::typed_pair`].
+    typed: Option<String>,
     move_undo: Vec<Rc<crate::vault_move::MovePlan>>,
     external_moves: Vec<crate::vault::ExternalMove>,
     inbox_undo: Vec<crate::inbox::InboxUndo>,
@@ -2191,6 +2193,7 @@ impl Workspace {
             folder_search,
             explorer_search,
             explorer_search_open: false,
+            typed: None,
             move_undo: Vec::new(),
             external_moves: Vec::new(),
             inbox_undo: Vec::new(),
@@ -2285,6 +2288,7 @@ impl Workspace {
                 activation_sub,
                 theme_catalog_sub,
                 style_catalog_sub,
+                Self::observe_typed(cx),
                 Self::observe_punctuation(cx),
             ],
         };
@@ -3246,9 +3250,31 @@ impl Workspace {
         true
     }
 
+    fn observe_typed(cx: &mut Context<Self>) -> Subscription {
+        let workspace = cx.weak_entity();
+        cx.intercept_keystrokes(move |event, _, cx| {
+            let typed = event.keystroke.key_char.clone();
+            let _ = workspace.update(cx, |ws, _| ws.typed = typed);
+        })
+    }
+
+    /// Whether the key types a character of `pair`. Linux names a key that
+    /// types no ASCII after the US key in that place, so with a Norwegian
+    /// layout `æ` matches the shortcut for `'`. Such a key types itself.
+    fn typed_pair(&mut self, pair: &str, cx: &mut Context<Self>) -> bool {
+        let types_it = self.typed.take().is_none_or(|typed| pair.contains(&typed));
+        if !types_it {
+            cx.propagate();
+        }
+        types_it
+    }
+
     /// `(`/`[`/`{`/quotes/etc. — insert the pair, wrap the selection, or
     /// skip the matching closer (Document::insert_pair).
     fn on_pair_insert(&mut self, action: &PairInsert, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.typed_pair(action.pair, cx) {
+            return;
+        }
         if let Some(doc) = self.active_doc().cloned() {
             doc.update(cx, |doc, cx| doc.insert_pair(action.pair, window, cx));
         }
@@ -3270,6 +3296,9 @@ impl Workspace {
     /// `)`/`]`/`}` — skip over the closer, wrap the selection, or insert the
     /// closer plainly (Document::close_pair).
     fn on_pair_close(&mut self, action: &PairClose, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.typed_pair(action.pair, cx) {
+            return;
+        }
         if let Some(doc) = self.active_doc().cloned() {
             doc.update(cx, |doc, cx| doc.close_pair(action.pair, window, cx));
         }

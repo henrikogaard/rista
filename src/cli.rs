@@ -502,7 +502,8 @@ pub(crate) fn parse_url(value: &str) -> Result<CliRequest, CliError> {
         || url.password().is_some()
         || url.port().is_some()
         || url.fragment().is_some()
-        || !url.path().is_empty()
+        // Windows hands over `rista://open?…` as `rista://open/?…`.
+        || !matches!(url.path(), "" | "/")
     {
         return Err(CliError::new(
             "The Rísta URL contains an unsupported authority or fragment",
@@ -2496,7 +2497,17 @@ mod tests {
             }
         );
         assert_eq!(parsed.origin, RequestOrigin::Url);
+        for action in ["open?file=a.md&", "search?query=q&", "daily?"] {
+            let link = format!("rista://{action}vault=%2Ftmp");
+            assert_eq!(
+                parse_url(&link.replace('?', "/?")).unwrap().command,
+                parse_url(&link).unwrap().command,
+                "{link}"
+            );
+        }
         for invalid in [
+            "rista://open//?vault=/x",
+            "rista://open/a?vault=/x",
             "rista://open?vault=/x&vault=/y",
             "rista://open?vault=/x&file=a#fragment",
             "rista://open:user@host?vault=/x",

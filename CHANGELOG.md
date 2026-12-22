@@ -24,6 +24,8 @@
 
 ### Linux and Windows
 
+- Linux: `æ`, `ø`, `å` and other letters outside ASCII type themselves in Source and Split. With a Norwegian layout they came out as quotes and brackets.
+- Windows: `rista://` links open the note they name. Before, every such link was refused without a word.
 - Windows: Rísta needs no separate Visual C++ runtime, and starting it from the Start menu does not leave a console window open. Opening a note from Explorer while Rísta already runs says why it cannot.
 - Windows: a note, board or plugin in a vault can no longer make Rísta connect to a server with your login by naming a file there, such as `//server/share/tide.mp3`. The file is shown as not found, and a link to it is not opened.
 - Windows: search, the file filter, the agenda filter, the quick switcher and `rista query` find a note by its folder when you type `/`. A folder typed with `\` in Settings, a template or a rename is understood, and attachments in folders can be renamed.
