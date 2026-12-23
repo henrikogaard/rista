@@ -14483,12 +14483,16 @@ impl Workspace {
                     cx,
                 ))
             })
-            .on_prepaint(move |_, _, cx| {
+            .on_prepaint(move |_, window, cx| {
                 // Inline plugins are measured at max-content, so percentages
-                // cannot constrain an image to the actual text column.
+                // cannot constrain an image to the actual text column. GPUI
+                // ignores what is asked for while it draws.
                 let width = state.read(cx).bounds().size.width;
                 if images.constrain_width(width, cx) {
-                    state.update(cx, |state, cx| state.invalidate_inline_layout(cx));
+                    let state = state.clone();
+                    window.on_next_frame(move |_, cx| {
+                        state.update(cx, |state, cx| state.invalidate_inline_layout(cx))
+                    });
                 }
             })
     }

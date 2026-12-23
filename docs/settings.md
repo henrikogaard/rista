@@ -49,6 +49,12 @@ It opens in the same place again until you quit Rísta. On Linux the window
 manager can choose another place. The workspace keeps its size, panes, side
 panels, scroll position and selection, and unsaved text stays where it is.
 
+![A note in Live with the Settings window to the right of it, Graphite Night](screenshots/settings-beside-note-dark.png)
+
+The same in [Graphite Day](screenshots/settings-beside-note-light.png). Each
+picture is two window captures from 23 December 2026, put together with the
+distance the windows had on the screen.
+
 - Press ⌘, again, or choose a setting in the command palette, to bring the
   same window forward. It goes to the setting you asked for and keeps the
   scope and what you can still cancel. If it is asking you something, it

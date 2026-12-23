@@ -94,8 +94,8 @@ appearance choice had visible focus rings. Searching for `win` showed
 “1 result” in English and “1 treff” in Norwegian. In the 785 × 624 window,
 the Norwegian calendar exposed “desember 2026” and the status bar showed
 the line, column and word count in Norwegian. The enlarged labels fit
-alongside their controls. The light picture shows Settings inside the
-workspace, as it was then.
+alongside their controls. The light picture is from 23 December 2026. It
+has the same size and choices, and shows Settings in its own window.
 
 ![Graphite Night, English project search with the query focused and a single matching line](screenshots/accessibility-dark.png)
 
