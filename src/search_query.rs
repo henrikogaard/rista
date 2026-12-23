@@ -1701,7 +1701,7 @@ fn clamp_boundary(text: &str, offset: usize) -> usize {
 fn markdown_root(text: &str) -> Option<Node> {
     let mut options = markdown::ParseOptions::gfm();
     options.constructs.frontmatter = true;
-    markdown::to_mdast(text, &options).ok()
+    crate::markdown_tree::to_mdast(text, &options).ok()
 }
 
 /// Extract inline and frontmatter tags while ignoring code spans and fences.

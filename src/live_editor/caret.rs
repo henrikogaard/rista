@@ -94,7 +94,7 @@ fn off_signs(source: &str, at: usize) -> usize {
     let mut options = markdown::ParseOptions::gfm();
     options.constructs.math_flow = true;
     let mut blocks = Vec::new();
-    if let Ok(root) = markdown::to_mdast(source, &options) {
+    if let Ok(root) = crate::markdown_tree::to_mdast(source, &options) {
         signed_blocks(&root, &mut blocks);
     }
     for (block, table) in blocks {

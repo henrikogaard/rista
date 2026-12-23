@@ -134,7 +134,7 @@ pub(crate) fn prose_spans(text: &str) -> Vec<Range<usize>> {
     } else {
         0
     };
-    if let Ok(root) = markdown::to_mdast(text, &options) {
+    if let Ok(root) = crate::markdown_tree::to_mdast(text, &options) {
         prose_ranges(&root, &mut prose);
     }
     // Match targets against the original source. In GFM the tail of a URL

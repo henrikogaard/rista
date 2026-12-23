@@ -45,7 +45,8 @@ pub(super) struct Source<'a> {
 
 impl Prose {
     fn parse(body: &str, prepared: &str, style: &TextViewStyle) -> Option<Self> {
-        let Node::Root(root) = markdown::to_mdast(prepared, &markdown::ParseOptions::gfm()).ok()?
+        let Node::Root(root) =
+            crate::markdown_tree::to_mdast(prepared, &markdown::ParseOptions::gfm()).ok()?
         else {
             return None;
         };

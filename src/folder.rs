@@ -147,7 +147,7 @@ fn append_labels(line: &str, unwrapped: &mut String) {
 /// One line of Markdown as the words a reader sees, without list markers,
 /// emphasis or link destinations.
 pub fn inline_plain_text(line: &str) -> String {
-    let Ok(root) = markdown::to_mdast(line, &markdown::ParseOptions::gfm()) else {
+    let Ok(root) = crate::markdown_tree::to_mdast(line, &markdown::ParseOptions::gfm()) else {
         return line.to_string();
     };
     let mut text = String::new();
@@ -229,7 +229,7 @@ fn excerpt(body: &str) -> String {
         },
         ..markdown::ParseOptions::gfm()
     };
-    let Ok(root) = markdown::to_mdast(body, &options) else {
+    let Ok(root) = crate::markdown_tree::to_mdast(body, &options) else {
         return String::new();
     };
     let mut text = String::new();

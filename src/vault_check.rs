@@ -330,7 +330,7 @@ pub fn scan(root: &Path, enabled: Vec<String>, cancel: &AtomicBool) -> Option<Re
                 }
                 let mut options = markdown::ParseOptions::gfm();
                 options.constructs.frontmatter = true;
-                let Ok(node) = markdown::to_mdast(&text, &options) else {
+                let Ok(node) = crate::markdown_tree::to_mdast(&text, &options) else {
                     report.record(Kind::Skipped, path, "Markdown");
                     continue;
                 };

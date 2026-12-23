@@ -5182,7 +5182,7 @@ pub(crate) fn block_link_targets(text: &str) -> Vec<(String, String)> {
     let mut options = markdown::ParseOptions::gfm();
     options.constructs.frontmatter = true;
     let mut out = Vec::new();
-    if let Ok(root) = markdown::to_mdast(&visible, &options) {
+    if let Ok(root) = crate::markdown_tree::to_mdast(&visible, &options) {
         walk(&root, &mut out);
     }
     out

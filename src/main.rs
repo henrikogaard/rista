@@ -50,6 +50,7 @@ mod inbox;
 mod line_ends;
 mod link_health;
 mod live_editor;
+mod markdown_tree;
 mod math;
 mod media;
 mod menus;

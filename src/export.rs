@@ -328,11 +328,13 @@ pub(crate) fn prepare_inner<'a>(
     }
     let text = visible_text(&text[start..]);
     let parser = parse_options(start == 0);
-    let mut ast = markdown::to_mdast(&text, &parser).map_err(|_| ExportError::Invalid)?;
+    let mut ast =
+        crate::markdown_tree::to_mdast(&text, &parser).map_err(|_| ExportError::Invalid)?;
     if let Some(review) = &mut review {
         if text.contains("[[") {
             let masked = review.mask_wiki(&text, &ast)?;
-            ast = markdown::to_mdast(&masked, &parser).map_err(|_| ExportError::Invalid)?;
+            ast = crate::markdown_tree::to_mdast(&masked, &parser)
+                .map_err(|_| ExportError::Invalid)?;
         }
     }
     let mut renderer = Renderer {

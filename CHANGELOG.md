@@ -5,6 +5,7 @@
 ### Your text is safe
 
 - Fixed: in Live, typing could overwrite other text in the note after a sync service or another program had changed the open file. Rísta wrote the paragraph back where it used to be. This was also in 0.6.0 and 0.7.0. If a note lost text this way, open **Page history** and restore the version before it.
+- Fixed: Rísta stopped when a note had code without a closing fence in a list item right above another kind of list, for example while you wrote it. A list right under a `---` at the top of a note could do the same. This was also in 0.6.0 and 0.7.0.
 - The insertion point and the selection follow their text when the open note is reloaded, and the page no longer jumps to the top. The text in view can still move when lines were added above it.
 - They also follow their text when you rename a tag, a note or a folder, replace text in the vault or tick a task elsewhere. Before, what you typed after renaming a tag could end up in the note's hidden properties, and after undoing a ticked task it went into the task's box.
 - Fixed: `=`, `%`, `$` and `~` typed after a space in Source and Split left one more of the same sign at the end of the line, so `50 % av x = 1` was saved with `=%` after it. Only brackets, `"` and `` ` `` get their end by themselves now, and never in front of a word. Quotes and code in brackets, as in `print(f"{x}")`, leave nothing after them either. This is the same in Live, in Vim mode and on board cards. In Source and Split, every one of these signs still goes around selected text.

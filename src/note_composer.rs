@@ -745,7 +745,7 @@ pub fn parse(text: &str) -> Result<Node, ComposeError> {
     options.constructs.frontmatter = true;
     options.constructs.math_flow = true;
     options.constructs.math_text = true;
-    markdown::to_mdast(text, &options).map_err(|_| ComposeError::InvalidMarkdown)
+    crate::markdown_tree::to_mdast(text, &options).map_err(|_| ComposeError::InvalidMarkdown)
 }
 
 pub fn heading_section(

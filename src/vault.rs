@@ -1537,7 +1537,7 @@ fn backlinks_from_cache(
 pub(crate) fn local_link_targets(text: &str) -> Vec<(String, bool)> {
     let mut options = markdown::ParseOptions::gfm();
     options.constructs.frontmatter = true;
-    let Ok(root) = markdown::to_mdast(text, &options) else {
+    let Ok(root) = crate::markdown_tree::to_mdast(text, &options) else {
         return Vec::new();
     };
     local_targets_in(&root)

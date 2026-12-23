@@ -208,6 +208,11 @@ pub fn styled_text_view(
     ctx: Option<&PreviewCtx>,
     cx: &App,
 ) -> gpui_kit::base::TextView {
+    let markdown = markdown.into();
+    let markdown = match crate::markdown_tree::needs_end(&markdown) {
+        true => format!("{markdown}\n").into(),
+        false => markdown,
+    };
     if let Some(ctx) = ctx {
         gpui_kit::base::TextView::markdown(id, markdown)
             .style(text_style(ctx, cx))
@@ -350,7 +355,7 @@ pub fn navigation_blocks(preview: &str, line_offsets: &[usize]) -> Navigation {
     let mut options = markdown::ParseOptions::gfm();
     options.constructs.frontmatter = true;
     let mut out = Navigation::default();
-    if let Ok(node) = markdown::to_mdast(preview, &options) {
+    if let Ok(node) = crate::markdown_tree::to_mdast(preview, &options) {
         collect(&node, &mut out.blocks);
         out.rows = node
             .children()
@@ -395,7 +400,7 @@ pub fn headings(source: &str) -> Vec<(usize, usize, String)> {
     let mut options = markdown::ParseOptions::gfm();
     options.constructs.frontmatter = true;
     let mut out = Vec::new();
-    if let Ok(node) = markdown::to_mdast(source, &options) {
+    if let Ok(node) = crate::markdown_tree::to_mdast(source, &options) {
         collect(&node, &mut out);
     }
     out
@@ -567,6 +572,9 @@ pub(crate) fn preprocess_with_images(
         out.push_str("```\n");
     }
     line_offsets.push(out.len());
+    if crate::markdown_tree::needs_end(&out) {
+        out.push('\n');
+    }
     (out, line_offsets, images)
 }
 
@@ -1561,7 +1569,7 @@ fn render_markdown_image(
     doc_path: &Path,
     vault_root: Option<&Path>,
 ) -> Option<String> {
-    let tree = markdown::to_mdast(token, &markdown::ParseOptions::default()).ok()?;
+    let tree = crate::markdown_tree::to_mdast(token, &markdown::ParseOptions::default()).ok()?;
     let image = tree.children()?.first()?.children()?.first()?;
     let mdast::Node::Image(image) = image else {
         return None;
@@ -1697,7 +1705,7 @@ fn missing_link(label: &str, caption: bool, target: &str) -> String {
     let mut options = markdown::ParseOptions::gfm();
     options.constructs.math_text = true;
     // Code or a formula that begins in the label may end later on the line.
-    let tree = markdown::to_mdast(&(link(label) + "`$"), &options).ok();
+    let tree = crate::markdown_tree::to_mdast(&(link(label) + "`$"), &options).ok();
     let read = tree
         .as_ref()
         .and_then(|tree| tree.children()?.first()?.children()?.first());

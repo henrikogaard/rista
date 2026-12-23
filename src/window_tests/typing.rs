@@ -1,5 +1,5 @@
 //! What a person types is what the note gets.
-use super::{in_view, live, start, undo, vault, Board, Open};
+use super::{draw, in_view, live, start, undo, vault, Board, Open};
 use crate::completion_menu::{key, Key};
 use crate::settings::{Settings, ViewMode};
 use gpui_kit::component::input::EditorState;
@@ -150,6 +150,33 @@ fn ordinary_writing_leaves_no_stray_signs(cx: &mut TestAppContext) {
                 assert_eq!(open.text(cx), format!("{sign}{word}{end}"), "{view}");
             }
         }
+    });
+}
+
+/// Unclosed code above another kind of list, and a list under a `---` at the
+/// top, are what the Markdown parser has stopped at.
+#[gpui_kit::test]
+fn a_list_being_written_does_not_stop_the_app(cx: &mut TestAppContext) {
+    in_views(cx, |open, view, cx| {
+        for (typed, below) in [
+            ("- ```", "\n1. x\n"),
+            ("1. ```diff", "\n- old\n+ new\n"),
+            ("---\n\n- item", ""),
+            ("> ---\n>\n> - item", ""),
+        ] {
+            for end in 1..=typed.len() {
+                let note = format!("{}{below}", &typed[..end]);
+                put(open, &note, cx);
+                draw(open, cx);
+                assert_eq!(open.text(cx), note, "{view}");
+            }
+        }
+        put(open, "", cx);
+        for keys in ["- - -", "enter", "enter", "- space i t"] {
+            cx.simulate_keystrokes(open.record.window, keys);
+            draw(open, cx);
+        }
+        assert!(open.text(cx).ends_with("\n- it"), "{view}");
     });
 }
 

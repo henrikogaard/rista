@@ -324,7 +324,7 @@ pub fn parse_live_document(raw: &str) -> LiveDocument {
         }
         line
     };
-    if let Ok(mdast::Node::Root(root)) = markdown::to_mdast(body, &options) {
+    if let Ok(mdast::Node::Root(root)) = crate::markdown_tree::to_mdast(body, &options) {
         for child in root.children {
             let Some(pos) = child.position() else {
                 continue;

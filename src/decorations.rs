@@ -573,7 +573,7 @@ pub fn markdown_decorations_with_caret(
         ..Default::default()
     };
     let mut out = Vec::new();
-    if let Ok(root) = markdown::to_mdast(text, &options) {
+    if let Ok(root) = crate::markdown_tree::to_mdast(text, &options) {
         // Task markers own the list brackets. Keep syntax and emphasis
         // stable while the independent sentence focus layer moves.
         task_markers(text, 0, &mut out, accent);
