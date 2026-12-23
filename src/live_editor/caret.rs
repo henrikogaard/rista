@@ -166,9 +166,9 @@ impl Fences {
     }
 }
 
-/// The place in a closed code block that shows at `point`, for a block drawn
-/// in `font` within `bounds`. `None` when something else is drawn for it, such
-/// as a diagram.
+/// The place in a closed code block, or in a footnote of plain words, that
+/// shows at `point`, for a block drawn in `font` within `bounds`. `None` when
+/// something else is drawn for it, such as a diagram.
 pub(super) fn in_code(
     body: &str,
     font: &BlockFont,
@@ -177,6 +177,14 @@ pub(super) fn in_code(
     window: &Window,
 ) -> Option<usize> {
     let fences = Fences::of(body);
+    // The words of a footnote. Signs and lines are not drawn as they are written.
+    let note = body
+        .starts_with("[^")
+        .then(|| words(&BlockKind::Other, body))
+        .filter(|note| {
+            let sign = |c: char| c.is_ascii_punctuation() && !".,;?!()'\"-".contains(c);
+            !body[note.clone()].contains(|c| sign(c) || c == '\n')
+        });
     let (from, to, indent) = match &fences {
         Some(Fences { open, close }) => (
             open + 1,
@@ -184,8 +192,8 @@ pub(super) fn in_code(
             body.len() - body.trim_start_matches(' ').len(),
         ),
         None if body.starts_with('\t') || body.starts_with("    ") => (0, body.len(), 4),
-        // Only the first fence, with no line below it.
-        None => return None,
+        // Without a note, only the first fence, with no line below it.
+        None => note.as_ref().map(|note| (note.start, note.end, 0))?,
     };
     let mut at = from;
     let mut shown = Vec::new();
@@ -209,24 +217,39 @@ pub(super) fn in_code(
     };
     // The frame of the text view's code block. The name of a language takes a
     // line of its own above the code.
-    let side = window.rem_size() + px(1.);
+    let rem = window.rem_size();
     let language =
         fences.is_some_and(|fences| !body[..fences.open].trim_matches([' ', '`', '~']).is_empty());
-    let top = px(if language { 29. } else { 15. });
+    let is_note = note.is_some();
+    let (left, right, top, bottom) = match note {
+        // Beside its number.
+        Some(_) => (px(30.), px(0.), rem / 8., rem / 8.),
+        None => (
+            rem + px(1.),
+            rem + px(1.),
+            px(if language { 29. } else { 15. }),
+            px(15.),
+        ),
+    };
     let lines = window
         .text_system()
         .shape_text(
             text,
             px(font.size),
             &[run],
-            Some(bounds.size.width - side * 2.),
+            Some(bounds.size.width - left - right),
             None,
         )
         .ok()?;
     let rows = |line: &WrappedLine| line.wrap_boundaries().len() + 1;
-    let height =
-        (bounds.size.height - top - px(15.)) / lines.iter().map(rows).sum::<usize>() as f32;
-    if (height - px(font.size * font.leading)).abs() > px(1.) {
+    let mut height =
+        (bounds.size.height - top - bottom) / lines.iter().map(rows).sum::<usize>() as f32;
+    let row = px(font.size * font.leading);
+    // The number beside a footnote can be higher than the words.
+    if is_note {
+        height = height.min(row);
+    }
+    if (height - row).abs() > px(1.) {
         return None;
     }
     let mut y = (point.y - bounds.top() - top).max(px(0.));
@@ -235,7 +258,7 @@ pub(super) fn in_code(
         let below = height * rows(line) as f32;
         if y < below || ix == last {
             let place = gpui_kit::point(
-                (point.x - bounds.left() - side).max(px(0.)),
+                (point.x - bounds.left() - left).max(px(0.)),
                 y.min(below - px(1.)),
             );
             let (Ok(ix) | Err(ix)) = line.closest_index_for_position(place, height);

@@ -1,6 +1,6 @@
 //! Layout and control styles for the native workspace. Density is independent
 //! of the reader's note size, interface size and palette choices.
-use crate::accessibility::{ActionExt, IconButtonExt};
+use crate::accessibility::{ActionExt, IconButtonExt, KeyboardStopExt as _};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -87,7 +87,12 @@ pub(crate) fn beside(text: Div, control: impl IntoElement) -> Div {
         .items_center()
         .justify_between()
         .child(text.flex_grow(1.).min_w_0().max_w_full())
-        .child(div().flex_none().max_w_full().child(control))
+        .child(
+            div()
+                .flex_none()
+                .max_w_full()
+                .child(control.keyboard_stop()),
+        )
 }
 
 /// The part of the window inside its frame. On Linux `viewport_size` also

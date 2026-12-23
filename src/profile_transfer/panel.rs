@@ -2,6 +2,7 @@ use super::{
     current, entries, files, hotkeys, missing_asset, review, selection, style_snippets, theme,
     Bindings, Language, Receipt, Row, Settings, Status, Value,
 };
+use crate::accessibility::KeyboardStopExt as _;
 use crate::app::Workspace;
 use crate::style_snippets::StyleSnippetCatalog;
 use crate::windows::{self, WindowManager};
@@ -490,7 +491,8 @@ impl Render for Panel {
                             .text_caption()
                             .text_color(muted)
                             .child(detail),
-                    ),
+                    )
+                    .keyboard_stop(),
             );
         }
         let run = if undo {
@@ -534,7 +536,7 @@ impl Render for Panel {
             .w_full()
             .gap_3()
             .text_label()
-            .child(controls)
+            .child(controls.keyboard_stop())
             .child(div().text_color(muted).child(hint));
         if let Some(path) = &self.root {
             panel = panel.child(
@@ -545,7 +547,7 @@ impl Render for Panel {
                     .line_height(rems(1.35)),
             );
         }
-        panel = panel.child(actions);
+        panel = panel.child(actions.keyboard_stop());
         if let Some(message) = self.message.as_ref().or(self.conflict.as_ref()) {
             panel = panel.child(
                 div()

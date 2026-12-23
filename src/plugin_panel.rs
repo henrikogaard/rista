@@ -1,6 +1,7 @@
 //! V2 contributes only explicit palette actions and transient native dialogs.
 //! Resolve against the current vault and grants again at the point of use.
 use super::*;
+use crate::accessibility::KeyboardStopExt as _;
 use crate::extensions::v2::{self, Access, Action, Capability, Choices, Installed};
 use gpui_kit::component::checkbox::Checkbox;
 
@@ -266,7 +267,8 @@ impl Workspace {
                             this.plugin_listing = None;
                             cx.notify();
                         })),
-                ),
+                )
+                .keyboard_stop(),
         );
         if listing.targets.is_empty() {
             list = list.child(
@@ -356,7 +358,8 @@ impl Workspace {
                                     cx,
                                 );
                             }),
-                    ),
+                    )
+                    .keyboard_stop(),
             );
         }
         list

@@ -6,7 +6,7 @@ use crate::settings::{Settings, WindowSession};
 use crate::vault::VaultEvent;
 use crate::windows::WindowRecord;
 use gpui_kit::component::input::InputEvent;
-use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _};
 use gpui_kit::{
     div, point, px, size, AnyWindowHandle, App, AppContext, Bounds, Context, Entity, IntoElement,
     KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
@@ -1627,6 +1627,45 @@ fn the_focus_ring_moves_nothing_in_the_properties(cx: &mut TestAppContext) {
             seen.push(focus);
         }
         assert!(seen.len() > places.len(), "{visibility:?}: {}", seen.len());
+    }
+}
+
+/// Over the cards of a folder page and over its list of files, in the smallest
+/// window with the largest text.
+#[gpui_kit::test]
+fn a_folder_is_searched_in_a_field_as_high_as_the_others(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Text.\n");
+    for folder_file_list in [false, true] {
+        let settings = Settings {
+            folder_file_list,
+            ui_font_size: 16.,
+            ..Default::default()
+        };
+        start(&settings, cx);
+        let open = Open::new(&root, cx);
+        cx.simulate_window_resize(open.record.window, size(px(680.), px(440.)));
+        open.update(cx, |ws, window, cx| {
+            ws.open_folder_page(root.clone(), window, cx);
+            ws.folder_search
+                .update(cx, |search, cx| search.focus(window, cx));
+        });
+        let ring = cx.read(|cx| cx.theme().ring);
+        let field = open.update(cx, |_, window, _| {
+            let scale = window.scale_factor();
+            let rings = window.painted_quads().into_iter();
+            let mut rings = rings.filter(|quad| quad.border_color == ring);
+            rings
+                .next()
+                .unwrap()
+                .bounds
+                .map(|side| px(side.as_f32() / scale))
+        });
+        assert_eq!(field.size.height, px(32.));
+        assert!(
+            field.size.width >= px(180.) && field.right() <= px(680.),
+            "{field:?}"
+        );
+        close(open.record.window, cx);
     }
 }
 

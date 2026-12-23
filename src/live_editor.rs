@@ -152,6 +152,32 @@ pub struct LiveDocument {
     pub footnotes: Vec<String>,
     /// The parser can't read the note. It is one block, and shown as it is.
     pub unread: bool,
+    /// Where the block that the open text stands in ends, when more of it
+    /// comes below that text. Nothing shows those lines.
+    hidden_to: usize,
+}
+
+impl LiveDocument {
+    /// Markdown reads text right below a list item as more of that item, also
+    /// while the text is `open` in a block of its own. The item ends above it.
+    fn end_above(&mut self, open: Option<&Range<usize>>) {
+        let Some(open) = open.filter(|open| !open.is_empty()) else {
+            return;
+        };
+        for block in &mut self.blocks {
+            if block.range.start < open.start && open.start < block.range.end {
+                if let Some(above) = block.source.get(..open.start - block.range.start) {
+                    let below = open.end.saturating_sub(block.range.start);
+                    let below = block.source.get(below..).unwrap_or_default();
+                    if !below.trim().is_empty() {
+                        self.hidden_to = block.range.end;
+                    }
+                    block.source = above.trim_end().to_string();
+                    block.range.end = block.range.start + block.source.len();
+                }
+            }
+        }
+    }
 }
 
 /// A visible block index plus how many subsequent blocks are folded beneath it.
@@ -386,6 +412,7 @@ pub fn parse_live_document(raw: &str) -> LiveDocument {
         reference_definitions: reference_defs.join("\n"),
         footnotes,
         unread,
+        hidden_to: 0,
     }
 }
 
@@ -751,7 +778,8 @@ pub fn build_render_slots(
                         } else {
                             2
                         };
-                    emit_gap_empty_lines(raw, act.end, block.range.start, right_normal, &mut out);
+                    let below = act.end.max(parsed.hidden_to);
+                    emit_gap_empty_lines(raw, below, block.range.start, right_normal, &mut out);
                     out.push(RenderSlot::Block {
                         index: vis.index,
                         collapsed_count: vis.collapsed_count,
@@ -815,7 +843,8 @@ pub fn build_render_slots(
                 range: act.clone(),
                 kind: active_kind_owned,
             });
-            emit_gap_empty_lines(raw, act.end, raw.len(), 2, &mut out);
+            let below = act.end.max(parsed.hidden_to);
+            emit_gap_empty_lines(raw, below, raw.len(), 2, &mut out);
             return out;
         }
     }
@@ -1655,7 +1684,9 @@ impl LiveView {
         cx.notify();
     }
 
-    fn unwrap_list_item_to_paragraph(
+    /// With an empty line above and below, or Markdown reads the text there as
+    /// part of the paragraph.
+    fn unwrap_to_paragraph(
         &mut self,
         range: Range<usize>,
         body: String,
@@ -1665,7 +1696,13 @@ impl LiveView {
         let raw = self.note(cx);
         let before_slice = &raw[..range.start.min(raw.len())];
         let after_slice = &raw[range.end.min(raw.len())..];
-        let needs_leading_nl = before_slice.ends_with('\n') && !before_slice.ends_with("\n\n");
+        // Nothing at the top of the note can take the text in.
+        let top = parse_live_document(&raw).body_start;
+        let needs_leading_nl = before_slice.ends_with('\n')
+            && !before_slice.ends_with("\n\n")
+            && before_slice
+                .get(top..)
+                .is_some_and(|above| !above.trim().is_empty());
         let needs_trailing_nl = after_slice.starts_with('\n')
             && !after_slice.starts_with("\n\n")
             && after_slice.len() > 1;
@@ -1770,7 +1807,7 @@ impl LiveView {
         // - Non-empty item -> split into the next matching list item on the next line.
         if kind.is_list_item() {
             if body.trim().is_empty() {
-                self.unwrap_list_item_to_paragraph(range, String::new(), window, cx);
+                self.unwrap_to_paragraph(range, String::new(), window, cx);
                 return true;
             }
             let next_kind = match &kind {
@@ -1908,21 +1945,14 @@ impl LiveView {
 
         // 1. Backspace at column 0 of a Heading, List/Task item, or plain Quote unwraps
         // its block type into a plain Paragraph while keeping all text intact!
-        if kind.is_list_item() {
+        if kind.is_list_item()
+            || matches!(
+                kind,
+                BlockKind::Heading(_) | BlockKind::Blockquote { callout: None }
+            )
+        {
             let body = self.block_editor.read(cx).value().to_string();
-            self.unwrap_list_item_to_paragraph(range, body, window, cx);
-            return true;
-        }
-        if matches!(
-            kind,
-            BlockKind::Heading(_) | BlockKind::Blockquote { callout: None }
-        ) {
-            let body = self.block_editor.read(cx).value().to_string();
-            let written = self.write_doc_range(range, body.clone(), window, cx);
-            self.active_kind = Some(BlockKind::Paragraph);
-            self.active_range = Some(written);
-            self.load_block_editor(body, 0, window, cx);
-            cx.notify();
+            self.unwrap_to_paragraph(range, body, window, cx);
             return true;
         }
 
@@ -1932,6 +1962,15 @@ impl LiveView {
         let parsed = parse_live_document(&raw);
         let start = range.start.min(raw.len());
         let end = range.end.min(raw.len()).max(start);
+
+        // Markdown reads text right below a list item as more of that item. The
+        // text goes up to the end of the line above, and the whole item opens.
+        let part = |b: &LiveBlock| b.range.start < start && start < b.range.end;
+        if start < end && raw[..start].ends_with('\n') && parsed.blocks.iter().any(part) {
+            self.write_doc_range((start - 1)..start, String::new(), window, cx);
+            self.select_document(start - 1, start - 1, window, cx);
+            return true;
+        }
 
         let prev_block_ix = parsed.blocks.iter().rposition(|b| b.range.end <= start);
         let prev_end = prev_block_ix
@@ -2805,8 +2844,9 @@ impl Render for LiveView {
         let theme = cx.theme().colors;
         let mark_colors = preview::MarkColors::from_theme(cx.theme());
 
-        let parsed = parse_live_document(&raw);
+        let mut parsed = parse_live_document(&raw);
         let reveal_find = self.apply_find(&parsed, window, cx);
+        parsed.end_above(self.active_range.as_ref());
         let slots = build_render_slots(
             &raw,
             &parsed,
@@ -3201,12 +3241,14 @@ impl Render for LiveView {
                 text_el
             };
 
-            // A click in a code block puts the caret on the line under it.
-            let code = matches!(block.kind, BlockKind::Code).then(|| {
+            // A click in a code block, or in a footnote, puts the caret on the
+            // line under it.
+            let code = matches!(block.kind, BlockKind::Code | BlockKind::Other).then(|| {
+                let body_font = style.typography.body_font.clone().map(Into::into);
                 let font = layout::BlockFont::new(
                     &block.kind,
                     body_font_size,
-                    cx.theme().font_family.clone(),
+                    body_font.unwrap_or_else(|| cx.theme().font_family.clone()),
                     cx.theme().mono_font_family.clone(),
                     &style.typography,
                 );
@@ -3542,9 +3584,28 @@ impl Render for LiveView {
                                     }
                                 }),
                             )
+                            // Between two blocks, or beside the text. Whoever
+                            // is writing goes on where the caret is, with
+                            // nothing selected. A picture, a formula or a
+                            // table that was opened is drawn again.
                             .on_click(cx.listener(|this, _, window, cx| {
-                                if this.active_range.is_some() {
+                                let drawn = this.active_kind.as_ref().is_some_and(|kind| {
+                                    prose::is_drawn(kind, &this.block_editor.read(cx).value())
+                                });
+                                if drawn {
                                     this.deactivate_block(window, cx);
+                                } else if this.active_range.is_some() {
+                                    this.block_editor.update(cx, |ed, cx| {
+                                        let at = ed.cursor();
+                                        ed.set_selected_range(at..at, cx);
+                                        ed.focus(window, cx);
+                                    });
+                                    // Typewriter mode follows the caret now.
+                                    // The page stays until the next letter.
+                                    let scrolled = this.scroll.offset();
+                                    cx.defer_in(window, move |this, _, _| {
+                                        this.scroll.set_offset(scrolled);
+                                    });
                                 }
                             }))
                             .when_some(banner, |el, b| {

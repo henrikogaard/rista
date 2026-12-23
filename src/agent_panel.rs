@@ -234,6 +234,8 @@ pub(super) struct AgentPanel {
     expanded_tools: HashSet<String>,
     expanded_thoughts: HashSet<usize>,
     transcript_scroll: ScrollHandle,
+    /// The agent shown in Agent setup, for as long as that dialog is open.
+    setup: RefCell<std::rc::Weak<std::cell::Cell<usize>>>,
 }
 
 impl AgentPanel {
@@ -288,6 +290,7 @@ impl AgentPanel {
             expanded_tools: HashSet::new(),
             expanded_thoughts: HashSet::new(),
             transcript_scroll: ScrollHandle::new(),
+            setup: Default::default(),
         }
     }
 
@@ -555,12 +558,17 @@ impl AgentPanel {
     }
 
     fn show_setup(&self, choices: &[AgentChoice], window: &mut Window, cx: &mut Context<Self>) {
+        // The button in Settings stays in reach while the dialog is open here.
+        if self.setup.borrow().upgrade().is_some() {
+            return;
+        }
         let selected = Rc::new(std::cell::Cell::new(
             self.selected
                 .as_ref()
                 .and_then(|current| choices.iter().position(|choice| choice.same_agent(current)))
                 .unwrap_or(0),
         ));
+        self.setup.replace(Rc::downgrade(&selected));
         let language = self.language(cx);
         let choices = choices
             .iter()

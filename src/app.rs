@@ -5686,10 +5686,7 @@ impl Workspace {
                     ("daily-append", language.text("Append", "Legg til")),
                     confirm.clone(),
                 ))
-                .on_ok({
-                    let confirm = confirm.clone();
-                    move |event, window, cx| confirm(event, window, cx)
-                })
+                .on_ok(crate::dialogs::enter_confirms(confirm.clone()))
         });
 
         window.defer(cx, move |window, cx| {
@@ -5825,10 +5822,7 @@ impl Workspace {
                     ("carryover-confirm", language.text("Carry over", "Overfør")),
                     confirm.clone(),
                 ))
-                .on_ok({
-                    let confirm = confirm.clone();
-                    move |event, window, cx| confirm(event, window, cx)
-                })
+                .on_ok(crate::dialogs::enter_confirms(confirm.clone()))
         });
     }
 

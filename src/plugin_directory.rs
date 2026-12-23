@@ -1,5 +1,6 @@
 //! Optional catalog browser. No catalog is consulted at launch or when opening a vault.
 use super::*;
+use crate::accessibility::{KeyboardScroll, KeyboardStopExt as _};
 use crate::extensions::{
     self,
     directory::{self, Action, Entries, Entry, Problem},
@@ -18,7 +19,7 @@ struct Directory {
     entries: Entries,
     busy: bool,
     error: Option<Problem>,
-    scroll: ScrollHandle,
+    scroll: KeyboardScroll,
 }
 
 impl Workspace {
@@ -54,10 +55,23 @@ impl Workspace {
                 entries: vec![],
                 busy: false,
                 error: None,
-                scroll: ScrollHandle::new(),
+                scroll: Default::default(),
             }
         });
         Some(directory.into())
+    }
+
+    /// A catalog on that page, read at once. The threads that read files are
+    /// all taken when every test runs.
+    #[cfg(test)]
+    pub(crate) fn open_catalog(page: AnyView, file: &Path, cx: &mut App) {
+        let page = page.downcast::<Directory>().unwrap();
+        page.update(cx, |page, cx| {
+            page.source = Some(file.display().to_string());
+            let read = directory::load(&page.root, &extensions::user_dir(), Some(file));
+            page.entries = read.unwrap();
+            cx.notify();
+        });
     }
 }
 
@@ -140,7 +154,7 @@ impl Directory {
         self.busy = true;
         self.error = None;
         self.entries.clear();
-        self.scroll = ScrollHandle::new();
+        self.scroll = Default::default();
         self.catalog.clone_from(&path);
         let l = self.language;
         self.source = Some(path.as_ref().map_or_else(
@@ -413,7 +427,8 @@ impl Render for Directory {
                 .child(Button::new("open-catalog").small().label(open).accessibility_label(open)
                     .disabled(self.busy).on_click(cx.listener(Self::choose)))
                 .child(Button::new("recover-plugins").small().label(previous).accessibility_label(previous)
-                    .disabled(self.busy).on_click(cx.listener(|this, _, window, cx| this.load(None, window, cx)))));
+                    .disabled(self.busy).on_click(cx.listener(|this, _, window, cx| this.load(None, window, cx))))
+                .keyboard_stop());
         if let Some(problem) = self.error {
             let text = problem.text(l);
             content = content.child(
@@ -456,7 +471,7 @@ impl Render for Directory {
         for (i, item) in self.entries.iter().enumerate() {
             match item {
                 Ok(entry) if entry.matches(&query) => {
-                    results = results.child(self.row(i, entry, cx))
+                    results = results.child(self.row(i, entry, cx).keyboard_stop())
                 }
                 Err(problem) if query.is_empty() => {
                     let message = format!("#{} · {}", i + 1, problem.text(l));
@@ -479,7 +494,11 @@ impl Render for Directory {
             format!("{} · {count}", l.text("Results", "Treff"))
         };
         content
-            .child(Input::new(&self.query).small().aria_label(search_label(l)))
+            .child(
+                Input::new(&self.query)
+                    .aria_label(search_label(l))
+                    .keyboard_stop(),
+            )
             .child(
                 h_flex()
                     .gap_2()
@@ -495,6 +514,6 @@ impl Render for Directory {
                     )
                     .child(div().min_w_0().flex_1().truncate().child(source.clone())),
             )
-            .child(results)
+            .child(results.follows_keyboard(&self.scroll))
     }
 }

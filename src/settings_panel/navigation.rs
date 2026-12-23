@@ -1,7 +1,7 @@
 //! Search and navigation are local to the settings window. Entries only
 //! identify destinations, so finding a shortcut never dispatches its command.
 use super::*;
-use crate::accessibility::ActionExt;
+use crate::accessibility::{ActionExt, KeyboardScroll, KeyboardStopExt as _};
 use crate::actions::{CloseTab, OpenSettings};
 use crate::windows::leave_settings;
 use gpui_kit::assets::IconName;
@@ -25,8 +25,9 @@ pub(super) struct Navigation {
     query: String,
     pub(super) results: Vec<Target>,
     pub(super) selected: usize,
-    pub(super) scroll: ScrollHandle,
-    results_scroll: ScrollHandle,
+    pub(super) scroll: KeyboardScroll,
+    results_scroll: KeyboardScroll,
+    categories_scroll: KeyboardScroll,
     focus_control: bool,
     /// Marks where the page begins in tab order.
     pub(super) pane: FocusHandle,
@@ -41,8 +42,9 @@ impl Navigation {
             query: String::new(),
             results: Vec::new(),
             selected: 0,
-            scroll: ScrollHandle::new(),
-            results_scroll: ScrollHandle::new(),
+            scroll: Default::default(),
+            results_scroll: Default::default(),
+            categories_scroll: Default::default(),
             focus_control: false,
             pane,
         }
@@ -375,8 +377,9 @@ impl SettingsView {
             let categories = self.categories();
             let current = self.nav.page.map_or(self.nav.last, Target::category);
             let at = categories.iter().position(|&c| c == current).unwrap_or(0) as isize;
-            let next = categories[(at + delta).rem_euclid(categories.len() as isize) as usize];
-            self.show(Target::Category(next), window, cx);
+            let next = (at + delta).rem_euclid(categories.len() as isize) as usize;
+            self.show(Target::Category(categories[next]), window, cx);
+            self.nav.categories_scroll.scroll_to_item(next);
             return;
         }
         if self.nav.page.is_some() {
@@ -499,7 +502,7 @@ impl SettingsView {
                             {
                                 group
                             }
-                            _ => return row.into_any_element(),
+                            _ => return row.keyboard_stop(),
                         };
                         v_flex()
                             .flex_shrink_0()
@@ -515,9 +518,10 @@ impl SettingsView {
                                     .font_semibold(),
                             )
                             .child(row)
-                            .into_any_element()
+                            .keyboard_stop()
                     }),
             )
+            .follows_keyboard(&self.nav.results_scroll)
     }
 
     /// Which values the page edits. A window without a vault has one answer.
@@ -652,6 +656,7 @@ impl SettingsView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.nav.categories_scroll)
                     .px_2()
                     .gap_0p5()
                     .children(
@@ -701,8 +706,10 @@ impl SettingsView {
                                         this.clear_search(window, cx);
                                         this.navigate(Some(Target::Category(category)), window, cx);
                                     }))
+                                    .keyboard_stop()
                             }),
-                    ),
+                    )
+                    .follows_keyboard(&self.nav.categories_scroll),
             )
             .child(
                 div()

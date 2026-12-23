@@ -1,13 +1,15 @@
 //! The caret is where the person left it, in text that is on the screen.
-use super::{close, draw, in_view, live, start, undo, vault, Open};
+use super::{close, drag, draw, in_view, live, start, undo, vault, Open};
 use crate::actions::NewFile;
-use crate::settings::ViewMode;
+use crate::settings::{Settings, ViewMode};
 use crate::vault::VaultEvent;
 use gpui_kit::component::input::Redo;
 use gpui_kit::{
-    point, px, Bounds, ClipboardItem, Pixels, Point, TestAppContext, VisualTestContext,
+    point, px, size, Bounds, ClipboardItem, Modifiers, MouseButton, Pixels, Point, TestAppContext,
+    VisualTestContext,
 };
 use std::path::Path;
+use std::time::Duration;
 
 /// Puts the caret on `line`, and on from there with `keys`.
 fn place(open: &Open, line: usize, keys: &str, cx: &mut TestAppContext) {
@@ -80,6 +82,15 @@ fn toggle_task(open: &Open, _: &Path, cx: &mut TestAppContext) {
     open.update(cx, |ws, window, cx| ws.toggle_task_pub(9, window, cx));
 }
 
+/// With the box in the inspector's list.
+fn tick_in_the_inspector(open: &Open, _: &Path, cx: &mut TestAppContext) {
+    open.update(cx, |ws, window, cx| {
+        let task = ws.vault.read(cx).tasks[0].clone();
+        ws.complete_task(&task, window, cx)
+    });
+    draw(open, cx);
+}
+
 /// Another program writes the note, and the vault hears of it.
 fn save_outside(open: &Open, root: &Path, cx: &mut TestAppContext) {
     let text = NOTE.replace("Plan\n", "Plan\n\nNew line.\n");
@@ -100,6 +111,7 @@ fn what_the_app_changes_elsewhere_leaves_the_caret_in_its_words(cx: &mut TestApp
             (rename_note, "Old", "New name"),
             (replace_in_vault, "Old", "Older"),
             (toggle_task, "[ ]", "[x]"),
+            (tick_in_the_inspector, "[ ]", "[x]"),
             (save_outside, "Plan\n", "Plan\n\nNew line.\n"),
         ] {
             for (line, keys, words, typed) in [
@@ -280,9 +292,13 @@ struct Block {
 
 impl Block {
     fn new(block: &str, cx: &mut TestAppContext) -> Self {
+        Self::with(&in_view(ViewMode::Live), block, cx)
+    }
+
+    fn with(settings: &Settings, block: &str, cx: &mut TestAppContext) -> Self {
         let (folder, root) = vault(&Self::note(block));
         std::fs::write(root.join("Other.md"), "Other.\n").unwrap();
-        start(&in_view(ViewMode::Live), cx);
+        start(settings, cx);
         let open = Open::new(&root, cx);
         draw(&open, cx);
         let mut drawn = VisualTestContext::from_window(open.record.window, cx);
@@ -812,5 +828,506 @@ fn what_another_program_adds_last_is_above_the_caret(cx: &mut TestAppContext) {
         super::save_outside(&open, &root, now, cx);
         cx.simulate_input(open.record.window, "Q");
         assert_eq!(open.text(cx), format!("{now}Q"));
+    }
+}
+
+#[gpui_kit::test]
+fn a_task_ticked_in_the_inspector_puts_no_caret_in_an_untouched_note(cx: &mut TestAppContext) {
+    let (_folder, root) = vault(NOTE);
+    start(&in_view(ViewMode::Live), cx);
+    let open = Open::new(&root, cx);
+    draw(&open, cx);
+    tick_in_the_inspector(&open, &root, cx);
+    cx.simulate_input(open.record.window, "Q");
+    assert_eq!(open.text(cx), NOTE.replace("[ ]", "[x]"));
+    assert!(live(&open, cx).read_with(cx, |live, cx| live.is_untouched(cx)));
+}
+
+#[gpui_kit::test]
+fn a_new_date_for_a_task_still_goes_to_the_task(cx: &mut TestAppContext) {
+    for view in [ViewMode::Source, ViewMode::Live] {
+        let (_folder, root) = vault("- [ ] Task\n\nText.\n");
+        start(&in_view(view), cx);
+        let open = Open::new(&root, cx);
+        place(&open, 1, "end", cx);
+        open.update(cx, |ws, window, cx| ws.edit_task_date(window, cx));
+        draw(&open, cx);
+        cx.simulate_keystrokes(open.record.window, "enter");
+        draw(&open, cx);
+        cx.simulate_input(open.record.window, "Q");
+        let start = ["Q- [ ] Task @due(", "- [ ] QTask @due("][usize::from(view == ViewMode::Live)];
+        let now = open.text(cx);
+        assert!(now.starts_with(start), "{now:?}");
+    }
+}
+
+/// With the caret in the first line, on the empty last line and, in a note
+/// nobody has clicked in, nowhere.
+#[gpui_kit::test]
+fn one_writes_on_after_return_in_a_prompt(cx: &mut TestAppContext) {
+    type Ask = fn(&Open, &mut TestAppContext);
+    let asks: [(Ask, &str); 2] = [
+        (
+            |open, cx| {
+                open.update(cx, |ws, window, cx| ws.show_append_daily_dialog(window, cx));
+                draw(open, cx);
+                cx.simulate_input(open.record.window, "Bought new rope");
+            },
+            "- Bought new rope\n",
+        ),
+        (
+            |open, cx| open.update(cx, |ws, window, cx| ws.show_carryover_dialog(window, cx)),
+            "]])\n",
+        ),
+    ];
+    for view in [ViewMode::Source, ViewMode::Split, ViewMode::Live] {
+        for (ask, added) in asks {
+            for line in [Some(1), Some(2), None] {
+                let (_folder, root) = vault("Other.\n");
+                start(&in_view(view), cx);
+                let name = days(&root, Some("First.\n"), cx);
+                let open = Open::with(&root, &name, cx);
+                let window = open.record.window;
+                draw(&open, cx);
+                if let Some(line) = line {
+                    let show = |view, cx: &mut TestAppContext| {
+                        open.update(cx, |ws, window, cx| ws.set_view_mode(view, window, cx));
+                    };
+                    show(ViewMode::Source, cx);
+                    place(&open, line, "end", cx);
+                    show(view, cx);
+                }
+                ask(&open, cx);
+                draw(&open, cx);
+                cx.simulate_keystrokes(window, "enter");
+                // The kit hands the keyboard back a moment after Return.
+                draw(&open, cx);
+                cx.executor().advance_clock(Duration::from_secs(1));
+                draw(&open, cx);
+                cx.simulate_input(window, "Q");
+                let now = open.text(cx);
+                let says = format!("{view:?}, {line:?}: {now:?}");
+                match line {
+                    Some(1) => assert!(now.starts_with("First.Q\n"), "{says}"),
+                    _ => assert!(now.starts_with("First.\n"), "{says}"),
+                }
+                let below = if line == Some(1) { "" } else { "Q" };
+                assert!(now.ends_with(&format!("{added}{below}")), "{says}");
+                close(window, cx);
+            }
+        }
+    }
+}
+
+fn drawn(open: &Open, name: &'static str, cx: &mut TestAppContext) -> Option<Bounds<Pixels>> {
+    draw(open, cx).debug_bounds(name)
+}
+
+/// Markdown reads text right below a list item, and below a paragraph, as more
+/// of it.
+#[gpui_kit::test]
+fn a_line_stays_in_sight_while_one_writes_right_below_it(cx: &mut TestAppContext) {
+    for (above, blocks) in [
+        ("- Rope", 1),
+        ("- Oil\n  - Rope", 2),
+        ("- [ ] Rope", 1),
+        ("Rope", 1),
+        ("> Rope", 1),
+        ("| a |\n| - |\n| Rope |", 1),
+    ] {
+        let (_folder, root) = vault(&format!("First.\n\n{above}\n"));
+        start(&in_view(ViewMode::Source), cx);
+        let open = Open::new(&root, cx);
+        let window = open.record.window;
+        place(&open, 3 + above.lines().count(), "", cx);
+        open.update(cx, |ws, window, cx| {
+            ws.set_view_mode(ViewMode::Live, window, cx)
+        });
+        let last = ["live-block-1", "live-block-2"][blocks - 1];
+        let before = drawn(&open, last, cx).unwrap();
+        for typed in ["n", "ne", "next"] {
+            let now = open.text(cx);
+            let more = &typed[now.rsplit('\n').next().unwrap().len()..];
+            cx.simulate_input(window, more);
+            assert_eq!(open.text(cx), format!("First.\n\n{above}\n{typed}"));
+            assert_eq!(drawn(&open, last, cx), Some(before), "{above:?}, {typed}");
+        }
+        // It opens with both lines.
+        place(&open, 2 + above.lines().count(), "", cx);
+        let text = live(&open, cx).read_with(cx, |live, cx| {
+            live.block_editor().read(cx).value().to_string()
+        });
+        assert!(text.contains("Rope") && text.contains("next"), "{text:?}");
+        close(window, cx);
+    }
+}
+
+/// Between two blocks and on both sides of them.
+fn beside_the_text(open: &Open, cx: &mut TestAppContext) -> [Point<Pixels>; 3] {
+    let mut drawn = draw(open, cx);
+    let above = drawn.debug_bounds("live-block-1").unwrap();
+    let below = drawn.debug_bounds("live-block-2").unwrap();
+    assert!(below.top() - above.bottom() > px(2.));
+    let left = point(above.left() - px(40.), above.center().y);
+    let right = point(above.right() + px(40.), above.center().y);
+    let gap = (above.bottom() + below.top()) / 2.;
+    [left, right, point(above.left() + px(40.), gap)]
+}
+
+/// A window with room on both sides of the text.
+fn wide(settings: &Settings, text: &str, cx: &mut TestAppContext) -> (tempfile::TempDir, Open) {
+    let (folder, root) = vault(text);
+    start(settings, cx);
+    let open = Open::new(&root, cx);
+    let drawn = VisualTestContext::from_window(open.record.window, cx);
+    drawn.simulate_resize(size(px(1600.), px(900.)));
+    open.update(cx, |ws, window, _| {
+        window.activate_window();
+        ws.settings.sidebar_collapsed = true;
+    });
+    (folder, open)
+}
+
+#[gpui_kit::test]
+fn a_click_beside_the_text_leaves_the_keyboard_in_it(cx: &mut TestAppContext) {
+    const TEXT: &str = "One.\n\nTwo.\n\n| a | b |\n| - | - |\n| c | d |\n\nFour.\n";
+    let wide = |cx: &mut TestAppContext| wide(&in_view(ViewMode::Live), TEXT, cx);
+    for place_ix in 0..3 {
+        let click = |open: &Open, cx: &mut TestAppContext| {
+            let at = beside_the_text(open, cx)[place_ix];
+            draw(open, cx).simulate_click(at, Default::default());
+        };
+        // Nobody has clicked in the note.
+        let (_folder, open) = wide(cx);
+        click(&open, cx);
+        cx.simulate_input(open.record.window, "Q");
+        assert_eq!(open.text(cx), TEXT, "{place_ix}");
+        // A drag over two blocks still selects them, also after such a click.
+        let [from, to] = ["live-block-0", "live-block-1"].map(|block| {
+            let block = drawn(&open, block, cx).unwrap();
+            point(block.left() + px(1.), block.center().y)
+        });
+        let (left, none) = (MouseButton::Left, Modifiers::default());
+        let mut pointer = draw(&open, cx);
+        pointer.simulate_mouse_down(from, left, none);
+        pointer.simulate_mouse_move(to, left, none);
+        pointer.simulate_mouse_up(to, left, none);
+        cx.simulate_input(open.record.window, "Q");
+        assert_eq!(open.text(cx), TEXT.replace("One.\n\n", "Q"), "{place_ix}");
+        close(open.record.window, cx);
+
+        // In a word, behind a letter that was chosen, and in the table's cell.
+        for (keys, typed) in [("end left left", "OnQe."), ("home shift-right", "OQne.")] {
+            let (_folder, open) = wide(cx);
+            place(&open, 1, keys, cx);
+            click(&open, cx);
+            cx.simulate_input(open.record.window, "Q");
+            let now = TEXT.replace("One.", typed);
+            assert_eq!(open.text(cx), now, "{place_ix}, {keys}");
+            let cell = drawn(&open, "note-table-cell-1-0", cx).unwrap();
+            draw(&open, cx).simulate_click(cell.center(), Default::default());
+            cx.simulate_input(open.record.window, "x");
+            click(&open, cx);
+            assert_eq!(
+                drawn(&open, "table-cell-field", cx),
+                None,
+                "{place_ix}, {keys}"
+            );
+            cx.simulate_input(open.record.window, "R");
+            let now = now.replace('Q', "QR");
+            assert_eq!(open.text(cx).replace("cx", "c"), now, "{place_ix}, {keys}");
+            // Below the last block one still writes at the end.
+            let below = drawn(&open, "live-column", cx).unwrap();
+            draw(&open, cx).simulate_click(below.center(), Default::default());
+            cx.simulate_input(open.record.window, "End");
+            assert!(open.text(cx).ends_with("Four.\n\nEnd"));
+            close(open.record.window, cx);
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn a_click_beside_what_was_opened_draws_it_again(cx: &mut TestAppContext) {
+    for (block, drawn_again) in [
+        ("![](p.png)", true),
+        ("Words ![](p.png)", true),
+        ("- ![[Other]]", true),
+        ("$$ x^2 $$", true),
+        ("$$\nx^2\n$$", true),
+        ("| a |\n| - |\n| b |", true),
+        ("```mermaid\ngraph TD\nA-->B\n```", true),
+        ("> [!tip] T\n> body", true),
+        ("> body", false),
+        ("<div>\nx\n</div>", true),
+        ("```\nmermaid\n```", false),
+        ("    mermaid", false),
+        ("# Words", false),
+        ("[^1]: Words.", false),
+    ] {
+        let text = format!("One.\n\n{block}\n\nThree.\n");
+        for place_ix in 0..3 {
+            let (_folder, open) = wide(&in_view(ViewMode::Live), &text, cx);
+            let [above, block_at] =
+                ["live-block-0", "live-block-1"].map(|block| drawn(&open, block, cx).unwrap());
+            let at = [
+                point(above.left() - px(40.), block_at.top() + px(8.)),
+                point(above.right() + px(40.), block_at.top() + px(8.)),
+                point(
+                    above.left() + px(40.),
+                    (above.bottom() + block_at.top()) / 2.,
+                ),
+            ][place_ix];
+            place(&open, 3, "", cx);
+            draw(&open, cx);
+            assert_eq!(drawn(&open, "live-block-1", cx), None, "{block}");
+            draw(&open, cx).simulate_click(at, Default::default());
+            let again = drawn(&open, "live-block-1", cx).is_some();
+            assert_eq!(again, drawn_again, "{place_ix}, {block}");
+            assert_eq!(open.text(cx), text);
+            close(open.record.window, cx);
+        }
+    }
+}
+
+/// The parser reads all of the note below as code.
+#[gpui_kit::test]
+fn a_click_below_an_open_fence_writes_in_no_hidden_text(cx: &mut TestAppContext) {
+    const TEXT: &str = "First.\n\nMore.\n\nLast.\n\nEnd.\n";
+    for y in [150., 200., 250., 300.] {
+        let (_folder, open) = wide(&in_view(ViewMode::Live), TEXT, cx);
+        place(&open, 1, "end enter", cx);
+        cx.simulate_input(open.record.window, "```");
+        cx.simulate_keystrokes(open.record.window, "enter");
+        cx.simulate_input(open.record.window, "x");
+        let written = open.text(cx);
+        assert!(written.ends_with("More.\n\nLast.\n\nEnd.\n"), "{written:?}");
+        let first = drawn(&open, "live-block-0", cx).unwrap();
+        let at = point(first.left() + px(100.), first.bottom() + px(y));
+        draw(&open, cx).simulate_click(at, Default::default());
+        cx.simulate_input(open.record.window, "Z");
+        assert_eq!(open.text(cx), format!("{written}\nZ"), "{y}");
+        close(open.record.window, cx);
+    }
+}
+
+#[gpui_kit::test]
+fn backspace_in_the_first_heading_adds_no_line_above_it(cx: &mut TestAppContext) {
+    for above in ["", "\n", "---\na: b\n---\n", "---\na: b\n---\n\n"] {
+        for mark in ["# ", "> ", "- "] {
+            let text = format!("{above}{mark}Words\n\nText.\n");
+            let (_folder, open) = wide(&in_view(ViewMode::Live), &text, cx);
+            place(&open, above.matches('\n').count() + 1, "home backspace", cx);
+            assert_eq!(open.text(cx), text.replacen(mark, "", 1), "{text:?}");
+            close(open.record.window, cx);
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn a_click_beside_the_text_ends_a_selection(cx: &mut TestAppContext) {
+    const TEXT: &str = "One one.\n\nTwo two.\n\nThree three.\n\nFour.\n";
+    let selected = |open: &Open, cx: &mut TestAppContext| {
+        live(open, cx).read_with(cx, |live, cx| live.selected_block_text(cx))
+    };
+    let click_and_press = |open: &Open, at, key, cx: &mut TestAppContext| {
+        draw(open, cx).simulate_click(at, Default::default());
+        draw(open, cx);
+        assert_eq!(selected(open, cx), None);
+        cx.simulate_keystrokes(open.record.window, key);
+        let now = open.text(cx);
+        close(open.record.window, cx);
+        now
+    };
+    for (key, typed) in [("Q", "Q"), ("backspace", "")] {
+        for place_ix in 0..3 {
+            // The word that was just found.
+            let (_folder, open) = wide(&in_view(ViewMode::Live), TEXT, cx);
+            place(&open, 1, "", cx);
+            cx.simulate_keystrokes(open.record.window, "secondary-f");
+            draw(&open, cx);
+            cx.simulate_input(open.record.window, "Four");
+            cx.executor().advance_clock(Duration::from_secs(1));
+            draw(&open, cx);
+            cx.simulate_keystrokes(open.record.window, "enter");
+            super::frames(&open, cx);
+            assert_eq!(selected(&open, cx).as_deref(), Some("Four"));
+            let at = beside_the_text(&open, cx)[place_ix];
+            let now = click_and_press(&open, at, key, cx);
+            let word = if typed.is_empty() { "Fou." } else { "FourQ." };
+            assert_eq!(now, TEXT.replace("Four.", word), "{place_ix}");
+        }
+        for place_ix in 0..2 {
+            // From the first paragraph into the third.
+            let (_folder, open) = wide(&in_view(ViewMode::Live), TEXT, cx);
+            let at = beside_the_text(&open, cx)[place_ix];
+            let [from, to] = [("live-block-0", 1.), ("live-block-2", 40.)].map(|(block, x)| {
+                let block = drawn(&open, block, cx).unwrap();
+                point(block.left() + px(x), block.center().y)
+            });
+            drag(open.record.window, from, to, cx);
+            let words = selected(&open, cx).unwrap();
+            assert!(words.starts_with("One one.\n\nTwo two.\n\nT"), "{words:?}");
+            let now = click_and_press(&open, at, key, cx);
+            let kept = words.len() - usize::from(typed.is_empty());
+            let left = format!("{}{typed}{}", &TEXT[..kept], &TEXT[words.len()..]);
+            assert_eq!(now, left, "{place_ix}");
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn a_click_beside_the_text_leaves_the_page_where_it_is(cx: &mut TestAppContext) {
+    let text = "Some words.\n\n".repeat(80);
+    for typewriter_mode in [true, false] {
+        // Right after a click, and with the full stop selected.
+        for (keys, typed) in [("", "words.Q"), ("shift-left", "wordsQ.")] {
+            let settings = Settings {
+                typewriter_mode,
+                ..in_view(ViewMode::Live)
+            };
+            let (_folder, open) = wide(&settings, &text, cx);
+            let window = open.record.window;
+            let first = drawn(&open, "live-block-0", cx).unwrap();
+            draw(&open, cx).simulate_click(first.center(), Default::default());
+            if !keys.is_empty() {
+                cx.simulate_keystrokes(window, keys);
+            }
+            draw(&open, cx);
+            let page = live(&open, cx).read_with(cx, |live, _| live.scroll_handle());
+            page.set_offset(point(px(0.), page.max_offset().y * -0.5));
+            draw(&open, cx);
+            let read = page.offset();
+            assert!(read.y < px(-500.), "{read:?}");
+            let beside = point(first.left() - px(40.), px(400.));
+            for _ in 0..2 {
+                draw(&open, cx).simulate_click(beside, Default::default());
+                super::frames(&open, cx);
+                draw(&open, cx);
+                assert_eq!(page.offset(), read, "{typewriter_mode}, {keys}");
+            }
+            cx.simulate_input(window, "Q");
+            draw(&open, cx);
+            assert_eq!(open.text(cx), text.replacen("words.", typed, 1));
+            // Typewriter mode brings the letter into sight.
+            if typewriter_mode {
+                assert_eq!(page.offset().y, px(0.), "{keys}");
+            }
+            close(window, cx);
+        }
+    }
+}
+
+/// Below what Append to daily note adds. The list above has other items.
+#[gpui_kit::test]
+fn backspace_joins_a_line_to_the_item_right_above_it(cx: &mut TestAppContext) {
+    for (above, item) in [
+        ("# Day\n- Buy rope\n- Call Kari", "Call Kari"),
+        ("- [ ] Rope\n- [ ] Tar", "Tar"),
+        ("First.\n\n- Rope", "Rope"),
+    ] {
+        for end in ["\n", "\r\n"] {
+            let written = |text: &str| text.replace('\n', end);
+            let (_folder, root) = vault(&written(&format!("{above}\n")));
+            start(&in_view(ViewMode::Source), cx);
+            let open = Open::new(&root, cx);
+            let window = open.record.window;
+            place(&open, 1 + above.lines().count(), "", cx);
+            open.update(cx, |ws, window, cx| {
+                ws.set_view_mode(ViewMode::Live, window, cx)
+            });
+            draw(&open, cx);
+            cx.simulate_input(window, "next");
+            let before = written(&format!("{above}\nnext"));
+            assert_eq!(open.text(cx), before);
+            cx.simulate_keystrokes(window, "home backspace");
+            draw(&open, cx);
+            assert_eq!(open.text(cx), written(&format!("{above}next")));
+            // What is on the screen is the whole item.
+            let text = live(&open, cx).read_with(cx, |live, cx| {
+                live.block_editor().read(cx).value().to_string()
+            });
+            assert_eq!(text, format!("{item}next"));
+            cx.simulate_input(window, "Q");
+            assert_eq!(open.text(cx), written(&format!("{above}Qnext")));
+            undo(&open, cx);
+            undo(&open, cx);
+            assert_eq!(open.text(cx), before);
+            close(window, cx);
+        }
+    }
+}
+
+/// Without an empty line between, Markdown reads both as one.
+#[gpui_kit::test]
+fn what_is_right_under_a_heading_stays_in_sight_when_it_becomes_text(cx: &mut TestAppContext) {
+    for (block, under, body) in [
+        ("## Heading", "Text right under it.", "Heading"),
+        ("Heading\n---", "Text right under it.", "Heading"),
+        ("> Said.", "---", "Said."),
+    ] {
+        for end in ["\n", "\r\n"] {
+            let note = |text: &str| format!("First.\n\n{text}\n\nLast.\n").replace('\n', end);
+            let before = note(&format!("{block}\n{under}"));
+            let (_folder, open) = wide(&in_view(ViewMode::Live), &before, cx);
+            let window = open.record.window;
+            place(&open, 3, "home", cx);
+            let height = drawn(&open, "live-block-2", cx).unwrap().size.height;
+            cx.simulate_keystrokes(window, "backspace");
+            // The first, the open one, what is under it, and the last.
+            let now = drawn(&open, "live-block-2", cx).unwrap();
+            assert_eq!(now.size.height, height, "{block:?}");
+            assert!(drawn(&open, "live-block-3", cx).is_some(), "{block:?}");
+            assert_eq!(open.text(cx), note(&format!("{body}\n\n{under}")));
+            undo(&open, cx);
+            assert_eq!(open.text(cx), before);
+            close(window, cx);
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn a_click_in_a_footnote_puts_the_caret_there(cx: &mut TestAppContext) {
+    let click = |sizes: (f32, f32), words: &str, x: f32, y: f32, cx: &mut TestAppContext| {
+        let note = format!("[^1]: {words}");
+        let settings = Settings {
+            ui_font_size: sizes.0,
+            editor_font_size: sizes.1,
+            ..in_view(ViewMode::Live)
+        };
+        let block = Block::with(&settings, &note, cx);
+        let size = block.bounds.size;
+        let at = block.bounds.origin + point(size.width * x, size.height * y);
+        let window = block.open.record.window;
+        VisualTestContext::from_window(window, cx).simulate_click(at, Default::default());
+        cx.simulate_input(window, "Q");
+        let text = block.open.text(cx);
+        assert_eq!(text.replace('Q', ""), Block::note(&note));
+        let after = text.find('Q').unwrap() - "Before.\n\n[^1]: ".len();
+        close(window, cx);
+        after
+    };
+    let long = vec!["word"; 80].join(" ");
+    for (words, x, y, places) in [
+        ("The first footnote.", 0.045, 0.5, 0..1),
+        ("The first footnote.", 0.13, 0.5, 5..12),
+        ("The first footnote.", 0.9, 0.5, 19..20),
+        ("The first footnote.\n\n[^2]: More.", 0.13, 0.5, 5..12),
+        // The first and the last row of one that wraps.
+        (&long, 0.5, 0.1, 20..70),
+        (&long, 0.1, 0.9, 200..399),
+        // Signs are not drawn as they are written.
+        ("The **first** footnote.", 0.13, 0.5, 23..24),
+    ] {
+        let normal = (13., crate::settings::DEFAULT_NOTE_SIZE);
+        let place = click(normal, words, x, y, cx);
+        assert!(places.contains(&place), "{words}: {place}");
+    }
+    // The number is higher than the words when these are small.
+    for sizes in [(13., 11.), (16., 14.), (16., 11.)] {
+        let [first, next] = [0.08, 0.13].map(|x| click(sizes, "The first footnote.", x, 0.5, cx));
+        assert!(
+            0 < first && first < next && next < 19,
+            "{sizes:?}: {first}, {next}"
+        );
     }
 }

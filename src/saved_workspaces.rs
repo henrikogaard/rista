@@ -1,4 +1,5 @@
 use super::*;
+use crate::accessibility::KeyboardStopExt as _;
 use crate::editor_layout::Snapshot;
 use crate::settings::{Language, WindowSession};
 use crate::windows::in_workspace;
@@ -241,7 +242,8 @@ impl Workspace {
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.show_workspace_name(None, window, cx)
                         })),
-                ),
+                )
+                .keyboard_stop(),
         );
         if names.is_empty() {
             return page.child(
@@ -320,7 +322,8 @@ impl Workspace {
                                 this.confirm_delete_workspace(name.clone(), window, cx)
                             },
                         )),
-                    ),
+                    )
+                    .keyboard_stop(),
             );
         }
         page

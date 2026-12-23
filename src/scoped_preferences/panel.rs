@@ -1,5 +1,5 @@
 use super::{classes, reset, Overrides};
-use crate::accessibility::ActionExt as _;
+use crate::accessibility::{ActionExt as _, KeyboardStopExt as _};
 use crate::app::Workspace;
 use crate::document::Document;
 use crate::properties::frontmatter_cssclasses;
@@ -346,9 +346,9 @@ impl Panel {
                         "Settes fra menyer og kommandoer",
                     )),
                 };
-                grouped.push(caption.into_any_element());
+                grouped.push(caption.keyboard_stop().into_any_element());
             }
-            grouped.push(row.into_any_element());
+            grouped.push(row.keyboard_stop().into_any_element());
         }
         grouped
     }
@@ -797,7 +797,10 @@ impl Render for Panel {
         if (note.is_some() || message.is_some()) && (!self.show_app || self.root.is_none()) {
             view = view.child(
                 section()
-                    .children(note.map(|doc| self.style_section(doc.read(cx), language, cx)))
+                    .children(note.map(|doc| {
+                        self.style_section(doc.read(cx), language, cx)
+                            .keyboard_stop()
+                    }))
                     .children(message.map(|message| {
                         let text = message.text(language);
                         div()

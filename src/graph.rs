@@ -20,6 +20,7 @@ use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::accessibility::SwitchExt as _;
 use crate::actions::{CloseGraph, ToggleLocalGraphPanel};
 use crate::app::Workspace;
 use crate::settings::{GraphColors, GraphHidden, Language};
@@ -836,6 +837,7 @@ impl GraphView {
                     .on_click(move |_, _, cx| {
                         Self::change(&this, |settings| set(&mut settings.graph_hidden, shown), cx);
                     })
+                    .ring_outside()
                     .into_any_element(),
             )
         };

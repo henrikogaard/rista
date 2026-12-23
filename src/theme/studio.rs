@@ -2,6 +2,7 @@
 pub(super) mod pair;
 pub(super) mod sample;
 
+use crate::accessibility::{segment_ring, KeyboardScroll, KeyboardStopExt as _};
 use crate::settings::{Appearance, Language, Settings};
 use crate::settings_panel::SettingsView;
 use crate::theme::{self, ThemeCatalog};
@@ -55,7 +56,7 @@ struct Studio {
     compare: bool,
     sources: [Entity<SelectState<SearchableVec<String>>>; 2],
     fields: Vec<Entity<ColorPickerState>>,
-    scroll: ScrollHandle,
+    scroll: KeyboardScroll,
     status: Option<String>,
 }
 
@@ -167,7 +168,7 @@ impl Studio {
             compare: false,
             sources,
             fields,
-            scroll: ScrollHandle::new(),
+            scroll: Default::default(),
             status: None,
         }
     }
@@ -317,15 +318,24 @@ impl Render for Studio {
             Appearance::Light => 1,
             Appearance::System => 2,
         };
-        let height = (window.viewport_size().height - px(270.)).clamp(px(205.), px(416.));
+        // In a narrow window the hint has a line of its own.
+        let hint = px(if compact { 14. } else { 0. });
+        let height = (window.viewport_size().height - px(270.)).clamp(px(205.), px(416.)) - hint;
+        let ring = cx.theme().ring;
+        let tab = |label: &'static str| {
+            Tab::new()
+                .label(label)
+                .tab_index(0)
+                .focus_visible(segment_ring(ring))
+        };
         let panel = v_flex()
-            .w(px(if compact { 213. } else { 245. }))
+            .w(rems(if compact { 16.4 } else { 18.85 }))
             .id("theme-fields")
             .gap_1()
             .pr_3()
             .track_scroll(&self.scroll)
             .overflow_y_scroll()
-            .vertical_scrollbar(&self.scroll)
+            .vertical_scrollbar(&*self.scroll)
             .children(ROLES.iter().zip(&self.fields).enumerate().map(
                 |(ix, (&(_, en, no), state))| {
                     let label = t(en, no);
@@ -352,12 +362,14 @@ impl Render for Studio {
                                 .gap_1()
                                 .text_caption()
                                 .child(label)
-                                .child(div().w(px(113.)).child(
+                                .child(div().w(rems(8.7)).child(
                                     ColorSelect::new(state).accessibility_label(label).small(),
                                 )),
                         )
+                        .keyboard_stop()
                 },
-            ));
+            ))
+            .follows_keyboard(&self.scroll);
         v_flex()
             .w_full()
             .gap_3()
@@ -412,8 +424,8 @@ impl Render for Studio {
                             .segmented()
                             .small()
                             .selected_index(side)
-                            .child(Tab::new().label(t("Night", "Natt")))
-                            .child(Tab::new().label(t("Day", "Dag")))
+                            .child(tab(t("Night", "Natt")))
+                            .child(tab(t("Day", "Dag")))
                             .on_click(cx.listener(|this, &i, w, cx| this.show(i, w, cx))),
                     )
                     .when(!compact, |row| {
@@ -447,8 +459,8 @@ impl Render for Studio {
                             .segmented()
                             .small()
                             .selected_index(usize::from(!self.compare))
-                            .child(Tab::new().label(t("Original", "Original")))
-                            .child(Tab::new().label(t("Preview", "Vis endringer")))
+                            .child(tab(t("Original", "Original")))
+                            .child(tab(t("Preview", "Vis endringer")))
                             .on_click(cx.listener(|this, &i, _, cx| {
                                 this.compare = i == 0;
                                 cx.notify();
@@ -477,6 +489,7 @@ impl Render for Studio {
                     .flex_none()
                     .border_t_1()
                     .border_color(cx.theme().border)
+                    .when(compact, |row| row.flex_wrap().justify_end())
                     // What saving does, or why it did not, sits beside the buttons.
                     .child(
                         div()
@@ -484,6 +497,8 @@ impl Render for Studio {
                             .min_w_0()
                             .text_caption()
                             .text_color(cx.theme().muted_foreground)
+                            .debug_selector(|| "theme-hint".into())
+                            .when(compact, |hint| hint.flex_basis(relative(1.)))
                             .max_h(px(42.))
                             .overflow_hidden()
                             .child(self.status.clone().unwrap_or_else(|| {
@@ -507,9 +522,9 @@ impl Render for Studio {
                             .small()
                             .selected_index(appearance)
                             .children([
-                                Tab::new().label(t("Dark", "Mørk")),
-                                Tab::new().label(t("Light", "Lys")),
-                                Tab::new().label("System"),
+                                tab(t("Dark", "Mørk")),
+                                tab(t("Light", "Lys")),
+                                tab("System"),
                             ])
                             .on_click(cx.listener(|this, &ix, _, cx| {
                                 this.appearance =

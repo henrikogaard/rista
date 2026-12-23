@@ -1,4 +1,5 @@
 use super::{Choices, Session};
+use crate::accessibility::KeyboardStopExt as _;
 use crate::workspace_design::TypeScale as _;
 use crate::{app::Workspace, preview, settings::Settings};
 use gpui_kit::base::StyledExt;
@@ -514,7 +515,7 @@ impl Render for Panel {
                 // Heading sizes live on Levels. Keep all family selectors aligned.
                 row = row.child(div().flex_none().w(px(88.)));
             }
-            controls = controls.child(row);
+            controls = controls.child(row.keyboard_stop());
         }
         let choices = v_flex()
             .gap_3()
@@ -536,7 +537,8 @@ impl Render for Panel {
                                 this.controls(window, cx);
                                 cx.notify();
                             }))
-                    })),
+                    }))
+                    .keyboard_stop(),
             )
             .child(
                 div()
@@ -565,6 +567,7 @@ impl Render for Panel {
                                     .focus(window, cx);
                             }
                         }))
+                        .keyboard_stop()
                 }),
             ));
         let mut sample = v_flex().gap_2().child(
@@ -602,7 +605,8 @@ impl Render for Panel {
                                 cx.notify();
                             }
                         })),
-                ),
+                )
+                .keyboard_stop(),
         );
         if !self.notice.is_empty() {
             sample = sample.child(

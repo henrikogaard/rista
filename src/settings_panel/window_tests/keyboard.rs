@@ -15,13 +15,16 @@ const MODIFIER: &str = if cfg!(target_os = "macos") {
     "ctrl"
 };
 
-fn focused(window: AnyWindowHandle, cx: &mut TestAppContext) -> Option<gpui_kit::FocusHandle> {
+pub(super) fn focused(
+    window: AnyWindowHandle,
+    cx: &mut TestAppContext,
+) -> Option<gpui_kit::FocusHandle> {
     cx.update_window(window, |_, window, cx| window.focused(cx))
         .unwrap()
 }
 
 /// Press and let go of a key, as a control under the keyboard needs.
-fn press(window: AnyWindowHandle, key: &str, cx: &mut TestAppContext) {
+pub(super) fn press(window: AnyWindowHandle, key: &str, cx: &mut TestAppContext) {
     let keystroke = Keystroke::parse(key).unwrap();
     let mut cx = VisualTestContext::from_window(window, cx);
     cx.simulate_event(KeyDownEvent {

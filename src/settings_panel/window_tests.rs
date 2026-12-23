@@ -583,6 +583,32 @@ fn prompts_from_settings_open_there(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn agent_setup_opens_once_beside_the_note(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Work");
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    let page = Target::Setting(Setting::Agents);
+    let shown = open.settings(Some(page), cx);
+    frames(shown.0.window, cx);
+    let asked = |cx: &mut TestAppContext| {
+        cx.update_window(open.window, |_, window, cx| window.has_active_dialog(cx))
+            .unwrap()
+    };
+    for _ in 0..2 {
+        // Reached by a press or two of the same button.
+        for _ in 0..3 {
+            shown.update(cx, |_, window, _| window.activate_window());
+            keyboard::press(shown.0.window, "space", cx);
+            cx.run_until_parked();
+            assert!(asked(cx) && open.active(cx));
+        }
+        cx.simulate_keystrokes(open.window, "escape");
+        frames(open.window, cx);
+        assert!(!asked(cx), "one dialog, closed once");
+    }
+}
+
+#[gpui_kit::test]
 fn typed_text_is_saved_however_settings_go(cx: &mut TestAppContext) {
     let (_folder, root) = vault("Work");
     start(&Settings::default(), cx);

@@ -1,5 +1,6 @@
 //! Preview and edit a detached draft. Only an explicit apply publishes it.
 use super::*;
+use crate::accessibility::{KeyboardScroll, KeyboardStopExt as _};
 use crate::toolbar_layout::Tool;
 use crate::workspace_design::Density;
 use crate::workspace_presets::preview::{changed_controls, collapsed, group_height, Preview};
@@ -15,6 +16,7 @@ struct Picker {
     selected: String,
     draft: Preset,
     name: Entity<InputState>,
+    scroll: KeyboardScroll,
     error: Option<&'static str>,
     managing: bool,
     include_themes: bool,
@@ -160,6 +162,7 @@ impl Workspace {
             catalog,
             selected,
             name,
+            scroll: Default::default(),
             error: None,
             managing: false,
             include_themes: false,
@@ -890,7 +893,8 @@ impl Render for Picker {
             // Two rows of cards. The pictures in them keep their size, so
             // smaller text needs no less room.
             .max_h((window.rem_size() * (184. / 13.)).max(px(184.)))
-            .overflow_y_scroll();
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll);
         let (ring, fill) = (cx.theme().ring, cx.theme().muted_foreground);
         for (i, (key, label)) in self.catalog.entries(l).into_iter().enumerate() {
             let selected = key == self.selected;
@@ -934,7 +938,8 @@ impl Render for Picker {
                                 .update(cx, |name, cx| name.set_value("", window, cx));
                             cx.notify();
                         }
-                    })),
+                    }))
+                    .keyboard_stop(),
             );
         }
         let mut modes = h_flex().gap_1().flex_wrap();
@@ -1059,11 +1064,12 @@ impl Render for Picker {
                 .gap_1()
                 .child(caption(label).w(px(98.)).flex_none().font_medium())
                 .child(controls.flex_1().min_w_0())
+                .keyboard_stop()
         };
         let content = v_flex()
             .flex_none()
             .gap_2()
-            .child(choices)
+            .child(choices.follows_keyboard(&self.scroll))
             .child(self.preview(&self.draft, self.viewport(cx).width, cx))
             .when_some(self.draft.themes.as_ref(), |col, themes| {
                 col.child(div().text_caption().child(format!(
@@ -1129,9 +1135,12 @@ impl Render for Picker {
                                 this.error = None;
                                 cx.notify();
                             })),
-                    ),
+                    )
+                    .keyboard_stop(),
             )
-            .when(self.managing, |content| content.child(self.management(cx)))
+            .when(self.managing, |content| {
+                content.child(self.management(cx).keyboard_stop())
+            })
             .when_some(self.error, |el, error| {
                 el.child(
                     div()
@@ -1204,7 +1213,8 @@ impl Render for Picker {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.commit(Commit::Apply, window, cx)
                             })),
-                    ),
+                    )
+                    .keyboard_stop(),
             )
             .into_any_element()
     }
