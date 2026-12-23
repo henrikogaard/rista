@@ -650,7 +650,7 @@ impl Picker {
             ),
         });
         cx.spawn_in(window, async move |view, window| {
-            let Ok(Ok(Some(paths))) = receiver.await else { return };
+            let Some(paths) = crate::file_dialog::chosen(receiver, window).await else { return };
             let Some(path) = paths.into_iter().next() else { return };
             let setup = window.background_executor().spawn(async move { setup::read(&path) }).await;
             let _ = window.update(|window, cx| {
@@ -677,7 +677,7 @@ impl Picker {
             .unwrap_or_default();
         let receiver = cx.prompt_for_new_path(&dir, Some("workspace.json"));
         cx.spawn_in(window, async move |view, window| {
-            let Ok(Ok(Some(path))) = receiver.await else {
+            let Some(path) = crate::file_dialog::chosen(receiver, window).await else {
                 return;
             };
             let result = window

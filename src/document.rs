@@ -20,6 +20,7 @@ use gpui_kit::component::input::{
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::*;
+use std::ffi::OsStr;
 use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -1954,8 +1955,14 @@ impl Document {
         }
     }
 
+    /// Where Save as writes. A name without an ending gets the note's own.
+    pub(crate) fn save_as_path(&self, typed: &Path) -> PathBuf {
+        with_ending(typed, self.path.extension())
+    }
+
     /// Save the current editor text to a new path; repoints the document at it.
-    pub fn save_as(&mut self, path: PathBuf, cx: &mut Context<Self>) -> std::io::Result<()> {
+    pub fn save_as(&mut self, typed: PathBuf, cx: &mut Context<Self>) -> std::io::Result<()> {
+        let path = self.save_as_path(&typed);
         if self.is_read_only() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -1975,8 +1982,11 @@ impl Document {
             if same_existing_path(&self.path, &path) {
                 return self.save(cx);
             }
+            // The dialog asks before it replaces the name that was typed, and
+            // not about the one that got an ending.
+            let unasked = path != typed;
             let path = canonical_save_path(&path)?;
-            if self.conflict || !path.exists() {
+            if unasked || self.conflict || !path.exists() {
                 crate::cli::write_new_file(&path, text.as_bytes())?;
             } else {
                 let before = external_file::read(&path).map_err(FileState::error)?;
@@ -5190,10 +5200,26 @@ fn same_existing_path(source: &Path, target: &Path) -> bool {
             .is_some_and(|(source, target)| source == target)
 }
 
-fn save_new_note(mut path: PathBuf, bytes: &[u8]) -> io::Result<PathBuf> {
-    if path.extension().is_none() {
-        path.set_extension("md");
+/// `path` with the ending `own`, unless it was typed with one. What follows
+/// the full stop in "Meeting 12.03" or "Plan 2.1 for May" is not an ending.
+fn with_ending(path: &Path, own: Option<&OsStr>) -> PathBuf {
+    let typed = path.extension();
+    let is_ending = |ending: &str| {
+        ending.starts_with(|first: char| first.is_ascii_alphabetic())
+            && ending.chars().all(|c| c.is_ascii_alphanumeric())
+    };
+    let mut path = path.to_path_buf().into_os_string();
+    if let Some(own) = own
+        .filter(|own| typed != Some(own) && !typed.and_then(OsStr::to_str).is_some_and(is_ending))
+    {
+        path.push(".");
+        path.push(own);
     }
+    path.into()
+}
+
+fn save_new_note(path: PathBuf, bytes: &[u8]) -> io::Result<PathBuf> {
+    let path = with_ending(&path, Some("md".as_ref()));
     if !path.is_absolute() || !crate::cli::is_markdown(&path) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
@@ -5685,7 +5711,27 @@ mod tests {
         assert_eq!(reopened.content.as_bytes(), draft);
         assert_eq!(reopened.disk_bytes.as_deref(), Some(draft));
         assert_eq!(save("Other.MARKDOWN").unwrap(), dir.join("Other.MARKDOWN"));
+        assert_eq!(save("Plan 2.1").unwrap(), dir.join("Plan 2.1.md"));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_name_typed_without_an_ending_gets_the_one_of_its_note() {
+        use std::path::Path;
+        let named = |typed: &str, note: &str| {
+            let path = super::with_ending(Path::new(typed), Path::new(note).extension());
+            path.to_str().unwrap().to_owned()
+        };
+        assert_eq!(named("Copy", "Note.md"), "Copy.md");
+        assert_eq!(named("Copy", "Note.markdown"), "Copy.markdown");
+        assert_eq!(named("Copy", "Board.canvas"), "Copy.canvas");
+        for typed in ["Meeting 12.03", "Mr. Berg", "Plan 2.1 for May", ".hidden"] {
+            assert_eq!(named(typed, "Note.md"), format!("{typed}.md"));
+        }
+        // An ending that was typed is meant, and a file can have none.
+        assert_eq!(named("Copy.txt", "Note.md"), "Copy.txt");
+        assert_eq!(named("Log.2", "Log.2"), "Log.2");
+        assert_eq!(named("Copy", "README"), "Copy");
     }
 
     #[cfg(unix)]

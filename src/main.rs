@@ -35,6 +35,7 @@ mod explorer;
 mod export;
 mod extensions;
 mod external_file;
+mod file_dialog;
 mod file_preview;
 mod folder;
 mod graph;

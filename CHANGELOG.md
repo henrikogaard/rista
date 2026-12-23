@@ -45,9 +45,14 @@
 - Windows: a terminal tab with Git Bash or cmd.exe starts, in the vault. Agents installed with npm start. The terminal uses Consolas by default.
 - Windows: publishing also stops when text names the vault's own folder in quotes or brackets, as on a Mac. Web page names for notes in folders are the same on every system.
 - Windows: Rísta has its icon and name in the Start menu, the taskbar, **Open with** and **Installed apps**, and Markdown files that open with it have its icon. **Open in default app** works for pictures, and a new window no longer begins above the screen.
-- Linux and Windows: when a link or a note from the file manager starts Rísta, your tabs and the window's size and place come back first, and the note opens beside them. Before, they were forgotten.
+- Linux and Windows: when a link or a note from the file manager starts Rísta, your tabs and the window's size come back first, and the note opens beside them. Before, they were forgotten. On Windows the window's place comes back too. On Linux the window manager chooses it.
+- Linux: when the system can't show a file dialog, Rísta says so and names what is missing. Before, **Open folder**, **Save as** and every other choice of a file or folder did nothing. The package now recommends a file chooser.
+- Linux: every window has Rísta's icon, for desktops that take it from the window.
 - The Linux package says how much space it needs, and removing Rísta on Windows leaves no empty registry keys.
 - Mac: `à`, `è` and other letters that start with a dead key can be typed in Source and Split. The key wrote a pair of backticks. On Windows, a dead key such as `~` followed by space writes its sign once.
+- Fixed on every system: a tab whose file is missing at start is kept in its pane, as when a disk isn't connected or a sync service hasn't brought the file yet. It comes back at the next start with the file there, or when you open a vault that was missing or empty. Rísta says so the first time, and lets the tab go after ten starts, or when you open another vault. Before, one start without the file was enough to lose the tab.
+- Fixed on Mac, Windows and Linux with X11: a window that is too large for its display, for example after you chose a larger scale, opens at a size that fits. One from a display that is gone, or with its title bar behind the Dock, opens where you can reach it.
+- Fixed on every system: **Save as** with a name without an ending gives the file the ending the note has. Before, the copy was not listed as a note. If a file already has that name, it is not replaced and a message says so.
 - Fixed on every system: a wide picture in Live fits the text column, and links in the paragraph you are writing take the colours of a theme you switch to.
 - Fixed on every system: text files other than notes open in the fixed-width font. A link to a note on a board card opens the note, and a tag in a folder's introduction searches for it.
 - Fixed on every system: dragging a card on a board by a link in it only moves the card. Drawing an edge, resizing or panning over a web link no longer opens it.

@@ -152,7 +152,8 @@ impl ImportView {
                                 prompt: Some(browse.into()),
                             });
                             cx.spawn_in(window, async move |view, window| {
-                                if let Ok(Ok(Some(paths))) = receiver.await {
+                                let paths = crate::file_dialog::chosen(receiver, window).await;
+                                if let Some(paths) = paths {
                                     if let Some(path) = paths.first() {
                                         let _ = window.update(|window, cx| {
                                             view.update(cx, |_, cx| {

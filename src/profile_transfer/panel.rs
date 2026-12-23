@@ -133,7 +133,7 @@ impl Panel {
             ),
         });
         cx.spawn(async move |view, cx| {
-            let Ok(Ok(Some(paths))) = receiver.await else {
+            let Some(paths) = crate::file_dialog::chosen(receiver, cx).await else {
                 return;
             };
             let Some(path) = paths.into_iter().next() else {
@@ -162,7 +162,7 @@ impl Panel {
             .unwrap_or_default();
         let receiver = cx.prompt_for_new_path(&home, Some("rista-preferences.json"));
         cx.spawn(async move |view, cx| {
-            let Ok(Ok(Some(path))) = receiver.await else {
+            let Some(path) = crate::file_dialog::chosen(receiver, cx).await else {
                 return;
             };
             let result = smol::unblock(move || files::export(&path, &profile)).await;

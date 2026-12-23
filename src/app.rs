@@ -333,6 +333,7 @@ pub struct Workspace {
     tab_viewports: HashMap<GroupId, TabViewport>,
     layout_epoch: u64,
     restoring_session: bool,
+    waiting_tabs: Option<saved_workspaces::WaitingTabs>,
     active: Option<usize>,
     folder: Option<folder_dashboard::FolderPage>,
     folder_search: Entity<InputState>,
@@ -2193,6 +2194,7 @@ impl Workspace {
             tab_viewports: HashMap::new(),
             layout_epoch: 0,
             restoring_session: false,
+            waiting_tabs: None,
             active: None,
             folder: None,
             folder_search,
@@ -2312,104 +2314,32 @@ impl Workspace {
             vault.starred = this.settings.starred.iter().cloned().collect();
         });
 
-        let restore_saved_session = restore_session;
-        let restored_tabs = this.settings.open_tabs.clone();
-        let legacy_active = this
-            .settings
-            .active_tab
-            .clone()
-            .map(PathBuf::from)
-            .map(|path| path.canonicalize().unwrap_or(path));
+        let saved = crate::settings::WindowSession::from_settings(0, &this.settings);
         let legacy_mode = match this.settings.view_mode {
             ViewMode::Live => PaneMode::Live,
             ViewMode::Source => PaneMode::Source,
             ViewMode::Split => PaneMode::Split,
             ViewMode::Preview => PaneMode::Preview,
         };
-        let mut restored_session = EditorLayout::snapshot_for_startup(
-            this.settings.editor_session.clone(),
-            !restore_saved_session,
-        );
-        let restored_folder = restore_saved_session
-            .then(|| this.settings.active_folder.clone())
-            .flatten();
         this.restoring_session = true;
-        let mut missing_saved_path = restore_saved_session
-            && (restored_tabs.iter().any(|path| !Path::new(path).exists())
-                || restored_session
-                    .as_ref()
-                    .is_some_and(|snapshot| snapshot.paths.values().any(|path| !path.exists())));
-        if restore_saved_session {
-            if let Some(root) = this
-                .settings
-                .last_vault
-                .clone()
-                .filter(|root| root.exists())
-            {
+        let last_vault = this.settings.last_vault.clone();
+        if restore_session {
+            if let Some(root) = last_vault.filter(|root| root.exists()) {
                 this.open_vault_at(root, window, cx);
             }
-            if let Some(snapshot) = restored_session.as_mut() {
-                for path in snapshot.paths.values_mut() {
-                    match path.canonicalize() {
-                        Ok(canonical) if canonical.is_file() => *path = canonical,
-                        _ => {
-                            missing_saved_path = true;
-                            path.clear();
-                        }
-                    }
-                }
-                snapshot
-                    .paths
-                    .retain(|_, path| !path.as_os_str().is_empty());
-                let paths = snapshot.paths.values().cloned().collect::<Vec<_>>();
-                for path in paths {
-                    this.open_document_new_tab(path, window, cx);
-                }
-            } else {
-                for path in restored_tabs {
-                    let path = PathBuf::from(path);
-                    if !path.exists() {
-                        missing_saved_path = true;
-                        continue;
-                    }
-                    this.open_path(path, window, cx);
-                }
-                if let Some(active) = legacy_active.as_ref() {
-                    if let Some(ix) = this.docs.iter().position(|d| {
-                        d.entity.read(cx).path.canonicalize().ok().as_ref() == Some(active)
-                    }) {
-                        this.active = Some(ix);
-                    }
-                }
-            }
-            if let Some(folder) = restored_folder.filter(|p| p.is_dir()) {
-                this.open_folder_page(folder, window, cx);
-            }
+            let start = cx.global::<crate::windows::WindowManager>().starting;
+            this.restore_tabs(&saved, start, window, cx);
         } else {
-            if let Some(root) = this
-                .settings
-                .last_vault
-                .clone()
-                .filter(|root| root.is_dir())
-            {
+            if let Some(root) = last_vault.filter(|root| root.is_dir()) {
                 this.open_vault_at(root, window, cx);
             }
             for path in initial_paths {
                 this.open_path(path, window, cx);
             }
+            this.restore_editor_session(None, legacy_mode, cx);
+            this.restoring_session = false;
+            this.persist_tabs(cx);
         }
-        this.restore_editor_session(
-            restored_session,
-            if restore_saved_session {
-                legacy_active.as_deref()
-            } else {
-                None
-            },
-            legacy_mode,
-            cx,
-        );
-        this.restoring_session = false;
-        this.persist_tabs(cx);
         // The first window can paint before macOS reports activation. Apply
         // its vault keys before a control under the pointer queues a tooltip.
         if window.is_window_active()
@@ -2425,15 +2355,6 @@ impl Workspace {
         this.sync_graph_active(cx);
         this.focus_active_pane_after_mount(window, cx);
         this.queue_vault_settings_offer(window, cx);
-        if missing_saved_path {
-            this.note_problem(
-                this.tr(
-                    "A saved editor tab could not be restored because its file is missing.",
-                    "En lagret redigeringsfane kunne ikke gjenopprettes fordi filen mangler.",
-                ),
-                cx,
-            );
-        }
 
         #[cfg(feature = "perf-probe")]
         performance::start(&this, window, cx);
@@ -2574,6 +2495,11 @@ impl Workspace {
             }
         }
         self.commit_settings_text(window, cx);
+        // The vault that was away brings its tabs back. Any other, and one that
+        // is open already, lets them go.
+        let back = self.waiting_tabs.take().is_some_and(|tabs| tabs.vault_away)
+            && self.settings.last_vault.as_ref() == Some(&root);
+        let back = back.then(|| crate::settings::WindowSession::from_settings(0, &self.settings));
         let previous = self.vault.read(cx).root.clone();
         self.agent_panel.update(cx, |panel, cx| {
             panel.vault_changed(previous, Some(root.clone()), window, cx)
@@ -2628,6 +2554,10 @@ impl Workspace {
         self.clear_notes();
         self.open_folder_page(root, window, cx);
         if !self.restoring_session {
+            if let Some(session) = back {
+                self.restore_tabs(&session, false, window, cx);
+                self.focus_active_pane_after_mount(window, cx);
+            }
             self.queue_vault_settings_offer(window, cx);
         }
         cx.notify();
@@ -2649,6 +2579,7 @@ impl Workspace {
             return false;
         }
         self.commit_settings_text(window, cx);
+        self.waiting_tabs = None;
         let previous = self.vault.read(cx).root.clone();
         self.agent_panel.update(cx, |panel, cx| {
             panel.vault_changed(previous, None, window, cx)
@@ -4378,12 +4309,9 @@ impl Workspace {
             .active_document_path(cx)
             .map(|path| path.display().to_string());
         self.settings.editor_session = Some(self.layout.snapshot());
-        if self.restoring_session {
-            return;
-        }
         // The selected tab remains in the layout behind a folder or graph.
         // Neither that tab nor the order in which a session hydrates is a visit.
-        if self.folder.is_none() && self.graph.is_none() {
+        if !self.restoring_session && self.folder.is_none() && self.graph.is_none() {
             if let (Some(root), Some(path)) = (
                 self.vault.read(cx).root.as_ref(),
                 self.settings.active_tab.as_deref().map(Path::new),
@@ -4397,6 +4325,7 @@ impl Workspace {
                 }
             }
         }
+        self.keep_waiting_tabs();
         self.persist_settings(cx);
     }
 
@@ -4426,7 +4355,6 @@ impl Workspace {
     fn restore_editor_session(
         &mut self,
         snapshot: Option<crate::editor_layout::Snapshot>,
-        legacy_active: Option<&Path>,
         legacy_mode: PaneMode,
         cx: &mut Context<Self>,
     ) {
@@ -4451,7 +4379,7 @@ impl Workspace {
             return;
         }
         let (layout, tokens, active) =
-            EditorLayout::migrate_legacy(&document_paths, legacy_active, legacy_mode);
+            EditorLayout::migrate_legacy(&document_paths, None, legacy_mode);
         self.layout = layout;
         self.doc_tokens = tokens;
         self.active = active;
@@ -5312,7 +5240,7 @@ impl Workspace {
             prompt: Some(self.tr("Open vault", "Åpne hvelv").into()),
         });
         cx.spawn_in(window, async move |view, window| {
-            if let Ok(Ok(Some(paths))) = receiver.await {
+            if let Some(paths) = crate::file_dialog::chosen(receiver, window).await {
                 if let Some(path) = paths.into_iter().next() {
                     let _ = window.update(|window, cx| {
                         view.update(cx, |this, cx| this.open_vault_at(path, window, cx))
@@ -5412,7 +5340,7 @@ impl Workspace {
             prompt: Some(self.tr("Open a file", "Åpne en fil").into()),
         });
         cx.spawn_in(window, async move |view, window| {
-            if let Ok(Ok(Some(paths))) = receiver.await {
+            if let Some(paths) = crate::file_dialog::chosen(receiver, window).await {
                 if let Some(path) = paths.into_iter().next() {
                     let _ = window.update(|window, cx| {
                         view.update(cx, |this, cx| this.open_path(path, window, cx))
@@ -6256,16 +6184,17 @@ impl Workspace {
         let name = doc.read(cx).file_name();
         let receiver = cx.prompt_for_new_path(&dir, Some(&name));
         cx.spawn_in(window, async move |view, window| {
-            if let Ok(Ok(Some(path))) = receiver.await {
+            if let Some(path) = crate::file_dialog::chosen(receiver, window).await {
                 let _ = window.update(|window, cx| {
                     view.update(cx, |this, cx| {
                         if !this.docs.iter().any(|tab| tab.entity == doc) || first_save != doc.read(cx).is_untitled() {
                             return;
                         }
                         let source_path = doc.read(cx).path.clone();
+                        let named = doc.read(cx).save_as_path(&path);
                         if crate::canvas::rejects_canvas_kind_change(
                             &source_path,
-                            &path,
+                            &named,
                             false,
                         ) {
                             this.note_problem(
@@ -6288,6 +6217,16 @@ impl Workspace {
                                     _ => this.tr("Could not save. Try another folder.", "Kunne ikke lagre. Prøv en annen mappe."),
                                 };
                                 this.note_problem(message, cx);
+                            }
+                            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                                let name = named.file_name().unwrap_or_default().to_string_lossy();
+                                this.note_problem(
+                                    this.settings.language.pick(
+                                        format!("{name} already exists and was not replaced. Choose another name."),
+                                        format!("{name} finnes allerede og ble ikke erstattet. Velg et annet navn."),
+                                    ),
+                                    cx,
+                                );
                             }
                             Err(err) => {
                                 this.note_problem(format!("{}: {err}", this.tr("Could not save", "Kunne ikke lagre")), cx);
@@ -9153,7 +9092,7 @@ impl Workspace {
                     prompt: Some(self.tr("Insert image", "Sett inn bilde").into()),
                 });
                 cx.spawn_in(window, async move |view, window| {
-                    if let Ok(Ok(Some(paths))) = receiver.await {
+                    if let Some(paths) = crate::file_dialog::chosen(receiver, window).await {
                         let _ = window.update(|window, cx| {
                             view.update(cx, |this, cx| {
                                 this.import_paths(&paths, window, cx);
@@ -9982,7 +9921,7 @@ impl Workspace {
                 ViewMode::Preview => PaneMode::Preview,
             };
             self.layout.set_mode(self.layout.focused(), mode);
-            settings.editor_session = Some(self.layout.snapshot());
+            settings.editor_session = Some(self.layout_to_save());
         }
         self.apply_settings_inner(settings, window, cx, true);
     }

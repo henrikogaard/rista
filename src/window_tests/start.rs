@@ -1,0 +1,639 @@
+//! What a start brings back, and what it keeps for the next one.
+use super::*;
+use crate::windows::{open_paths_checked, quit};
+
+/// The tabs, the one in front, the folder page and the panes of a window.
+type Saved = (
+    Vec<String>,
+    Option<String>,
+    Option<PathBuf>,
+    serde_json::Value,
+);
+
+type Act<'a> = &'a dyn Fn(&WindowRecord, &mut TestAppContext);
+
+/// Rísta starts as the last run left it, is used, and quits. The notes that
+/// came back, with the one in front last, and what is kept for the next start.
+fn a_run(
+    used: impl FnOnce(&WindowRecord, &mut TestAppContext),
+    cx: &mut TestAppContext,
+) -> (Vec<String>, Saved) {
+    start(&Settings::load(), cx);
+    cx.update(|cx| open_paths_checked(Vec::new(), cx)).unwrap();
+    cx.run_until_parked();
+    let record = cx.read(records)[0].clone();
+    let notes = notes(&record, cx);
+    used(&record, cx);
+    cx.run_until_parked();
+    cx.update(quit);
+    let saved = written();
+    for record in cx.read(records) {
+        close(record.window, cx);
+    }
+    (notes, saved)
+}
+
+fn records(cx: &App) -> Vec<WindowRecord> {
+    let manager = cx.global::<crate::windows::WindowManager>();
+    manager.records.clone()
+}
+
+/// What the settings file says about the first window.
+fn written() -> Saved {
+    let session = Settings::load().window_sessions.remove(0);
+    let mut layout = serde_json::to_value(session.editor_session).unwrap();
+    // How long a tab has waited is another matter.
+    layout.as_object_mut().unwrap().remove("waited");
+    (
+        session.open_tabs,
+        session.active_tab,
+        session.active_folder,
+        layout,
+    )
+}
+
+fn untouched(cx: &mut TestAppContext) -> (Vec<String>, Saved) {
+    a_run(|_, _| (), cx)
+}
+
+/// As from the file manager.
+fn open(path: &Path) -> impl FnOnce(&WindowRecord, &mut TestAppContext) + '_ {
+    move |_, cx| {
+        cx.update(|cx| open_paths_checked(vec![path.to_path_buf()], cx))
+            .unwrap()
+    }
+}
+
+/// What a window says in its card.
+fn card(record: &WindowRecord, cx: &mut TestAppContext) -> Option<String> {
+    let workspace = record.workspace.upgrade().unwrap();
+    workspace.read_with(cx, |ws, _| {
+        let card = ws.status_note.as_ref();
+        card.map(|toast| toast.message().to_string())
+    })
+}
+
+const MISSING: &str = "A saved editor tab could not be restored because its file is missing.";
+
+/// What a start says, the tabs it shows and the tabs that are kept.
+fn told(cx: &mut TestAppContext) -> (Option<String>, Vec<String>, Vec<String>) {
+    let mut said = None;
+    let (notes, saved) = a_run(|record, cx| said = card(record, cx), cx);
+    (said, notes, panes(&saved).concat())
+}
+
+/// The names in each pane, from left to right.
+fn panes(saved: &Saved) -> Vec<Vec<String>> {
+    use crate::editor_layout::{Node, Snapshot};
+    fn walk(node: &Node, all: &Snapshot, panes: &mut Vec<Vec<String>>) {
+        match node {
+            Node::Group(group) => {
+                let paths = group.tabs.iter().map(|tab| &all.paths[tab]);
+                panes.push(paths.map(|path| name(path)).collect());
+            }
+            Node::Split { first, second, .. } => {
+                walk(first, all, panes);
+                walk(second, all, panes);
+            }
+        }
+    }
+    let mut panes = Vec::new();
+    let all: Snapshot = serde_json::from_value(saved.3.clone()).unwrap();
+    walk(&all.root, &all, &mut panes);
+    let mut listed: Vec<_> = saved.0.iter().map(|tab| name(Path::new(tab))).collect();
+    listed.sort();
+    let mut shown = panes.concat();
+    shown.sort();
+    assert_eq!(listed, shown);
+    panes
+}
+
+fn front(saved: &Saved) -> String {
+    name(Path::new(saved.1.as_deref().unwrap_or_default()))
+}
+
+fn name(path: &Path) -> String {
+    let name = path.file_name().unwrap_or_default();
+    name.to_string_lossy().into_owned()
+}
+
+fn names(names: Vec<&str>) -> Vec<String> {
+    names.into_iter().map(String::from).collect()
+}
+
+/// A folder picked in the system's dialog.
+fn pick(folder: &Path, record: &WindowRecord, cx: &mut TestAppContext) {
+    cx.simulate_keystrokes(record.window, "secondary-shift-o");
+    cx.simulate_path_prompt_response(|_| Some(vec![folder.to_path_buf()]));
+    cx.run_until_parked();
+}
+
+/// A note outside every vault.
+fn note_elsewhere() -> (tempfile::TempDir, PathBuf) {
+    let (folder, root) = vault("Other.\n");
+    std::fs::rename(root.join("Note.md"), root.join("Far.md")).unwrap();
+    (folder, root.join("Far.md"))
+}
+
+/// The file or folder is somewhere else, also where an empty folder was.
+/// Windows waits with that while a file is read.
+fn moved(from: &Path, to: &Path) {
+    for _ in 0..100 {
+        let _ = std::fs::remove_dir(to);
+        if std::fs::rename(from, to).is_ok() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("{from:?} cannot be moved to {to:?}");
+}
+
+/// Three notes in two panes, with the second in front.
+fn three_tabs(root: &Path, cx: &mut TestAppContext) -> Saved {
+    for note in ["Second.md", "Third.md"] {
+        std::fs::write(root.join(note), "Text.\n").unwrap();
+    }
+    let mut settings = Settings {
+        last_vault: Some(root.to_path_buf()),
+        ..Default::default()
+    };
+    settings.window_sessions = vec![WindowSession::from_settings(1, &settings)];
+    settings.save();
+    let used = |record: &WindowRecord, cx: &mut TestAppContext| {
+        for note in ["Note.md", "Third.md", "Second.md"] {
+            open(&root.join(note))(record, cx);
+            cx.run_until_parked();
+        }
+        cx.dispatch_action(record.window, super::super::SplitPaneRight);
+    };
+    let (_, saved) = a_run(used, cx);
+    assert_eq!(
+        panes(&saved),
+        [vec!["Note.md", "Third.md"], vec!["Second.md"]]
+    );
+    assert_eq!(front(&saved), "Second.md");
+    saved
+}
+
+#[gpui_kit::test]
+fn tabs_wait_for_a_vault_that_is_away(cx: &mut TestAppContext) {
+    let (_disk, disk) = vault("");
+    let away = disk.join("Away");
+    let (_elsewhere, far) = note_elsewhere();
+    // The disk is not connected, or a sync service has not filled the folder.
+    for empty in [false, true] {
+        let root = disk.join(format!("Vault {empty}"));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("Note.md"), "Text.\n").unwrap();
+        let saved = three_tabs(&root, cx);
+        let (all, _) = untouched(cx);
+        assert_eq!(all, ["Note.md", "Third.md", "Second.md"]);
+        moved(&root, &away);
+        if empty {
+            std::fs::create_dir(&root).unwrap();
+        }
+        for _ in 0..2 {
+            assert_eq!(untouched(cx), (vec![], saved.clone()), "empty: {empty}");
+        }
+        moved(&away, &root);
+        assert_eq!(untouched(cx), (all.clone(), saved.clone()));
+
+        // A note from elsewhere is opened meanwhile, and joins them.
+        moved(&root, &away);
+        if empty {
+            std::fs::create_dir(&root).unwrap();
+        }
+        let (_, joined) = a_run(open(&far), cx);
+        let expected = [vec!["Note.md", "Third.md"], vec!["Second.md", "Far.md"]];
+        assert_eq!(panes(&joined), expected);
+        assert_eq!(untouched(cx), (vec!["Far.md".into()], joined.clone()));
+        moved(&away, &root);
+        let (notes, after) = untouched(cx);
+        assert_eq!(notes, ["Note.md", "Third.md", "Second.md", "Far.md"]);
+        assert_eq!(after, joined);
+    }
+}
+
+/// A sync service has brought one new note, and the person works in it. What
+/// they open and close leaves the tabs that wait alone.
+#[gpui_kit::test]
+fn tabs_wait_while_their_vault_is_filled(cx: &mut TestAppContext) {
+    let (_disk, disk) = vault("");
+    let (root, away) = (disk.join("Vault"), disk.join("Away"));
+    std::fs::create_dir_all(root.join("Projects")).unwrap();
+    std::fs::write(root.join("Note.md"), "Text.\n").unwrap();
+    std::fs::write(root.join("Projects/Plan.md"), "Text.\n").unwrap();
+    three_tabs(&root, cx);
+    a_run(open(&root.join("Projects/Plan.md")), cx);
+    moved(&root, &away);
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("Inbox.md"), "Text.\n").unwrap();
+
+    let inbox = root.join("Inbox.md");
+    let (shown, saved) = a_run(open(&inbox), cx);
+    assert_eq!(shown, [""; 0]);
+    let left = vec!["Note.md", "Third.md"];
+    let right = |last: &[&'static str]| [&["Second.md", "Plan.md"], last].concat();
+    assert_eq!(panes(&saved), [left.clone(), right(&["Inbox.md"])]);
+    assert_eq!(front(&saved), "Inbox.md");
+
+    // Third arrives, and is opened by hand.
+    moved(&away.join("Third.md"), &root.join("Third.md"));
+    let used = |record: &WindowRecord, cx: &mut TestAppContext| {
+        assert_eq!(notes(record, cx), ["Third.md", "Inbox.md"]);
+        cx.simulate_keystrokes(record.window, "secondary-w");
+        assert_eq!(notes(record, cx), ["Third.md"]);
+        cx.simulate_keystrokes(record.window, "secondary-w");
+        assert_eq!(notes(record, cx), [""; 0]);
+        open(&root.join("Third.md"))(record, cx);
+    };
+    let (_, saved) = a_run(used, cx);
+    let mut kept = panes(&saved).concat();
+    kept.sort();
+    assert_eq!(kept, ["Note.md", "Plan.md", "Second.md", "Third.md"]);
+    assert_eq!(front(&saved), "Third.md");
+
+    for note in ["Note.md", "Second.md", "Projects"] {
+        moved(&away.join(note), &root.join(note));
+    }
+    let (mut shown, _) = untouched(cx);
+    assert_eq!(shown.last().map(String::as_str), Some("Third.md"));
+    shown.sort();
+    assert_eq!(shown, kept);
+}
+
+/// Without a vault, so that the many starts have no folder to watch.
+#[gpui_kit::test]
+fn a_tab_that_stays_away_is_told_once_and_let_go_after_ten_starts(cx: &mut TestAppContext) {
+    let (_elsewhere, far) = note_elsewhere();
+    let near = far.with_file_name("Near.md");
+    std::fs::write(&near, "Text.\n").unwrap();
+    a_run(open(&far), cx);
+    a_run(open(&near), cx);
+    let shown = |far: bool| match far {
+        true => vec!["Far.md", "Near.md"],
+        false => vec!["Near.md"],
+    };
+    // It comes back in time, and goes away once more.
+    for starts in [9, 10] {
+        moved(&far, &far.with_extension("gone"));
+        for start in 1..=starts {
+            let (said, notes, kept) = told(cx);
+            assert_eq!(said.as_deref(), (start == 1).then_some(MISSING), "{start}");
+            assert_eq!(notes, shown(false), "{start}");
+            assert_eq!(kept, shown(start < 10), "{start}");
+        }
+        moved(&far.with_extension("gone"), &far);
+        let back = starts < 10;
+        assert_eq!(told(cx), (None, names(shown(back)), names(shown(back))));
+    }
+}
+
+/// On a Mac Rísta goes on when its last window is closed, and the Dock opens it
+/// again. That is no start, but a file can be missing for the first time.
+#[gpui_kit::test]
+fn a_window_that_is_opened_again_is_no_start(cx: &mut TestAppContext) {
+    let (_elsewhere, far) = note_elsewhere();
+    a_run(open(&far), cx);
+    let used = |record: &WindowRecord, cx: &mut TestAppContext| {
+        let mut window = record.window;
+        for again in 0..=10 {
+            assert!(VisualTestContext::from_window(window, cx).simulate_close());
+            close(window, cx);
+            if again == 0 {
+                moved(&far, &far.with_extension("gone"));
+            }
+            cx.update(|cx| open_paths_checked(Vec::new(), cx)).unwrap();
+            cx.run_until_parked();
+            let record = cx.read(records)[0].clone();
+            window = record.window;
+            let said = card(&record, cx);
+            assert_eq!(said.as_deref(), (again == 0).then_some(MISSING), "{again}");
+            assert_eq!(panes(&written()).concat(), ["Far.md"], "{again}");
+        }
+    };
+    a_run(used, cx);
+    for start in 1..=10 {
+        let kept = if start < 10 { vec!["Far.md"] } else { vec![] };
+        assert_eq!(told(cx), (None, vec![], names(kept)), "{start}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_start_counts_in_every_window(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Text.\n");
+    let mut settings = Settings::default();
+    let gone = root.join("Gone.md").to_string_lossy().into_owned();
+    let window = |id| WindowSession {
+        open_tabs: vec![gone.clone()],
+        ..WindowSession::from_settings(id, &settings)
+    };
+    settings.window_sessions = vec![window(1), window(2)];
+    settings.save();
+    for starts in 1..=2 {
+        untouched(cx);
+        let sessions = Settings::load().window_sessions;
+        let waited = sessions.iter().flat_map(|session| {
+            let layout = session.editor_session.as_ref().unwrap();
+            layout.waited.values().copied()
+        });
+        assert_eq!(waited.collect::<Vec<_>>(), [starts, starts]);
+    }
+}
+
+#[gpui_kit::test]
+fn a_tab_that_cannot_be_opened_is_told_once_and_dropped(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Text.\n");
+    three_tabs(&root, cx);
+    std::fs::write(root.join("Third.md"), [0xff, 0xfe, 0xfd]).unwrap();
+    let kept = names(vec!["Note.md", "Second.md"]);
+    let said = "Could not open this file or folder: Third.md".to_string();
+    assert_eq!(told(cx), (Some(said), kept.clone(), kept.clone()));
+    assert_eq!(told(cx), (None, kept.clone(), kept));
+}
+
+/// A tab that waits stays in front, and in its pane, until the person chooses
+/// another. Another way to look at a note is no such choice.
+#[gpui_kit::test]
+fn a_view_mode_leaves_the_front_tab_and_the_panes(cx: &mut TestAppContext) {
+    let (_disk, disk) = vault("");
+    let (root, away) = (disk.join("Vault"), disk.join("Away"));
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("Note.md"), "Text.\n").unwrap();
+    let (_elsewhere, far) = note_elsewhere();
+    let near = far.with_file_name("Near.md");
+    std::fs::write(&near, "Text.\n").unwrap();
+    let but_the_mode = |saved: &Saved| format!("{saved:?}").replace("Source", "Live");
+    for others in [vec![&far, &near], vec![]] {
+        let mut saved = three_tabs(&root, cx);
+        for note in &others {
+            a_run(open(note), cx);
+            saved = a_run(open(&root.join("Second.md")), cx).1;
+        }
+        moved(&root, &away);
+        let source = |record: &WindowRecord, cx: &mut TestAppContext| {
+            cx.simulate_keystrokes(record.window, "secondary-2");
+        };
+        let (notes, after) = a_run(source, cx);
+        assert_eq!(notes.len(), others.len());
+        assert_eq!(but_the_mode(&after), but_the_mode(&saved));
+        assert!(after.3.to_string().contains("Source"), "{after:?}");
+        if let [_, near] = others[..] {
+            // The person goes to another tab and back to the one shown first.
+            let (shown, _) = untouched(cx);
+            assert_eq!(shown, ["Near.md", "Far.md"]);
+            let used = |record: &WindowRecord, cx: &mut TestAppContext| {
+                for note in [near, &far] {
+                    open(note)(record, cx);
+                    cx.run_until_parked();
+                }
+            };
+            assert_eq!(front(&a_run(used, cx).1), "Far.md");
+        }
+        moved(&away, &root);
+        let (notes, _) = untouched(cx);
+        let front = if others.is_empty() {
+            "Second.md"
+        } else {
+            "Far.md"
+        };
+        assert_eq!(notes.len(), 3 + others.len());
+        assert_eq!(notes.last().map(String::as_str), Some(front));
+    }
+}
+
+/// With no vault to put it in, a new note has no file until it is saved. It is
+/// all there is in its pane, and that stays the pane of the tab that waits.
+#[gpui_kit::test]
+fn a_new_note_leaves_the_panes_to_the_tabs_that_wait(cx: &mut TestAppContext) {
+    let (_disk, disk) = vault("");
+    let (root, away) = (disk.join("Vault"), disk.join("Away"));
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("Note.md"), "Text.\n").unwrap();
+    let saved = three_tabs(&root, cx);
+    moved(&root, &away);
+    let used = |record: &WindowRecord, cx: &mut TestAppContext| {
+        cx.simulate_keystrokes(record.window, "secondary-n");
+        cx.simulate_input(record.window, "New.");
+        cx.run_until_parked();
+        let workspace = record.workspace.upgrade().unwrap();
+        let doc = workspace.read_with(cx, |ws, _| ws.active_doc().unwrap().clone());
+        assert!(doc.read_with(cx, |doc, _| doc.is_untitled()));
+        assert_eq!(written(), saved);
+        cx.simulate_keystrokes(record.window, "secondary-s");
+        cx.simulate_new_path_selection(|_| Some(disk.join("New.md")));
+    };
+    let (_, after) = a_run(used, cx);
+    let expected = [vec!["Note.md", "Third.md"], vec!["Second.md", "New.md"]];
+    assert_eq!(panes(&after), expected);
+    assert_eq!(front(&after), "New.md");
+    moved(&away, &root);
+    let (shown, back) = untouched(cx);
+    assert_eq!(shown, ["Note.md", "Third.md", "Second.md", "New.md"]);
+    assert_eq!(back, after);
+}
+
+/// The display got a larger scale since, or another took its place.
+#[gpui_kit::test]
+fn a_window_that_no_longer_fits_opens_inside_its_display(cx: &mut TestAppContext) {
+    let geometry = |x, y, width, height| crate::settings::WindowGeometry {
+        x,
+        y,
+        width,
+        height,
+        maximized: false,
+    };
+    let opened = |geometry: crate::settings::WindowGeometry, cx: &mut TestAppContext| {
+        let mut settings = Settings::default();
+        let mut session = WindowSession::from_settings(1, &settings);
+        session.geometry = Some(geometry);
+        settings.window_sessions = vec![session];
+        settings.save();
+        let mut bounds = Bounds::default();
+        let used = |record: &WindowRecord, cx: &mut TestAppContext| {
+            bounds = cx
+                .update_window(record.window, |_, window, _| window.bounds())
+                .unwrap();
+        };
+        a_run(used, cx);
+        bounds
+    };
+    let display = cx.update(|cx| cx.primary_display().unwrap().bounds());
+    let (width, height) = (display.size.width.as_f32(), display.size.height.as_f32());
+    for left in [
+        geometry(0., 27., 2400., 1350.),
+        // Its display is gone.
+        geometry(width + 80., 60., 1000., 700.),
+        geometry(-1900., -1000., width * 0.9, height * 0.9),
+    ] {
+        let open = opened(left.clone(), cx);
+        assert!(open.left() >= display.left(), "{left:?}: {open:?}");
+        assert!(open.top() >= display.top(), "{left:?}: {open:?}");
+        assert!(open.right() <= display.right(), "{left:?}: {open:?}");
+        // Windows shows a window half its frame above the place it is given.
+        let frame = px(if cfg!(windows) { 4. } else { 0. });
+        assert!(open.bottom() <= display.bottom() + frame, "{open:?}");
+    }
+}
+
+/// The disk is connected while Rísta runs, and the person opens the vault.
+#[gpui_kit::test]
+fn a_vault_that_is_opened_again_brings_its_tabs(cx: &mut TestAppContext) {
+    let (_disk, disk) = vault("");
+    let (root, away) = (disk.join("Vault"), disk.join("Away"));
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("Note.md"), "Text.\n").unwrap();
+    let (_elsewhere, far) = note_elsewhere();
+    let saved = three_tabs(&root, cx);
+    let all = ["Note.md", "Third.md", "Second.md"];
+    for empty in [false, true] {
+        moved(&root, &away);
+        if empty {
+            std::fs::create_dir(&root).unwrap();
+        }
+        let connect = |record: &WindowRecord, cx: &mut TestAppContext| {
+            if empty {
+                for note in all {
+                    moved(&away.join(note), &root.join(note));
+                }
+            } else {
+                moved(&away, &root);
+            }
+            pick(&root, record, cx);
+            assert_eq!(notes(record, cx), all);
+        };
+        assert_eq!(a_run(connect, cx), (vec![], saved.clone()));
+    }
+
+    // Only a part of it is there, and another note has been opened meanwhile.
+    moved(&root, &away);
+    let connect = |record: &WindowRecord, cx: &mut TestAppContext| {
+        open(&far)(record, cx);
+        std::fs::create_dir(&root).unwrap();
+        moved(&away.join("Third.md"), &root.join("Third.md"));
+        pick(&root, record, cx);
+        assert_eq!(notes(record, cx), ["Third.md", "Far.md"]);
+    };
+    let (_, saved) = a_run(connect, cx);
+    let expected = [vec!["Note.md", "Third.md"], vec!["Second.md", "Far.md"]];
+    assert_eq!(panes(&saved), expected);
+}
+
+/// The vault was there all the time, so opening it starts afresh as before.
+#[gpui_kit::test]
+fn a_vault_that_is_open_already_brings_no_closed_tabs_back(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Text.\n");
+    three_tabs(&root, cx);
+    std::fs::remove_file(root.join("Third.md")).unwrap();
+    let used = |record: &WindowRecord, cx: &mut TestAppContext| {
+        assert_eq!(notes(record, cx), ["Note.md", "Second.md"]);
+        cx.simulate_keystrokes(record.window, "secondary-w");
+        cx.simulate_keystrokes(record.window, "secondary-w");
+        assert_eq!(notes(record, cx), [""; 0]);
+        for note in ["Fourth.md", "Fifth.md"] {
+            std::fs::write(root.join(note), "Text.\n").unwrap();
+            open(&root.join(note))(record, cx);
+            cx.run_until_parked();
+        }
+        pick(&root, record, cx);
+        assert_eq!(notes(record, cx), [""; 0]);
+    };
+    assert_eq!(a_run(used, cx).1 .0, [""; 0]);
+}
+
+/// The page of a folder was in front of the tabs.
+#[gpui_kit::test]
+fn a_folder_page_waits_with_the_tabs(cx: &mut TestAppContext) {
+    let (_disk, disk) = vault("");
+    let (root, away) = (disk.join("Vault"), disk.join("Away"));
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("Note.md"), "Text.\n").unwrap();
+    let (_elsewhere, far) = note_elsewhere();
+    three_tabs(&root, cx);
+    let page = |record: &WindowRecord, cx: &mut TestAppContext| {
+        let workspace = record.workspace.upgrade().unwrap();
+        cx.update_window(record.window, |_, window, cx| {
+            workspace.update(cx, |ws, cx| ws.open_folder_page(root.clone(), window, cx))
+        })
+        .unwrap();
+    };
+    let (_, saved) = a_run(page, cx);
+    assert_eq!(saved.2.as_ref(), Some(&root));
+    moved(&root, &away);
+    assert_eq!(untouched(cx).1, saved);
+    assert_eq!(untouched(cx).1, saved);
+    // A note that is opened takes its place.
+    let (_, saved) = a_run(open(&far), cx);
+    assert_eq!((saved.2.as_ref(), front(&saved)), (None, "Far.md".into()));
+}
+
+/// Settings and presets change the pane without a tab being opened or closed.
+#[gpui_kit::test]
+fn a_choice_in_settings_keeps_the_tabs_that_wait(cx: &mut TestAppContext) {
+    use crate::workspace_presets::{Kind, Preset};
+    type Choice<'a> = &'a dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
+    let choices: [Choice; 2] = [
+        &|ws, window, cx| {
+            let mut settings = ws.settings().clone();
+            settings.view_mode = crate::settings::ViewMode::Source;
+            ws.apply_settings(settings, window, cx);
+        },
+        &|ws, window, cx| ws.project_preset(Preset::original(Kind::Developer), window, cx),
+    ];
+    for choose in choices {
+        let (_folder, root) = vault("Text.\n");
+        let saved = three_tabs(&root, cx);
+        for note in ["Note.md", "Second.md", "Third.md"] {
+            std::fs::remove_file(root.join(note)).unwrap();
+        }
+        let used = |record: &WindowRecord, cx: &mut TestAppContext| {
+            let workspace = record.workspace.upgrade().unwrap();
+            cx.update_window(record.window, |_, window, cx| {
+                workspace.update(cx, |ws, cx| choose(ws, window, cx))
+            })
+            .unwrap();
+            let now = written();
+            assert!(now.3.to_string().contains("Source"));
+            assert_eq!((panes(&now), front(&now)), (panes(&saved), front(&saved)));
+        };
+        a_run(used, cx);
+    }
+}
+
+#[gpui_kit::test]
+fn a_tab_that_waits_is_let_go_with_its_vault(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Text.\n");
+    let (_other, other) = vault("Text.\n");
+    let acts: [Act; 3] = [
+        &|record, cx| pick(&other, record, cx),
+        &|record, cx| cx.dispatch_action(record.window, super::super::CloseFolder),
+        // A layout holds what is open, and not what waits.
+        &|record, cx| {
+            let workspace = record.workspace.upgrade().unwrap();
+            cx.update_window(record.window, |_, window, cx| {
+                workspace.update(cx, |ws, cx| ws.show_workspace_name(None, window, cx))
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.simulate_input(record.window, "Writing");
+            cx.simulate_keystrokes(record.window, "enter");
+            cx.run_until_parked();
+            // Saving it did not let the tab go.
+            assert!(panes(&written()).concat().contains(&"Third.md".to_string()));
+            let said = cx.update_window(record.window, |_, window, cx| {
+                workspace.update(cx, |ws, cx| {
+                    ws.load_workspace("Writing", window, cx);
+                    ws.status_note.as_ref().unwrap().message().to_string()
+                })
+            });
+            assert_eq!(said.unwrap(), "Workspace layout loaded");
+        },
+    ];
+    for act in acts {
+        three_tabs(&root, cx);
+        std::fs::remove_file(root.join("Third.md")).unwrap();
+        assert_eq!(told(cx).2, ["Note.md", "Third.md", "Second.md"]);
+        let (_, saved) = a_run(act, cx);
+        assert!(!panes(&saved).concat().contains(&"Third.md".to_string()));
+    }
+}

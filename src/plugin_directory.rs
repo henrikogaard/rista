@@ -126,21 +126,12 @@ impl Directory {
             prompt: Some(self.language.text("Open catalog", "Åpne katalog").into()),
         });
         cx.spawn_in(window, async move |this, window| {
-            let result = paths.await;
-            let _ = window.update(|window, cx| {
-                this.update(cx, |this, cx| match result {
-                    Ok(Ok(Some(paths))) => {
-                        if let Some(path) = paths.into_iter().next() {
-                            this.load(Some(path), window, cx);
-                        }
-                    }
-                    Ok(Ok(None)) => {}
-                    _ => {
-                        this.error = Some(Problem::Catalog);
-                        cx.notify();
-                    }
-                })
-            });
+            let paths = crate::file_dialog::chosen(paths, window).await;
+            if let Some(path) = paths.and_then(|paths| paths.into_iter().next()) {
+                let _ = window.update(|window, cx| {
+                    this.update(cx, |this, cx| this.load(Some(path), window, cx))
+                });
+            }
         })
         .detach();
     }

@@ -1433,7 +1433,7 @@ impl CanvasView {
             ),
         });
         cx.spawn_in(window, async move |view, window| {
-            if let Ok(Ok(Some(paths))) = receiver.await {
+            if let Some(paths) = crate::file_dialog::chosen(receiver, window).await {
                 if let Some(path) = paths.into_iter().next() {
                     let _ = window.update(|window, cx| {
                         let _ = view.update(cx, |this, cx| this.add_file_path(&path, window, cx));

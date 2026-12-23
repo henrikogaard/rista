@@ -405,6 +405,16 @@ viewer. On X11 the old window title `WM_NAME` is garbled, and `_NET_WM_NAME`,
 which desktops show, is right. The window manager also chooses where windows
 open there, so a saved position isn't restored.
 
+On X11 a window that is too large for the screen opens at a size that fits. On
+Wayland Rísta asks for the size the window had, and the compositor decides. The
+sizes GPUI gives for the displays there are wrong with a scale such as 125 %.
+
+On Linux the system's file dialogs come from a portal of the desktop. The
+package recommends `xdg-desktop-portal-gtk`. Without a portal that has a file
+chooser, Rísta says that it can't show the dialog. XFCE's **Window Scaling** of
+2x is not followed, while a **Custom DPI setting** is. Start Rísta with
+`GPUI_X11_SCALE_FACTOR=2` in its environment to get the same size.
+
 On Windows a console window shows for a moment when Rísta starts from the
 Start menu, because the same program answers in a terminal. A screen reader
 there is told that Rísta has the keyboard, but not which text field. The

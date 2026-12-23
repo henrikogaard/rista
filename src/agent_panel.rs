@@ -1558,7 +1558,7 @@ impl AgentPanel {
         });
         let panel = cx.entity();
         cx.spawn_in(window, async move |_, window| {
-            if let Ok(Ok(Some(paths))) = receiver.await {
+            if let Some(paths) = crate::file_dialog::chosen(receiver, window).await {
                 let _ = window.update(|_, cx| {
                     panel.update(cx, |panel, cx| {
                         for path in paths {

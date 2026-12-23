@@ -1,6 +1,6 @@
 //! The Settings window of a workspace. It hangs on the workspace's record:
 //! it is no session, never opens at launch and goes when its owner does.
-use super::{window_options, WindowManager};
+use super::{free_part, window_options, WindowManager};
 use crate::app::Workspace;
 use crate::settings_panel::{SettingsView, Target};
 use gpui_kit::component::WindowExt as _;
@@ -70,7 +70,13 @@ pub(crate) fn open_settings(id: u64, target: Option<Target>, cx: &mut App) {
     };
     let bounds = match &display {
         Some(display) => {
-            let visible = display.visible_bounds();
+            // A window the person has put somewhere may be behind the panel.
+            // Wayland, where there is no first display, sees to that itself.
+            let visible = if last.is_some() || cx.primary_display().is_none() {
+                display.visible_bounds()
+            } else {
+                free_part(display.as_ref())
+            };
             let taken = others(id, display.id(), cx);
             step_clear(
                 place(owner, visible, last, SIZE, MIN_SIZE),
@@ -277,8 +283,9 @@ fn step_clear(
         bounds.origin.y += dy;
     }
     // A window as large as the display gives way at its far edges.
-    bounds.size.width = bounds.size.width.min(visible.right() - bounds.left());
-    bounds.size.height = bounds.size.height.min(visible.bottom() - bounds.top());
+    // It gets no smaller than its smallest size.
+    let room = visible.bottom_right() - bounds.origin;
+    bounds.size = bounds.size.min(&size(room.x, room.y)).max(&min);
     bounds
 }
 
@@ -330,6 +337,18 @@ mod tests {
             put(at(300., 200., 1280., 800.), large),
             at(980., 200., 940., 700.)
         );
+    }
+
+    /// 1280 × 800 at 150 and 200 %, under the panel of Linux.
+    #[test]
+    fn settings_are_never_smaller_than_their_smallest_size() {
+        for (display, expected) in [
+            (at(0., 48., 853., 485.), at(173., 48., 680., 485.)),
+            (at(0., 48., 640., 352.), at(0., 48., 680., 440.)),
+        ] {
+            let open = put(at(0., 48., 720., 480.), display);
+            assert_eq!(step_clear(open, &[], display, MIN_SIZE), expected);
+        }
     }
 
     #[test]

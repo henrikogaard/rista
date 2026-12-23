@@ -201,7 +201,7 @@ impl Studio {
             prompt: Some(self.lang.text("Import palette", "Importer palett").into()),
         });
         cx.spawn_in(window, async move |view, window| {
-            let Ok(Ok(Some(paths))) = receiver.await else { return };
+            let Some(paths) = crate::file_dialog::chosen(receiver, window).await else { return };
             let Some(path) = paths.first() else { return };
             let raw = std::fs::read_to_string(path);
             let _ = window.update(|window, cx| {
@@ -238,7 +238,7 @@ impl Studio {
             .unwrap_or_default();
         let receiver = cx.prompt_for_new_path(&dir, Some("palette.json"));
         cx.spawn_in(window, async move |view, window| {
-            if let Ok(Ok(Some(path))) = receiver.await {
+            if let Some(path) = crate::file_dialog::chosen(receiver, window).await {
                 let result = pair::write_new(&path, &pack);
                 let _ = window.update(|_, cx| {
                     view.update(cx, |this, cx| {

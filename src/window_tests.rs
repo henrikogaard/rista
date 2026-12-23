@@ -17,10 +17,14 @@ use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+#[path = "window_tests/file_dialogs.rs"]
+mod file_dialogs;
 #[path = "window_tests/line_ends.rs"]
 mod line_ends;
 #[path = "window_tests/pictures.rs"]
 mod pictures;
+#[path = "window_tests/start.rs"]
+mod start;
 
 /// A folder with one note, at the path the app will report for it.
 fn vault(note: &str) -> (tempfile::TempDir, PathBuf) {
@@ -2018,6 +2022,20 @@ fn a_link_leaves_a_window_to_the_vault_it_waits_for(cx: &mut TestAppContext) {
     assert_eq!(saved_after(&away), both);
 }
 
+/// The notes that are open in a window, with the one in front last.
+fn notes(record: &WindowRecord, cx: &mut TestAppContext) -> Vec<String> {
+    let workspace = record.workspace.upgrade().unwrap();
+    let notes = workspace.read_with(cx, |ws, cx| {
+        let front = ws.active_document_path(cx);
+        let open = ws.docs.iter().map(|doc| doc.entity.read(cx).path.clone());
+        let mut notes: Vec<_> = open.filter(|path| Some(path) != front.as_ref()).collect();
+        notes.extend(front);
+        notes
+    });
+    let name = |path: &PathBuf| path.file_name().unwrap().to_string_lossy().into_owned();
+    notes.iter().map(name).collect()
+}
+
 /// Rísta was quit with two tabs of a vault in a small window, and is started
 /// by `open`. Whether the first window is that one again, and the notes in each
 /// window with the one in front last.
@@ -2053,16 +2071,7 @@ fn started_by(
     let first = cx.update_window(records[0].window, |_, window, _| window.bounds());
     let mut windows = Vec::new();
     for record in records {
-        let workspace = record.workspace.upgrade().unwrap();
-        let notes = workspace.read_with(cx, |ws, cx| {
-            let front = ws.active_document_path(cx);
-            let open = ws.docs.iter().map(|doc| doc.entity.read(cx).path.clone());
-            let mut notes: Vec<_> = open.filter(|path| Some(path) != front.as_ref()).collect();
-            notes.extend(front);
-            notes
-        });
-        let name = |path: &PathBuf| path.file_name().unwrap().to_string_lossy().into_owned();
-        windows.push(notes.iter().map(name).collect());
+        windows.push(notes(&record, cx));
         close(record.window, cx);
     }
     (first.unwrap() == place, windows)
