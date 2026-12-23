@@ -15,10 +15,10 @@ release that does names each package in its notes.
 | Configuration | Evidence | Still to verify |
 | --- | --- | --- |
 | Apple Silicon macOS | The bundle declares macOS 13 as its minimum. [Earlier rendered checks](rendered-checks.md#screenshot-record) used macOS 27.0 and development revision `c9c762a`. | Other OS versions and regression checks for this change |
-| Ubuntu 24.04.5 x86_64, XFCE X11, software rendering | [Desktop check](#desktop-check-on-22-december-2026) of the .deb from `652ca2a`: install, use, Norwegian input, conflicts, links and removal. | A package with the fixes from that check, a graphics card, Orca |
+| Ubuntu 24.04.5 x86_64, XFCE X11, software rendering | [Check of the package from main](#check-of-the-packages-from-main) at `e564dcc`: install, use, Norwegian input, conflicts, links, 125% and 150% scale, installing over itself and removal. | A package with the fixes from that check, a graphics card, Orca |
 | Ubuntu 24.04.5 x86_64, GNOME X11, Mesa lavapipe | [Earlier Linux report at `20c3b02`](https://github.com/henrikogaard/rista/issues/329#issuecomment-6203148076) covers launch, desktop entry, Ctrl shortcuts, notes, boards and preview. | The current package |
 | Debian 12 x86_64 and ARM64 | The same report records builds, clippy and 356 tests. | Current package and interactive checks on each architecture |
-| Windows 11 LTSC x64, build 26100, software rendering | [Desktop check](#desktop-check-on-22-december-2026) of the installer from `652ca2a` and [recheck](#windows-recheck-the-same-day) of the one from `0373852`: install, use, Norwegian input, conflicts, links, file handlers and removal. | A package with the fixes from the recheck, a graphics card, other display scales, Narrator, the unknown publisher warning |
+| Windows 11 LTSC x64, build 26100, software rendering | [Check of the package from main](#check-of-the-packages-from-main) at `e564dcc`: install, use, Norwegian input, conflicts, links, file handlers, 125% scale, installing over itself and removal. | A package with the fixes from that check, a graphics card, 150% scale, Narrator, the unknown publisher warning |
 
 Wayland, high DPI, Windows on ARM, network shares and other distributions
 remain unqualified. A headless CI result alone cannot verify a desktop.
@@ -139,14 +139,64 @@ pictures described [below](#platform-differences). Removing the app left all
 - Dragging a board card by a link in it also opened the link.
 - Markdown files opened with Rísta had no icon in Explorer.
 
-The Ubuntu fixes have not been seen on a desktop yet, and neither have the
-fixes in this list.
+### Check of the packages from main
+
+In the night to 23 December 2026 the packages from
+[run 51181476454](https://github.com/henrikogaard/rista/actions/runs/51181476454)
+were installed, used and removed on the same two desktops. They were built
+from [`e564dcc`](https://github.com/henrikogaard/rista/commit/e564dccb04ab110ad0868b93e234b7907a5797f3)
+on main.
+
+| Desktop | SHA-256 of the package | SHA-256 of the installed executable |
+| --- | --- | --- |
+| Ubuntu 24.04.5, XFCE, X11, Mesa software rendering | `4a46d560136ed779e8ec50e125ac2959b2492248d83afd49095d4f60e993c14c` | `34506b8e3559891affb1c883d43ee5044ab9d84276e49d4de55cfdeaaf720c9c` |
+| Windows 11 LTSC, build 26100, Direct3D 11 in software | `169a88c4fde2dbc697121d1213c63ca8b3f969790e90a4a28d8e61bf61eef3a0` | `36de5083495c73563087c6f348fef3d5f231c59fab870742dae92079c57a1004` |
+
+**Passed on both:** the fixes in the two lists above, apart from the faults
+below. An open table or database cell was saved by **Ctrl+S**, closing,
+quitting and switching vault, and never replaced what another program had
+written to its row. Saved tabs came back when a link or the file manager
+started Rísta. Installing the package over itself and removing it left
+settings, history and notes unchanged by SHA-256: 420 files on Ubuntu and 378
+on Windows. At 125% scale text was sharp and clicks and drags landed right,
+and Ubuntu was looked at in 150% as well.
+
+**Failed, and fixed after this check:**
+
+- In Live, a table turned into raw Markdown after a changed cell was left,
+  and the next letters went into its row. The first click in a code block put
+  the insertion point after the block. After a tag was renamed it could stand
+  in the hidden properties.
+- `%`, `=` and `$` after a space left a second sign at the end of the line in
+  Source and Split. On Ubuntu with a Norwegian layout, `¨` or `´` followed by
+  space was written twice there.
+- Lines with CRLF pasted into a note with LF kept CRLF, and typing at several
+  places in a CRLF note split its line breaks.
+- Starting while the vault's folder was missing emptied the list of saved
+  tabs.
+- When a table cell could not be saved, quitting and closing the tab didn't say
+  which note or what text it was about.
+- A window saved at 100% was larger than the screen at 125%.
+- On Ubuntu, **Open another folder…** and **Save as…** did nothing and said
+  nothing when no file chooser portal was installed. On Windows, **Save as…**
+  wrote a file without `.md`.
+- Smaller faults in the title field, quoted tags, `^` in the middle of a
+  line, extracted headings, the toolbar of a database in a narrow pane,
+  Settings with large text, and the window icon on Ubuntu.
+
+**Seen, and left as they are:** the window's place on X11 and XFCE's 2x
+scaling, both [below](#platform-differences). A click at the very edge of a
+text field gives it focus but no insertion point. In the UI Automation tree
+some lists, status texts and **Quick open** rows have no name, and the chosen
+page in Settings is not marked as selected.
+
+No desktop has seen the fixes in this list yet.
 
 ### Not checked on either desktop
 
-GNOME, Wayland, a graphics card, Orca, Narrator, display scales other than
-100%, the warning for an unknown publisher, links from a browser, and an
-update between two different versions.
+GNOME, Wayland, a graphics card, Orca, Narrator, Windows at 150% or more, the
+warning for an unknown publisher, links from a browser, and an update between
+two different versions.
 
 ## Native check on 13 December 2026
 
