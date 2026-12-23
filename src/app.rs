@@ -4586,9 +4586,15 @@ impl Workspace {
                     .is_some_and(|doc| !self.is_pinned(&doc.entity.read(cx).path))
             })
             .collect::<Vec<_>>();
-        let n = candidates.len();
+        let open = self.docs.len();
+        let none = candidates.is_empty();
         for token in candidates.into_iter().rev() {
             self.close_tab_token(token, window, cx);
+        }
+        // One with a cell that can't be saved stays, and that is said.
+        let n = open - self.docs.len();
+        if n == 0 && !none {
+            return;
         }
         self.note_status(
             self.settings.language.pick(
@@ -4633,10 +4639,16 @@ impl Workspace {
             }
             return;
         }
-        for ix in (0..self.docs.len()).rev() {
+        let open = self.docs.len();
+        for ix in (0..open).rev() {
             if !self.is_pinned(&self.docs[ix].entity.read(cx).path) {
                 self.close_tab_at(ix, window, cx);
             }
+        }
+        // One with a cell that can't be saved stays, and that is said.
+        let n = open - self.docs.len();
+        if n == 0 {
+            return;
         }
         self.note_status(
             self.settings
@@ -8631,6 +8643,16 @@ impl Workspace {
         if let Some(group) = group {
             self.set_pane_view_mode(group, PaneMode::Source, window, cx);
         }
+    }
+
+    /// Whether the pane the note is open in shows its source, and the caret.
+    pub(crate) fn shows_source(&self, doc: &Entity<Document>) -> bool {
+        let tab = self.docs.iter().position(|tab| tab.entity == *doc);
+        let group = tab.and_then(|ix| self.layout.group_for(*self.doc_tokens.get(ix)?));
+        let mut specs = self.layout.group_specs().into_iter();
+        specs.any(|(id, _, _, mode)| {
+            Some(id) == group && matches!(mode, PaneMode::Source | PaneMode::Split)
+        })
     }
 
     fn set_pane_view_mode(

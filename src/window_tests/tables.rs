@@ -778,6 +778,33 @@ fn a_changed_cell_leaves_the_text_beside_it_in_place(cx: &mut TestAppContext) {
     assert_eq!(scrolled(&open, cx), before);
 }
 
+/// Words are selected in the field with the pointer, and the button is let go
+/// beside it. That is no click on the table or the database.
+#[gpui_kit::test]
+fn a_drag_out_of_a_field_opens_no_text(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt as _;
+    for name in ["note-table-cell-1-0", "base-cell-0-1", "base-search"] {
+        for (right, down) in [(0., 60.), (260., 0.), (0., -60.)] {
+            let (_folder, open) = open(DRAWN, ViewMode::Live, cx);
+            let from = drawn_at(&open, name, cx).unwrap().center();
+            click_middle(&open, name, cx);
+            next_frame(&open, cx);
+            let to = from + point(px(right), px(down));
+            let mut window = VisualTestContext::from_window(open.record.window, cx);
+            window.simulate_mouse_down(from, MouseButton::Left, Default::default());
+            window.simulate_mouse_move(to, MouseButton::Left, Default::default());
+            window.simulate_mouse_up(to, MouseButton::Left, Default::default());
+            next_frame(&open, cx);
+            assert_eq!(letter(&open, cx), DRAWN, "{name}, {right}, {down}");
+            let in_field = open.update(cx, |_, window, cx| {
+                (window.focused_input(cx)).is_some_and(|field| field.as_input().is_some())
+            });
+            assert!(in_field, "{name}, {right}, {down}");
+            close(open.record.window, cx);
+        }
+    }
+}
+
 /// Runs a command as the menu bar and the palette do.
 fn run(open: &Open, id: &str, cx: &mut TestAppContext) {
     let command = crate::actions::RunPaletteCommand { id: id.into() };

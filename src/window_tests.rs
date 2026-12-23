@@ -1391,12 +1391,17 @@ fn a_wide_image_fits_the_column_in_live(cx: &mut TestAppContext) {
 }
 
 fn undo(open: &Open, cx: &mut TestAppContext) {
-    let window = open.record.window;
-    cx.simulate_keystrokes(window, "secondary-z");
-    // Live passes it on to the note in the next frame.
+    cx.simulate_keystrokes(open.record.window, "secondary-z");
+    frames(open, cx);
+}
+
+/// Live passes undo and redo on to the note in the next frame.
+fn frames(open: &Open, cx: &mut TestAppContext) {
     for _ in 0..2 {
-        cx.update_window(window, |_, window, cx| window.simulate_next_frame(cx))
-            .unwrap();
+        cx.update_window(open.record.window, |_, window, cx| {
+            window.simulate_next_frame(cx)
+        })
+        .unwrap();
         cx.run_until_parked();
     }
 }
@@ -2693,7 +2698,8 @@ fn properties_that_cannot_be_read_are_said_at_once(cx: &mut TestAppContext) {
     assert_eq!(message(&open, cx), None);
     std::fs::write(root.join("Boat.md"), &broken).unwrap();
     cx.simulate_keystrokes(open.record.window, "enter");
-    assert_eq!(message(&open, cx).as_deref(), Some(unreadable));
+    let lost = format!("{unreadable} “more” was not saved.");
+    assert_eq!(message(&open, cx), Some(lost));
     let note = std::fs::read_to_string(root.join("Boat.md")).unwrap();
     assert_eq!(note, broken);
 }

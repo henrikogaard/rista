@@ -485,15 +485,19 @@ pub(crate) fn preprocess_with_images(
     marks: &MarkColors,
 ) -> (String, Vec<usize>, Vec<crate::image_resize::SourceImage>) {
     use crate::document::{literal_lines, Literal};
-    let lines: Vec<&str> = source.split_inclusive('\n').collect();
+    // A byte order mark is no text, and in front of properties it hides them.
+    let text = source.strip_prefix('\u{feff}').unwrap_or(source);
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
     let literal = literal_lines(&lines);
     let mut out = String::with_capacity(source.len() + 128);
+    let ends_properties = |line: &&str| matches!(line.trim_end(), "---" | "...");
+    let has_properties = lines.iter().skip(1).any(ends_properties);
     let mut in_frontmatter = false;
     let mut in_comment = false;
     let mut in_columns = false;
     let mut line_offsets = Vec::new();
     let mut images = Vec::new();
-    let mut source_offset = 0;
+    let mut source_offset = source.len() - text.len();
 
     for (index, line) in lines.into_iter().enumerate() {
         let in_formula = matches!(literal[index], Some(Literal::Formula(_)));
@@ -502,14 +506,12 @@ pub(crate) fn preprocess_with_images(
         line_offsets.push(out.len());
         let trimmed = line.trim_start();
         // YAML frontmatter is untouched — wikilinks in `banner:` etc. are data.
-        if index == 0 && trimmed.trim_end() == "---" {
-            in_frontmatter = true;
+        if index == 0 && line.trim_end() == "---" {
+            in_frontmatter = has_properties;
         }
         if in_frontmatter {
             out.push_str(line);
-            if index > 0 && (trimmed.trim_end() == "---" || trimmed.trim_end() == "...") {
-                in_frontmatter = false;
-            }
+            in_frontmatter = index == 0 || !ends_properties(&line);
             continue;
         }
         // Fenced code blocks are untouched.
@@ -1278,6 +1280,16 @@ mod navigation_tests {
             headings("---\nlabel: x\n---\nTitle\n=====\n~~~\n# Not a heading\n~~~\n## Real"),
             vec![(4, 1, "Title".into()), (9, 2, "Real".into())]
         );
+    }
+
+    #[test]
+    fn a_line_on_top_is_no_properties_when_none_end() {
+        let note = Path::new("/vault/note.md");
+        let shown = |source| super::preprocess(source, note, None, &|_| None, &Default::default());
+        assert!(shown("---\n[[Other]]\n---\n").contains("[[Other]]"));
+        assert!(!shown("---\n\n[[Other]]\n").contains("[[Other]]"));
+        assert!(!shown("---\n\n[[Other]]\n\n- So:\n\n  ---\n").contains("[[Other]]"));
+        assert!(!shown(" ---\n\n[[Other]]\n\n---\n").contains("[[Other]]"));
     }
 
     #[test]
@@ -4855,6 +4867,11 @@ impl MarkdownPlugin for TablePlugin {
                                 h_flex()
                                     .id("table-cell-field")
                                     .debug_selector(|| "table-cell-field".into())
+                                    // In Live a click that began here and ended
+                                    // beside it opens the table's text.
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
                                     .map(|field| {
                                         crate::app::away_from_caret(field, &self.ctx.workspace)
                                     })

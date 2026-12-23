@@ -5674,7 +5674,9 @@ impl Render for BaseView {
                             .debug_selector(|| "base-search".into())
                             .w(px(view_tabs::SEARCH))
                             .max_w_full()
-                            // In Live a click on the database opens its text.
+                            // In Live a click on the database opens its text,
+                            // also one that began here and ended beside it.
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(|_, _, cx| cx.stop_propagation())
                             .child(
                                 Input::new(&self.search)

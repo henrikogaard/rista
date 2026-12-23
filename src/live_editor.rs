@@ -150,6 +150,8 @@ pub struct LiveDocument {
     /// The footnotes the note defines, by lower-case label. A block rendered
     /// on its own cannot tell a reference from text in square brackets.
     pub footnotes: Vec<String>,
+    /// The parser can't read the note. It is one block, and shown as it is.
+    pub unread: bool,
 }
 
 /// A visible block index plus how many subsequent blocks are folded beneath it.
@@ -325,8 +327,8 @@ pub fn parse_live_document(raw: &str) -> LiveDocument {
         line
     };
     let tree = crate::markdown_tree::to_mdast(body, &options);
-    if tree.is_err() && !body.trim().is_empty() {
-        // The parser can't read the note, but its text is there to edit.
+    let unread = tree.is_err() && !body.trim().is_empty();
+    if unread {
         let start = body_start + body.len() - body.trim_start().len();
         let source = body.trim().to_string();
         blocks.push(LiveBlock {
@@ -383,6 +385,7 @@ pub fn parse_live_document(raw: &str) -> LiveDocument {
         blocks,
         reference_definitions: reference_defs.join("\n"),
         footnotes,
+        unread,
     }
 }
 
@@ -1196,7 +1199,12 @@ impl LiveView {
         self.update_document_text(current);
         // Nobody has put the caret anywhere yet, so there is no place to keep.
         let in_source = editor.read(cx).focus_handle(cx).is_focused(window);
-        let untouched = !in_source && !self.caret_placed && (from_top || self.is_untouched(cx));
+        let untouched = !in_source
+            && !self.caret_placed
+            && (from_top || self.is_untouched(cx))
+            // Source and Split show the caret, and write there.
+            && !(self.workspace.upgrade())
+                .is_some_and(|ws| ws.read(cx).shows_source(&self.doc));
         if untouched && !self.caret_given_up {
             editor.update(cx, |editor, cx| {
                 if editor.selected_range() != (0..0) {
@@ -3105,6 +3113,9 @@ impl Render for LiveView {
                     cx,
                 )
                 .unwrap_or_else(|| {
+                    if parsed.unread {
+                        return div().child(block.source.clone()).into_any_element();
+                    }
                     let source = match block.kind {
                         BlockKind::Code | BlockKind::ThematicBreak => preview::preprocess(
                             &block.source,

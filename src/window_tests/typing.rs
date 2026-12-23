@@ -4,7 +4,7 @@ use crate::completion_menu::{key, Key};
 use crate::settings::{Settings, ViewMode};
 use gpui_kit::component::input::EditorState;
 use gpui_kit::{
-    AppContext, Entity, EntityInputHandler, MouseDownEvent, MouseUpEvent, PlatformInput,
+    px, AppContext, Entity, EntityInputHandler, MouseDownEvent, MouseUpEvent, PlatformInput,
     TestAppContext,
 };
 
@@ -218,12 +218,32 @@ fn a_note_the_parser_cannot_read_opens(cx: &mut TestAppContext) {
         let (_folder, root) = vault(note);
         start(&in_view(view), cx);
         let open = Open::new(&root, cx);
-        draw(&open, cx);
+        let mut drawn = draw(&open, cx);
         assert_eq!(open.text(cx), note);
         if view == ViewMode::Live {
-            let shown = crate::live_editor::parse_live_document(note).blocks;
-            assert_eq!(shown[0].source, note);
+            // All four lines are there, and not a word about an error.
+            let block = drawn.debug_bounds("live-block-0").unwrap();
+            assert!(block.size.height > px(70.), "{block:?}");
+            drawn.simulate_click(block.center(), Default::default());
+            cx.simulate_input(open.record.window, "Q");
+            let text = open.text(cx);
+            assert!(text.contains('Q'), "{text:?}");
+            assert_eq!(text.replace('Q', ""), note);
         }
+    }
+}
+
+/// Some programs on Windows begin a file with a byte order mark.
+#[gpui_kit::test]
+fn properties_after_a_byte_order_mark_are_shown_as_such(cx: &mut TestAppContext) {
+    for view in [ViewMode::Preview, ViewMode::Split] {
+        let (_folder, root) = vault("\u{feff}---\nstatus: draft\n---\n\nText.\n");
+        start(&in_view(view), cx);
+        let open = Open::new(&root, cx);
+        let mut drawn = draw(&open, cx);
+        assert!(drawn.debug_bounds("properties-header").is_some());
+        let headings = (open.workspace).read_with(cx, |ws, cx| ws.doc_headings(cx).len());
+        assert_eq!(headings, 0);
     }
 }
 

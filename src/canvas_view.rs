@@ -2219,6 +2219,11 @@ impl CanvasView {
         {
             return;
         }
+        // A field in a card, such as the search of a database. It passes on the
+        // keys it has no use for, and they are not for the board either.
+        if !self.focus_handle.is_focused(window) && window.has_focused_input(cx) {
+            return;
+        }
         if !modifiers.secondary() && !self.selected.is_empty() {
             let distance = if modifiers.shift { 10 } else { 1 };
             let (dx, dy) = match key {

@@ -848,6 +848,39 @@ fn what_is_typed_after_a_field_went_away_goes_nowhere(cx: &mut TestAppContext) {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// The search of a database in a card has no use for these keys once it is
+/// empty.
+#[gpui_kit::test]
+fn a_key_too_many_in_a_card_s_database_leaves_the_board_alone(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Text.\n");
+    std::fs::write(root.join("Boat.md"), BOAT).unwrap();
+    start(&Settings::default(), cx);
+    let base = &FLEET["Above.\n\n".len()..FLEET.len() - "\nBelow.\n".len()];
+    let board = Board::new(&root, "Board.canvas", &[base], cx);
+    let open = Open {
+        record: board.record.clone(),
+        workspace: board.workspace.clone(),
+        doc: board.doc.clone(),
+    };
+    let window = open.record.window;
+    let mut drawn = VisualTestContext::from_window(window, cx);
+    // The card is selected, and then the field in it gets the keyboard.
+    let corner = board.card(0, cx).bottom_left() + point(px(6.), px(-6.));
+    drawn.simulate_click(corner, Default::default());
+    let board_now = open.text(cx);
+    click_on(&open, "base-search", cx);
+    cx.simulate_input(window, "ab");
+    cx.simulate_keystrokes(
+        window,
+        "backspace backspace backspace delete left right up down",
+    );
+    assert_eq!(open.text(cx), board_now);
+    // On the board itself the same key takes the card away.
+    drawn.simulate_click(corner, Default::default());
+    cx.simulate_keystrokes(window, "backspace");
+    assert_ne!(open.text(cx), board_now);
+}
+
 /// The same when it is the text of a card on a board, where a letter or
 /// Backspace would act on the board itself.
 #[gpui_kit::test]

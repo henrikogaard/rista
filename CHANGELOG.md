@@ -27,7 +27,7 @@
 - Fixed: renaming a tag that is written in quotes, as in `tags: ["#work"]`, could damage the properties of every note that used it.
 - Fixed: a tag in quotes was listed as `##work` beside `#work`, and a click on it found nothing. It is the same tag.
 - Fixed: in Live, Escape in the title above a note did not cancel, and the next click renamed the file. Escape puts the old title back.
-- Fixed: a word after `^` in the middle of a line, and a `^2` that ended a line in a formula, were missing in Live and Preview. Only a block ID at the end of a line of text is hidden.
+- Fixed: a word after `^` in the middle of a line, and a `^2` that ended a line in a formula, were missing in Live and Preview. Only a block ID at the end of a line of text is hidden. In a note that begins with a `---` that is no property block, Preview shows links and tags as such.
 - Fixed: after a code block that starts on a list item's line, Preview showed links and tags as plain text, and **Copy link to block** gave a link to the wrong block. The ID is no longer written inside a fenced code block or a formula.
 - **Extract this heading** leaves the blank lines above the next heading, and the new note no longer ends with an extra one.
 - **Saving paused** goes away once you have chosen a version. When a `rista:` link asks to add text to a note, you see the text before you agree, and the question comes in front of your other windows.
@@ -73,10 +73,10 @@
 - Fixed on every system: text files other than notes open in the fixed-width font. A link to a note on a board card opens the note, and a tag in a folder's introduction searches for it.
 - Fixed on every system: dragging a card on a board by a link in it only moves the card. Drawing an edge, resizing or panning over a web link no longer opens it.
 - Fixed on every system: the foot of g, p and y was cut off in an open table cell. In Split and Preview, Tab in the last cell adds a row you can write in at once.
-- Fixed on every system: in Live, a click in the search field of a database puts the keyboard there. It opened the text of the database. An open board shows at once what another program changed in it.
+- Fixed on every system: in Live, a click in the search field of a database puts the keyboard there. It opened the text of the database, and so did a drag that began in the field, or in an open cell, and ended outside it. In a card on a board, Backspace or an arrow key in that field no longer deletes or moves the card. An open board shows at once what another program changed in it.
 - Fixed on every system: the ring around a property that has the keyboard no longer moves its text or the rows below.
 - A picture that is missing or can't be read says so with its name. Before, there was an empty space. In the text of a note in Preview, a picture on the web that can't be fetched says so too. A picture with a size, as in `![[tide.png\|60]]`, shows in a table. A property with several lines is shown on one line above the note and in **Edit properties**.
-- The preview of a link goes away when you open the link, the tooltip of a property no longer covers its window, and a long vault name is cut off in the sidebar so its arrow and search stay in view. In a narrow pane or with large text, the search field of a database moves to its own line and no longer covers **+ View**. Settings shows only problems you have not seen yet.
+- The preview of a link goes away when you open the link, the tooltip of a property no longer covers its window, and a long vault name is cut off in the sidebar so its arrow and search stay in view. In a narrow pane or with large text, the search field of a database moves to its own line and no longer covers **+ View**. Settings shows only problems you have not seen yet. **Close all tabs** and **Close other tabs** count only the tabs that closed.
 
 ### For development
 

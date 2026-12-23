@@ -1649,17 +1649,29 @@ impl Document {
     }
 
     /// Append `line` at end of buffer (a leading newline is inserted
-    /// when the file doesn't end with one). The caret stays where it was, but
-    /// one on the empty last line goes below what is written there;
-    /// autosave persists the line.
+    /// when the file doesn't end with one). The caret stays where it was. One
+    /// on the empty last line goes below what is written, and so does one at the
+    /// very top, where it is until someone puts it elsewhere; autosave persists
+    /// the line.
     pub fn append_line(&mut self, line: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_canvas {
             return;
         }
-        self.edit_lines(cx, |editor, cx| {
+        let untouched = self.has_no_caret(cx);
+        let editor = self.editor.read(cx);
+        let last = untouched || on_empty_last_line(&editor.value(), &editor.selected_range());
+        if untouched {
+            // Undo leaves it there.
+            self.editor.update(cx, |editor, cx| {
+                let end = editor.value().len();
+                editor.set_selected_range(end..end, cx);
+            });
+        }
+        self.keep_selection(cx, |editor, cx| {
+            let ends = LineEnds::of(&editor.value());
+            let mut editor = LineEditor::new(editor, ends);
             let text = editor.value();
             let len = text.len();
-            let selection = editor.selected_range();
             editor.set_selected_range(len..len, cx);
             let prefix = if len == 0 || text.to_string().ends_with('\n') {
                 ""
@@ -1667,10 +1679,10 @@ impl Document {
                 "\n"
             };
             editor.replace(format!("{prefix}{line}\n"), window, cx);
-            if !on_empty_last_line(&text, &selection) {
-                editor.set_selected_range(selection, cx);
-            }
         });
+        if last {
+            self.caret_to_end(cx);
+        }
     }
 
     /// Splice a blank `|  |  |…` row after 1-based source `line` —
@@ -4028,22 +4040,12 @@ impl Document {
     }
 
     /// Makes the note `now` in one undo step. The caret and the selection stay
-    /// with their text. A caret on the empty last line stays last.
+    /// with their text.
     pub(crate) fn rewrite(&mut self, now: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_canvas {
             return;
         }
-        self.editor.update(cx, |editor, cx| {
-            let (old, selection) = (editor.value(), editor.selected_range());
-            let selection = match on_empty_last_line(&old, &selection) {
-                true => now.len()..now.len(),
-                false => moved_selection(&old, &now, &selection),
-            };
-            let scroll = editor.scroll_offset();
-            editor.replace_all(now, window, cx);
-            editor.set_selected_range(selection, cx);
-            editor.set_scroll_offset(scroll, cx);
-        });
+        self.keep_selection(cx, |editor, cx| editor.replace_all(now, window, cx));
     }
 
     /// Nobody has put the caret anywhere in the note yet.
@@ -4051,12 +4053,14 @@ impl Document {
         self.editor.read(cx).selected_range() == (0..0)
     }
 
-    /// Below what a command added, so that one can write on there.
-    pub(crate) fn caret_to_end(&self, cx: &mut Context<Self>) {
+    /// Below what a command added, so that one can write on there, also after
+    /// redo.
+    pub(crate) fn caret_to_end(&mut self, cx: &mut Context<Self>) {
         self.editor.update(cx, |editor, cx| {
             let end = editor.value().len();
             editor.set_selected_range(end..end, cx);
         });
+        self.finish_projected_edit(cx);
     }
 
     /// Live and Preview do not show the properties as text. A caret that got
@@ -5463,8 +5467,12 @@ fn on_empty_last_line(text: &str, selection: &Range<usize>) -> bool {
 }
 
 /// Where the caret and the selection in `old` are in `new`, a version of the
-/// note that was not written at the caret.
+/// note that was not written at the caret. They stay with their text. A caret
+/// on the empty last line stays last, below what was added.
 fn moved_selection(old: &str, new: &str, selection: &Range<usize>) -> Range<usize> {
+    if on_empty_last_line(old, selection) {
+        return new.len()..new.len();
+    }
     // A line is the same line with another kind of break.
     let (before, after) = (LineEnds::ANY.read(old), LineEnds::ANY.read(new));
     let selected = LineEnds::ANY.range_read(old, selection);
@@ -5483,9 +5491,10 @@ fn moved_selection(old: &str, new: &str, selection: &Range<usize>) -> Range<usiz
         true => start,
         false => place(selected.end),
     };
-    // From the text it does not go up into the properties.
+    // From the text it does not go up into the properties, or in front of the
+    // first ones the note gets.
     let below = crate::properties::below_frontmatter;
-    let in_text = *selection != (0..0) && below(&before, &selected) == selected;
+    let in_text = below(&before, &selected) == selected;
     let Range { start, end } = match in_text {
         true => below(&after, &(start..end)),
         false => start..end,

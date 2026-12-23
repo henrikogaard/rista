@@ -52,10 +52,12 @@ impl CellAt {
             .map_or(Value::Null.into(), |(_, value)| value)
     }
 
-    /// Sets the property. `false` when it could not be, which is said.
+    /// Sets the property. `false` when it could not be, which is said, with
+    /// what was `typed`.
     fn write(
         &self,
         value: Written,
+        typed: &str,
         ws: &mut Workspace,
         window: &mut Window,
         cx: &mut Context<Workspace>,
@@ -71,7 +73,16 @@ impl CellAt {
                     format!("Kunne ikke endre {prop} i {note}"),
                 ),
             };
-            ws.note_problem(problem, cx);
+            if typed.is_empty() {
+                ws.note_problem(problem, cx);
+            } else {
+                let problem = problem.trim_end_matches('.');
+                let lost = ws.language().pick(
+                    format!("{problem}. “{typed}” was not saved."),
+                    format!("{problem}. «{typed}» ble ikke lagret."),
+                );
+                ws.note_lost_words(lost, cx);
+            }
         }
         written
     }
@@ -165,7 +176,9 @@ impl Unwritten {
     ) -> bool {
         let open = ws.doc_at(&self.at.path, cx);
         let before = open.as_ref().map(|doc| doc.read(cx).composer_source(cx));
-        let written = self.at.write(self.value.clone(), ws, window, cx);
+        let written = self
+            .at
+            .write(self.value.clone(), &self.text, ws, window, cx);
         if let (true, Some(doc), Some(before)) = (written, open, before) {
             doc.update(cx, |doc, cx| {
                 doc.cell_written(&self.text, Some(database), &before, cx)
@@ -624,7 +637,7 @@ impl BaseView {
         let kind = match start(control, &value.value) {
             Start::Flip(value) => {
                 if clicked {
-                    workspace.update(cx, |ws, cx| at.write(value.into(), ws, window, cx));
+                    workspace.update(cx, |ws, cx| at.write(value.into(), "", ws, window, cx));
                     self.row_changed(&at.path, cx);
                 }
                 return false;
@@ -1033,7 +1046,9 @@ impl BaseView {
                     cx.stop_propagation();
                 }
             }))
-            // A click in the field is not a click on the row.
+            // A click in the field is not a click on the row, nor is one that
+            // began in it.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation())
             // Holds the row's height while the field lies over the cell.
             .child(div().invisible().child("\u{a0}"))

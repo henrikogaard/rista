@@ -25,6 +25,8 @@ pub(crate) fn to_mdast(text: &str, options: &ParseOptions) -> Result<Node, Strin
 }
 
 fn properties_end(text: &str) -> bool {
+    // The parser skips a byte order mark too.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut lines = text.lines().map(str::trim_end);
     match lines.next() {
         Some(fence @ ("---" | "+++")) => lines.any(|line| line == fence),
@@ -84,5 +86,7 @@ mod tests {
         let (first, last) = first_and_last("--- \r\na: b\r\n---\r\n\r\n- b\r\n");
         assert!(matches!(first, Node::Yaml(_)), "{first:?}");
         assert!(matches!(last, Node::List(_)), "{last:?}");
+        let (first, _) = first_and_last("\u{feff}---\na: b\n---\n\nText.");
+        assert!(matches!(first, Node::Yaml(_)), "{first:?}");
     }
 }
