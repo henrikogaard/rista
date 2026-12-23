@@ -6,6 +6,7 @@ pub(crate) use settings_window::{
 
 use crate::app::Workspace;
 use crate::editor_layout::{PaneMode, TabToken};
+use crate::line_ends::LineEnds;
 use crate::settings::{Settings, WindowSession};
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
@@ -477,7 +478,7 @@ pub(crate) fn execute_cli_write(
 }
 
 fn execute_cli_write_with_settings(
-    request: crate::cli::CliRequest,
+    mut request: crate::cli::CliRequest,
     settings: Settings,
     now: chrono::NaiveDateTime,
     cx: &mut App,
@@ -496,6 +497,19 @@ fn execute_cli_write_with_settings(
         }
     }
 
+    // The command line adds the bytes it was given. Text from a link gets the
+    // note's own line breaks, as text that is pasted does.
+    if let (
+        crate::cli::RequestOrigin::Url,
+        crate::cli::Command::Append {
+            text: Some(text), ..
+        },
+    ) = (&request.origin, &mut request.command)
+    {
+        if let Ok(note) = std::fs::read_to_string(&destination) {
+            *text = LineEnds::of(&note).write(text).into_owned();
+        }
+    }
     if let crate::cli::Command::Append {
         text: Some(text), ..
     } = &request.command

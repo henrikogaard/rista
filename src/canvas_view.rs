@@ -1259,6 +1259,7 @@ impl CanvasView {
             state.set_value(initial, window, cx);
             state
         });
+        crate::pairs::follow(&state, window, cx);
         let group = NEXT_EDIT_SESSION.fetch_add(1, Ordering::Relaxed);
         let id = node_id.to_string();
         let change_subscription =

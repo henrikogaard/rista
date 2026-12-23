@@ -49,6 +49,13 @@ pub(crate) fn caret_below_frontmatter(text: &str, selection: &Range<usize>) -> O
     (selection.start == 0 && selection.end == 0).then_some(span.end)
 }
 
+/// `selection` without what is in the properties, for where they are not shown
+/// as text.
+pub(crate) fn below_frontmatter(text: &str, selection: &Range<usize>) -> Range<usize> {
+    let end = frontmatter_span(text).map_or(0, |span| span.end);
+    selection.start.max(end)..selection.end.max(end)
+}
+
 /// YAML body inside the frontmatter block (between the delimiters).
 pub(crate) fn frontmatter_yaml(text: &str) -> Option<String> {
     let span = frontmatter_span(text)?;
@@ -851,20 +858,18 @@ fn inline_tag_spans(text: &str) -> Vec<(Range<usize>, String)> {
     tags
 }
 
-/// Edits renaming tag `old` → `new` throughout `text`: inline `#old`
-/// and `#old/sub` (→ `#new`/`#new/sub`) plus `tags:` frontmatter
-/// entries written without the `#`. Tag characters only — `old` must
-/// already be a bare tag name.
-pub fn tag_rename_edits(text: &str, old: &str, new: &str) -> Vec<(Range<usize>, String)> {
-    let mut edits = Vec::new();
+/// Where tag `old` stands throughout `text`, for a new name: inline `#old` and
+/// the first part of `#old/sub`, plus `tags:` frontmatter entries written
+/// without the `#`. Tag characters only — `old` must already be a bare tag
+/// name.
+pub fn tag_ranges(text: &str, old: &str) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
     for (span, tag) in inline_tag_spans(text) {
-        if tag == old {
-            edits.push((span.start + 1..span.end, new.to_string()));
-        } else if let Some(suffix) = tag.strip_prefix(&format!("{old}/")) {
-            edits.push((span.start + 1..span.end, format!("{new}/{suffix}")));
+        if is_or_under(&tag, old) {
+            ranges.push(span.start + 1..span.start + 1 + old.len());
         }
     }
-    // `tags:` frontmatter — same swap on each bare token (the `- `
+    // `tags:` frontmatter — same on each bare token (the `- `
     // list item or `tags: [a, b]` inline list), nested `old/x` kept.
     if let Some(fm) = frontmatter_span(text) {
         let mut offset = fm.start;
@@ -872,33 +877,31 @@ pub fn tag_rename_edits(text: &str, old: &str, new: &str) -> Vec<(Range<usize>, 
         for line in text[fm].split_inclusive('\n') {
             let t = line.trim_start();
             if in_tags && (t.starts_with("- ") || t.trim_end().is_empty()) {
-                tag_token_edits(line, offset, old, new, &mut edits);
+                tag_tokens(line, offset, old, &mut ranges);
             } else if let Some(values) = t.strip_prefix("tags:") {
                 in_tags = true;
                 let start = offset + line.len() - values.len();
-                tag_token_edits(values, start, old, new, &mut edits);
+                tag_tokens(values, start, old, &mut ranges);
             } else if !t.trim_end().is_empty() {
                 in_tags = false;
             }
             offset += line.len();
         }
     }
-    edits.sort_by_key(|(r, _)| r.start);
+    ranges.sort_by_key(|range| range.start);
     // `"#tag"` in the properties is found both ways.
-    edits.dedup();
-    edits
+    ranges.dedup();
+    ranges
 }
 
-/// Token-bounded `old`/`old/sub` → `new`/`new/sub` inside `slice` —
-/// scans tag characters only, so `,`, `]`, `'` and `- ` boundaries are
-/// left alone.
-fn tag_token_edits(
-    slice: &str,
-    base: usize,
-    old: &str,
-    new: &str,
-    out: &mut Vec<(Range<usize>, String)>,
-) {
+fn is_or_under(tag: &str, old: &str) -> bool {
+    tag.strip_prefix(old)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// Token-bounded `old`/`old/sub` inside `slice` — scans tag characters only,
+/// so `,`, `]`, `'` and `- ` boundaries are left alone.
+fn tag_tokens(slice: &str, base: usize, old: &str, out: &mut Vec<Range<usize>>) {
     let mut i = 0;
     while i < slice.len() {
         let start = i;
@@ -913,12 +916,8 @@ fn tag_token_edits(
             i += slice[i..].chars().next().unwrap().len_utf8();
             continue;
         }
-        let token = &slice[start..i];
-        if let Some(suffix) = token
-            .strip_prefix(old)
-            .filter(|s| s.is_empty() || s.starts_with('/'))
-        {
-            out.push((base + start..base + i, format!("{new}{suffix}")));
+        if is_or_under(&slice[start..i], old) {
+            out.push(base + start..base + start + old.len());
         }
     }
 }
@@ -2219,8 +2218,8 @@ mod tests {
     fn renaming_a_tag_changes_each_place_once() {
         let renamed = |text: &str, old: &str, new: &str| {
             let mut text = text.to_owned();
-            for (range, new) in super::tag_rename_edits(&text, old, new).into_iter().rev() {
-                text.replace_range(range, &new);
+            for range in super::tag_ranges(&text, old).into_iter().rev() {
+                text.replace_range(range, new);
             }
             text
         };

@@ -963,9 +963,6 @@ impl Vault {
     }
 }
 
-/// Sorted, non-overlapping (byte range, replacement) edits into a note.
-pub type TextEdits = Vec<(std::ops::Range<usize>, String)>;
-
 pub(crate) fn markdown_target(
     root: Option<&Path>,
     from_dir: &Path,

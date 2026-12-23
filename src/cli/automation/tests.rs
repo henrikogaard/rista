@@ -177,6 +177,22 @@ fn template_merges_once_preserving_existing_properties_and_history() {
 }
 
 #[test]
+fn a_template_gets_the_line_breaks_of_the_note() {
+    let windows = "---\r\nb: 1\r\n---\r\nx\r\ny\r\n";
+    let unix = windows.replace("\r\n", "\n");
+    let note = "---\na: 1\n---\nText.\n";
+    let merged = "---\na: 1\nb: 1\n---\nText.\nx\ny\n";
+    let crlf = |text: &str| text.replace('\n', "\r\n");
+    for template in [windows, &unix] {
+        assert_eq!(insert_template(note, template).unwrap(), merged);
+        assert_eq!(
+            insert_template(&crlf(note), template).unwrap(),
+            crlf(merged)
+        );
+    }
+}
+
+#[test]
 fn changed_disk_bytes_are_never_replaced_by_an_earlier_edit() {
     let root = vault();
     let path = root.join("Draft.md");

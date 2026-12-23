@@ -237,7 +237,8 @@ rejected. URLs require an absolute vault and are limited to 64 KiB.
 All URL writes, including `task` and `template`, require native confirmation
 before any file or directory is changed. Cancel is the keyboard default.
 Dirty, conflicted, or externally changed open notes are not silently
-overwritten.
+overwritten. Text that an `append` link adds gets the line endings of the note,
+where the command line adds its bytes unchanged.
 
 ## Limits and errors
 

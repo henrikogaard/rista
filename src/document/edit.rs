@@ -29,6 +29,16 @@ pub(super) struct SelectionHistory {
 }
 
 impl SelectionHistory {
+    fn push(&mut self, before: (&str, Range<usize>), after: (&str, Range<usize>)) {
+        if self.changes.len() == 200 {
+            self.changes.pop_front();
+        }
+        self.changes.push_back(SelectionChange {
+            before: (fingerprint(before.0), before.1),
+            after: (fingerprint(after.0), after.1),
+        });
+    }
+
     pub(super) fn prepare(&mut self, direction: ComposerHistoryDirection, text: &str) {
         self.pending = Some((direction, fingerprint(text)));
     }
@@ -107,23 +117,52 @@ impl Document {
             && added.chars().all(|c| c.is_alphanumeric() || c == ' ');
         self.editor.update(cx, |ed, cx| {
             if typing {
-                // Preserve the native editor's typing coalescence.
+                // Preserve the native editor's typing coalescence. Its list of
+                // suggestions stays shut: the block has one, and the keys.
+                let suggestions = ed.lsp_mut().completion_provider.take();
                 ed.replace_text_in_range(None, added, window, cx);
+                ed.lsp_mut().completion_provider = suggestions;
             } else {
                 ed.set_selected_range(removed, cx);
                 ed.replace(added.to_string(), window, cx);
             }
         });
         if !typing {
-            let after = self.editor.read(cx).value();
-            if self.selection_history.changes.len() == 200 {
-                self.selection_history.changes.pop_front();
-            }
-            self.selection_history.changes.push_back(SelectionChange {
-                before: (fingerprint(&value), before),
-                after: (fingerprint(&after), self.editor.read(cx).selected_range()),
-            });
+            let editor = self.editor.read(cx);
+            self.selection_history
+                .push((&value, before), (&editor.value(), editor.selected_range()));
         }
+    }
+
+    /// Puts `new` in the place of each of `ranges`, which are sorted and apart
+    /// from each other, in one undo step. The caret and the selection stay
+    /// with their words, also after undo.
+    pub(crate) fn replace_ranges(
+        &mut self,
+        ranges: &[Range<usize>],
+        new: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((first, rest)) = ranges.split_first().filter(|_| !self.is_canvas) else {
+            return;
+        };
+        let editor = self.editor.read(cx);
+        let (text, before) = (editor.value(), editor.selected_range());
+        let after = super::moved_place(&text, ranges, new, before.start)
+            ..super::moved_place(&text, ranges, new, before.end);
+        let now = self.editor.update(cx, |editor, cx| {
+            let scroll = editor.scroll_offset();
+            editor.set_selected_range(first.clone(), cx);
+            for range in rest {
+                editor.add_selection(range.clone(), cx);
+            }
+            editor.replace(new.to_owned(), window, cx);
+            editor.set_selected_range(after.clone(), cx);
+            editor.set_scroll_offset(scroll, cx);
+            editor.value()
+        });
+        self.selection_history.push((&text, before), (&now, after));
     }
 
     pub(crate) fn finish_projected_edit(&mut self, cx: &mut Context<Self>) {

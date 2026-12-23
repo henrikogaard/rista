@@ -1,10 +1,11 @@
-//! Line endings of a note from Windows.
+//! Line endings of a note, and of the text that goes into it.
 //!
 //! Commands, Vim and Live count one byte for a line break and write "\n". In
 //! a note where every break is "\r\n" that leaves both kinds in the file. They
 //! work on such a note as if it had "\n", and here is what turns the text and
-//! the places they read and write into the note's own. A note with "\n", or
-//! with both kinds, is left as it is.
+//! the places they read and write into the note's own. A note with "\n" is read
+//! as it is, and text from Windows gets "\n" on its way in. A note with both
+//! kinds, or without a line break, takes text as it comes.
 use gpui_kit::component::input::EditorState;
 use gpui_kit::{Context, SharedString, Window};
 use std::borrow::Cow;
@@ -15,27 +16,50 @@ const CRLF: &str = "\r\n";
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct LineEnds {
     crlf: bool,
+    /// Every break is "\n". Neither of them is a note with both kinds, or
+    /// without a line break.
+    lf: bool,
 }
 
 impl LineEnds {
     /// Reads any note as if it had "\n", also one with both kinds, to compare
     /// it with another version. [`place_with_any`] is the way back from there.
-    pub(crate) const ANY: Self = Self { crlf: true };
+    pub(crate) const ANY: Self = Self {
+        crlf: true,
+        lf: false,
+    };
 
-    /// A note without a line break gets "\n", as a new one does.
     pub(crate) fn of(note: &str) -> Self {
         let mut breaks = note.match_indices('\n').peekable();
+        if breaks.peek().is_none() {
+            return Self::default();
+        }
         Self {
-            crlf: breaks.peek().is_some()
-                && breaks.all(|(at, _)| {
-                    let line = &note[..at];
-                    line.ends_with('\r') && !line.ends_with("\r\r")
-                }),
+            crlf: breaks.all(|(at, _)| {
+                let line = &note[..at];
+                line.ends_with('\r') && !line.ends_with("\r\r")
+            }),
+            lf: !note.contains(CRLF),
         }
     }
 
-    pub(crate) fn is_crlf(self) -> bool {
-        self.crlf
+    /// The one line break of the note, for Enter and paste to write.
+    pub(crate) fn own(self) -> Option<&'static str> {
+        match (self.crlf, self.lf) {
+            (true, _) => Some(CRLF),
+            (_, true) => Some("\n"),
+            _ => None,
+        }
+    }
+
+    /// How to read text on its way into the note, which has line breaks of
+    /// its own. [`Self::write`] counts it the same way.
+    pub(crate) fn of_other(self) -> Self {
+        if self.lf {
+            Self::ANY
+        } else {
+            self
+        }
     }
 
     /// The note as the code that changes it reads it.
@@ -51,6 +75,8 @@ impl LineEnds {
     pub(crate) fn write(self, text: &str) -> Cow<'_, str> {
         if self.crlf && text.contains('\n') {
             text.replace(CRLF, "\n").replace('\n', CRLF).into()
+        } else if self.lf && text.contains(CRLF) {
+            text.replace(CRLF, "\n").into()
         } else {
             text.into()
         }
@@ -170,13 +196,22 @@ mod tests {
     #[test]
     fn only_a_note_where_every_break_is_crlf_counts_as_one() {
         for crlf in ["a\r\nb", "\r\n", "\r\n\r\n", "a\rb\r\n"] {
-            assert!(LineEnds::of(crlf).is_crlf(), "{crlf:?}");
+            assert_eq!(LineEnds::of(crlf).own(), Some("\r\n"), "{crlf:?}");
         }
-        for other in ["", "a", "a\nb", "a\r\nb\nc", "a\nb\r\n", "a\r", "a\r\r\nb"] {
+        let mixed = ["", "a", "a\r\nb\nc", "a\nb\r\n", "a\r", "a\r\r\nb"];
+        let unix = ["a\nb", "\n", "a\rb\n"];
+        for other in mixed.into_iter().chain(unix) {
             let ends = LineEnds::of(other);
-            assert!(!ends.is_crlf(), "{other:?}");
             assert_eq!(ends.read(other), other);
-            assert_eq!(ends.write("x\r\ny\nz"), "x\r\ny\nz");
+            // Text from Windows gets the breaks of a note that has one kind.
+            let (own, written) = if unix.contains(&other) {
+                (Some("\n"), "x\ny\nz")
+            } else {
+                (None, "x\r\ny\nz")
+            };
+            assert_eq!(ends.own(), own, "{other:?}");
+            assert_eq!(ends.write("x\r\ny\nz"), written, "{other:?}");
+            assert_eq!(ends.of_other().read("x\r\ny\nz"), written, "{other:?}");
             assert_eq!(ends.place_in_note(other, 1), 1);
             assert_eq!(ends.place_read(other, 1), 1);
         }

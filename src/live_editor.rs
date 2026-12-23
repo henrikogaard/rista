@@ -27,12 +27,14 @@ use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use markdown::mdast;
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 use unicode_segmentation::UnicodeSegmentation;
 
+mod caret;
 mod prose;
 mod sections;
 pub(crate) use sections::ReadingPosition;
@@ -1025,8 +1027,9 @@ impl LiveView {
                 )));
             state
         });
+        crate::pairs::follow(&block_editor, window, cx);
         // The block has "\n". Writing it to the note adds the note's own.
-        let clean = ends.is_crlf().then_some("\n");
+        let clean = ends.own().map(|_| "\n");
         block_editor.update(cx, |block, _| block.set_line_break(clean));
         let completion_menu =
             crate::completion_menu::CompletionMenu::new(block_editor.clone(), window, cx);
@@ -1155,7 +1158,7 @@ impl LiveView {
     fn follow_document(&mut self, from_top: bool, window: &mut Window, cx: &mut Context<Self>) {
         let editor = self.doc.read(cx).editor.clone();
         self.ends = LineEnds::of(&editor.read(cx).value());
-        let clean = self.ends.is_crlf().then_some("\n");
+        let clean = self.ends.own().map(|_| "\n");
         self.block_editor
             .update(cx, |block, _| block.set_line_break(clean));
         let current = self.note(cx);
@@ -1434,6 +1437,7 @@ impl LiveView {
         };
         let body = block_editable_body(&block.kind, &block.source);
         let caret = if caret_at_start { 0 } else { body.len() };
+        let caret = caret::safe(block, &body, caret);
         self.active_range = Some(block.range.clone());
         self.active_kind = Some(block.kind.clone());
         self.load_block_editor(body, caret, window, cx);
@@ -3120,6 +3124,29 @@ impl Render for LiveView {
                 text_el
             };
 
+            // A click in a code block puts the caret on the line under it.
+            let code = matches!(block.kind, BlockKind::Code).then(|| {
+                let font = layout::BlockFont::new(
+                    &block.kind,
+                    body_font_size,
+                    cx.theme().font_family.clone(),
+                    cx.theme().mono_font_family.clone(),
+                    &style.typography,
+                );
+                (font, Rc::new(Cell::new(Bounds::default())))
+            });
+            let block_body_el = match &code {
+                Some((_, drawn)) => {
+                    let drawn = drawn.clone();
+                    div()
+                        .w_full()
+                        .on_prepaint(move |bounds, _, _| drawn.set(bounds))
+                        .child(block_body_el)
+                        .into_any_element()
+                }
+                None => block_body_el,
+            };
+
             let is_heading = matches!(block.kind, BlockKind::Heading(_));
             let is_table = matches!(block.kind, BlockKind::Table);
             let heading_line = block.start_line;
@@ -3141,6 +3168,7 @@ impl Render for LiveView {
 
             let mut row = h_flex()
                 .id(("live-block-row", block_ix))
+                .debug_selector(move || format!("live-block-{block_ix}"))
                 .when(window.is_a11y_active(), |row| {
                     row.role(Role::Button)
                         .aria_label(format!(
@@ -3157,9 +3185,17 @@ impl Render for LiveView {
                 .map(|el| layout::row_spacing(el, gap))
                 .cursor_text()
                 .hover(|s| s.bg(theme.muted.opacity(0.14)))
-                .on_click(cx.listener(move |this, _, window, cx| {
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     cx.stop_propagation();
                     this.activate_block_index(block_ix, false, window, cx);
+                    let at = code.as_ref().and_then(|(font, drawn)| {
+                        let body = &this.last_block_text;
+                        caret::in_code(body, font, drawn.get(), event.position(), window)
+                    });
+                    if let Some(at) = at {
+                        this.block_editor
+                            .update(cx, |ed, cx| ed.set_selected_range(at..at, cx));
+                    }
                 }));
 
             if is_heading {

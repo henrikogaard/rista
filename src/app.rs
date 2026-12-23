@@ -2880,9 +2880,7 @@ impl Workspace {
             let mut replacement = current;
             replacement.push_str(text);
             document.cli_snapshot_before_write(vault_root, replacement.as_bytes())?;
-            document
-                .editor
-                .update(cx, |editor, cx| editor.replace_all(replacement, window, cx));
+            document.rewrite(replacement, window, cx);
             document.save_without_history(cx).map_err(|error| {
                 crate::cli::CliError::new(
                     format!("Could not save the appended note: {error}"),
@@ -3275,14 +3273,18 @@ impl Workspace {
         types_it
     }
 
-    /// `(`/`[`/`{`/quotes/etc. — insert the pair, wrap the selection, or
-    /// skip the matching closer (Document::insert_pair).
+    /// `(`/`]`/quotes/etc. — wrap the selection or step over a closing sign
+    /// (Document::pair_edit). Anything else the editor does itself.
     fn on_pair_insert(&mut self, action: &PairInsert, window: &mut Window, cx: &mut Context<Self>) {
         if !self.typed_pair(action.pair, cx) {
             return;
         }
-        if let Some(doc) = self.active_doc().cloned() {
-            doc.update(cx, |doc, cx| doc.insert_pair(action.pair, window, cx));
+        let done = self
+            .active_doc()
+            .cloned()
+            .is_some_and(|doc| doc.update(cx, |doc, cx| doc.pair_edit(action.pair, window, cx)));
+        if !done {
+            cx.propagate();
         }
     }
 
@@ -3296,17 +3298,6 @@ impl Workspace {
             doc.update(cx, |doc, cx| {
                 doc.set_highlight_color(action.emoji, window, cx)
             });
-        }
-    }
-
-    /// `)`/`]`/`}` — skip over the closer, wrap the selection, or insert the
-    /// closer plainly (Document::close_pair).
-    fn on_pair_close(&mut self, action: &PairClose, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.typed_pair(action.pair, cx) {
-            return;
-        }
-        if let Some(doc) = self.active_doc().cloned() {
-            doc.update(cx, |doc, cx| doc.close_pair(action.pair, window, cx));
         }
     }
 
@@ -4875,7 +4866,7 @@ impl Workspace {
                     if doc.is_canvas {
                         doc.apply_composer_canvas_snapshot(before, after.clone(), window, cx);
                     } else {
-                        doc.replace_range(0..current.len(), text.clone(), window, cx);
+                        doc.rewrite(text.clone(), window, cx);
                         doc.mark_composer_written(after.clone(), cx);
                     }
                 });
@@ -5910,7 +5901,7 @@ impl Workspace {
         };
         let owner_text = String::from_utf8_lossy(owner_after).into_owned();
         owner.update(cx, |doc, cx| {
-            doc.replace_range(0..owner_before.len(), owner_text, window, cx);
+            doc.rewrite(owner_text, window, cx);
             doc.mark_composer_written(owner_after.clone(), cx);
             doc.record_composer_edit(
                 owner_before.clone(),
@@ -7737,7 +7728,7 @@ impl Workspace {
         for source_view in source_views {
             let owner = source_view.entity_id() == doc.entity_id();
             source_view.update(cx, |source_doc, cx| {
-                source_doc.replace_range(0..source.len(), source_after.clone(), window, cx);
+                source_doc.rewrite(source_after.clone(), window, cx);
                 source_doc.mark_composer_written(source_after.as_bytes().to_vec(), cx);
                 if owner {
                     source_doc.record_composer_edit(
@@ -10540,17 +10531,17 @@ impl Workspace {
                     Err(_) => continue,
                 },
             };
-            let edits = crate::properties::tag_rename_edits(&text, old, &new);
-            if edits.is_empty() {
+            let ranges = crate::properties::tag_ranges(&text, old);
+            if ranges.is_empty() {
                 continue;
             }
             touched += 1;
             if let Some(doc) = open {
-                doc.update(cx, |doc, cx| doc.apply_text_edits(edits, window, cx));
+                doc.update(cx, |doc, cx| doc.replace_ranges(&ranges, &new, window, cx));
             } else {
                 let mut text = text;
-                for (range, rep) in edits.into_iter().rev() {
-                    text.replace_range(range, &rep);
+                for range in ranges.into_iter().rev() {
+                    text.replace_range(range, &new);
                 }
                 let _ = std::fs::write(&note, text);
             }
@@ -15313,7 +15304,6 @@ impl Workspace {
             }))
             .on_action(cx.listener(Self::on_pair_insert))
             .on_action(cx.listener(Self::on_set_highlight_color))
-            .on_action(cx.listener(Self::on_pair_close))
             .capture_action::<input::Paste>(cx.listener(|this, _paste, window, cx| {
                 this.on_editor_paste_action(window, cx);
             }))
@@ -16039,6 +16029,12 @@ impl Render for Workspace {
                         doc.check_external(window, cx);
                     }
                 });
+            }
+        }
+
+        if matches!(self.settings.view_mode, ViewMode::Live | ViewMode::Preview) {
+            if let Some(doc) = self.active_doc().cloned() {
+                doc.update(cx, |doc, cx| doc.caret_below_properties(cx));
             }
         }
 

@@ -17,6 +17,8 @@ use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+#[path = "window_tests/caret.rs"]
+mod caret;
 #[path = "window_tests/file_dialogs.rs"]
 mod file_dialogs;
 #[path = "window_tests/line_ends.rs"]
@@ -27,6 +29,8 @@ mod notes;
 mod pictures;
 #[path = "window_tests/start.rs"]
 mod start;
+#[path = "window_tests/typing.rs"]
+mod typing;
 
 /// A folder with one note, at the path the app will report for it.
 fn vault(note: &str) -> (tempfile::TempDir, PathBuf) {
@@ -235,8 +239,8 @@ fn norwegian_letters_on_linux_are_not_quotes_and_brackets(cx: &mut TestAppContex
     let window = open.record.window;
     cx.simulate_keystrokes(window, "'->æ [->å \"->Æ {->Å ]->¨ ;->ø");
     assert_eq!(open.text(cx), "æåÆÅ¨ø");
-    cx.simulate_keystrokes(window, "[ ' x");
-    assert_eq!(open.text(cx), "æåÆÅ¨ø['x']");
+    cx.simulate_keystrokes(window, "[ \" x");
+    assert_eq!(open.text(cx), "æåÆÅ¨ø[\"x\"]");
     // A dead key types nothing until the next one.
     for key in ["]", "'"] {
         cx.update_window(window, |_, window, cx| {
@@ -253,7 +257,7 @@ fn norwegian_letters_on_linux_are_not_quotes_and_brackets(cx: &mut TestAppContex
         .unwrap();
         cx.run_until_parked();
     }
-    assert_eq!(open.text(cx), "æåÆÅ¨ø['x']");
+    assert_eq!(open.text(cx), "æåÆÅ¨ø[\"x\"]");
 }
 
 #[test]
@@ -292,10 +296,8 @@ fn a_dead_key_pressed_twice_types_both_signs(cx: &mut TestAppContext) {
     let window = open.record.window;
     cx.simulate_keystrokes(window, "'->'' x");
     assert_eq!(open.text(cx), "''x");
-    // On Windows the system writes the sign, and it is not paired.
     cx.simulate_keystrokes(window, "enter space->~ x");
-    let pair = if cfg!(windows) { "~x" } else { "~x~" };
-    assert_eq!(open.text(cx), format!("''x\n{pair}"));
+    assert_eq!(open.text(cx), "''x\n~x");
 }
 
 #[gpui_kit::test]
@@ -1346,6 +1348,17 @@ fn a_wide_image_fits_the_column_in_live(cx: &mut TestAppContext) {
                 "{note:?}: {image:?} in {column:?}"
             );
         }
+    }
+}
+
+fn undo(open: &Open, cx: &mut TestAppContext) {
+    let window = open.record.window;
+    cx.simulate_keystrokes(window, "secondary-z");
+    // Live passes it on to the note in the next frame.
+    for _ in 0..2 {
+        cx.update_window(window, |_, window, cx| window.simulate_next_frame(cx))
+            .unwrap();
+        cx.run_until_parked();
     }
 }
 

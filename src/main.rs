@@ -57,6 +57,7 @@ mod mermaid;
 mod native_path;
 mod note_composer;
 mod note_icons;
+mod pairs;
 mod panel_layout;
 mod pdf;
 mod pdf_backend;
@@ -288,6 +289,7 @@ fn show_startup_error(message: &str) {
 fn install(cx: &mut App) {
     theme::register_window_theme(cx);
     gpui_kit::init(cx);
+    pairs::install(cx);
     pdf::init(cx);
     theme::install_themes(cx);
     #[cfg(feature = "perf-probe")]
@@ -714,8 +716,8 @@ pub(crate) fn internal_keymap() -> Vec<KeyBinding> {
         KeyBinding::new(redo_key, input::Redo, Some("RistaLiveBlock")),
         KeyBinding::new(undo_key, input::Undo, Some("Rista")),
         KeyBinding::new(redo_key, input::Redo, Some("Rista")),
-        // Auto-pairs — "RistaEditor" scopes them to the document
-        // editor so search/dialog inputs still type the plain characters.
+        // "RistaEditor" scopes these to the document editor, so that
+        // search/dialog inputs still type the plain characters.
         KeyBinding::new("(", PairInsert { pair: "()" }, Some("RistaEditor")),
         KeyBinding::new("[", PairInsert { pair: "[]" }, Some("RistaEditor")),
         KeyBinding::new("{", PairInsert { pair: "{}" }, Some("RistaEditor")),
@@ -726,9 +728,9 @@ pub(crate) fn internal_keymap() -> Vec<KeyBinding> {
         KeyBinding::new("=", PairInsert { pair: "==" }, Some("RistaEditor")),
         KeyBinding::new("%", PairInsert { pair: "%%" }, Some("RistaEditor")),
         KeyBinding::new("$", PairInsert { pair: "$$" }, Some("RistaEditor")),
-        KeyBinding::new(")", PairClose { pair: "()" }, Some("RistaEditor")),
-        KeyBinding::new("]", PairClose { pair: "[]" }, Some("RistaEditor")),
-        KeyBinding::new("}", PairClose { pair: "{}" }, Some("RistaEditor")),
+        KeyBinding::new(")", PairInsert { pair: "()" }, Some("RistaEditor")),
+        KeyBinding::new("]", PairInsert { pair: "[]" }, Some("RistaEditor")),
+        KeyBinding::new("}", PairInsert { pair: "{}" }, Some("RistaEditor")),
     ];
     if !cfg!(target_os = "macos") {
         for ctx in [

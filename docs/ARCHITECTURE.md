@@ -178,7 +178,18 @@ transactions. `src/live_editor/prose.rs` maps painted text runs to Markdown
 offsets. `src/live_editor/selection.rs` projects one block or the complete span
 of a selection into the focused editor. A selection across blocks includes the
 original Markdown between its endpoints. Rich embeds and tables retain their
-preview plugins and block editing controls.
+preview plugins and block editing controls. `src/live_editor/caret.rs` keeps
+the caret off the signs of a block that opens, such as the fences of a code
+block.
+
+A change the app makes away from the caret, such as a new name for a tag, goes
+through `Document::replace_ranges`, or `rewrite` when only the new text is
+known. Both leave the caret and the selection with their words.
+
+The editor component writes the end of a bracket or a quote, in Source, Live
+and board cards alike. `src/pairs.rs` says which signs and where.
+`Document::pair_edit` adds what the component does not do in Source: a sign
+typed on a selection goes around it.
 
 `src/document/edit.rs` applies the changed bytes to the document and remembers
 selection adjustments for structural edits. Undo and redo travel through the
