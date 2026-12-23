@@ -423,7 +423,7 @@ impl Setting {
                 language.text("Off", "Av")
             }
         };
-        let root = language.text("Vault root", "Roten av hvelvet");
+        let root = language.text("Vault root", "Hvelvrot");
         Some(match self {
             Self::Language => "English".into(),
             Self::Mode => language.text("Dark", "Mørk").into(),
@@ -514,6 +514,25 @@ mod tests {
         // Snippets sit on the last tab of Extensions, so the link names them.
         assert!(Category::Extensions.link() == Target::Setting(Setting::Snippets));
         assert!(Category::Editor.link() == Target::Category(Category::Editor));
+    }
+
+    #[test]
+    fn a_preference_has_one_name_on_every_page() {
+        for setting in Setting::ALL {
+            let [key] = setting.fields() else { continue };
+            let Some((_, en, nb)) = FIELDS.iter().find(|field| field.0 == *key) else {
+                continue;
+            };
+            assert_eq!(*en, setting.label(Language::English));
+            assert_eq!(*nb, setting.label(Language::Norwegian));
+        }
+        // So have the sidebar and the densities, which other pages draw too.
+        for page in [
+            include_str!("../preset_picker.rs"),
+            include_str!("../panel_navigation.rs"),
+        ] {
+            assert!(!page.contains("idefelt") && !page.contains("Komfortabel"));
+        }
     }
 
     #[test]

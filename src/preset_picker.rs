@@ -375,7 +375,7 @@ impl Picker {
             .overflow_hidden()
             .bg(t.background);
         if preview.sidebar > 0. {
-            let title = l.text("Sidebar", "Sidefelt");
+            let title = l.text("Sidebar", "Sidepanel");
             description.push(format!("{title} {:.0} px", preview.sidebar));
             let mut sidebar = side(preview.sidebar, title)
                 .border_r_1()
@@ -407,11 +407,11 @@ impl Picker {
             layout = layout.child(sidebar);
         } else {
             hidden.push(if panels.sidebar_collapsed {
-                l.text("Sidebar hidden", "Sidefelt skjult")
+                l.text("Sidebar hidden", "Sidepanel skjult")
             } else {
                 l.text(
                     "Sidebar folded at this width",
-                    "Sidefelt skjult ved denne bredden",
+                    "Sidepanel skjult ved denne bredden",
                 )
             });
         }
@@ -876,7 +876,7 @@ impl Picker {
 }
 
 impl Render for Picker {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(review) = &self.review {
             return self.render_review(review, cx).into_any_element();
         }
@@ -887,7 +887,9 @@ impl Render for Picker {
             .w_full()
             .flex_wrap()
             .gap_1()
-            .max_h(px(184.))
+            // Two rows of cards. The pictures in them keep their size, so
+            // smaller text needs no less room.
+            .max_h((window.rem_size() * (184. / 13.)).max(px(184.)))
             .overflow_y_scroll();
         let (ring, fill) = (cx.theme().ring, cx.theme().muted_foreground);
         for (i, (key, label)) in self.catalog.entries(l).into_iter().enumerate() {
@@ -968,7 +970,7 @@ impl Render for Picker {
             .flex_wrap()
             .child(self.toggle(
                 "preset-sidebar",
-                l.text("Sidebar", "Sidefelt"),
+                l.text("Sidebar", "Sidepanel"),
                 !panels.sidebar_collapsed,
                 |d| d.panels.sidebar_collapsed = !d.panels.sidebar_collapsed,
                 cx,
@@ -1017,7 +1019,7 @@ impl Render for Picker {
         let spacing = match panels.layout.density {
             None => l.text("Default spacing", "Standardavstand"),
             Some(Density::Compact) => l.text("Compact", "Kompakt"),
-            Some(Density::Comfortable) => l.text("Comfortable", "Komfortabel"),
+            Some(Density::Comfortable) => l.text("Comfortable", "Behagelig"),
             Some(Density::Spacious) => l.text("Spacious", "Romslig"),
         };
         styles = styles.child(
@@ -1027,7 +1029,7 @@ impl Render for Picker {
                 .label(format!("{spacing} ↻"))
                 .accessibility_label(format!(
                     "{} · {spacing}",
-                    l.text("Change sidebar density", "Endre tetthet i sidefeltet")
+                    l.text("Change sidebar density", "Endre tetthet i sidepanelet")
                 ))
                 .on_click(cx.listener(|this, _, _, cx| {
                     let density = &mut this.draft.panels.layout.density;
@@ -1076,7 +1078,7 @@ impl Render for Picker {
             })
             .child(row(l.text("Note view", "Notatvisning"), modes))
             .child(row(l.text("Show", "Vis"), tools))
-            .child(row(l.text("Sidebar style", "Sidefeltstil"), styles))
+            .child(row(l.text("Sidebar style", "Sidepanelstil"), styles))
             .child(
                 h_flex()
                     .border_t_1()

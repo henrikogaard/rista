@@ -8,7 +8,7 @@ use std::path::Path;
 
 mod classes;
 mod panel;
-pub(crate) use panel::panel;
+pub(crate) use panel::{panel, preference_label};
 
 pub(crate) type Bindings = BTreeMap<String, Option<String>>;
 
@@ -23,50 +23,103 @@ pub(crate) struct Overrides {
 
 // Only fields on this list AND in the current Settings schema participate.
 // Keep the keymap separate: a null binding means explicitly unbound.
+// A name is the one on the settings page that changes the value.
 pub(crate) const FIELDS: &[(&str, &str, &str)] = &[
     ("appearance", "Appearance", "Utseende"),
     ("dark_theme", "Dark palette", "Mørk palett"),
     ("light_theme", "Light palette", "Lys palett"),
     ("enabled_style_snippets", "Style snippets", "Stilutdrag"),
-    ("editor_font_family", "Editor font", "Skrift i redigering"),
-    ("editor_font_size", "Editor size", "Skriftstørrelse"),
-    ("ui_font_size", "Interface size", "Grensesnittstørrelse"),
-    ("density", "Workspace density", "Tetthet"),
+    (
+        "editor_font_family",
+        "Source font",
+        "Skrifttype i kildevisning",
+    ),
+    (
+        "editor_font_size",
+        "Note text size",
+        "Tekststørrelse i notater",
+    ),
+    ("ui_font_size", "Interface size", "Størrelse på grensesnitt"),
+    ("density", "Workspace density", "Tetthet i arbeidsområdet"),
     ("typography", "Typography", "Typografi"),
-    ("column_width", "Column width", "Kolonnebredde"),
+    ("column_width", "Column width", "Spaltebredde"),
     ("focus_dimming", "Focus dimming", "Demping i fokusmodus"),
     ("readable_width", "Readable width", "Lesebredde"),
-    ("soft_wrap", "Wrap lines", "Linjebryting"),
+    ("soft_wrap", "Soft wrap", "Tekstbryting"),
     ("show_line_numbers", "Line numbers", "Linjenumre"),
-    ("tab_size", "Tab width", "Tabulatorbredde"),
+    ("tab_size", "Tab size", "Tabulatorbredde"),
     ("focus_mode", "Focus mode", "Fokusmodus"),
     ("typewriter_mode", "Typewriter mode", "Skrivemaskinmodus"),
     ("preview_follows_source", "Follow source", "Følg kilden"),
     ("properties_visibility", "Properties", "Egenskaper"),
-    ("graph_colors", "Graph colors", "Graffarger"),
-    ("local_graph_depth", "Graph depth", "Grafdybde"),
-    ("graph_hidden", "Graph filters", "Graffiltre"),
+    ("graph_colors", "Graph colours", "Graffarger"),
+    (
+        "local_graph_depth",
+        "Local graph depth",
+        "Dybde i lokal graf",
+    ),
+    ("graph_hidden", "Graph shows", "Grafen viser"),
     ("tree_sort", "File order", "Filrekkefølge"),
     ("folder_file_list", "Folder file list", "Filliste i mappe"),
-    ("show_other_files", "Show other files", "Vis andre filer"),
+    (
+        "show_other_files",
+        "Show non-Markdown files",
+        "Vis andre filer enn Markdown",
+    ),
     ("link_format", "Link format", "Lenkeformat"),
     ("user_ignore_filters", "Ignored paths", "Ignorerte stier"),
-    ("attachments_dir", "Attachments", "Vedlegg"),
-    ("templates_dir", "Templates", "Maler"),
+    ("attachments_dir", "Attachment folder", "Vedleggsmappe"),
+    ("templates_dir", "Template folder", "Malmappe"),
     ("folder_templates", "Folder templates", "Mappemaler"),
     ("period_templates", "Periodic templates", "Periodiske maler"),
-    ("unique_note_dir", "Unique notes", "Unike notater"),
-    ("unique_note_format", "Unique format", "Unikt format"),
-    ("daily_dir", "Daily notes", "Dagsnotater"),
-    ("daily_format", "Daily format", "Dagsformat"),
-    ("weekly_dir", "Weekly notes", "Ukenotater"),
-    ("weekly_format", "Weekly format", "Ukeformat"),
-    ("monthly_dir", "Monthly notes", "Månedsnotater"),
-    ("monthly_format", "Monthly format", "Månedsformat"),
-    ("quarterly_dir", "Quarterly notes", "Kvartalsnotater"),
-    ("quarterly_format", "Quarterly format", "Kvartalsformat"),
-    ("yearly_dir", "Yearly notes", "Årsnotater"),
-    ("yearly_format", "Yearly format", "Årsformat"),
+    (
+        "unique_note_dir",
+        "Unique note folder",
+        "Mappe for unike notater",
+    ),
+    (
+        "unique_note_format",
+        "Unique note format",
+        "Format for unike notater",
+    ),
+    ("daily_dir", "Daily note folder", "Mappe for dagsnotater"),
+    (
+        "daily_format",
+        "Daily note format",
+        "Format for dagsnotater",
+    ),
+    ("weekly_dir", "Weekly note folder", "Mappe for ukesnotater"),
+    (
+        "weekly_format",
+        "Weekly note format",
+        "Format for ukesnotater",
+    ),
+    (
+        "monthly_dir",
+        "Monthly note folder",
+        "Mappe for månedsnotater",
+    ),
+    (
+        "monthly_format",
+        "Monthly note format",
+        "Format for månedsnotater",
+    ),
+    (
+        "quarterly_dir",
+        "Quarterly note folder",
+        "Mappe for kvartalsnotater",
+    ),
+    (
+        "quarterly_format",
+        "Quarterly note format",
+        "Format for kvartalsnotater",
+    ),
+    ("yearly_dir", "Yearly note folder", "Mappe for årsnotater"),
+    (
+        "yearly_format",
+        "Yearly note format",
+        "Format for årsnotater",
+    ),
 ];
 
 impl Overrides {

@@ -23,6 +23,7 @@
 - **Note style** in **Vault preferences** follows the open note. Classes you have chosen but not saved stay with their note, and saving keeps your place in the text.
 - **Preview on note** in the **Theme gallery** keeps the gallery open, and the next theme you pick shows at once. **Stop preview** or Escape takes it off.
 - The scope for toolbars and panels is now called **Workspace window**.
+- With large text in a small window, Settings shows the names of its pages and settings in full, and every button is inside the window. **Transfer preferences** and **Vault preferences** use the same names as the other pages.
 - Fixed: a folder or date format still being typed in Settings was lost when the window closed, when Rísta quit, or when the vault or scope changed.
 
 ### iPhone, iPad and Android

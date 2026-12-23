@@ -327,6 +327,7 @@ impl Browser {
         };
         h_flex()
             .flex_none()
+            .max_w_full()
             .flex_wrap()
             .gap_x_3()
             .gap_y_1()

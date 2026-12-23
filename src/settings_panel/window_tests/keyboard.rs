@@ -229,3 +229,30 @@ fn the_keyboard_goes_from_a_note_to_a_setting_and_back(cx: &mut TestAppContext) 
     assert_eq!(focused(open.window, cx), note);
     assert_ne!(lines(cx), before, "closing keeps what was chosen");
 }
+
+#[gpui_kit::test]
+fn a_shortcut_is_named_by_the_keys_it_shows(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Work");
+    start(&Settings::default(), cx);
+    let shown = Open::new(&root, cx).settings(None, cx);
+    let window = shown.0.window;
+    cx.simulate_window_resize(window, size(px(940.), px(6000.)));
+    let page = Target::Category(Category::Shortcuts);
+    shown.update(cx, |view, window, cx| view.navigate(Some(page), window, cx));
+    frames(window, cx);
+    let mut bound = 0;
+    for spec in crate::hotkeys::commands() {
+        if !Target::Shortcut(spec).available(&Settings::default()) {
+            continue;
+        }
+        let keys = cx.read(|cx| crate::hotkeys::shortcut_for(cx, Some(&root), spec.id));
+        let keys = keys.map(|keys| crate::settings_panel::key_label(&keys));
+        bound += usize::from(keys.is_some());
+        let keys = keys.unwrap_or("Unbound".into());
+        assert!(!keys.contains("secondary"));
+        let name = format!("binding:{} · {keys}", spec.label(Language::English));
+        let mut drawn = VisualTestContext::from_window(window, cx);
+        assert!(drawn.debug_bounds(name.clone().leak()).is_some(), "{name}");
+    }
+    assert!(bound > 20);
+}

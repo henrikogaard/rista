@@ -13,6 +13,7 @@ use catalog::{Scope, Setting};
 use navigation::{search_prompt, Navigation};
 use preview::{Preview, Refresh};
 
+use crate::accessibility::segment_ring;
 use crate::app::Workspace;
 use crate::dialogs::AlertExt;
 use crate::hotkeys::{self, CommandSpec, HotkeyNotice};
@@ -24,7 +25,7 @@ use crate::settings::{
 use crate::spellcheck;
 use crate::theme;
 use crate::windows::{in_workspace, subscribe_here, WindowManager};
-use crate::workspace_design::TypeScale as _;
+use crate::workspace_design::{beside, TypeScale as _};
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -977,10 +978,11 @@ impl SettingsView {
             )
             .child(current_label);
         if !single {
+            let keys = current.as_deref().map(key_label);
             let name = format!(
                 "{} · {}",
                 spec.label(language),
-                current.as_deref().unwrap_or(unbound)
+                keys.as_deref().unwrap_or(unbound)
             );
             let colors = cx.theme().colors;
             heading = heading.child(
@@ -994,6 +996,7 @@ impl SettingsView {
             );
             let summary = div()
                 .id(SharedString::from(format!("binding-{id}")))
+                .debug_selector(|| format!("binding:{name}"))
                 .named_action(name, colors.ring)
                 .aria_expanded(expanded)
                 .rounded_md()
@@ -1237,7 +1240,7 @@ impl SettingsView {
                         .aria_label(format!("{label} · {text}"))
                         .tab_index(0)
                         .when(density == settings.density, |tab| tab.font_semibold())
-                        .focus_visible(move |style| style.border_2().border_color(ring))
+                        .focus_visible(segment_ring(ring))
                 }))
                 .on_click(cx.listener(move |this, &ix: &usize, window, cx| {
                     this.update_setting(cx, |s| s.density = choices[ix].0, window);
@@ -1308,12 +1311,12 @@ impl SettingsView {
                         .track_focus(&self.spell_system_focus)
                         .tab_index(0)
                         .when(!choosing, |tab| tab.font_semibold())
-                        .focus_visible(move |s| s.border_2().border_color(ring)),
+                        .focus_visible(segment_ring(ring)),
                     Tab::new()
                         .label(language.text("Choose languages", "Velg språk"))
                         .tab_index(0)
                         .when(choosing, |tab| tab.font_semibold())
-                        .focus_visible(move |s| s.border_2().border_color(ring)),
+                        .focus_visible(segment_ring(ring)),
                 ])
                 .on_click(cx.listener(move |this, &index, window, cx| {
                     this.choosing_spell_languages = index == 1;
@@ -1442,45 +1445,35 @@ impl SettingsView {
         }
     }
 
-    fn row(_cx: &App, label: impl IntoElement, control: impl IntoElement) -> gpui_kit::Div {
-        h_flex()
-            .w_full()
-            .min_h(px(28.))
-            .flex_wrap()
-            .gap_2()
-            .items_center()
-            .justify_between()
-            .child(div().flex_1().min_w(px(100.)).text_label().child(label))
-            .child(div().flex_none().child(control))
+    fn row(_cx: &App, label: impl Into<SharedString>, control: impl IntoElement) -> gpui_kit::Div {
+        let label = label.into();
+        let name = div()
+            .debug_selector(|| format!("row:{label}"))
+            .text_label()
+            .child(label);
+        beside(name, control).min_h(px(28.))
     }
 
     /// A row whose name needs a sentence of explanation under it.
     fn described(
         cx: &App,
-        label: impl IntoElement,
+        label: impl Into<SharedString>,
         hint: impl IntoElement,
         control: impl IntoElement,
     ) -> gpui_kit::Div {
-        h_flex()
-            .w_full()
-            .min_h(px(28.))
-            .gap_4()
-            .items_center()
-            .justify_between()
+        let label = label.into();
+        let text = v_flex()
+            .debug_selector(|| format!("text:{label}"))
+            .flex_basis(rems(12.))
+            .gap_0p5()
+            .child(div().text_label().child(label))
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_w(px(100.))
-                    .gap_0p5()
-                    .child(div().text_label().child(label))
-                    .child(
-                        div()
-                            .text_caption()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(hint),
-                    ),
-            )
-            .child(div().flex_none().child(control))
+                div()
+                    .text_caption()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(hint),
+            );
+        beside(text, control).min_h(px(28.)).gap_x_4()
     }
 
     /// A page that is too large to sit among the other rows opens in place.
@@ -1662,7 +1655,12 @@ impl SettingsView {
         }
         v_flex()
             .gap_1p5()
-            .child(div().text_label().child(label))
+            .child(
+                div()
+                    .debug_selector(|| format!("row:{label}"))
+                    .text_label()
+                    .child(label),
+            )
             .child(grid)
     }
 
@@ -1684,7 +1682,7 @@ impl SettingsView {
             .w_full()
             .gap_2()
             .items_center()
-            .child(div().w(px(104.)).flex_none().text_label().child(name))
+            .child(Self::note_name().text_label().child(name))
             .child(
                 div()
                     .flex_1()
@@ -1700,6 +1698,7 @@ impl SettingsView {
             .child(
                 div()
                     .id(("filename-example", id as usize))
+                    .debug_selector(|| format!("example:{name}"))
                     .role(Role::Label)
                     .aria_label(format!("{} · {example}", format.0))
                     .w(px(128.))
@@ -1709,6 +1708,11 @@ impl SettingsView {
                     .text_color(cx.theme().muted_foreground)
                     .child(example),
             )
+    }
+
+    /// The first column gives way before the fields and the example do.
+    fn note_name() -> gpui_kit::Div {
+        div().w(px(104.)).min_w(rems(5.))
     }
 
     fn note_columns(language: Language, cx: &App) -> gpui_kit::Div {
@@ -1721,7 +1725,7 @@ impl SettingsView {
         h_flex()
             .w_full()
             .gap_2()
-            .child(div().w(px(104.)).flex_none())
+            .child(Self::note_name())
             .child(heading(language.text("Folder", "Mappe")))
             .child(heading(language.text("File name", "Filnavn")))
             .child(
@@ -1764,9 +1768,10 @@ impl SettingsView {
         let ring = cx.theme().ring;
         let choice = |label: &'static str| {
             Tab::new()
+                .debug_selector(|| format!("choice:{label}"))
                 .label(label)
                 .tab_index(0)
-                .focus_visible(move |s| s.border_2().border_color(ring))
+                .focus_visible(segment_ring(ring))
         };
         let defaults = Settings::default();
         let language = settings.language;
@@ -1923,6 +1928,7 @@ impl SettingsView {
                             "Rediger fargene her, eller lag en JSON-kopi, last inn temaer på nytt og velg den over.",
                         ),
                         h_flex()
+                            .flex_wrap()
                             .gap_1()
                             .child(theme::studio::entry(cx.weak_entity(), settings.language))
                             .child(
@@ -1997,6 +2003,7 @@ impl SettingsView {
                             .items_center()
                             .child(
                                 v_flex()
+                                    .debug_selector(|| format!("text:{label}"))
                                     .flex_1()
                                     .min_w_0()
                                     .gap_0p5()
@@ -2483,7 +2490,7 @@ impl SettingsView {
                             };
                         }, window))))),
                 Setting::Depth => v_flex().gap_2()
-                .child(Self::row(cx, settings.language.text("Local depth", "Lokal dybde"),
+                .child(Self::row(cx, label,
                     TabBar::new("local-graph-depth").segmented()
                         .selected_index(settings.local_graph_depth.saturating_sub(1))
                         .children([choice("1"), choice("2"), choice("3")])
@@ -2513,7 +2520,13 @@ impl SettingsView {
                     // stands over them.
                     v_flex()
                         .gap_1()
-                        .child(div().min_h(px(24.)).text_label().child(label))
+                        .child(
+                            div()
+                                .debug_selector(|| format!("row:{label}"))
+                                .min_h(px(24.))
+                                .text_label()
+                                .child(label),
+                        )
                         .child(show(
                             "graph-shows-orphans",
                             language.text("Notes without links", "Notater uten lenker"),
@@ -2752,6 +2765,11 @@ impl SettingsView {
                             ),
                     )
                 });
+            // Without a vault there is none to name.
+            if scope == Scope::Vault && !vault_open {
+                rows = rows.child(block);
+                continue;
+            }
             let heading = scope.label(language, editing_vault);
             if show_headings && previous_scope != Some(heading) {
                 rows = rows.child(
@@ -2765,6 +2783,7 @@ impl SettingsView {
                             crate::workspace_design::Metrics::get(cx)
                                 .section(heading, cx)
                                 .id(("settings-scope-heading", id as usize))
+                                .debug_selector(|| format!("heading:{heading}"))
                                 .role(Role::Heading)
                                 .aria_label(heading)
                                 .text_color(cx.theme().foreground)

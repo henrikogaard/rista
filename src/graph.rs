@@ -767,7 +767,7 @@ impl GraphView {
             Tab::new()
                 .label(label)
                 .tab_index(0)
-                .focus_visible(move |s| s.border_2().border_color(ring))
+                .focus_visible(crate::accessibility::segment_ring(ring))
         };
         let line = |label: String, control: AnyElement| {
             h_flex()

@@ -1,7 +1,7 @@
 //! Panel navigation never reconstructs an editor session or starts a tool.
 use super::*;
 use crate::panel_layout::{Group, Row, Step};
-use crate::workspace_design::Density;
+use crate::workspace_design::{beside, Density};
 use gpui_kit::base::{resize_handle, HandleEdge};
 use gpui_kit::component::switch::Switch;
 
@@ -557,13 +557,8 @@ impl Workspace {
             )
         };
         let line = |name: &'static str, control: AnyElement| {
-            h_flex()
-                .w_full()
-                .min_h(ui.target)
-                .gap_2()
-                .items_center()
-                .child(div().flex_1().min_w_0().child(name))
-                .child(control)
+            let text = div().debug_selector(|| format!("row:{name}")).child(name);
+            beside(text, control).min_h(ui.target)
         };
         let mut body = v_flex()
             .w_full()
@@ -703,7 +698,7 @@ impl Workspace {
                         (self.tr("Follow workspace", "Følg arbeidsområdet"), None),
                         (self.tr("Compact", "Kompakt"), Some(Density::Compact)),
                         (
-                            self.tr("Comfortable", "Komfortabel"),
+                            self.tr("Comfortable", "Behagelig"),
                             Some(Density::Comfortable),
                         ),
                         (self.tr("Spacious", "Romslig"), Some(Density::Spacious)),

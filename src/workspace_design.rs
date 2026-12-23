@@ -75,6 +75,21 @@ pub(crate) trait TypeScale: Styled + Sized {
 
 impl<T: Styled> TypeScale for T {}
 
+/// Text and the control it is about, at the end of the same line. The control
+/// moves below when there is no room for both. Text that is a name asks for
+/// one whole line, so it never breaks inside a word to make room. A sentence
+/// may use several, and has a `flex_basis` for the narrowest it gets.
+pub(crate) fn beside(text: Div, control: impl IntoElement) -> Div {
+    h_flex()
+        .w_full()
+        .flex_wrap()
+        .gap_2()
+        .items_center()
+        .justify_between()
+        .child(text.flex_grow(1.).min_w_0().max_w_full())
+        .child(div().flex_none().max_w_full().child(control))
+}
+
 /// The part of the window inside its frame. On Linux `viewport_size` also
 /// counts the shadow and the border that the window draws around itself.
 pub(crate) fn content_bounds(window: &Window) -> Bounds<Pixels> {

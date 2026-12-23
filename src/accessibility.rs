@@ -74,3 +74,10 @@ pub trait ActionExt: StatefulInteractiveElement + Styled + Sized {
 }
 
 impl<T: StatefulInteractiveElement + Styled> ActionExt for T {}
+
+/// The ring of the choice that has the keyboard, in a segmented control. A
+/// border takes room of its own, and the choices beside it would move. The
+/// padding, none otherwise, gives the same room back.
+pub(crate) fn segment_ring(ring: Hsla) -> impl Fn(StyleRefinement) -> StyleRefinement {
+    move |style| style.border_2().border_color(ring).p(px(-2.))
+}
