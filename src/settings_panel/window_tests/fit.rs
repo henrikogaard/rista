@@ -434,6 +434,14 @@ fn the_keyboard_brings_every_control_into_sight(cx: &mut TestAppContext) {
 /// The palettes, and the snippets, are taller than the page they are on.
 #[gpui_kit::test]
 fn the_keyboard_brings_a_part_of_a_setting_into_sight(cx: &mut TestAppContext) {
+    // Rísta reads the folder on a thread of its own when it starts, so the
+    // snippets are there before that.
+    let snippets = crate::style_snippets::snippets_dir();
+    std::fs::create_dir_all(&snippets).unwrap();
+    for id in 0..12 {
+        let snippet = r#"{"typography":{"line_height":1.6}}"#;
+        std::fs::write(snippets.join(format!("style-{id}.json")), snippet).unwrap();
+    }
     let (_folder, shown) = open(Language::English, LARGEST, cx);
     cx.update(|cx| {
         // Twice as many palettes, and some snippets.
@@ -445,12 +453,6 @@ fn the_keyboard_brings_a_part_of_a_setting_into_sight(cx: &mut TestAppContext) {
             let mut theme = (*theme).clone();
             theme.name = name.into();
             catalog.themes.push(theme.into());
-        }
-        let snippets = crate::style_snippets::snippets_dir();
-        std::fs::create_dir_all(&snippets).unwrap();
-        for id in 0..12 {
-            let snippet = r#"{"typography":{"line_height":1.6}}"#;
-            std::fs::write(snippets.join(format!("style-{id}.json")), snippet).unwrap();
         }
         let snippets = crate::style_snippets::scan(&snippets);
         cx.set_global(crate::style_snippets::StyleSnippetCatalog::new(snippets));
@@ -468,7 +470,8 @@ fn the_keyboard_brings_a_part_of_a_setting_into_sight(cx: &mut TestAppContext) {
         Target::Setting(Setting::Snippets),
     ] {
         shown.page(page, cx);
-        assert!(shown.follows_the_keyboard(page.label(Language::English), cx));
+        let title = page.label(Language::English);
+        assert!(shown.follows_the_keyboard(title, cx), "{title}");
     }
 }
 
@@ -690,7 +693,10 @@ fn a_switch_has_its_ring_on_or_off(cx: &mut TestAppContext) {
                     .count();
                 cx.simulate_keystrokes(shown.0.window, "tab");
             }
-            assert_eq!(reached, before.len(), "{title}: {before:?}");
+            // Without spell checking its switch is dimmed, and Tab goes past.
+            let dimmed = page == Category::Editor && !crate::spellcheck::is_supported();
+            let stops = before.len() - usize::from(dimmed);
+            assert_eq!(reached, stops, "{title}: {before:?}");
         }
     }
 }
