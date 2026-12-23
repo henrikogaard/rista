@@ -328,6 +328,8 @@ fn writing_at_several_places_keeps_the_line_breaks_of_a_note_from_windows(cx: &m
     for (note, first) in [
         ("a1\n  b\n    c\n", "right right"),
         ("f()\ngh\nij\n", "right right"),
+        // The lines below are shorter, and one is empty.
+        ("a long line\nab\n\n", "end"),
     ] {
         twins.run(note, 1, &[Keys(first), add, Keys("enter"), mark], cx);
         written_at(3, &twins, cx);
