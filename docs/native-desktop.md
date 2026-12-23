@@ -190,7 +190,7 @@ text field gives it focus but no insertion point. In the UI Automation tree
 some lists, status texts and **Quick open** rows have no name, and the chosen
 page in Settings is not marked as selected.
 
-No desktop has seen the fixes in this list yet.
+Neither of these two desktops has seen the fixes in this list yet.
 
 ### Not checked on either desktop
 
