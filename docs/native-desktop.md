@@ -18,7 +18,7 @@ release that does names each package in its notes.
 | Ubuntu 24.04.5 x86_64, XFCE X11, software rendering | [Check of the package from main](#check-of-the-packages-from-main) at `e564dcc`: install, use, Norwegian input, conflicts, links, 125% and 150% scale, installing over itself and removal. | A package with the fixes from that check, a graphics card, Orca |
 | Ubuntu 24.04.5 x86_64, GNOME X11, Mesa lavapipe | [Earlier Linux report at `20c3b02`](https://github.com/henrikogaard/rista/issues/329#issuecomment-6203148076) covers launch, desktop entry, Ctrl shortcuts, notes, boards and preview. | The current package |
 | Debian 12 x86_64 and ARM64 | The same report records builds, clippy and 356 tests. | Current package and interactive checks on each architecture |
-| Windows 11 LTSC x64, build 26100, software rendering | [Check of the package from main](#check-of-the-packages-from-main) at `e564dcc`: install, use, Norwegian input, conflicts, links, file handlers, 125% scale, installing over itself and removal. | A package with the fixes from that check, a graphics card, 150% scale, Narrator, the unknown publisher warning |
+| Windows 11 LTSC x64, build 26100, software rendering | [Check of the package from main](#check-of-the-packages-from-main) at `e564dcc`: install, use, Norwegian input, conflicts, links, file handlers, 125% scale, installing over itself and removal. [Check after the fixes](#windows-after-the-fixes) at `c3c9388`. | A graphics card, 150% scale, Narrator, the unknown publisher warning |
 
 Wayland, high DPI, Windows on ARM, network shares and other distributions
 remain unqualified. A headless CI result alone cannot verify a desktop.
@@ -190,7 +190,38 @@ text field gives it focus but no insertion point. In the UI Automation tree
 some lists, status texts and **Quick open** rows have no name, and the chosen
 page in Settings is not marked as selected.
 
-Neither of these two desktops has seen the fixes in this list yet.
+#### Windows after the fixes
+
+Late on 23 December 2026 the Windows package from
+[run 51426314646](https://github.com/henrikogaard/rista/actions/runs/51426314646),
+built from
+[`c3c9388`](https://github.com/henrikogaard/rista/commit/c3c9388da639771be66b85eaf027ca570511d380)
+on the branch with the fixes, was used on the same Windows desktop. Its
+SHA-256 is `cf79061b4ca2ab2f0c3c648d51eafd1c1e62f99969a6af2133454365708c1423`,
+and that of the installed executable is
+`b24989da2c4dd6ffb5e2236e59a0afb61fc45bc9e90d1df8b68f55ff13bf1540`.
+
+**Passed:** the fixes in the list above, apart from what applies only to
+Ubuntu. Wide pictures in Preview, Settings with the keyboard, and text that
+used to stop the Markdown parser passed as well. Installing the package over
+itself and removing it left 366 files unchanged by SHA-256.
+
+**Seen, and left as they are.** The same code is in `e564dcc`:
+
+- If another program changes the row of an open table cell, and you quit in
+  the moment after Rísta has read the file, the app closes before you can read
+  that your text was not saved. The other program's text is intact.
+- A click on the very first letter in the first column of a table can open the
+  row's menu instead of the cell.
+- The sidebar grows with the window until the next start.
+- In Settings, the name of the page you left stays bright until the pointer
+  moves.
+
+**Not checked:** the toolbar of a database in a narrow pane, and pasting LF
+lines at several insertion points in a CRLF note.
+
+**Ubuntu has not seen the fixes yet.** The host of the test desktop stopped
+answering before that part began.
 
 ### Not checked on either desktop
 
