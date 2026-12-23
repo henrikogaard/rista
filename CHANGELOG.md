@@ -5,7 +5,7 @@
 ### Your text is safe
 
 - Fixed: in Live, typing could overwrite other text in the note after a sync service or another program had changed the open file. Rísta wrote the paragraph back where it used to be. This was also in 0.6.0 and 0.7.0. If a note lost text this way, open **Page history** and restore the version before it.
-- Fixed: Rísta stopped when a note had code without a closing fence in a list item right above another kind of list, for example while you wrote it. A list right under a `---` at the top of a note could do the same. This was also in 0.6.0 and 0.7.0.
+- Fixed: Rísta stopped when a note had code without a closing fence in a list item right above another kind of list, for example while you wrote it. Writing a list or a quote right under a `---`, and opening a note with a link definition right above one, could do the same. This was also in 0.6.0 and 0.7.0. If the Markdown parser stops at some other text, the note opens and can be edited, and Preview says that it can't show it.
 - The insertion point and the selection follow their text when the open note is reloaded, and the page no longer jumps to the top. The text in view can still move when lines were added above it.
 - They also follow their text when you rename a tag, a note or a folder, replace text in the vault or tick a task elsewhere. Before, what you typed after renaming a tag could end up in the note's hidden properties, and after undoing a ticked task it went into the task's box.
 - Fixed: `=`, `%`, `$` and `~` typed after a space in Source and Split left one more of the same sign at the end of the line, so `50 % av x = 1` was saved with `=%` after it. Only brackets, `"` and `` ` `` get their end by themselves now, and never in front of a word. Quotes and code in brackets, as in `print(f"{x}")`, leave nothing after them either. This is the same in Live, in Vim mode and on board cards. In Source and Split, every one of these signs still goes around selected text.
@@ -24,7 +24,7 @@
 - Fixed: a tag in quotes was listed as `##work` beside `#work`, and a click on it found nothing. It is the same tag.
 - Fixed: in Live, Escape in the title above a note did not cancel, and the next click renamed the file. Escape puts the old title back.
 - Fixed: a word after `^` in the middle of a line, and a `^2` that ended a line in a formula, were missing in Live and Preview. Only a block ID at the end of a line of text is hidden.
-- Fixed: after a code block that starts on a list item's line, Preview showed links and tags as plain text, and **Copy link to block** gave a link to the wrong block. The ID is no longer written inside a code block or a formula.
+- Fixed: after a code block that starts on a list item's line, Preview showed links and tags as plain text, and **Copy link to block** gave a link to the wrong block. The ID is no longer written inside a fenced code block or a formula.
 - **Extract this heading** leaves the blank lines above the next heading, and the new note no longer ends with an extra one.
 - **Saving paused** goes away once you have chosen a version. When a `rista:` link asks to add text to a note, you see the text before you agree, and the question comes in front of your other windows.
 
@@ -56,8 +56,8 @@
 - Windows: a terminal tab with Git Bash or cmd.exe starts, in the vault. Agents installed with npm start. The terminal uses Consolas by default.
 - Windows: publishing also stops when text names the vault's own folder in quotes or brackets, as on a Mac. Web page names for notes in folders are the same on every system.
 - Windows: Rísta has its icon and name in the Start menu, the taskbar, **Open with** and **Installed apps**, and Markdown files that open with it have its icon. **Open in default app** works for pictures, and a new window no longer begins above the screen.
-- Linux and Windows: when a link or a note from the file manager starts Rísta, your tabs and the window's size come back first, and the note opens beside them. Before, they were forgotten. On Windows the window's place comes back too. On Linux the window manager chooses it.
-- Linux: when the system can't show a file dialog, Rísta says so and names what is missing. Before, **Open folder**, **Save as** and every other choice of a file or folder did nothing. The package now recommends a file chooser.
+- Linux and Windows: when a link or a note from the file manager starts Rísta, your tabs and the window's size come back first, and the note opens beside them. Before, they were forgotten. On Windows the window's place comes back too, but with displays of different scale it can open on the first one. On Linux the window manager chooses it.
+- Linux: when the system can't show a file dialog, Rísta says so and names what is missing. Before, **Open folder**, **Save as** and most other choices of a file or folder did nothing. The package now recommends a file chooser.
 - Linux: every window has Rísta's icon, for desktops that take it from the window.
 - The Linux package says how much space it needs, and removing Rísta on Windows leaves no empty registry keys.
 - Mac: `à`, `è` and other letters that start with a dead key can be typed in Source and Split. The key wrote a pair of backticks. On Windows and Linux, a dead key such as `~` or `¨` followed by space writes its sign once.

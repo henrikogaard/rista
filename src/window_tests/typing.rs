@@ -180,6 +180,53 @@ fn a_list_being_written_does_not_stop_the_app(cx: &mut TestAppContext) {
     });
 }
 
+/// The preview reads what is added at the end of a note by itself, and a
+/// `---` that comes first there begins no properties.
+#[gpui_kit::test]
+fn a_list_under_a_line_does_not_stop_the_preview(cx: &mut TestAppContext) {
+    for note in ["Intro", "---\nstatus: draft\n---\n\nIntro"] {
+        let (_folder, root) = vault(note);
+        start(&in_view(ViewMode::Split), cx);
+        let open = Open::new(&root, cx);
+        open.update(cx, |_, window, cx| {
+            open.doc.update(cx, |doc, cx| {
+                doc.jump_to_line(note.lines().count(), window, cx)
+            })
+        });
+        let last = "\n\n---\n\n- one\n\n---\n\n> two";
+        for keys in [
+            "end enter enter - - -",
+            "enter enter - space",
+            "o n e",
+            "enter enter enter - - -",
+            "enter enter >",
+            "space t w o",
+        ] {
+            cx.simulate_keystrokes(open.record.window, keys);
+            open.doc.update(cx, |doc, cx| doc.sync_preview(cx));
+            draw(&open, cx);
+        }
+        assert_eq!(open.text(cx), format!("{note}{last}"));
+    }
+}
+
+/// The parser panics on this one. The note opens and can be changed.
+#[gpui_kit::test]
+fn a_note_the_parser_cannot_read_opens(cx: &mut TestAppContext) {
+    let note = "[a]: /b\n---\nText\n---";
+    for view in [ViewMode::Live, ViewMode::Preview, ViewMode::Split] {
+        let (_folder, root) = vault(note);
+        start(&in_view(view), cx);
+        let open = Open::new(&root, cx);
+        draw(&open, cx);
+        assert_eq!(open.text(cx), note);
+        if view == ViewMode::Live {
+            let shown = crate::live_editor::parse_live_document(note).blocks;
+            assert_eq!(shown[0].source, note);
+        }
+    }
+}
+
 #[gpui_kit::test]
 fn a_bracket_or_quote_that_opens_gets_its_end(cx: &mut TestAppContext) {
     in_views(cx, |open, view, cx| {

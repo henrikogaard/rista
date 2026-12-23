@@ -324,7 +324,19 @@ pub fn parse_live_document(raw: &str) -> LiveDocument {
         }
         line
     };
-    if let Ok(mdast::Node::Root(root)) = crate::markdown_tree::to_mdast(body, &options) {
+    let tree = crate::markdown_tree::to_mdast(body, &options);
+    if tree.is_err() && !body.trim().is_empty() {
+        // The parser can't read the note, but its text is there to edit.
+        let start = body_start + body.len() - body.trim_start().len();
+        let source = body.trim().to_string();
+        blocks.push(LiveBlock {
+            kind: BlockKind::Paragraph,
+            range: start..start + source.len(),
+            start_line: line_at(start),
+            source,
+        });
+    }
+    if let Ok(mdast::Node::Root(root)) = tree {
         for child in root.children {
             let Some(pos) = child.position() else {
                 continue;

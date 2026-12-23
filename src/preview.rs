@@ -208,11 +208,6 @@ pub fn styled_text_view(
     ctx: Option<&PreviewCtx>,
     cx: &App,
 ) -> gpui_kit::base::TextView {
-    let markdown = markdown.into();
-    let markdown = match crate::markdown_tree::needs_end(&markdown) {
-        true => format!("{markdown}\n").into(),
-        false => markdown,
-    };
     if let Some(ctx) = ctx {
         gpui_kit::base::TextView::markdown(id, markdown)
             .style(text_style(ctx, cx))
@@ -572,9 +567,6 @@ pub(crate) fn preprocess_with_images(
         out.push_str("```\n");
     }
     line_offsets.push(out.len());
-    if crate::markdown_tree::needs_end(&out) {
-        out.push('\n');
-    }
     (out, line_offsets, images)
 }
 
