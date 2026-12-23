@@ -823,7 +823,7 @@ fn a_note_from_windows_keeps_its_line_breaks_when_a_part_becomes_a_note(cx: &mut
     assert_eq!(crlf(&unix(&left)), left);
     assert_eq!(
         std::fs::read_to_string(root.join("New.md")).unwrap(),
-        "Two [x][ref].\r\n\r\n[ref]: https://example.invalid"
+        "Two [x][ref].\r\n\r\n[ref]: https://example.invalid\r\n"
     );
 }
 

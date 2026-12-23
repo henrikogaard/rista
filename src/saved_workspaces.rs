@@ -410,7 +410,7 @@ impl Workspace {
             return;
         }
         if self.save_all(cx).is_err() {
-            self.note_problem(
+            self.note_unsaved(
                 self.tr(
                     "Could not save before switching layouts. Your changes are still open.",
                     "Kunne ikke lagre før bytte av oppsett. Endringene dine er fortsatt åpne.",

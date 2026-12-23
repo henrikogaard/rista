@@ -38,8 +38,14 @@ pub struct Dashboard {
     pub layout: Layout,
     pub sort: Sort,
     pub pinned: Vec<String>,
+    #[serde(deserialize_with = "bare_tag")]
     pub tag: String,
     pub status: String,
+}
+
+/// Earlier versions saved the tag of `tags: ["#work"]` with its sign.
+fn bare_tag<'de, D: serde::Deserializer<'de>>(saved: D) -> Result<String, D::Error> {
+    String::deserialize(saved).map(|tag| tag.trim_start_matches('#').to_owned())
 }
 
 #[derive(Clone, Default)]
@@ -85,28 +91,11 @@ impl Metadata {
         } else {
             description.chars().take(180).collect()
         };
-        let tags = props
-            .iter()
-            .find(|(k, _)| k == "tags")
-            .map(|(_, v)| match v {
-                serde_yaml::Value::Sequence(values) => values
-                    .iter()
-                    .filter_map(|v| v.as_str())
-                    .map(str::to_string)
-                    .collect(),
-                serde_yaml::Value::String(value) => value
-                    .split(',')
-                    .map(str::trim)
-                    .map(str::to_string)
-                    .collect(),
-                _ => Vec::new(),
-            })
-            .unwrap_or_default();
         Self {
             title,
             description,
             icon: (!icon.is_empty()).then_some(icon),
-            tags,
+            tags: crate::properties::property_tags(&props),
             status: text("status"),
         }
     }
@@ -527,6 +516,23 @@ mod tests {
         config.status = "Done".into();
         assert!(!metadata.matches("", &config));
         assert_eq!(dashboard("# plain").layout, Layout::Cards);
+    }
+
+    #[test]
+    fn a_filter_saved_with_the_sign_of_its_tag_still_finds_the_notes() {
+        let raw = "---\ndashboard:\n  tag: '#work'\n---\n";
+        let saved = dashboard(raw);
+        let card = Metadata::parse("---\ntags: [\"#work\"]\n---\n", "Note");
+        assert!(card.matches("", &saved));
+        assert!(!Metadata::parse("Text.", "Note").matches("", &saved));
+        // The page can still be sorted, and the filter taken off.
+        let mut config = saved.clone();
+        config.sort = Sort::Type;
+        let yaml = shared_body(raw, &saved, &config).unwrap();
+        assert_eq!(dashboard(&format!("---\n{yaml}---\n")), config);
+        config.tag.clear();
+        let yaml = shared_body(raw, &saved, &config).unwrap();
+        assert_eq!(dashboard(&format!("---\n{yaml}---\n")), config);
     }
 
     #[test]

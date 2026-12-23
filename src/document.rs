@@ -176,6 +176,15 @@ pub enum DocumentEvent {
 
 impl EventEmitter<DocumentEvent> for Document {}
 
+/// What was typed in a table or database cell of a note.
+pub(crate) struct UnsavedCell {
+    typed: String,
+    /// The database it was typed in. A table in the note has none.
+    pub(crate) database: Option<EntityId>,
+    /// The note with it in, when nothing else in the note was unsaved.
+    alone: Option<SharedString>,
+}
+
 pub struct Document {
     /// Empty only for an in-memory note before its first successful save.
     /// Never use a suggested filename as a filesystem identity.
@@ -208,6 +217,10 @@ pub struct Document {
     pub conflict: bool,
     pub(crate) file_state: Option<FileState>,
     pub(crate) draft_failed: bool,
+    /// The cell last written in this note, until the note is saved.
+    pub(crate) unsaved_cell: Option<UnsavedCell>,
+    /// An edit was blocked, and waits for the person to save it.
+    pub(crate) held: bool,
     checkpoint: Option<PathBuf>,
     disk_bytes: Option<Vec<u8>>,
     /// Stamp (mtime, size) of the bytes last seen on disk — lets
@@ -504,6 +517,8 @@ impl Document {
             conflict: false,
             file_state: None,
             draft_failed: false,
+            unsaved_cell: None,
+            held: false,
             checkpoint: None,
             disk_bytes,
             disk_stamp,
@@ -2035,7 +2050,32 @@ impl Document {
         self.conflict = false;
         self.file_state = None;
         self.draft_failed = false;
+        self.unsaved_cell = None;
+        self.held = false;
         self.checkpoint = None;
+    }
+
+    /// Remembers what was typed in a cell. `before` is the note without it.
+    pub(crate) fn cell_written(
+        &mut self,
+        typed: &str,
+        database: Option<EntityId>,
+        before: &str,
+        cx: &App,
+    ) {
+        let alone = self.disk_bytes.as_deref() == Some(before.as_bytes());
+        self.unsaved_cell = Some(UnsavedCell {
+            typed: typed.to_owned(),
+            database,
+            alone: alone.then(|| self.editor.read(cx).value()),
+        });
+    }
+
+    /// What was typed in a cell, when that is all that is not saved.
+    pub(crate) fn only_cell(&self, cx: &App) -> Option<&str> {
+        let cell = self.unsaved_cell.as_ref()?;
+        let alone = cell.alone.as_ref() == Some(&self.editor.read(cx).value());
+        (alone && !cell.typed.is_empty()).then_some(&cell.typed)
     }
 
     pub(crate) fn preserve_draft(&mut self, cx: &mut Context<Self>) -> io::Result<()> {
@@ -2854,8 +2894,9 @@ impl Document {
                 // A provider can briefly roll back to the baseline en route to
                 // another version. Require an explicit save after a blocked edit.
                 if self.conflict {
+                    let cell = self.unsaved_cell.take();
                     self.clear_block();
-                    self.dirty = true;
+                    (self.unsaved_cell, self.held, self.dirty) = (cell, true, true);
                     cx.emit(DocumentEvent::Changed);
                     cx.notify();
                 }
@@ -4746,8 +4787,8 @@ fn note_title(path: &Path) -> String {
 }
 
 /// The `id` of a line's trailing ` ^id` block marker (or of a lone
-/// `^id` line) — the same convention block-ref completion reads.
-fn trailing_block_id(line: &str) -> Option<&str> {
+/// `^id` line). A `^` anywhere else in a line is text.
+pub(crate) fn trailing_block_id(line: &str) -> Option<&str> {
     let t = line.trim_end();
     let pos = t.rfind('^')?;
     let id = &t[pos + 1..];
@@ -4755,8 +4796,140 @@ fn trailing_block_id(line: &str) -> Option<&str> {
         && id
             .chars()
             .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
-        && (pos == 0 || t.as_bytes()[pos - 1] == b' ');
+        && (t[..pos].trim().is_empty() || t[..pos].ends_with(' '));
     valid.then_some(id)
+}
+
+/// Code, or a formula over several lines, and the line it begins on.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Literal {
+    Code(usize),
+    Formula(usize),
+}
+
+/// The lines where a `^2` at the end is text and no block id. Code is what the
+/// Markdown parser says it is, also in quotes and lists. A formula ends at the
+/// first line that ends with `$$`, which can have an id: `$$ ^id`. Nothing is
+/// parsed here, as an embedded block asks for this each time it is drawn.
+pub(crate) fn literal_lines(lines: &[&str]) -> Vec<Option<Literal>> {
+    let mut found = vec![None; lines.len()];
+    let mut fences = crate::properties::FenceTracker::default();
+    // Where the code and the formula that are open began.
+    let (mut code, mut formula) = (None::<usize>, None::<(usize, usize, usize)>);
+    // The quotes and list items the line is in: see `container`.
+    let mut inside = Vec::new();
+    // Properties hold no code.
+    let ends = |line: &&str| matches!(line.trim_end(), "---" | "...");
+    let body = match lines.split_first() {
+        Some((open, rest)) if open.trim_end() == "---" => {
+            rest.iter().position(ends).map_or(0, |at| at + 2)
+        }
+        _ => 0,
+    };
+    for (ix, line) in lines.iter().enumerate().skip(body) {
+        let line = spaces_for_tabs(line.trim_end());
+        let (mut text, mut depth) = (line.as_ref(), 0);
+        while let Some(rest) = inside.get(depth).and_then(|width| goes_on(text, *width)) {
+            (text, depth) = (rest, depth + 1);
+        }
+        // Code and formulas end with what they are in, before the blank lines.
+        if depth < inside.len() && code.take().is_some() {
+            fences = Default::default();
+            let last = lines[..ix].iter().rposition(|line| !line.trim().is_empty());
+            found[last.map_or(0, |at| at + 1)..ix].fill(None);
+        }
+        formula = formula.filter(|(_, _, at)| *at <= depth);
+        if code.is_none() {
+            inside.truncate(depth);
+            while let Some((width, rest)) = container(text) {
+                inside.push(width);
+                text = rest;
+            }
+        }
+        // Four spaces in it is code without fences, which ends with its lines.
+        let far = text.starts_with("    ");
+        if code.is_some() && far || fences.in_fence(text) {
+            if code.is_none() && far {
+                inside.push(4);
+            }
+            found[ix] = Some(Literal::Code(*code.get_or_insert(ix)));
+            code = code.filter(|_| fences.in_fence(""));
+            continue;
+        }
+        if text.matches("$$").count() % 2 == 0 {
+            continue;
+        }
+        let id = trailing_block_id(text).map_or(0, |id| id.len() + 1);
+        let text = text[..text.len() - id].trim();
+        match formula {
+            Some((at, first, _)) if text.ends_with("$$") => {
+                for line in &mut found[first..ix] {
+                    line.get_or_insert(Literal::Formula(at));
+                }
+                formula = None;
+            }
+            // `$$ ^id` can begin one too, and has no formula on its line.
+            None if text.starts_with("$$") => {
+                formula = Some((ix, ix + usize::from(text == "$$"), inside.len()));
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The quote or list item that `text` begins with: how far in its lines are,
+/// 0 for a quote, and what comes after its mark.
+fn container(text: &str) -> Option<(usize, &str)> {
+    let start = text.trim_start_matches(' ');
+    let indent = text.len() - start.len();
+    if indent > 3 {
+        return None;
+    }
+    if let Some(rest) = start.strip_prefix('>') {
+        return Some((0, rest.strip_prefix(' ').unwrap_or(rest)));
+    }
+    let digits = start.chars().take_while(char::is_ascii_digit).count();
+    let mark = match start.as_bytes().get(digits)? {
+        b'-' | b'*' | b'+' if digits == 0 => 1,
+        b'.' | b')' if (1..10).contains(&digits) => digits + 1,
+        _ => return None,
+    };
+    let rest = &start[mark..];
+    let gap = match rest.len() - rest.trim_start_matches(' ').len() {
+        0 if !rest.is_empty() => return None,
+        gap @ 1..=4 => gap,
+        _ => 1,
+    };
+    Some((indent + mark + gap, rest.get(gap..).unwrap_or_default()))
+}
+
+/// What a line has after the mark of a quote, or after the indent of a list
+/// item, that is open. `None` when the line is not in it.
+fn goes_on(text: &str, width: usize) -> Option<&str> {
+    if width == 0 {
+        return container(text).and_then(|(width, rest)| (width == 0).then_some(rest));
+    }
+    if text.trim().is_empty() {
+        return Some("");
+    }
+    let blank = text.get(..width)?.trim_start_matches(' ').is_empty();
+    blank.then(|| &text[width..])
+}
+
+/// `line` with its tabs as spaces, as wide as Markdown counts them.
+fn spaces_for_tabs(line: &str) -> std::borrow::Cow<'_, str> {
+    if !line.contains('\t') {
+        return line.into();
+    }
+    let mut out = String::with_capacity(line.len() + 8);
+    for c in line.chars() {
+        match c {
+            '\t' => out.push_str(&"    "[out.len() % 4..]),
+            c => out.push(c),
+        }
+    }
+    out.into()
 }
 
 /// A random six-character block id not yet used in `text`.
@@ -4786,6 +4959,8 @@ enum BlockKind {
     Heading,
     Anchor,
     List,
+    /// A list item that begins with a formula. The lines after it are `Para`.
+    Formula,
     Quote,
     Table,
     /// Fenced code; the payload is the opening fence's line index.
@@ -4804,6 +4979,12 @@ fn block_anchor(
     cursor: usize,
     new_id: &str,
 ) -> Option<(String, Option<(usize, String)>)> {
+    let (lines, kinds) = block_kinds(text);
+    block_anchor_in(&lines, &kinds, cursor, new_id)
+}
+
+/// The lines of `text` with their offsets, and what each belongs to.
+fn block_kinds(text: &str) -> (Vec<(usize, &str)>, Vec<BlockKind>) {
     let mut lines: Vec<(usize, &str)> = Vec::new();
     let mut off = 0;
     for l in text.split_inclusive('\n') {
@@ -4813,36 +4994,32 @@ fn block_anchor(
     if text.is_empty() || text.ends_with('\n') {
         lines.push((off, ""));
     }
-    let cur = lines.iter().rposition(|(start, _)| *start <= cursor)?;
 
-    // Frontmatter is not a block.
+    // Frontmatter is not a block: its lines stay blank.
     let mut first = 0;
     if lines[0].1 == "---" {
         if let Some(close) = lines.iter().skip(1).position(|(_, l)| *l == "---") {
             first = close + 2;
         }
     }
-    if cur < first {
-        return None;
-    }
 
+    let literal = literal_lines(&lines.iter().map(|(_, line)| *line).collect::<Vec<_>>());
+    // A quote is one block, whatever is in it.
+    let quoted = |ix: usize| lines[ix].1.trim_start().starts_with('>');
     let mut kinds = vec![BlockKind::Blank; lines.len()];
-    let mut ix = first;
-    while ix < lines.len() {
+    for ix in first..lines.len() {
         let s = lines[ix].1.trim_start();
-        if s.starts_with("```") || s.starts_with("~~~") {
-            let fence = &s[..3];
-            let open = ix;
-            kinds[ix] = BlockKind::Code(open);
-            ix += 1;
-            while ix < lines.len() {
+        match literal[ix] {
+            Some(Literal::Code(open)) if !quoted(open) => {
                 kinds[ix] = BlockKind::Code(open);
-                ix += 1;
-                if lines[ix - 1].1.trim_start().starts_with(fence) {
-                    break;
-                }
+                continue;
             }
-            continue;
+            // Also an empty line, or one that begins with a minus.
+            Some(Literal::Formula(open)) if open < ix && !quoted(open) => {
+                kinds[ix] = BlockKind::Para;
+                continue;
+            }
+            _ => {}
         }
         let b = s.as_bytes();
         let hashes = s.chars().take_while(|&c| c == '#').count();
@@ -4864,13 +5041,28 @@ fn block_anchor(
                 && matches!(b.get(digits), Some(b'.' | b')'))
                 && matches!(b.get(digits + 1), None | Some(b' ')))
         {
-            BlockKind::List
+            // An older note can have its id on the first line: `- $$ ^id`.
+            let formula = Some(Literal::Formula(ix));
+            let below = literal.get(ix + 1) == Some(&formula) && trailing_block_id(s).is_none();
+            if literal[ix] == formula || below {
+                BlockKind::Formula
+            } else {
+                BlockKind::List
+            }
         } else {
             BlockKind::Para
         };
-        ix += 1;
     }
+    (lines, kinds)
+}
 
+fn block_anchor_in(
+    lines: &[(usize, &str)],
+    kinds: &[BlockKind],
+    cursor: usize,
+    new_id: &str,
+) -> Option<(String, Option<(usize, String)>)> {
+    let cur = lines.iter().rposition(|(start, _)| *start <= cursor)?;
     let kind = kinds[cur];
     let mut last = cur;
     match kind {
@@ -4879,7 +5071,7 @@ fn block_anchor(
             return trailing_block_id(lines[cur].1).map(|id| (id.to_string(), None))
         }
         BlockKind::List => {}
-        BlockKind::Para => {
+        BlockKind::Para | BlockKind::Formula => {
             while kinds.get(last + 1) == Some(&BlockKind::Para) {
                 last += 1;
             }
@@ -4892,10 +5084,13 @@ fn block_anchor(
     }
 
     let (start, line) = lines[last];
-    if matches!(kind, BlockKind::List | BlockKind::Para) {
+    let text = matches!(kind, BlockKind::List | BlockKind::Para | BlockKind::Formula);
+    if text || kind == BlockKind::Quote {
         if let Some(id) = trailing_block_id(line) {
             return Some((id.to_string(), None));
         }
+    }
+    if text {
         let at = start + line.trim_end().len();
         return Some((new_id.to_string(), Some((at, format!(" ^{new_id}")))));
     }
@@ -4939,15 +5134,13 @@ pub(crate) struct BlockCandidate {
 pub(crate) fn block_candidates(text: &str) -> Vec<BlockCandidate> {
     let mut out: Vec<BlockCandidate> = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    let mut at = 0;
-    for line in text.split_inclusive('\n') {
-        let start = at;
-        at += line.len();
+    let (lines, kinds) = block_kinds(text);
+    for &(start, line) in &lines {
         let first_line = line.trim();
         if first_line.is_empty() {
             continue;
         }
-        let Some((id, insert)) = block_anchor(text, start, "") else {
+        let Some((id, insert)) = block_anchor_in(&lines, &kinds, start, "") else {
             continue;
         };
         // Lines of one block share its insertion point (or its id).
@@ -5652,9 +5845,9 @@ mod tests {
         block_anchor, block_candidates, block_link_targets, composer_history_boundary_matches,
         composer_history_buffer_conflicts, file_stamp, format_table_md, guarded_write,
         highlight_color_edit, is_embed_source_path, is_note_like_path, linked_block_id_edit,
-        new_block_id, same_line, same_place, ComposerHistoryDirection,
+        literal_lines, new_block_id, same_line, same_place, ComposerHistoryDirection, Literal,
     };
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
 
     fn test_path() -> PathBuf {
@@ -6150,6 +6343,161 @@ mod tests {
             anchor("> q@uote\n\n^q1\n"),
             ("q1".into(), "> quote\n\n^q1\n".into())
         );
+        assert_eq!(
+            anchor("> q@uote\n> on ^q1\n"),
+            ("q1".into(), "> quote\n> on ^q1\n".into())
+        );
+    }
+
+    #[test]
+    fn a_formula_gets_its_id_on_its_last_line() {
+        for formula in [
+            "$$\n- x@ ^2\n\ny\n$$",
+            "- $$\n  x@ ^2\n  $$",
+            "- $@$\n  x ^2\n  $$",
+            "- one\n- $$ x@ ^2\n  y\n  $$",
+        ] {
+            let after = format!("{} ^new1\n\nText\n", formula.replace('@', ""));
+            let (id, text) = anchor(&format!("{formula}\n\nText\n"));
+            assert_eq!((id.as_str(), &text), ("new1", &after));
+            // The next time it is found.
+            assert_eq!(anchor(&text.replacen('x', "x@", 1)), (id, text));
+        }
+        // One that an earlier version wrote on the first line still counts.
+        let old = "- $$ ^old\n  x\n  $$\n";
+        assert_eq!(
+            anchor(&old.replacen('$', "$@", 1)),
+            ("old".into(), old.into())
+        );
+        // The item before it is another block.
+        assert_eq!(
+            anchor("- one\n  mo@re\n- $$ x\n  y\n  $$"),
+            (
+                "new1".into(),
+                "- one\n  more ^new1\n- $$ x\n  y\n  $$".into()
+            )
+        );
+    }
+
+    #[test]
+    fn code_gets_its_id_after_its_last_line() {
+        let after = "\n\nMiddle ^m\n\nLast.\n";
+        for code in [
+            "- `@``\n  x ^2\n  ```",
+            "- ```\n  x@ ^2\n  ```",
+            "````md\n```\nx@ ^2\n```\n````",
+            "```md\n> `@``\n> x\n```",
+        ] {
+            let shown = code.replace('@', "");
+            let (id, text) = anchor(&format!("{code}{after}"));
+            assert_eq!(
+                (id.as_str(), &text),
+                ("new1", &format!("{shown}\n\n^new1{after}"))
+            );
+            assert_eq!(anchor(&text.replacen('x', "x@", 1)), (id, text));
+            // The text after it is no part of it.
+            let text = format!("{shown}{after}");
+            assert_eq!(anchor(&text.replace("Mid", "Mid@")), ("m".into(), text));
+        }
+    }
+
+    /// What the Markdown parser says of each line.
+    fn parsed(text: &str) -> Vec<Option<Literal>> {
+        use markdown::mdast::Node;
+        let mut options = markdown::ParseOptions::gfm();
+        options.constructs.frontmatter = true;
+        options.constructs.math_flow = true;
+        let mut found = vec![None; text.lines().count()];
+        let mut nodes = vec![markdown::to_mdast(text, &options).unwrap()];
+        while let Some(mut node) = nodes.pop() {
+            let at = node.position().unwrap();
+            let (first, end) = (at.start.line - 1, at.end.line);
+            // What ends where the next line begins has nothing of it.
+            let end = end - usize::from(at.end.column == 1);
+            let first_line = text[at.start.offset..].lines().next().unwrap_or("");
+            match &node {
+                Node::Code(_) if first_line.starts_with(['`', '~']) => {
+                    found[first..end].fill(Some(Literal::Code(first)));
+                }
+                Node::Math(_) => {
+                    let alone = first_line.trim_end() == "$$";
+                    let lines = first + usize::from(alone)..end - 1;
+                    found[lines].fill(Some(Literal::Formula(first)));
+                }
+                _ => {}
+            }
+            nodes.extend(node.children_mut().map(std::mem::take).unwrap_or_default());
+        }
+        found
+    }
+
+    #[test]
+    fn code_and_formulas_are_those_of_the_markdown_parser() {
+        let mut notes = Vec::new();
+        let mut folders = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("docs")];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|kind| kind == "md") {
+                    notes.push(std::fs::read_to_string(path).unwrap());
+                }
+            }
+        }
+        assert!(notes.len() > 50);
+        // What they are in: the start of the first line, and of the others.
+        for (first, other) in [
+            ("", ""),
+            ("---\nabout: |\n  ```\n---\n", ""),
+            ("> ", "> "),
+            ("> [!note] Title\n>", ">"),
+            ("> > ", "> > "),
+            ("- ", "  "),
+            ("-\t", "\t"),
+            ("* text\n\n  ", "  "),
+            ("- text\n\t- text\n\n\t  ", "\t  "),
+            ("+ - ", "    "),
+            ("> 10) ", ">     "),
+            ("- > ", "  > "),
+        ] {
+            for body in [
+                "```\nx ^2\n\n```",
+                "~~~js\n```\nx ^2\n~~~",
+                "````md\n```\nx ^2\n```\n````",
+                "```md\n> ```\n> x ^2\n> ```\n- y ^2\n```",
+                "```\n$$\nx ^2\n```js\n   ```",
+                "```\nx ^2\n     ```\ny ^2\n```",
+                "``` a`b\nx ^id",
+                "```\nx ^2",
+                "~~~\n\nx ^2\n```",
+                "$$\nx ^2\n$$",
+                "$$\n- x ^2\n\n+ y ^2\n$$",
+                "$$ x ^2\ny ^2\n$$",
+            ] {
+                let body = body.replace('\n', &format!("\n{other}"));
+                for after in [
+                    "\n\nText ^id\n",
+                    "\nText ^id\n",
+                    "\n- item ^id\n",
+                    "\n> quote ^id\n",
+                    "\n\n```\ny ^2\n```\n\nText ^id",
+                ] {
+                    notes.push(format!("{first}{body}{after}"));
+                }
+            }
+        }
+        for note in notes {
+            for note in [note.replace('\n', "\r\n"), note] {
+                let lines: Vec<&str> = note.split_inclusive('\n').collect();
+                let found = literal_lines(&lines);
+                for (ix, parsed) in parsed(&note).into_iter().enumerate() {
+                    if !lines[ix].trim().is_empty() {
+                        assert!(found[ix] == parsed, "line {} of {note:?}", ix + 1);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -6158,6 +6506,10 @@ mod tests {
             anchor("> a@\n> b\nafter\n"),
             ("new1".into(), "> a\n> b\n\n^new1\n\nafter\n".into())
         );
+        for quote in ["> ```\n> x@ ^2\n> ```\n> b", "> $$\n> x@ ^2\n> $$\n> b"] {
+            let after = format!("{}\n\n^new1", quote.replace('@', ""));
+            assert_eq!(anchor(quote), ("new1".into(), after));
+        }
         assert_eq!(
             anchor("| a |\n|---|\n| 1@ |\n"),
             ("new1".into(), "| a |\n|---|\n| 1 |\n\n^new1\n".into())

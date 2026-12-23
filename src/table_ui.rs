@@ -257,6 +257,95 @@ impl Workspace {
         );
     }
 
+    /// What to say of a note with a cell in it that can't be saved.
+    pub(super) fn unsaved_cell(&self, doc: &Entity<Document>, cx: &App) -> Option<String> {
+        use crate::external_file::State;
+        let doc = doc.read(cx);
+        let state = doc.file_state.filter(|_| doc.dirty)?;
+        doc.unsaved_cell.as_ref()?;
+        let note = self.shown_path(&doc.path, cx);
+        let language = self.settings.language;
+        let why = match state {
+            State::Conflict => language.pick(
+                format!("{note} changed on disk."),
+                format!("{note} ble endret på disken."),
+            ),
+            State::Missing => language.pick(
+                format!("{note} was moved or deleted."),
+                format!("{note} er flyttet eller slettet."),
+            ),
+            State::Pending | State::Unavailable => language.pick(
+                format!("Could not write to {note}."),
+                format!("Kunne ikke skrive til {note}."),
+            ),
+        };
+        let what = match doc.only_cell(cx) {
+            Some(typed) => language.pick(
+                format!("“{typed}” was not saved."),
+                format!("«{typed}» ble ikke lagret."),
+            ),
+            None => language.pick(
+                "Your changes were not saved.".into(),
+                "Endringene dine ble ikke lagret.".into(),
+            ),
+        };
+        Some(format!("{why} {what}"))
+    }
+
+    /// Says what is not saved in `notes` when it is in notes with a cell.
+    /// `false` when there is nothing, or something else as well.
+    pub(super) fn say_unsaved_cells(
+        &mut self,
+        notes: &[Entity<Document>],
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let unsaved: Vec<_> = notes.iter().filter(|doc| doc.read(cx).dirty).collect();
+        let said: Option<Vec<_>> = unsaved
+            .iter()
+            .map(|doc| self.unsaved_cell(doc, cx))
+            .collect();
+        match (said, &unsaved[..]) {
+            (None, _) | (_, []) => return false,
+            (Some(said), [doc]) => self.note_paused(doc.entity_id(), said.concat(), cx),
+            (Some(said), _) => self.note_problem(said.join(" "), cx),
+        }
+        true
+    }
+
+    /// Says that the open notes could not be saved: `message`, or the note
+    /// and the text when it is a cell that was not saved.
+    pub(crate) fn note_unsaved(
+        &mut self,
+        message: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        let notes: Vec<_> = self.open_docs().cloned().collect();
+        if !self.say_unsaved_cells(&notes, cx) {
+            self.note_problem(message, cx);
+        }
+    }
+
+    /// Saves the notes that cells of the database in this tab were written
+    /// in, before it closes. They have tabs of their own. One that the app
+    /// holds back is not written.
+    pub(super) fn save_cells_of(&mut self, tab: usize, cx: &mut Context<Self>) {
+        let of_tab = |doc: &&Entity<Document>| {
+            let cell = doc.read(cx).unsaved_cell.as_ref();
+            cell.and_then(|cell| cell.database)
+                .is_some_and(|database| self.docs[tab].shows(database, cx))
+        };
+        let mut notes: Vec<_> = self.open_docs().filter(of_tab).cloned().collect();
+        notes.retain(|note| {
+            note.update(cx, |doc, cx| {
+                if !doc.conflict && !doc.held {
+                    let _ = doc.flush_and_save(cx);
+                }
+                doc.conflict
+            })
+        });
+        self.say_unsaved_cells(&notes, cx);
+    }
+
     /// Writes what stands in an open cell, of a table or a database, before
     /// notes are saved or put away. The cell stays open. `false` when it
     /// could not be written, which is said.
@@ -283,6 +372,7 @@ impl Workspace {
             return true;
         }
         let written = doc.update(cx, |doc, cx| {
+            let before = doc.composer_source(cx);
             let now = doc
                 .table_cell_text(line, col, cx)
                 .map(|now| now.replace("\\|", "|"));
@@ -291,6 +381,7 @@ impl Workspace {
             if written {
                 // The note can be saved before its editor says it changed.
                 doc.on_edited(window, cx);
+                doc.cell_written(&text, None, &before, cx);
             }
             written
         });

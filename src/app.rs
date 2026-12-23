@@ -506,6 +506,15 @@ struct OpenDoc {
     _focus_sub: Subscription,
 }
 
+impl OpenDoc {
+    /// Whether the database is the document, or stands in it.
+    fn shows(&self, database: EntityId, cx: &App) -> bool {
+        let is = |view: &Entity<bases::BaseView>| view.entity_id() == database;
+        self.base.as_ref().is_some_and(is)
+            || (self.entity.read(cx).base_embeds.lock()).is_ok_and(|views| views.values().any(is))
+    }
+}
+
 fn tab_matches_window_move(
     doc: &Document,
     snapshot: &crate::windows::TabWindowMove,
@@ -2400,7 +2409,7 @@ impl Workspace {
                     "Could not save before closing. Your changes are still open.",
                     "Kunne ikke lagre før lukking. Endringene dine er fortsatt åpne.",
                 );
-                self.note_problem(message, cx);
+                self.note_unsaved(message, cx);
                 false
             }
         }
@@ -2469,7 +2478,7 @@ impl Workspace {
             return false;
         }
         if self.save_all(cx).is_err() {
-            self.note_problem(
+            self.note_unsaved(
                 self.tr(
                     "Save your changes before switching vaults.",
                     "Lagre endringene før du bytter hvelv.",
@@ -2569,7 +2578,7 @@ impl Workspace {
             return false;
         }
         if let Err(err) = self.save_all(cx) {
-            self.note_problem(
+            self.note_unsaved(
                 self.settings.language.pick(
                     format!("Could not close the folder: {err}"),
                     format!("Kunne ikke lukke mappen: {err}"),
@@ -3153,10 +3162,12 @@ impl Workspace {
             return None;
         }
         if doc.update(cx, |doc, cx| doc.flush_and_save(cx)).is_err() {
-            self.note_problem(
-                self.tr("Save failed; tab kept.", "Lagring feilet; fane beholdt."),
-                cx,
-            );
+            if !self.say_unsaved_cells(&[doc], cx) {
+                self.note_problem(
+                    self.tr("Save failed; tab kept.", "Lagring feilet; fane beholdt."),
+                    cx,
+                );
+            }
             return None;
         }
         let Some(path) = doc
@@ -4584,13 +4595,22 @@ impl Workspace {
                 Language::English => format!("Discard unsaved changes to “{title}”?"),
                 Language::Norwegian => format!("Forkast ulagrede endringer i «{title}»?"),
             };
-            let description = if target.read(cx).is_untitled() {
+            let description: SharedString = if let Some(cell) = self.unsaved_cell(&target, cx) {
+                // The card behind the question can be about something else.
+                self.note_paused(target.entity_id(), cell.clone(), cx);
+                let keep = self.tr(
+                    "Cancel to keep your edits.",
+                    "Avbryt for å beholde endringene dine.",
+                );
+                format!("{cell} {keep}").into()
+            } else if target.read(cx).is_untitled() {
                 self.tr(
                     "This note has no file yet. Cancel to keep writing or save it.",
                     "Notatet er ikke lagret ennå. Avbryt for å skrive videre eller lagre det.",
                 )
+                .into()
             } else {
-                self.tr("Saving failed or the file changed on disk. Cancel to keep your edits.", "Lagring mislyktes eller filen ble endret på disken. Avbryt for å beholde endringene dine.")
+                self.tr("Saving failed or the file changed on disk. Cancel to keep your edits.", "Lagring mislyktes eller filen ble endret på disken. Avbryt for å beholde endringene dine.").into()
             };
             let discard = self.tr("Close without saving", "Lukk uten å lagre");
             let language = self.settings.language;
@@ -4605,7 +4625,7 @@ impl Workspace {
                         language,
                         cx,
                     )
-                    .description(description)
+                    .description(description.clone())
                     .on_ok(move |_, window, cx| {
                         let target_id = target.entity_id();
                         view.update(cx, |this, cx| {
@@ -4614,6 +4634,8 @@ impl Workspace {
                                 .iter()
                                 .position(|doc| doc.entity.entity_id() == target_id)
                             {
+                                // What the card said has been answered.
+                                this.saving_resumed(target_id);
                                 this.close_tab_now(ix, window, cx);
                             }
                         });
@@ -4622,6 +4644,7 @@ impl Workspace {
             });
             return;
         }
+        self.save_cells_of(ix, cx);
         self.close_tab_now(ix, window, cx);
     }
 
@@ -7517,10 +7540,14 @@ impl Workspace {
         let ends = crate::line_ends::LineEnds::of(&source);
         let mut source_after = ends.read(&source).into_owned();
         let part = ends.range_read(&source, &range);
+        // The blank lines after the text stay here, in front of what follows.
+        let body = ends.read(&body);
+        let (text, rest) = body.split_at(body.trim_end().len());
+        let blank_lines = rest.split_once('\n').map_or("", |(_, blank)| blank);
         let (body, source_definitions) = match crate::note_composer::extract_reference_definitions(
             &source_after,
             part.clone(),
-            &ends.read(&body),
+            text,
         ) {
             Ok(result) => result,
             Err(error) => {
@@ -7531,6 +7558,7 @@ impl Workspace {
                 return false;
             }
         };
+        let body = format!("{body}\n");
         let body = ends.write(&body);
         let body =
             match crate::note_composer::rebase_markdown_links(&body, &source_path, &path, &root)
@@ -7561,7 +7589,10 @@ impl Workspace {
             .map(|p| p.to_string_lossy().replace('\\', "/"))
             .unwrap_or_else(|| name.to_string());
         let link_target = self.wikilink_target(&path, &source_path, cx);
-        let replacement = self.settings.extract_behavior.replacement(&link_target);
+        let mut replacement = self.settings.extract_behavior.replacement(&link_target);
+        if !replacement.is_empty() {
+            replacement.push_str(blank_lines);
+        }
         source_after.replace_range(part, &replacement);
         if !source_definitions.is_empty() {
             if !source_after.ends_with("\n\n") {
@@ -14507,6 +14538,7 @@ impl Workspace {
                 } else {
                     div()
                         .id(("pane-close-tab", token.value()))
+                        .debug_selector(move || format!("close-tab-{}", token.value()))
                         .named_action(
                             format!("{} {title}", self.tr("Close tab", "Lukk fane")),
                             theme.ring,

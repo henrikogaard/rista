@@ -7,7 +7,7 @@
 - Fixed: in Live, typing could overwrite other text in the note after a sync service or another program had changed the open file. Rísta wrote the paragraph back where it used to be. This was also in 0.6.0 and 0.7.0. If a note lost text this way, open **Page history** and restore the version before it.
 - The insertion point and the selection follow their text when the open note is reloaded, and the page no longer jumps to the top. The text in view can still move when lines were added above it.
 - A table cell you are writing in goes with its row when a row is added above it. If the row itself changed, what you typed is not written over it, and a message says so.
-- Fixed: text in an open table cell was lost if you closed the tab or window, quit or switched vault before leaving the cell, and **⌘S** did not save it. A database cell had the same fault when you closed the window, quit or pressed **⌘S**. The cell is now saved first, and after **⌘S** you go on writing in it. If it can't be saved because another program changed it, a message names the note and the window stays open.
+- Fixed: text in an open table cell was lost if you closed the tab or window, quit or switched vault before leaving the cell, and **⌘S** did not save it. A database cell had the same fault when you closed the window, quit or pressed **⌘S**. The cell is now saved first, and after **⌘S** you go on writing in it. If it can't be saved because another program changed it, a message names the note, and what you typed if nothing else in it is unsaved. The window stays open.
 - Fixed: when macOS ended Rísta, from the Dock, at logout or for an update, an open cell and the last second of typing in every note were lost. They are saved first, as with **⌘Q**. A new note that has no file yet is still not kept this way.
 - Notes with Windows line endings keep them. Enter, paste, lists, commands, templates, Vim, and merging or extracting notes add the same kind of line ending as the rest of the note, and Enter in Live no longer leaves extra blank lines.
 - Editing a property, a database cell or all properties no longer replaces what another program wrote to them meanwhile. A menu on a table or a database asks you to try again when the rows or views have moved since it opened.
@@ -15,6 +15,11 @@
 - What you type in a property stays as typed. `Sprint #3` was cut to `Sprint`, and a link in brackets became a list. Numbers are shown and saved the way you write them, in properties and in databases, so version 1.10 stays 1.10 and a search for `[version:1.10]` finds it. A canvas or a database no longer gets a property written into its file.
 - Fixed: a card dropped on a board column of links got the full path of the file on your computer. It gets the link, as the other notes in the column have it, and so does a note made with **New** in that column.
 - Fixed: renaming a tag that is written in quotes, as in `tags: ["#work"]`, could damage the properties of every note that used it.
+- Fixed: a tag in quotes was listed as `##work` beside `#work`, and a click on it found nothing. It is the same tag.
+- Fixed: in Live, Escape in the title above a note did not cancel, and the next click renamed the file. Escape puts the old title back.
+- Fixed: a word after `^` in the middle of a line, and a `^2` that ended a line in a formula, were missing in Live and Preview. Only a block ID at the end of a line of text is hidden.
+- Fixed: after a code block that starts on a list item's line, Preview showed links and tags as plain text, and **Copy link to block** gave a link to the wrong block. The ID is no longer written inside a code block or a formula.
+- **Extract this heading** leaves the blank lines above the next heading, and the new note no longer ends with an extra one.
 - **Saving paused** goes away once you have chosen a version. When a `rista:` link asks to add text to a note, you see the text before you agree, and the question comes in front of your other windows.
 
 ### Settings beside the note
@@ -57,7 +62,7 @@
 - Fixed on every system: text files other than notes open in the fixed-width font. A link to a note on a board card opens the note, and a tag in a folder's introduction searches for it.
 - Fixed on every system: dragging a card on a board by a link in it only moves the card. Drawing an edge, resizing or panning over a web link no longer opens it.
 - A picture that is missing or can't be read says so with its name. Before, there was an empty space. In the text of a note in Preview, a picture on the web that can't be fetched says so too. A picture with a size, as in `![[tide.png\|60]]`, shows in a table. A property with several lines is shown on one line above the note and in **Edit properties**.
-- The preview of a link goes away when you open the link, the tooltip of a property no longer covers its window, and a long vault name is cut off in the sidebar so its arrow and search stay in view. Settings shows only problems you have not seen yet.
+- The preview of a link goes away when you open the link, the tooltip of a property no longer covers its window, and a long vault name is cut off in the sidebar so its arrow and search stay in view. In a narrow pane or with large text, the search field of a database moves to its own line and no longer covers **+ View**. Settings shows only problems you have not seen yet.
 
 ### For development
 

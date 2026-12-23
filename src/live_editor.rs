@@ -2103,6 +2103,14 @@ impl LiveView {
         cx.notify();
     }
 
+    /// Escape: the note keeps its title, and its file its name.
+    fn cancel_inline_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editing_title = false;
+        self.notify_selection(cx);
+        self.focus_active_or_first(window, cx);
+        cx.notify();
+    }
+
     fn commit_inline_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editing_title = false;
         self.notify_selection(cx);
@@ -2819,6 +2827,10 @@ impl Render for LiveView {
                     div()
                         .id("live-title-edit-wrap")
                         .w_full()
+                        .capture_action::<input::Escape>(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.cancel_inline_title(window, cx);
+                        }))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(
@@ -2833,6 +2845,7 @@ impl Render for LiveView {
                 column = column.child(
                     div()
                         .id("live-inline-title")
+                        .debug_selector(|| "live-inline-title".into())
                         .named_action(
                             settings_language.text("Edit title", "Rediger tittel"),
                             theme.ring,

@@ -562,6 +562,10 @@ impl Vault {
     }
 
     fn start_watcher(&mut self, cx: &mut Context<Self>) {
+        // A test says itself when the app hears of a change on disk.
+        if cfg!(test) {
+            return;
+        }
         let Some(root) = self.root.clone() else {
             return;
         };
@@ -1619,6 +1623,18 @@ mod content_index_tests {
 
     fn stamp() -> ContentStamp {
         (SystemTime::UNIX_EPOCH, 0)
+    }
+
+    /// The files a test writes must not reach the app at a time of their own.
+    #[gpui_kit::test]
+    fn a_vault_in_a_test_watches_no_files(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::AppContext as _;
+        let folder = tempfile::tempdir().unwrap();
+        let vault = cx.new(Vault::new);
+        vault.update(cx, |vault, cx| {
+            vault.open(folder.path().to_path_buf(), Vec::new(), cx);
+            assert!(vault.watcher.is_none());
+        });
     }
 
     #[test]

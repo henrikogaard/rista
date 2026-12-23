@@ -161,7 +161,7 @@ impl Workspace {
                         return;
                     }
                     if this.save_all(cx).is_err() {
-                        this.note_problem(
+                        this.note_unsaved(
                             this.tr(
                                 "Save your changes before creating a vault.",
                                 "Lagre endringene før du oppretter et hvelv.",

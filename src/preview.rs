@@ -484,14 +484,10 @@ pub(crate) fn preprocess_with_images(
     image_resolver: &dyn Fn(&str) -> Option<PathBuf>,
     marks: &MarkColors,
 ) -> (String, Vec<usize>, Vec<crate::image_resize::SourceImage>) {
-    let doc_dir = doc_path
-        .parent()
-        .map(|p| p.to_path_buf())
-        .unwrap_or_default();
-    let doc_dir = doc_dir.as_path();
+    use crate::document::{literal_lines, Literal};
+    let lines: Vec<&str> = source.split_inclusive('\n').collect();
+    let literal = literal_lines(&lines);
     let mut out = String::with_capacity(source.len() + 128);
-    let mut in_fence = false;
-    let mut fence_marker = "";
     let mut in_frontmatter = false;
     let mut in_comment = false;
     let mut in_columns = false;
@@ -499,7 +495,8 @@ pub(crate) fn preprocess_with_images(
     let mut images = Vec::new();
     let mut source_offset = 0;
 
-    for (index, line) in source.split_inclusive('\n').enumerate() {
+    for (index, line) in lines.into_iter().enumerate() {
+        let in_formula = matches!(literal[index], Some(Literal::Formula(_)));
         let line_start = source_offset;
         source_offset += line.len();
         line_offsets.push(out.len());
@@ -516,18 +513,7 @@ pub(crate) fn preprocess_with_images(
             continue;
         }
         // Fenced code blocks are untouched.
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            let marker = &trimmed[..3];
-            if !in_fence {
-                in_fence = true;
-                fence_marker = marker;
-            } else if marker == fence_marker {
-                in_fence = false;
-            }
-            out.push_str(line);
-            continue;
-        }
-        if in_fence {
+        if matches!(literal[index], Some(Literal::Code(_))) {
             out.push_str(line);
             continue;
         }
@@ -549,7 +535,7 @@ pub(crate) fn preprocess_with_images(
                     line_start,
                     rewrite_line(
                         line,
-                        doc_dir,
+                        in_formula,
                         doc_path,
                         vault_root,
                         image_resolver,
@@ -568,7 +554,7 @@ pub(crate) fn preprocess_with_images(
 
         let line = rewrite_line(
             line,
-            doc_dir,
+            in_formula,
             doc_path,
             vault_root,
             image_resolver,
@@ -1053,6 +1039,106 @@ mod navigation_tests {
     }
 
     #[test]
+    fn a_block_id_is_hidden_only_where_a_link_can_name_it() {
+        for (line, shown, id) in [
+            ("Fotnote a ^x b og ^y^ slutt.", None, None),
+            ("So (a + b)^2", None, None),
+            ("| a ^x | b |", None, None),
+            ("Text ^x.", None, None),
+            ("Text ^id", Some("Text"), Some("id")),
+            ("Text ^x b ^blå-1  ", Some("Text ^x b  "), Some("blå-1")),
+            ("- [ ] Call ^my_id", Some("- [ ] Call"), Some("my_id")),
+            ("\t^id", Some("\t"), Some("id")),
+        ] {
+            let marks = super::MarkColors::default();
+            let rendered = super::preprocess(line, Path::new("/v/n.md"), None, &|_| None, &marks);
+            assert_eq!(rendered, shown.unwrap_or(line));
+            // What a link finds, and what the note says it has.
+            for name in ["x", "y", "2", "id", "blå-1", "my_id"] {
+                let found = super::block_lines(&[line], name).is_some();
+                assert_eq!(found, id == Some(name), "{line:?} {name}");
+            }
+            let block = crate::document::block_candidates(line).remove(0);
+            assert_eq!(block.id.as_deref(), id, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn a_formula_over_several_lines_keeps_its_exponents() {
+        let shown = |note: &str| {
+            let marks = super::MarkColors::default();
+            super::preprocess(note, Path::new("/v/n.md"), None, &|_| None, &marks)
+        };
+        for formula in [
+            "$$\nx ^2\n$$",
+            "$$\n- x ^2\n\n+ y ^2\n$$",
+            "$$ a ^2\n+ b ^2\n$$",
+            "$$\\begin{aligned}\na ^2\n\\end{aligned}$$",
+            "> $$\n> x ^2\n> $$",
+            "1. $$\n   x ^2\n   $$",
+        ] {
+            assert_eq!(shown(formula), formula);
+            // The text after it still has its ids, and so has the formula.
+            let note = format!("{formula}\n\nText ^id\n\n{formula} ^two\n");
+            assert_eq!(shown(&note), format!("{formula}\n\nText\n\n{formula}\n"));
+            let lines: Vec<&str> = note.lines().collect();
+            let at = formula.lines().count() + 1;
+            assert_eq!(super::block_lines(&lines, "id"), Some((at, at)));
+            let last = lines.len() - 1;
+            assert_eq!(super::block_lines(&lines, "two"), Some((at + 2, last)));
+        }
+        // One `$$` too many, or one in code, is no formula.
+        for text in [
+            "> $$\n\n$$\nx ^2\n$$\n\nText",
+            "> ```\n\n$$\nx ^2\n$$\n\nText",
+            "It costs $$\n\nText",
+            "$$ or so\n\nText",
+            "- ```\n  $$\n  ```\n- Text",
+        ] {
+            assert_eq!(shown(&format!("{text} ^id")), text);
+        }
+        // Code between two of them is still code.
+        let code = "$$ or so\n\n```\n[[x]]\n```\n\n$$\n";
+        assert_eq!(shown(code), code);
+    }
+
+    #[test]
+    fn the_text_after_code_keeps_its_links_and_its_id() {
+        for code in [
+            "```md\n> ```js\n> x\n> ```\n```",
+            "- ``` starts code",
+            "- ```\n  x\n- next",
+            "1. Text\n\n   ~~~\n   x",
+            "Text\n\n    ```\n    x\n    ```",
+            "> - ```\n>   x",
+            "[^1]: ```\n    x",
+            "---\nabout: |\n  ```\n---",
+        ] {
+            let marks = super::MarkColors::default();
+            let note = format!("{code}\n\nSee [[Other]] and #tag ^p\n");
+            assert_eq!(
+                super::preprocess(&note, Path::new("/v/n.md"), None, &|_| None, &marks),
+                format!("{code}\n\nSee [Other](wiki:Other) and [#tag](tag:tag)\n")
+            );
+            let lines: Vec<&str> = note.lines().collect();
+            let last = lines.len() - 1;
+            assert_eq!(
+                super::block_lines(&lines, "p"),
+                Some((last, last)),
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_link_finds_a_block_before_a_sign_in_code_or_a_formula() {
+        let lines = ["```", "a ^2", "```", "", "$$", "b ^2", "$$", "", "Area ^2"];
+        assert_eq!(super::block_lines(&lines, "2"), Some((8, 8)));
+        // With nothing else to find it goes where it went before.
+        assert_eq!(super::block_lines(&lines[..4], "2"), Some((0, 2)));
+    }
+
+    #[test]
     fn custom_tag_link_label_is_separate_from_search_target() {
         let source = "[Important](tag:work)";
         let ast = markdown::to_mdast(source, &markdown::ParseOptions::gfm()).unwrap();
@@ -1266,13 +1352,14 @@ fn colon_fence(line: &str) -> Option<String> {
 
 fn rewrite_line(
     line: &str,
-    doc_dir: &Path,
+    in_formula: bool,
     doc_path: &Path,
     vault_root: Option<&Path>,
     image_resolver: &dyn Fn(&str) -> Option<PathBuf>,
     marks: &MarkColors,
     in_comment: &mut bool,
 ) -> (String, Vec<crate::image_resize::SourceImage>) {
+    let doc_dir = doc_path.parent().unwrap_or(Path::new(""));
     let mut out = String::with_capacity(line.len() + 32);
     let mut images = Vec::new();
     let bytes = line.as_bytes();
@@ -1407,24 +1494,15 @@ fn rewrite_line(
                     continue;
                 }
             }
-        } else if ch == '^' {
-            // `^block-id` — word chars at line end (or followed by whitespace).
-            let rest = &line[i + 1..];
-            let id_len: usize = rest
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-                .map(char::len_utf8)
-                .sum();
-            let after = &rest[id_len..];
-            let at_line_end = after.trim_end().is_empty() || after.starts_with(char::is_whitespace);
-            let preceded =
-                i == 0 || bytes[i - 1].is_ascii_whitespace() || bytes[i - 1].is_ascii_punctuation();
-            if id_len > 0 && at_line_end && preceded {
+        } else if ch == '^' && !in_formula {
+            // `^block-id` — only one that a link can name. Elsewhere it is text.
+            let id = crate::document::trailing_block_id(line);
+            if let Some(id) = id.filter(|id| i + 1 + id.len() == line.trim_end().len()) {
                 // Drop the marker; also eat a trailing space before it.
                 if out.ends_with(' ') {
                     out.pop();
                 }
-                i += 1 + id_len;
+                i += 1 + id.len();
                 continue;
             }
         } else if ch == '[' {
@@ -4865,18 +4943,22 @@ const TRANSCLUDE_MAX_DEPTH: usize = 2;
 /// heading anchors return the heading through the line before the next
 /// heading of equal-or-higher level; `^block` anchors return the block
 /// paragraph with the `^id` marker stripped. Fenced code can't spoof
-/// either kind. `None` when the anchor isn't in the text.
+/// a heading. `None` when the anchor isn't in the text.
 /// First and last line of the block a `^id` marker names: the
 /// contiguous non-blank lines around a trailing ` ^id`, or — for a lone
 /// `^id` line set off by a blank line, the structured-block convention
-/// for quotes, tables, and code fences — the block above it.
+/// for quotes, tables, and code fences — the block above it. A marker in
+/// code or a formula counts only when no other line has it.
 pub(crate) fn block_lines(lines: &[&str], id: &str) -> Option<(usize, usize)> {
     let marker = format!("^{id}");
-    let at = lines.iter().position(|l| {
-        let t = l.trim_end();
-        t.trim_start() == marker || t.ends_with(&format!(" {marker}"))
-    })?;
-    let blank = |i: usize| lines[i].trim().is_empty();
+    let literal = crate::document::literal_lines(lines);
+    let at = (0..lines.len())
+        .filter(|&ix| {
+            let t = lines[ix].trim_end();
+            t.trim_start() == marker || t.ends_with(&format!(" {marker}"))
+        })
+        .min_by_key(|&ix| literal[ix].is_some())?;
+    let blank = |i: usize| literal[i].is_none() && lines[i].trim().is_empty();
     let mut e = at;
     if lines[at].trim() == marker && at > 0 && blank(at - 1) {
         e = (0..at).rev().find(|&i| !blank(i))?;

@@ -1394,7 +1394,7 @@ pub(crate) fn quit(cx: &mut App) {
                     // A cell that could not be written has said why, and
                     // keeps the keyboard and its text.
                     if written {
-                        workspace.note_problem(
+                        workspace.note_unsaved(
                             workspace.tr(
                                 "Could not save before quitting.",
                                 "Kunne ikke lagre før avslutning.",

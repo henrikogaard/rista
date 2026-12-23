@@ -121,7 +121,13 @@ struct Unwritten {
 
 impl Unwritten {
     /// Writes it to the note. `false` when it could not be, which is said.
-    fn write(&self, ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) -> bool {
+    fn write(
+        &self,
+        database: EntityId,
+        ws: &mut Workspace,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> bool {
         if ws.note_text(&self.at.path, cx).is_none() {
             let (note, text) = (ws.shown_path(&self.at.path, cx), &self.text);
             ws.note_problem(
@@ -146,7 +152,26 @@ impl Unwritten {
             );
             return false;
         }
-        self.at.write(self.value.clone(), ws, window, cx)
+        self.write_in_note(database, ws, window, cx)
+    }
+
+    /// In an open note it is in the editor, and not saved yet.
+    fn write_in_note(
+        &self,
+        database: EntityId,
+        ws: &mut Workspace,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> bool {
+        let open = ws.doc_at(&self.at.path, cx);
+        let before = open.as_ref().map(|doc| doc.read(cx).composer_source(cx));
+        let written = self.at.write(self.value.clone(), ws, window, cx);
+        if let (true, Some(doc), Some(before)) = (written, open, before) {
+            doc.update(cx, |doc, cx| {
+                doc.cell_written(&self.text, Some(database), &before, cx)
+            });
+        }
+        written
     }
 }
 
@@ -737,7 +762,8 @@ impl BaseView {
         self.cell_grid = None;
         cx.notify();
         if let (Some(cell), Some(workspace)) = (unwritten, self.workspace.upgrade()) {
-            workspace.update(cx, |ws, cx| cell.write(ws, window, cx));
+            let id = cx.entity_id();
+            workspace.update(cx, |ws, cx| cell.write(id, ws, window, cx));
             self.row_changed(&cell.at.path, cx);
         }
     }
@@ -753,7 +779,7 @@ impl BaseView {
         let Some(cell) = this.read(cx).unwritten(cx) else {
             return true;
         };
-        if !cell.write(ws, window, cx) {
+        if !cell.write(this.entity_id(), ws, window, cx) {
             this.update(cx, |view, cx| {
                 // A cell out of sight has no Escape to let go of it, and the
                 // window could never close.

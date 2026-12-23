@@ -591,7 +591,7 @@ fn value_from_text(kind: PropKind, raw: &str) -> Value {
 /// deduplicated, bare names (no `#`). Bases expose this as `file.tags`.
 pub fn note_tags(text: &str, props: &[(String, Value)]) -> Vec<String> {
     let mut found = std::collections::BTreeSet::new();
-    for tag in property_list(props, &["tags"]) {
+    for tag in property_tags(props) {
         found.insert(tag);
     }
     for tag in inline_tags(text) {
@@ -603,10 +603,19 @@ pub fn note_tags(text: &str, props: &[(String, Value)]) -> Vec<String> {
 /// A note's first tag as written — the first `tags:` entry, else the
 /// first inline `#tag`. The graph groups tag colors by it.
 pub fn first_tag(text: &str) -> Option<String> {
-    property_list(&properties(text), &["tags"])
+    property_tags(&properties(text))
         .into_iter()
         .next()
         .or_else(|| inline_tags(text).into_iter().next())
+}
+
+/// The `tags:` entries as names: `"#work"` in quotes is the tag `work`.
+pub(crate) fn property_tags(props: &[(String, Value)]) -> Vec<String> {
+    property_list(props, &["tags"])
+        .iter()
+        .map(|tag| tag.trim().trim_start_matches('#').to_owned())
+        .filter(|tag| !tag.is_empty())
+        .collect()
 }
 
 /// Tags and aliases both accept YAML sequences and comma-separated scalars.
@@ -2185,6 +2194,25 @@ mod tests {
         assert!(!super::ends_properties(note, 4));
         assert!(!super::ends_properties("---\na: 1\n---\n", 13));
         assert!(!super::ends_properties("Text", 4));
+    }
+
+    #[test]
+    fn a_tag_in_quotes_is_the_same_tag() {
+        for tags in [
+            "[\"#work\", home]",
+            "\"#work, home\"",
+            "\n- '#work'\n- home",
+        ] {
+            let text = format!("---\ntags: {tags}\n---\nInline #work\n");
+            let props = super::properties(&text);
+            let found = super::note_tags(&text, &props);
+            assert_eq!(found, ["home", "work"], "{tags}");
+            // The tag filter and `rista query` read them on their own.
+            assert_eq!(crate::search_query::extract_tags(&text, &props), found);
+            assert_eq!(super::first_tag(&text).as_deref(), Some("work"));
+            let card = crate::folder::Metadata::parse(&text, "Note");
+            assert_eq!(card.tags, ["work", "home"], "{tags}");
+        }
     }
 
     #[test]

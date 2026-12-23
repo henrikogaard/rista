@@ -21,6 +21,8 @@ use std::rc::Rc;
 mod file_dialogs;
 #[path = "window_tests/line_ends.rs"]
 mod line_ends;
+#[path = "window_tests/notes.rs"]
+mod notes;
 #[path = "window_tests/pictures.rs"]
 mod pictures;
 #[path = "window_tests/start.rs"]
@@ -1518,6 +1520,8 @@ fn a_link_shows_the_text_it_wants_to_add(cx: &mut TestAppContext) {
     let cancel = drawn.debug_bounds("cancel-cli-write").unwrap();
     assert!(cancel.size.width < px(120.), "{cancel:?}");
 
+    // The button is still there after the time a slow machine takes.
+    std::thread::sleep(std::time::Duration::from_millis(60));
     drawn.simulate_click(confirm.center(), Default::default());
     drawn.run_until_parked();
     assert_eq!(
@@ -2238,7 +2242,10 @@ fn a_cell_that_cannot_be_saved_keeps_its_text(cx: &mut TestAppContext) {
     assert!(!closes(&open, cx));
     cx.update(|cx| cx.defer(crate::windows::quit));
     cx.run_until_parked();
-    assert!(message(&open, cx).unwrap().contains("Could not save"));
+    assert_eq!(
+        message(&open, cx).as_deref(),
+        Some("Note.md changed on disk. “one more” was not saved.")
+    );
     assert_eq!(open.text(cx), TABLE.replace("one", "one more"));
     let note = std::fs::read_to_string(root.join("Note.md")).unwrap();
     assert_eq!(note, theirs);

@@ -428,28 +428,15 @@ fn wiki_items(
                 // convention `slice_section` resolves.
                 let bid_q = bid_q.to_lowercase();
                 matched = bid_q.clone();
-                let mut in_fence = false;
-                for (ix, line) in src.lines().enumerate() {
-                    let t = line.trim_end();
-                    if t.starts_with("```") || t.starts_with("~~~") {
-                        in_fence = !in_fence;
+                let lines: Vec<&str> = src.lines().collect();
+                let literal = crate::document::literal_lines(&lines);
+                for (ix, line) in lines.into_iter().enumerate() {
+                    if literal[ix].is_some() {
                         continue;
                     }
-                    if in_fence {
-                        continue;
-                    }
-                    let Some(pos) = t.rfind('^') else {
+                    let Some(id) = crate::document::trailing_block_id(line) else {
                         continue;
                     };
-                    let id = &t[pos + 1..];
-                    if id.is_empty()
-                        || !id
-                            .chars()
-                            .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
-                        || !(pos == 0 || t.as_bytes()[pos - 1] == b' ')
-                    {
-                        continue;
-                    }
                     if !bid_q.is_empty() && !id.to_lowercase().contains(&bid_q) {
                         continue;
                     }
