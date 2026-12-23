@@ -473,3 +473,118 @@ fn a_jump_or_backspace_into_a_block_stays_off_its_signs(cx: &mut TestAppContext)
         assert_eq!(open.text(cx).trim_end(), backspace);
     }
 }
+
+/// Yesterday's note has a task, and today's note is `today`, or is not there.
+/// Gives today's note, from the vault's folder.
+fn days(root: &Path, today: Option<&str>, cx: &mut TestAppContext) -> String {
+    let first = Open::new(root, cx);
+    let day = chrono::Local::now().date_naive();
+    let [path, before] = [day, day - chrono::Duration::days(1)].map(|day| {
+        (first.workspace)
+            .read_with(cx, |ws, cx| ws.daily_path_for(day, cx))
+            .unwrap()
+    });
+    close(first.record.window, cx);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    if let Some(text) = today {
+        std::fs::write(&path, text).unwrap();
+    }
+    std::fs::write(before, "- [ ] Call the bank\n").unwrap();
+    path.strip_prefix(root).unwrap().to_str().unwrap().into()
+}
+
+fn carry_over(open: &Open, cx: &mut TestAppContext) {
+    open.update(cx, |ws, window, cx| ws.show_carryover_dialog(window, cx));
+    draw(open, cx);
+    cx.simulate_keystrokes(open.record.window, "enter");
+    draw(open, cx);
+}
+
+/// One line is written, Return, and then a command adds text to the note.
+#[gpui_kit::test]
+fn the_empty_last_line_stays_below_what_a_command_adds(cx: &mut TestAppContext) {
+    type Add = fn(&Open, &Path, &mut TestAppContext);
+    let commands: [(Add, &str); 3] = [
+        (
+            |open, note, cx| {
+                open.update(cx, |ws, window, cx| {
+                    ws.append_daily(note, "buy milk", window, cx)
+                })
+            },
+            "- buy milk\n",
+        ),
+        (|open, _, cx| carry_over(open, cx), "]])\n"),
+        (
+            |open, note, cx| {
+                let root = note.parent().unwrap().to_owned();
+                let added = open.update(cx, |ws, window, cx| {
+                    ws.cli_append_open_document(&root, note, "New.\n", window, cx)
+                });
+                assert_eq!(added.ok(), Some(true));
+            },
+            "New.\n",
+        ),
+    ];
+    for view in [ViewMode::Source, ViewMode::Live] {
+        for (add, added) in commands {
+            for (note, typed) in [("", ""), ("", "Met Kari."), ("# Day\n\nMet", " Kari.")] {
+                let (_folder, root) = vault("Other.\n");
+                start(&in_view(view), cx);
+                let name = days(&root, Some(note), cx);
+                let open = Open::with(&root, &name, cx);
+                place(&open, note.lines().count().max(1), "end", cx);
+                if !typed.is_empty() {
+                    cx.simulate_input(open.record.window, typed);
+                    cx.simulate_keystrokes(open.record.window, "enter");
+                }
+                let before = open.text(cx);
+                add(&open, &root.join(&name), cx);
+                cx.simulate_input(open.record.window, "Lunch");
+                let now = open.text(cx);
+                let says = format!("{view:?}: {now:?}");
+                assert!(now.starts_with(&before), "{says}");
+                assert!(now.ends_with(&format!("{added}Lunch")), "{says}");
+            }
+        }
+    }
+}
+
+/// The caret has no place in a note that a command opens. One writes on below
+/// what it added.
+#[gpui_kit::test]
+fn a_note_that_a_command_opens_is_written_on_at_its_end(cx: &mut TestAppContext) {
+    use crate::note_composer::MergeOrder;
+    for view in [ViewMode::Source, ViewMode::Live] {
+        for today in [None, Some(""), Some("# Day\n\nText.\n")] {
+            let (_folder, root) = vault("Other.\n");
+            start(&in_view(view), cx);
+            days(&root, today, cx);
+            let mut open = Open::new(&root, cx);
+            place(&open, 1, "", cx);
+            carry_over(&open, cx);
+            cx.simulate_input(open.record.window, "Lunch");
+            open.doc = (open.workspace).read_with(cx, |ws, _| ws.active_doc().unwrap().clone());
+            let now = open.text(cx);
+            assert!(now.ends_with("]])\nLunch"), "{view:?} {today:?}: {now:?}");
+        }
+        let (_folder, root) = vault("Source.\n");
+        std::fs::write(root.join("Goal.md"), "# Goal\n\nText.\n").unwrap();
+        start(&in_view(view), cx);
+        let mut open = Open::new(&root, cx);
+        place(&open, 1, "", cx);
+        open.update(cx, |ws, window, cx| {
+            ws.commit_merge(
+                open.doc.clone(),
+                "Goal".into(),
+                MergeOrder::Append,
+                window,
+                cx,
+            )
+        });
+        draw(&open, cx);
+        cx.simulate_input(open.record.window, "Lunch");
+        open.doc = (open.workspace).read_with(cx, |ws, _| ws.active_doc().unwrap().clone());
+        let now = open.text(cx);
+        assert_eq!(now, "# Goal\n\nText.\n\nSource.\nLunch", "{view:?}");
+    }
+}

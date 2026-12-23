@@ -5901,7 +5901,11 @@ impl Workspace {
         };
         let owner_text = String::from_utf8_lossy(owner_after).into_owned();
         owner.update(cx, |doc, cx| {
+            let goes_on = !scheduled && doc.has_no_caret(cx);
             doc.rewrite(owner_text, window, cx);
+            if goes_on {
+                doc.caret_to_end(cx);
+            }
             doc.mark_composer_written(owner_after.clone(), cx);
             doc.record_composer_edit(
                 owner_before.clone(),
@@ -7264,7 +7268,11 @@ impl Workspace {
             );
             return;
         }
+        let goes_on = target_doc.read(cx).has_no_caret(cx);
         self.apply_composer_changes(&changes, window, cx);
+        if goes_on {
+            target_doc.update(cx, |doc, cx| doc.caret_to_end(cx));
+        }
         let mut workspace_path_references = Vec::new();
         for peer in peers.iter().filter(|peer| peer.id != self.window_id) {
             if let Ok(Ok(delta)) = peer.window.update(cx, |_, window, cx| {

@@ -1186,7 +1186,7 @@ impl Document {
         });
     }
 
-    fn sync_preview(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn sync_preview(&mut self, cx: &mut Context<Self>) {
         // One buffer snapshot per sync — `value()` materialises the
         // whole rope, and a burst used to take three separate copies.
         let raw = self.editor.read(cx).value();
@@ -1649,7 +1649,8 @@ impl Document {
     }
 
     /// Append `line` at end of buffer (a leading newline is inserted
-    /// when the file doesn't end with one). The caret stays where it was;
+    /// when the file doesn't end with one). The caret stays where it was, but
+    /// one on the empty last line goes below what is written there;
     /// autosave persists the line.
     pub fn append_line(&mut self, line: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_canvas {
@@ -1666,7 +1667,9 @@ impl Document {
                 "\n"
             };
             editor.replace(format!("{prefix}{line}\n"), window, cx);
-            editor.set_selected_range(selection, cx);
+            if !on_empty_last_line(&text, &selection) {
+                editor.set_selected_range(selection, cx);
+            }
         });
     }
 
@@ -4027,17 +4030,34 @@ impl Document {
     }
 
     /// Makes the note `now` in one undo step. The caret and the selection stay
-    /// with their text.
+    /// with their text. A caret on the empty last line stays last.
     pub(crate) fn rewrite(&mut self, now: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_canvas {
             return;
         }
         self.editor.update(cx, |editor, cx| {
-            let selection = moved_selection(&editor.value(), &now, &editor.selected_range());
+            let (old, selection) = (editor.value(), editor.selected_range());
+            let selection = match on_empty_last_line(&old, &selection) {
+                true => now.len()..now.len(),
+                false => moved_selection(&old, &now, &selection),
+            };
             let scroll = editor.scroll_offset();
             editor.replace_all(now, window, cx);
             editor.set_selected_range(selection, cx);
             editor.set_scroll_offset(scroll, cx);
+        });
+    }
+
+    /// Nobody has put the caret anywhere in the note yet.
+    pub(crate) fn has_no_caret(&self, cx: &App) -> bool {
+        self.editor.read(cx).selected_range() == (0..0)
+    }
+
+    /// Below what a command added, so that one can write on there.
+    pub(crate) fn caret_to_end(&self, cx: &mut Context<Self>) {
+        self.editor.update(cx, |editor, cx| {
+            let end = editor.value().len();
+            editor.set_selected_range(end..end, cx);
         });
     }
 
@@ -5435,6 +5455,11 @@ fn moved_place(text: &str, ranges: &[Range<usize>], new: &str, at: usize) -> usi
             range.start + place_in_line(&text[range.clone()], new, at - range.start)
         }
     })
+}
+
+/// Whether the caret is on an empty last line, or in an empty note.
+fn on_empty_last_line(text: &str, selection: &Range<usize>) -> bool {
+    *selection == (text.len()..text.len()) && (text.is_empty() || text.ends_with(['\n', '\r']))
 }
 
 /// Where the caret and the selection in `old` are in `new`, a version of the
