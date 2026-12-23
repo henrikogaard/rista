@@ -105,6 +105,15 @@ use gpui_kit::*;
 
 fn install_style_snippet_runtime(cx: &mut App) {
     let directory = style_snippets::snippets_dir();
+    // Every test starts the app, and what watches the folder stays for as long
+    // as the process. Linux allows fewer than a run needs, so a test reads the
+    // folder once, before its first window.
+    if cfg!(test) {
+        let _ = std::fs::create_dir_all(&directory);
+        let snapshot = style_snippets::scan(&directory);
+        cx.set_global(style_snippets::StyleSnippetCatalog::new(snapshot));
+        return;
+    }
     let parent = directory.parent().unwrap_or(&directory).to_path_buf();
     let (tx, rx) = smol::channel::bounded::<style_snippets::ReloadRequest>(1);
     let queue = style_snippets::StyleSnippetReloadQueue::new(tx);

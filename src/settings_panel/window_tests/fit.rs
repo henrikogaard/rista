@@ -434,8 +434,7 @@ fn the_keyboard_brings_every_control_into_sight(cx: &mut TestAppContext) {
 /// The palettes, and the snippets, are taller than the page they are on.
 #[gpui_kit::test]
 fn the_keyboard_brings_a_part_of_a_setting_into_sight(cx: &mut TestAppContext) {
-    // Rísta reads the folder on a thread of its own when it starts, so the
-    // snippets are there before that.
+    // Rísta reads the folder when it starts.
     let snippets = crate::style_snippets::snippets_dir();
     std::fs::create_dir_all(&snippets).unwrap();
     for id in 0..12 {
@@ -444,7 +443,7 @@ fn the_keyboard_brings_a_part_of_a_setting_into_sight(cx: &mut TestAppContext) {
     }
     let (_folder, shown) = open(Language::English, LARGEST, cx);
     cx.update(|cx| {
-        // Twice as many palettes, and some snippets.
+        // Twice as many palettes.
         let catalog = cx.global_mut::<crate::theme::ThemeCatalog>();
         for theme in catalog.themes.clone() {
             let name = format!("{} 2", theme.name);
@@ -454,8 +453,6 @@ fn the_keyboard_brings_a_part_of_a_setting_into_sight(cx: &mut TestAppContext) {
             theme.name = name.into();
             catalog.themes.push(theme.into());
         }
-        let snippets = crate::style_snippets::scan(&snippets);
-        cx.set_global(crate::style_snippets::StyleSnippetCatalog::new(snippets));
     });
     // A change brings up a bar below the page, and a way back below the
     // palettes.
