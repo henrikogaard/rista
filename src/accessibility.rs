@@ -71,6 +71,15 @@ pub trait ActionExt: StatefulInteractiveElement + Styled + Sized {
             .min_h(px(24.))
             .focus_visible(move |s| s.border_2().border_color(ring))
     }
+
+    /// The ring of [`Self::named_action`] where it must not move anything. A
+    /// border takes its width from what is inside it and the rows below.
+    fn ring_inside(self, ring: Hsla) -> Self {
+        self.focus_visible(move |s| {
+            let line = BoxShadow::new(px(0.), px(0.), ring).spread_radius(px(2.));
+            s.border_color(ring).shadow(vec![line.inset()])
+        })
+    }
 }
 
 impl<T: StatefulInteractiveElement + Styled> ActionExt for T {}

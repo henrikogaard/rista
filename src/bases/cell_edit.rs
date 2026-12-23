@@ -130,7 +130,7 @@ impl Unwritten {
     ) -> bool {
         if ws.note_text(&self.at.path, cx).is_none() {
             let (note, text) = (ws.shown_path(&self.at.path, cx), &self.text);
-            ws.note_problem(
+            ws.note_lost_words(
                 ws.language().pick(
                     format!("{note} was moved or deleted. “{text}” was not saved."),
                     format!("{note} er flyttet eller slettet. «{text}» ble ikke lagret."),
@@ -143,7 +143,7 @@ impl Unwritten {
         if self.at.value(ws, cx) != self.was {
             let (prop, text) = (&self.at.prop, &self.text);
             let note = ws.shown_path(&self.at.path, cx);
-            ws.note_problem(
+            ws.note_lost_words(
                 ws.language().pick(
                     format!("{prop} changed in {note}. “{text}” was not saved."),
                     format!("{prop} ble endret i {note}. «{text}» ble ikke lagret."),
@@ -586,14 +586,13 @@ impl BaseView {
         let Some(workspace) = self.workspace.upgrade() else {
             return false;
         };
-        let this = cx.weak_entity();
         let before = workspace.update(cx, |ws, cx| {
             // The note's preview would lie over the field and what it offers.
             ws.hide_peek(&crate::app::PeekKind::Note(at.path.clone()), cx);
-            ws.base_cell.replace(this)
+            ws.base_cell.take()
         });
         // A cell in another database can be open still, out of sight.
-        let before = before.and_then(|view| view.upgrade());
+        let before = before.and_then(|(view, _)| view.upgrade());
         if let Some(before) = before.filter(|view| *view != cx.entity()) {
             before.update(cx, |view, cx| view.write_cell(window, cx));
         }
@@ -690,6 +689,8 @@ impl BaseView {
             day,
             _day: day_subs,
         });
+        let cell = (cx.weak_entity(), self.cell_focus(cx));
+        workspace.update(cx, |ws, _| ws.base_cell = Some(cell));
         cx.notify();
         true
     }
@@ -726,18 +727,23 @@ impl BaseView {
 
     /// Focus left the field: what was typed is kept, unless a newer cell
     /// has the field by now.
-    fn cell_blurred(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.cell_focused(window, cx) {
+    pub(crate) fn cell_blurred(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pressed = (self.workspace.upgrade()).is_some_and(|ws| ws.read(cx).pressed);
+        if !pressed && !self.cell_focused(window, cx) {
             self.write_cell(window, cx);
         }
     }
 
-    fn cell_focused(&self, window: &Window, cx: &App) -> bool {
+    fn cell_focus(&self, cx: &App) -> FocusHandle {
         let day = self.cell_edit.as_ref().and_then(|edit| edit.day.as_ref());
         match day {
-            Some(day) => day.read(cx).focus_handle(cx).is_focused(window),
-            None => self.cell_input.read(cx).focus_handle(cx).is_focused(window),
+            Some(day) => day.read(cx).focus_handle(cx),
+            None => self.cell_input.read(cx).focus_handle(cx),
         }
+    }
+
+    fn cell_focused(&self, window: &Window, cx: &App) -> bool {
+        self.cell_focus(cx).is_focused(window)
     }
 
     /// The open cell's text, when it changed. Text that names no day changes
@@ -753,19 +759,26 @@ impl BaseView {
         })
     }
 
-    /// Writes the open cell if its text changed, and closes it.
-    fn write_cell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Writes the open cell if its text changed, and closes it. `false` when
+    /// it could not be written, which is said.
+    fn write_cell(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let unwritten = self.unwritten(cx);
         if self.cell_edit.take().is_none() {
-            return;
+            return true;
         }
         self.cell_grid = None;
         cx.notify();
-        if let (Some(cell), Some(workspace)) = (unwritten, self.workspace.upgrade()) {
-            let id = cx.entity_id();
-            workspace.update(cx, |ws, cx| cell.write(id, ws, window, cx));
-            self.row_changed(&cell.at.path, cx);
-        }
+        let Some(workspace) = self.workspace.upgrade() else {
+            return true;
+        };
+        workspace.update(cx, |ws, _| ws.base_cell = None);
+        let Some(cell) = unwritten else {
+            return true;
+        };
+        let id = cx.entity_id();
+        let written = workspace.update(cx, |ws, cx| cell.write(id, ws, window, cx));
+        self.row_changed(&cell.at.path, cx);
+        written
     }
 
     /// Writes the open cell for `ws`, which is about to save or close notes,
@@ -816,7 +829,7 @@ impl BaseView {
     pub(super) fn leave_cell(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
         let from = self.cell_edit.as_ref().map(|edit| edit.at.clone());
         let grid = self.cell_grid.take();
-        self.write_cell(window, cx);
+        let written = self.write_cell(window, cx);
         let next = |at: &CellAt| grid.as_ref().and_then(|grid| step_from(grid, at, step));
         let mut to = from.as_ref().and_then(next);
         // Arriving is not a click: the keys pass a tick box by.
@@ -826,7 +839,12 @@ impl BaseView {
             }
             to = next(&at);
         }
-        self.focus_workspace(window, cx);
+        if written {
+            self.focus_workspace(window, cx);
+        } else if let Some(workspace) = self.workspace.upgrade() {
+            // Not in the note: the next keys can still be meant for the cell.
+            workspace.update(cx, |ws, cx| ws.rest_keyboard(window, cx));
+        }
     }
 
     /// Escape: the note stays as it was.
@@ -984,6 +1002,7 @@ impl BaseView {
             )
         };
         sized_cell(div().id("base-cell-field"), sizes, col)
+            .map(|cell| crate::app::away_from_caret(cell, &self.workspace))
             .relative()
             .text_label()
             .capture_action::<input::Enter>(cx.listener(

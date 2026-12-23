@@ -362,8 +362,18 @@ pub struct Workspace {
     tree_rename_input: Entity<InputState>,
     /// The field a table cell of a rendered note is typed in.
     table_input: Entity<InputState>,
-    /// The database a cell was last opened in.
-    pub(crate) base_cell: Option<WeakEntity<bases::BaseView>>,
+    /// The database a cell was last opened in, and the field it got. Gone
+    /// once the cell is written.
+    pub(crate) base_cell: Option<(WeakEntity<bases::BaseView>, FocusHandle)>,
+    /// The mouse button is down. An open cell it was pressed outside of is
+    /// written when it is up, so that nothing moves under the pointer and the
+    /// click lands where it was made.
+    pub(crate) pressed: bool,
+    /// Draws left that can show what was last done by hand. A field that goes
+    /// away in one of them was closed, and the note gets the keyboard.
+    by_hand: u8,
+    /// What was chosen to be on show as the window was last drawn.
+    panes: (ViewMode, [bool; 5]),
     /// Input backing the base-cell edit dialog.
     cell_input: Entity<InputState>,
     /// Name input for the tag-rename dialog (Tags pane context menu).
@@ -375,8 +385,8 @@ pub struct Workspace {
     /// while it is open.
     date_sub: Option<Subscription>,
     status_note: Option<toast::Toast>,
-    /// A problem that a later note covers. It returns when the note leaves.
-    status_held: Option<toast::Toast>,
+    /// What a later card covers. It returns when that card leaves.
+    status_held: Vec<toast::Toast>,
     /// Bumped on every status update so an old expiry timer can't
     /// clear a newer note.
     status_epoch: u64,
@@ -470,6 +480,8 @@ pub struct Workspace {
     titlebar_left_x: Rc<std::cell::Cell<Option<f32>>>,
     measured_tab_inset: Option<f32>,
     focus_handle: FocusHandle,
+    /// Has the keyboard after [`Self::rest_keyboard`].
+    resting: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -2226,12 +2238,15 @@ impl Workspace {
             tree_rename_input,
             table_input,
             base_cell: None,
+            pressed: false,
+            by_hand: 0,
+            panes: Default::default(),
             cell_input,
             tag_input,
             prop_name_input,
             date_sub: None,
             status_note: None,
-            status_held: None,
+            status_held: Vec::new(),
             status_epoch: 0,
             recent: Vec::new(),
             closed_tabs: Vec::new(),
@@ -2292,6 +2307,7 @@ impl Workspace {
             titlebar_left_x: Rc::new(std::cell::Cell::new(None)),
             measured_tab_inset: None,
             focus_handle,
+            resting: cx.focus_handle(),
             window_theme: theme::Snapshot::capture(&settings, cx),
             settings_baseline: settings.clone(),
             settings,
@@ -2308,7 +2324,25 @@ impl Workspace {
                 style_catalog_sub,
                 // What had the keyboard before a dialog can be gone after it.
                 cx.on_focus_lost(window, |this, window, cx| {
-                    this.focus_workspace(window, cx);
+                    let gone = if this.in_open_cell(window, cx) {
+                        this.tr(
+                            "The open cell is no longer shown.",
+                            "Den åpne cellen vises ikke lenger.",
+                        )
+                    } else if this.lost_a_field(window, cx) {
+                        this.tr(
+                            "The field you were typing in is no longer shown.",
+                            "Feltet du skrev i, vises ikke lenger.",
+                        )
+                    } else {
+                        this.focus_workspace(window, cx);
+                        return;
+                    };
+                    this.rest_keyboard(window, cx);
+                    // Stays until it is read, also when the note was read
+                    // again in this frame and says so after this. A cell
+                    // that can't be written says more in its place.
+                    this.note_gone(gone, cx);
                 }),
                 Self::observe_typed(cx),
                 Self::observe_punctuation(cx),
@@ -2551,6 +2585,7 @@ impl Workspace {
         if std::env::var_os("RISTA_PERF_NOTES").is_some() {
             performance::metric("index", index_start);
         }
+        window.set_window_title(&self.window_title(cx));
         self.terminals.clear();
         self.active_terminal = None;
         self.terminal_visible = false;
@@ -2604,6 +2639,7 @@ impl Workspace {
         self.agenda = None;
         self.care = None;
         self.vault.update(cx, |vault, cx| vault.close(cx));
+        window.set_window_title(&self.window_title(cx));
         self.terminals.clear();
         self.active_terminal = None;
         self.terminal_visible = false;
@@ -2612,6 +2648,25 @@ impl Workspace {
         self.persist_settings(cx);
         cx.notify();
         true
+    }
+
+    /// The open vault by its folder.
+    fn vault_name(&self, cx: &App) -> String {
+        let root = self.vault.read(cx).root.as_ref();
+        root.and_then(|root| root.file_name())
+            .map_or("Rísta".into(), |name| name.to_string_lossy().into_owned())
+    }
+
+    /// The vault names its window. On macOS that is listed in the Window menu
+    /// of the app and drawn nowhere. The taskbar on Linux and Windows shows
+    /// only the title, so there it names the app too.
+    fn window_title(&self, cx: &App) -> String {
+        let name = self.vault_name(cx);
+        if cfg!(target_os = "macos") || !self.vault.read(cx).is_open() {
+            name
+        } else {
+            format!("{name} – Rísta")
+        }
     }
 
     fn clear_file_menu(&mut self) {
@@ -2911,6 +2966,54 @@ impl Workspace {
         if !window.has_active_dialog(cx) {
             self.refocus(window, cx);
         }
+    }
+
+    /// Something was done by hand: the mouse button, a tab that was closed, or
+    /// a key that writes what is in a field. It shows in the next draw.
+    fn done_by_hand(&mut self) {
+        self.by_hand = 2;
+    }
+
+    /// Whether the keyboard was in a text field that nobody closed, and that
+    /// is not on show any more. A note's own text is no such field.
+    fn lost_a_field(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        use gpui_kit::component::input::AnyInputState;
+        // Settings came in front, and that closes a field as a click does.
+        let in_settings = (self.settings_window(cx))
+            .is_some_and(|settings| cx.active_window() == Some(settings.window));
+        if self.by_hand > 0 || in_settings {
+            return false;
+        }
+        match window.focused_input(cx) {
+            // A cell that is closed by now, as when a copy is saved.
+            Some(AnyInputState::Input(field)) if field == self.table_input => false,
+            // The text of a card on a board.
+            Some(AnyInputState::Editor(_)) => self
+                .active_doc()
+                .is_some_and(|doc| doc.read(cx).canvas_view.is_some()),
+            field => field.is_some(),
+        }
+    }
+
+    /// A cell or a field someone writes in went away under them. The next keys
+    /// were meant for it, and the note's own caret is somewhere else. They go
+    /// nowhere until a click or Escape says where to write.
+    pub(crate) fn rest_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.resting.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Whether the keyboard is in an open cell of a database. The database
+    /// itself can be gone, when its definition changed.
+    fn in_database_cell(&self, window: &Window) -> bool {
+        self.base_cell
+            .as_ref()
+            .is_some_and(|(_, field)| field.is_focused(window))
+    }
+
+    /// The same for a cell of a database or a table.
+    fn in_open_cell(&self, window: &Window, cx: &App) -> bool {
+        self.in_database_cell(window) || self.in_table_cell(window, cx)
     }
 
     pub(crate) fn cli_focus_after_mount(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3254,7 +3357,14 @@ impl Workspace {
             let typed = typed_sign(&event.keystroke, cfg!(target_os = "windows"));
             #[cfg(target_os = "macos")]
             let typed = typed.filter(|_| !dead_key());
-            let _ = workspace.update(cx, |ws, _| ws.typed = typed);
+            let _ = workspace.update(cx, |ws, _| {
+                ws.typed = typed;
+                // After Escape the keyboard is put where it goes, and no
+                // other key closes a field.
+                if matches!(&*event.keystroke.key, "enter" | "tab") {
+                    ws.done_by_hand();
+                }
+            });
         })
     }
 
@@ -3798,7 +3908,7 @@ impl Workspace {
                             tab.preview = false;
                         }
                     }
-                    this.follow_table_cell(changed_doc, window, cx);
+                    this.follow_table_cell(window, cx);
                     if !changed_doc.read(cx).conflict {
                         this.saving_resumed(changed_doc.entity_id());
                     }
@@ -4681,6 +4791,8 @@ impl Workspace {
         if ix >= self.docs.len() {
             return;
         }
+        // Also from the menu bar and the tab's own menu.
+        self.done_by_hand();
         let closing_active = self.active == Some(ix);
         let closed_focus = self.docs[ix]
             .entity
@@ -4729,7 +4841,10 @@ impl Workspace {
                         || closed_pdf_focus
                             .as_ref()
                             .is_some_and(|focus| focus.contains_focused(window, cx))
-                        || (closing_active && focused.as_ref() == Some(&this.focus_handle)))
+                        || (closing_active
+                            && (this.focus_handle.is_focused(window)
+                                || this.resting.is_focused(window)
+                                || this.in_open_cell(window, cx))))
                 {
                     this.focus_active_pane_after_mount(window, cx);
                 }
@@ -6225,8 +6340,11 @@ impl Workspace {
                             return;
                         }
                         // An open cell knows its note by the path it has now.
-                        this.write_open_cells(window, cx);
+                        let written = this.write_open_cells(window, cx);
                         this.write_table_cell(window, cx);
+                        if written && this.in_database_cell(window) {
+                            this.focus_workspace(window, cx);
+                        }
                         match doc.update(cx, |doc, cx| doc.save_as(path, cx)) {
                             Err(err) if first_save => {
                                 let message = match err.kind() {
@@ -6361,18 +6479,123 @@ impl Workspace {
     /// caret waits at byte 0. Commands that change the line under the caret
     /// would hit text nobody chose, so ask for a click instead.
     fn needs_caret(&mut self, cx: &mut Context<Self>) -> bool {
-        let untouched = self.settings.view_mode == ViewMode::Live
+        self.asks_for_a_click(|live, cx| live.is_untouched(cx), cx)
+    }
+
+    /// A template or a picture goes to the top of a note just opened. After a
+    /// cell its place is in the table, where nothing shows it.
+    fn has_hidden_caret(&mut self, cx: &mut Context<Self>) -> bool {
+        self.asks_for_a_click(|live, _| live.has_given_up_caret(), cx)
+    }
+
+    fn asks_for_a_click(
+        &mut self,
+        when: impl FnOnce(&crate::live_editor::LiveView, &App) -> bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let asks = self.settings.view_mode == ViewMode::Live
             && self
                 .active
                 .and_then(|ix| self.docs[ix].live.as_ref())
-                .is_some_and(|live| live.read(cx).is_untouched(cx));
-        if untouched {
-            self.note_status(
-                self.tr("Click in the text first.", "Klikk i teksten først."),
-                cx,
-            );
+                .is_some_and(|live| when(live.read(cx), cx));
+        if asks {
+            self.ask_for_a_click(cx);
         }
-        untouched
+        asks
+    }
+
+    /// Goes to a line of an open note, as a link to its heading does. In Live
+    /// the caret has a place again then, also after a cell.
+    pub(crate) fn go_to_line(
+        &mut self,
+        doc: &Entity<Document>,
+        line: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for tab in self.docs.iter().filter(|tab| tab.entity == *doc) {
+            if let Some(live) = &tab.live {
+                live.update(cx, |live, _| live.place_caret());
+            }
+        }
+        doc.update(cx, |doc, cx| doc.jump_to_line(line, window, cx));
+    }
+
+    fn ask_for_a_click(&mut self, cx: &mut Context<Self>) {
+        self.note_status(
+            self.tr("Click in the text first.", "Klikk i teksten først."),
+            cx,
+        );
+    }
+
+    /// Where the keyboard rests. Nothing here takes text.
+    fn render_resting(&self, cx: &mut Context<Self>) -> Div {
+        let resting = div()
+            .absolute()
+            .size_0()
+            .key_context("RistaResting")
+            .track_focus(&self.resting);
+        away_from_caret(resting, &cx.weak_entity())
+    }
+
+    /// Hears the mouse button anywhere in the window, before what it is on.
+    fn hear_the_button(cx: &mut Context<Self>) -> impl IntoElement {
+        let workspace = cx.weak_entity();
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                let down = workspace.clone();
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
+                    if phase.capture() && event.button == MouseButton::Left {
+                        let _ = down.update(cx, |ws, _| {
+                            ws.pressed = true;
+                            ws.done_by_hand();
+                        });
+                    }
+                });
+                let up = workspace.clone();
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                    if phase.capture() && event.button == MouseButton::Left {
+                        Self::button_let_go(&up, window, cx);
+                    }
+                });
+                // A drag of the window itself ends without a word.
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    if phase.capture() && event.pressed_button.is_none() {
+                        Self::button_let_go(&workspace, window, cx);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0()
+    }
+
+    /// Writes the cells the button was pressed outside of. What was clicked,
+    /// and what follows of that, comes first.
+    fn button_let_go(this: &WeakEntity<Self>, window: &mut Window, cx: &mut App) {
+        let pressed = this.update(cx, |ws, _| {
+            let pressed = std::mem::take(&mut ws.pressed);
+            if pressed {
+                ws.done_by_hand();
+            }
+            pressed
+        });
+        if !pressed.unwrap_or_default() {
+            return;
+        }
+        let this = this.clone();
+        window.defer(cx, move |window, cx| {
+            window.defer(cx, move |window, cx| {
+                let database = this.update(cx, |ws, cx| {
+                    ws.table_cell_left(window, cx);
+                    ws.base_cell.as_ref().and_then(|(view, _)| view.upgrade())
+                });
+                if let Some(database) = database.ok().flatten() {
+                    database.update(cx, |view, cx| view.cell_blurred(window, cx));
+                }
+            });
+        });
     }
 
     /// Inline-formatting wrap — `**`, `*`, `~~`, `==` around the
@@ -8151,6 +8374,17 @@ impl Workspace {
             || (self.should_fold_sidebar() && !self.narrow_sidebar_requested)
     }
 
+    fn panes(&self) -> (ViewMode, [bool; 5]) {
+        let panes = [
+            self.zen,
+            self.sidebar_hidden(),
+            self.settings.inspector_open,
+            self.settings.graph_dock_open,
+            self.settings.agent_open,
+        ];
+        (self.settings.view_mode, panes)
+    }
+
     fn on_toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
         self.peek = None;
         // A manual reveal during automatic folding lasts until the layout has room.
@@ -8934,6 +9168,21 @@ impl Workspace {
 
     fn run_command(&mut self, cmd: PaletteCmd, window: &mut Window, cx: &mut Context<Self>) {
         if !self.settings.toolbar_layout.allows_command(cmd.id()) {
+            return;
+        }
+        let puts_in = matches!(
+            cmd,
+            PaletteCmd::InsertLink
+                | PaletteCmd::InsertHr
+                | PaletteCmd::InsertCallout
+                | PaletteCmd::InsertDate
+                | PaletteCmd::InsertTime
+                | PaletteCmd::InsertTable
+                | PaletteCmd::InsertFootnote
+        );
+        // These ask which file first.
+        let picks = matches!(cmd, PaletteCmd::InsertImage | PaletteCmd::InsertTemplate);
+        if puts_in && self.needs_caret(cx) || picks && self.has_hidden_caret(cx) {
             return;
         }
         match cmd {
@@ -11139,6 +11388,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.has_hidden_caret(cx) {
+            return;
+        }
         let Some(root) = self.vault.read(cx).root.as_deref() else {
             return;
         };
@@ -11649,9 +11901,7 @@ impl Workspace {
         if let Some(block) = anchor.strip_prefix('^') {
             let lines: Vec<&str> = raw.split('\n').collect();
             match crate::preview::block_lines(&lines, block) {
-                Some((start, _)) => {
-                    doc.update(cx, |doc, cx| doc.jump_to_line(start + 1, window, cx))
-                }
+                Some((start, _)) => self.go_to_line(&doc, start + 1, window, cx),
                 None => self.note_status(
                     self.settings.language.pick(
                         format!("No block “{anchor}”"),
@@ -11677,7 +11927,7 @@ impl Workspace {
                 continue;
             }
             if trimmed[level + 1..].trim().eq_ignore_ascii_case(anchor) {
-                doc.update(cx, |doc, cx| doc.jump_to_line(ix + 1, window, cx));
+                self.go_to_line(&doc, ix + 1, window, cx);
                 return;
             }
         }
@@ -12022,13 +12272,7 @@ impl Workspace {
         let theme = cx.theme().colors;
         let vault_open = self.vault.read(cx).is_open();
         let has_workspace = vault_open || !self.docs.is_empty();
-        let vault_name = self
-            .vault
-            .read(cx)
-            .root
-            .as_ref()
-            .and_then(|r| r.file_name().map(|n| n.to_string_lossy().to_string()))
-            .unwrap_or_else(|| "Rísta".to_string());
+        let vault_name = self.vault_name(cx);
         let collapsed = !sidebar_visible;
         let compact_tabs = width < px(840.) && self.single_editor_group() && self.docs.len() > 2;
         // Back also leaves Tasks or Maintenance for the note behind it.
@@ -13161,11 +13405,8 @@ impl Workspace {
                                         } else {
                                             this.open_document(path.clone(), window, cx);
                                         }
-                                        if let Some(doc) = this.active_doc() {
-                                            let doc = doc.clone();
-                                            doc.update(cx, |doc, cx| {
-                                                doc.jump_to_line(line, window, cx)
-                                            });
+                                        if let Some(doc) = this.active_doc().cloned() {
+                                            this.go_to_line(&doc, line, window, cx);
                                         }
                                     },
                                 ))
@@ -13419,10 +13660,7 @@ impl Workspace {
             )
         };
         let tree_scroll = tree_state.read(cx).scroll_handle().clone();
-        let vault_name = vault_root
-            .as_ref()
-            .and_then(|r| r.file_name().map(|n| n.to_string_lossy().to_string()))
-            .unwrap_or_else(|| "Rísta".to_string());
+        let vault_name = self.vault_name(cx);
         let inbox_count = self.inbox_count(cx);
         // Six fixed actions share the rail, even at the minimum sidebar width.
         // The icons carry no words, so each tooltip names its shortcut too.
@@ -13631,6 +13869,7 @@ impl Workspace {
                             .items_center()
                             .child(
                                 ui.choice(ui.tool("notes-filter-toggle", assets::IconName::Funnel, self.tr("Filter files", "Filtrer filer")), show_controls, cx)
+                                    .debug_selector(|| "notes-filter".into())
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.explorer_search_open = !this.explorer_search_open;
                                         if this.explorer_search_open {
@@ -15652,7 +15891,7 @@ impl Workspace {
         let Some(doc) = self.active_doc().cloned() else {
             return;
         };
-        if doc.read(cx).is_canvas {
+        if doc.read(cx).is_canvas || self.has_hidden_caret(cx) {
             return;
         }
         let ext = src
@@ -15739,6 +15978,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.has_hidden_caret(cx) {
+            return true;
+        }
         let active_path = self.active_doc().map(|doc| doc.read(cx).path.clone());
         let Some(dir) = self.attachments_dir(active_path.as_deref(), cx) else {
             return false;
@@ -15771,6 +16013,9 @@ impl Workspace {
     ) -> bool {
         if self.active_doc().is_some_and(|doc| doc.read(cx).is_canvas) {
             return false;
+        }
+        if self.has_hidden_caret(cx) {
+            return true;
         }
         let active_path = self.active_doc().map(|doc| doc.read(cx).path.clone());
         let (Some(root), Some(dir)) = (
@@ -15970,9 +16215,49 @@ impl Workspace {
     }
 }
 
+/// Where the keyboard has left the note's own caret: at rest, or in an open
+/// cell. What changes the note at that caret asks for a click instead.
+pub(crate) fn away_from_caret<E: InteractiveElement>(
+    element: E,
+    workspace: &WeakEntity<Workspace>,
+) -> E {
+    fn ask<A: Action, E: InteractiveElement>(element: E, workspace: &WeakEntity<Workspace>) -> E {
+        let workspace = workspace.clone();
+        element.on_action(move |_: &A, _, cx| {
+            let _ = workspace.update(cx, |ws, cx| ws.ask_for_a_click(cx));
+        })
+    }
+    let element = ask::<input::Undo, _>(element, workspace);
+    let element = ask::<input::Redo, _>(element, workspace);
+    let element = ask::<MoveLineUp, _>(element, workspace);
+    let element = ask::<MoveLineDown, _>(element, workspace);
+    let element = ask::<ToggleCheckbox, _>(element, workspace);
+    let element = ask::<ToggleItalic, _>(element, workspace);
+    let element = ask::<DuplicateBlock, _>(element, workspace);
+    let element = ask::<DeleteLine, _>(element, workspace);
+    let element = ask::<ToggleComment, _>(element, workspace);
+    // These two mark the paragraph they link to.
+    let element = ask::<CopyBlockLink, _>(element, workspace);
+    let element = ask::<CopyBlockEmbed, _>(element, workspace);
+    let workspace = workspace.clone();
+    element.on_action(move |command: &RunPaletteCommand, _, cx| {
+        if crate::hotkeys::writes_at_caret(&command.id) {
+            let _ = workspace.update(cx, |ws, cx| ws.ask_for_a_click(cx));
+        } else {
+            cx.propagate();
+        }
+    })
+}
+
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.viewport = content_bounds(window).size;
+        self.by_hand = self.by_hand.saturating_sub(1);
+        // Also from the menu bar, which no key or click in the window tells of.
+        let panes = self.panes();
+        if std::mem::replace(&mut self.panes, panes) != panes {
+            self.by_hand = self.by_hand.max(1);
+        }
         self.peek_waits = false;
         // Follow GPUI's hover suppression even if the target disappeared.
         // Escape and typing stay with the focused editor.
@@ -15998,6 +16283,7 @@ impl Render for Workspace {
             });
         }
         // Docs pick up external edits here — a window handle is guaranteed.
+        let read_again = self.fs_check.is_some() || self.needs_standalone_fs_check;
         if let Some(check) = self.fs_check.take() {
             let all = matches!(check, FsCheck::All);
             let paths: &[PathBuf] = match &check {
@@ -16038,6 +16324,11 @@ impl Render for Workspace {
                     }
                 });
             }
+        }
+        // The note says that it changed after this frame. An open cell must
+        // stand in its row before the table is drawn, or it loses the keyboard.
+        if read_again {
+            self.follow_table_cell(window, cx);
         }
 
         if matches!(self.settings.view_mode, ViewMode::Live | ViewMode::Preview) {
@@ -16171,6 +16462,8 @@ impl Render for Workspace {
             .bg(background)
             .key_context("Rista")
             .track_focus(&self.focus_handle)
+            .child(self.render_resting(cx))
+            .child(Self::hear_the_button(cx))
             // An open suggestion menu takes these keys before a list
             // continues, a block splits or the caret moves.
             .capture_action::<input::Enter>(cx.listener(|_, enter: &input::Enter, window, cx| {

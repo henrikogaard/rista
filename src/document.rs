@@ -155,9 +155,9 @@ pub enum DocumentEvent {
     Changed,
     /// Saved to disk.
     Saved,
-    /// The text is another program's version. A view that keeps places in
-    /// the text must find them again before it writes. `from_top` says that
-    /// the caret stood before all text, where a note opens.
+    /// The text is another program's version, or gets other properties. A view
+    /// that keeps places in the text must find them again before it writes.
+    /// `from_top` says that the caret stood before all text, where a note opens.
     Reloaded {
         from_top: bool,
     },
@@ -1685,13 +1685,16 @@ impl Document {
         if self.is_canvas {
             return;
         }
-        self.edit_lines(cx, |editor, cx| {
+        self.keep_selection(cx, |editor, cx| {
+            let ends = LineEnds::of(&editor.value());
+            let mut editor = LineEditor::new(editor, ends);
             let text = editor.value().to_string();
             let mut start = 0usize;
             for (ix, l) in text.split_inclusive('\n').enumerate() {
                 if ix + 1 == line {
                     let off = start + l.trim_end_matches('\n').len();
-                    let row = format!("\n|{}", "  |".repeat(cols.max(1)));
+                    let mark = crate::table_edit::prefix(l);
+                    let row = format!("\n{mark}|{}", "  |".repeat(cols.max(1)));
                     editor.set_selected_range(off..off, cx);
                     editor.replace(row, window, cx);
                     return;
@@ -1703,8 +1706,8 @@ impl Document {
 
     /// Append one cell to every source line in `start..=end` — the
     /// "+ column" affordance. `start + 1` is the GFM separator row and
-    /// gets ` --- `; other rows get a blank cell. Splices bottom-up so
-    /// earlier byte offsets stay valid.
+    /// gets ` --- `; other rows get a blank cell. One edit, so one undo
+    /// takes it back.
     pub fn add_table_col(
         &mut self,
         start: usize,
@@ -1715,28 +1718,21 @@ impl Document {
         if self.is_canvas {
             return;
         }
-        self.editor.update(cx, |editor, cx| {
+        self.keep_selection(cx, |editor, cx| {
             let text = editor.value().to_string();
-            let mut spans = Vec::new();
-            let mut byte = 0usize;
-            for (ix, l) in text.split_inclusive('\n').enumerate() {
-                spans.push((ix + 1, byte));
-                byte += l.len();
+            let rows = || text.split_inclusive('\n').take(end);
+            let from: usize = rows().take(start.saturating_sub(1)).map(str::len).sum();
+            let mut wider = String::new();
+            for (ix, l) in rows().enumerate().skip(start.saturating_sub(1)) {
+                let cell = if ix == start { "---" } else { " " };
+                let content = l.trim_end();
+                let closed = content.ends_with('|') && !content.ends_with("\\|");
+                let bar = if closed { "" } else { " |" };
+                wider += &format!("{content}{bar} {cell} |{}", &l[content.len()..]);
             }
-            for (ix, byte_start) in spans.iter().rev() {
-                if *ix < start || *ix > end {
-                    continue;
-                }
-                let content = text[*byte_start..]
-                    .split('\n')
-                    .next()
-                    .unwrap_or_default()
-                    .trim_end();
-                let cell = if *ix == start + 1 { "---" } else { " " };
-                let off = byte_start + content.len();
-                editor.set_selected_range(off..off, cx);
-                editor.replace(format!(" {cell} |"), window, cx);
-            }
+            let to = rows().map(str::len).sum();
+            editor.set_selected_range(from..to, cx);
+            editor.replace(wider, window, cx);
         });
     }
 
@@ -1755,7 +1751,7 @@ impl Document {
             return false;
         }
         // The lines of `start..=end`, the last without its line break.
-        self.editor.update(cx, |editor, cx| {
+        self.keep_selection(cx, |editor, cx| {
             let text = editor.value().to_string();
             let mut from = None;
             let mut to = text.len();
@@ -2222,22 +2218,14 @@ impl Document {
         if self.is_canvas {
             return;
         }
-        self.editor.update(cx, |editor, cx| {
-            let Some((range, new)) = crate::vim::diff_range(&editor.value(), now) else {
-                return;
-            };
-            let moved = |at: usize| {
-                if at >= range.end {
-                    at - range.len() + new.len()
-                } else {
-                    at.min(range.start)
-                }
-            };
-            let selection = editor.selected_range();
-            let (start, end) = (moved(selection.start), moved(selection.end));
-            editor.set_selected_range(range.clone(), cx);
-            editor.replace(new.clone(), window, cx);
-            editor.set_selected_range(start..end, cx);
+        // Told before the change, or Live takes the caret for a placed one.
+        let from_top = self.editor.read(cx).selected_range() == (0..0);
+        cx.emit(DocumentEvent::Reloaded { from_top });
+        self.keep_selection(cx, |editor, cx| {
+            if let Some((range, new)) = crate::vim::diff_range(&editor.value(), now) {
+                editor.set_selected_range(range, cx);
+                editor.replace(new, window, cx);
+            }
         });
     }
 
@@ -2654,7 +2642,7 @@ impl Document {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.editor.update(cx, |editor, cx| {
+        self.keep_selection(cx, |editor, cx| {
             let text = editor.value().to_string();
             let mut start = 0usize;
             for (n, l) in text.split_inclusive('\n').enumerate() {
@@ -2668,8 +2656,18 @@ impl Document {
                 };
                 // An unescaped `|` would break the row's cells apart.
                 let escaped = new_text.trim().replace('|', "\\|");
+                // With no bar before it, an empty cell is none, and one that
+                // begins as a list or a quote does ends the table.
+                let before = match seg.start == crate::table_edit::prefix(l).len() {
+                    true if escaped.starts_with(char::is_alphabetic) => "",
+                    true => "| ",
+                    false => " ",
+                };
+                // Nor is an empty cell one with no bar after it.
+                let last = seg.end == line_end && escaped.is_empty();
+                let after = if last { " |" } else { " " };
                 editor.set_selected_range(start + seg.start..start + seg.end, cx);
-                editor.replace(format!(" {escaped} "), window, cx);
+                editor.replace(format!("{before}{escaped}{after}"), window, cx);
                 return true;
             }
             false
@@ -5223,7 +5221,9 @@ pub(crate) fn linked_block_id_edit(text: &str, id: &str) -> Option<(usize, Strin
 /// Byte ranges between the pipes of a table-row line — `| a | b |`
 /// yields the ` a ` and ` b ` segments. `\|` doesn't split; rows
 /// without leading/trailing pipes still yield their edge segments.
+/// The mark of a quote or a list item before the row is no segment.
 fn pipe_segments(line: &str) -> Vec<std::ops::Range<usize>> {
+    let start = crate::table_edit::prefix(line).len();
     let bytes = line.as_bytes();
     let mut pipes = vec![];
     for (i, &b) in bytes.iter().enumerate() {
@@ -5236,8 +5236,8 @@ fn pipe_segments(line: &str) -> Vec<std::ops::Range<usize>> {
         return segs;
     }
     let first = pipes[0];
-    if !line[..first].trim().is_empty() {
-        segs.push(0..first);
+    if !line[start..first].trim().is_empty() {
+        segs.push(start..first);
     }
     for w in pipes.windows(2) {
         segs.push(w[0] + 1..w[1]);

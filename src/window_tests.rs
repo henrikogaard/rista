@@ -23,12 +23,16 @@ mod caret;
 mod file_dialogs;
 #[path = "window_tests/line_ends.rs"]
 mod line_ends;
+#[path = "window_tests/lost_cells.rs"]
+mod lost_cells;
 #[path = "window_tests/notes.rs"]
 mod notes;
 #[path = "window_tests/pictures.rs"]
 mod pictures;
 #[path = "window_tests/start.rs"]
 mod start;
+#[path = "window_tests/tables.rs"]
+mod tables;
 #[path = "window_tests/typing.rs"]
 mod typing;
 
@@ -334,6 +338,41 @@ fn an_untouched_note_in_live_waits_for_a_click_after_an_outside_change(cx: &mut 
     assert_eq!(open.text(cx), "New.\nText.\n");
     let live = live(&open, cx);
     assert!(live.read_with(cx, |live, cx| live.is_untouched(cx)));
+}
+
+#[gpui_kit::test]
+fn an_untouched_note_in_live_waits_for_a_click_after_it_gets_properties(cx: &mut TestAppContext) {
+    for note in ["# First\n\nText.\n", "# First\r\n\r\nText.\r\n"] {
+        let (_folder, root) = vault(note);
+        start(&in_view(crate::settings::ViewMode::Live), cx);
+        let open = Open::new(&root, cx);
+        let window = open.record.window;
+        open.update(cx, |ws, window, cx| {
+            window.activate_window();
+            let schema = ws.vault.read(cx).property_schema.clone();
+            let language = ws.settings.language;
+            crate::properties::open_properties(open.doc.clone(), schema, language, window, cx)
+        });
+        // Close, and then **Add property**, which is pressed when the key is
+        // let go.
+        cx.simulate_keystrokes(window, "tab tab");
+        let mut drawn = draw(&open, cx);
+        let keystroke = Keystroke::parse("space").unwrap();
+        drawn.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        drawn.simulate_event(gpui_kit::KeyUpEvent { keystroke });
+        let name = drawn.debug_bounds("prop-key-0").unwrap().center();
+        drawn.simulate_click(name, Default::default());
+        cx.simulate_input(window, "z");
+        cx.simulate_keystrokes(window, "enter");
+        let now = open.text(cx);
+        assert!(now.starts_with("---") && now.ends_with(note), "{now}");
+        cx.simulate_input(window, "x");
+        assert_eq!(open.text(cx), now);
+    }
 }
 
 #[gpui_kit::test]
@@ -1480,6 +1519,244 @@ fn a_comma_stands_close_to_the_link_before_it(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_window_is_named_after_its_vault(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Text.\n");
+    let other = root.join("Mål");
+    std::fs::create_dir(&other).unwrap();
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    let title = |cx: &mut TestAppContext| {
+        VisualTestContext::from_window(open.record.window, cx)
+            .window_title()
+            .unwrap()
+    };
+    // The taskbar on Linux and Windows shows only the title.
+    let named = |vault: &str| match cfg!(target_os = "macos") {
+        true => vault.to_string(),
+        false => format!("{vault} – Rísta"),
+    };
+    assert_eq!(
+        title(cx),
+        named(&root.file_name().unwrap().to_string_lossy())
+    );
+    open.update(cx, |ws, window, cx| ws.open_path(other, window, cx));
+    assert_eq!(title(cx), named("Mål"));
+    cx.dispatch_action(open.record.window, super::CloseFolder);
+    assert_eq!(title(cx), "Rísta");
+}
+
+/// Tabs from control to control through a note's properties and back to the
+/// first one. No ring may move a row, a value or a tag.
+#[gpui_kit::test]
+fn the_focus_ring_moves_nothing_in_the_properties(cx: &mut TestAppContext) {
+    use crate::settings::PropertiesVisibility;
+    let (_folder, root) = vault(
+        "---\nstatus: draft\ntags: [sea, boat]\nrelated: ['[[Mål]]', '[[Start here]]']\n\
+         due: 2026-12-24\n---\nText.\n",
+    );
+    for (visibility, places) in [
+        (
+            PropertiesVisibility::Expanded,
+            &[
+                "properties-header",
+                "property-row-0",
+                "property-value-0",
+                "property-row-1",
+                "property-value-1",
+                "property-row-2",
+                "property-value-2",
+                "property-comma",
+                "property-link-1",
+                "property-row-3",
+                "property-value-3",
+                "property-add",
+            ][..],
+        ),
+        (
+            PropertiesVisibility::Collapsed,
+            &[
+                "properties-header",
+                "property-tag-0",
+                "property-tag-1",
+                "property-tag-2",
+                "property-tag-3",
+                "property-tag-4",
+            ],
+        ),
+    ] {
+        let settings = Settings {
+            properties_visibility: visibility,
+            ..in_view(crate::settings::ViewMode::Live)
+        };
+        start(&settings, cx);
+        let open = Open::new(&root, cx);
+        let mut drawn = draw(&open, cx);
+        // From the top of the properties: what stands over them has rings of
+        // its own.
+        let mut look = |cx: &mut TestAppContext| {
+            cx.run_until_parked();
+            let top = drawn.debug_bounds("properties-header").unwrap().origin;
+            places
+                .iter()
+                .map(|place| (*place, drawn.debug_bounds(place).unwrap() - top))
+                .collect::<Vec<_>>()
+        };
+        let still = look(cx);
+        let window = open.record.window;
+        let mut seen = Vec::new();
+        for _ in 0..60 {
+            cx.simulate_keystrokes(window, "tab");
+            let focus = open.update(cx, |_, window, cx| window.focused(cx));
+            let now = look(cx);
+            // A link on a line of its own gets its ring around it.
+            for ((place, was), (_, is)) in still.iter().zip(&now) {
+                let around = place.starts_with("property-link") && is.center() == was.center();
+                assert!(
+                    is == was || around,
+                    "{visibility:?} {place}: {was:?} {is:?}"
+                );
+            }
+            if seen.contains(&focus) {
+                break;
+            }
+            seen.push(focus);
+        }
+        assert!(seen.len() > places.len(), "{visibility:?}: {}", seen.len());
+    }
+}
+
+#[gpui_kit::test]
+fn a_property_is_taken_away_beside_the_middle_of_its_field(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("---\nstatus: draft\ndone: true\n---\nText.\n");
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    open.update(cx, |ws, window, cx| {
+        let schema = ws.vault.read(cx).property_schema.clone();
+        let language = ws.settings.language;
+        crate::properties::open_properties(open.doc.clone(), schema, language, window, cx)
+    });
+    let mut drawn = draw(&open, cx);
+    for (field, button) in [
+        ("prop-key-0", "prop-delete-0"),
+        ("prop-key-1", "prop-delete-1"),
+        ("prop-key-1", "prop-bool-1"),
+    ] {
+        let [field, beside] = [field, button].map(|place| drawn.debug_bounds(place).unwrap());
+        let off = field.center().y - beside.center().y;
+        assert!(off.abs() < px(1.), "{button}: {off}");
+    }
+    // Yes or no is as wide as the fields over and under it.
+    let [name, value, remove] = ["prop-key-1", "prop-bool-1", "prop-delete-1"]
+        .map(|place| drawn.debug_bounds(place).unwrap());
+    assert_eq!(value.left() - name.right(), remove.left() - value.right());
+}
+
+#[gpui_kit::test]
+fn return_applies_what_was_typed_in_the_properties(cx: &mut TestAppContext) {
+    let note = "---\nstatus: draft\ndone: true\n---\nText.\n";
+    // In the name, and in the value beside it.
+    for (right, written) in [(px(0.), "status!: draft"), (px(200.), "status: draft!")] {
+        let (_folder, root) = vault(note);
+        start(&Settings::default(), cx);
+        let open = Open::new(&root, cx);
+        let window = open.record.window;
+        open.update(cx, |ws, window, cx| {
+            window.activate_window();
+            let schema = ws.vault.read(cx).property_schema.clone();
+            let language = ws.settings.language;
+            crate::properties::open_properties(open.doc.clone(), schema, language, window, cx)
+        });
+        let mut drawn = draw(&open, cx);
+        let name = drawn.debug_bounds("prop-key-0").unwrap().center();
+        drawn.simulate_click(name + point(right, px(0.)), Default::default());
+        cx.simulate_keystrokes(window, "end");
+        cx.simulate_input(window, "!");
+        cx.simulate_keystrokes(window, "enter");
+        assert!(!open.update(cx, |_, window, cx| window.has_active_dialog(cx)));
+        assert_eq!(open.text(cx), note.replace("status: draft", written));
+    }
+}
+
+/// On a button Return does what Space does there, and that saves only on
+/// **Apply**. The keyboard goes through the whole window with Tab.
+#[gpui_kit::test]
+fn return_on_a_button_of_the_properties_does_what_the_button_says(cx: &mut TestAppContext) {
+    let note = "---\nstatus: draft\ndone: true\n---\nText.\n";
+    let applied = note.replace("status: draft", "status: draft!");
+    let mut closed_with = Vec::new();
+    for stops in 0..9 {
+        let [space, enter] = ["space", "enter"].map(|key| {
+            let (_folder, root) = vault(note);
+            start(&Settings::default(), cx);
+            let open = Open::new(&root, cx);
+            let window = open.record.window;
+            open.update(cx, |ws, window, cx| {
+                window.activate_window();
+                let schema = ws.vault.read(cx).property_schema.clone();
+                let language = ws.settings.language;
+                crate::properties::open_properties(open.doc.clone(), schema, language, window, cx)
+            });
+            let mut drawn = draw(&open, cx);
+            let name = drawn.debug_bounds("prop-key-0").unwrap().center();
+            drawn.simulate_click(name + point(px(200.), px(0.)), Default::default());
+            cx.simulate_keystrokes(window, "end");
+            cx.simulate_input(window, "!");
+            cx.simulate_keystrokes(window, &"tab ".repeat(stops));
+            let in_a_field = open.update(cx, |_, window, cx| window.has_focused_input(cx));
+            // A button is pressed when its key is let go.
+            let keystroke = Keystroke::parse(key).unwrap();
+            drawn.simulate_event(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            drawn.simulate_event(gpui_kit::KeyUpEvent { keystroke });
+            let mut drawn = draw(&open, cx);
+            let rows = ["prop-key-0", "prop-key-1", "prop-key-2"]
+                .map(|row| drawn.debug_bounds(row).is_some());
+            let is_open = open.update(cx, |_, window, cx| window.has_active_dialog(cx));
+            (in_a_field, is_open, rows, open.text(cx))
+        });
+        if enter.0 {
+            assert_eq!((enter.1, &enter.3), (false, &applied), "{stops}");
+            continue;
+        }
+        assert_eq!(space, enter, "{stops}");
+        if !enter.1 {
+            closed_with.push(enter.3);
+        }
+    }
+    closed_with.sort();
+    closed_with.dedup();
+    assert_eq!(closed_with, [note.to_owned(), applied], "Close and Apply");
+}
+
+/// What **Apply** can't do, Return can't either. The window stays open with
+/// what was typed, and says why.
+#[gpui_kit::test]
+fn return_keeps_the_properties_open_when_they_cannot_be_applied(cx: &mut TestAppContext) {
+    let (_folder, root) = vault(BOAT);
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    let window = open.record.window;
+    open.update(cx, |ws, window, cx| {
+        window.activate_window();
+        let schema = ws.vault.read(cx).property_schema.clone();
+        let language = ws.settings.language;
+        crate::properties::open_properties(open.doc.clone(), schema, language, window, cx)
+    });
+    let mut drawn = draw(&open, cx);
+    let name = drawn.debug_bounds("prop-key-0").unwrap().center();
+    drawn.simulate_click(name + point(px(200.), px(0.)), Default::default());
+    cx.simulate_input(window, "mine");
+    let theirs = BOAT.replace("draft", "done");
+    save_outside(&open, &root, &theirs, cx);
+    cx.simulate_keystrokes(window, "enter");
+    assert!(draw(&open, cx).debug_bounds("properties-problem").is_some());
+    assert_eq!(open.text(cx), theirs);
+}
+
+#[gpui_kit::test]
 fn the_active_paragraph_takes_a_new_theme(cx: &mut TestAppContext) {
     let (_folder, root) = vault("See [Quay](quay.md).\n");
     start(&in_view(crate::settings::ViewMode::Live), cx);
@@ -1599,7 +1876,7 @@ fn saving_paused_leaves_when_the_conflict_is_solved(cx: &mut TestAppContext) {
         });
         let cards = |cx: &mut TestAppContext| {
             open.workspace.read_with(cx, |ws, _| {
-                (ws.status_note.is_some(), ws.status_held.is_some())
+                (ws.status_note.is_some(), !ws.status_held.is_empty())
             })
         };
         assert_eq!(cards(cx), (true, false), "{choice:?}");
@@ -1899,7 +2176,10 @@ fn a_saved_cell_with_a_bar_is_not_missed(cx: &mut TestAppContext) {
     cx.simulate_input(open.record.window, "\\|x");
     cx.simulate_keystrokes(open.record.window, "secondary-s");
     save_outside(&open, &root, &TABLE.replace("one", "theirs"), cx);
-    assert_eq!(message(&open, cx), None);
+    assert_eq!(
+        message(&open, cx).as_deref(),
+        Some("The table row changed in Note.md.")
+    );
 }
 
 #[gpui_kit::test]

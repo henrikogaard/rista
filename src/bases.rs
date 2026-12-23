@@ -5670,9 +5670,12 @@ impl Render for BaseView {
                     })
                     .child(
                         div()
+                            .id("base-search")
                             .debug_selector(|| "base-search".into())
                             .w(px(view_tabs::SEARCH))
                             .max_w_full()
+                            // In Live a click on the database opens its text.
+                            .on_click(|_, _, cx| cx.stop_propagation())
                             .child(
                                 Input::new(&self.search)
                                     .appearance(true)

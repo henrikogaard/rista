@@ -2469,6 +2469,14 @@ impl MarkdownPlugin for PropertiesPlugin {
                                 let target = target.clone();
                                 chip = chip
                                     .named_action(target.clone(), theme.ring)
+                                    // Around the name, which has no room for
+                                    // it inside and stays where it is.
+                                    .focus_visible(|s| {
+                                        s.border_2()
+                                            .border_color(theme.ring)
+                                            .m(px(-2.))
+                                            .min_h(px(28.))
+                                    })
                                     .role(Role::Link)
                                     .cursor_pointer()
                                     .hover(|c| c.underline())
@@ -2560,6 +2568,7 @@ impl MarkdownPlugin for PropertiesPlugin {
                                     format!("{} {k}", language.text("Edit", "Rediger")),
                                     theme.ring,
                                 )
+                                .ring_inside(theme.ring)
                                 .aria_value(v.clone())
                                 .cursor_pointer()
                                 .hover(|c| c.underline())
@@ -2601,6 +2610,7 @@ impl MarkdownPlugin for PropertiesPlugin {
                                     let tag = tag.to_string();
                                     chip = chip
                                         .named_action(format!("#{tag}"), theme.ring)
+                                        .ring_inside(theme.ring)
                                         .role(Role::Link)
                                         .cursor_pointer()
                                         .hover(|c| c.underline())
@@ -2635,6 +2645,7 @@ impl MarkdownPlugin for PropertiesPlugin {
                 }
                 let mut row = h_flex()
                     .id(("property-row", ix))
+                    .debug_selector(|| format!("property-row-{ix}"))
                     .w_full()
                     .px(ui.inset)
                     .min_h(ui.target)
@@ -2643,13 +2654,14 @@ impl MarkdownPlugin for PropertiesPlugin {
                     .border_t_1()
                     .border_color(theme.border.opacity(0.5))
                     .child(key_cell)
-                    .child(value_cell);
+                    .child(value_cell.debug_selector(|| format!("property-value-{ix}")));
                 if links.is_none() {
                     if let Some(workspace) = edit_ctx.clone() {
                         let k = k.clone();
                         let edit = edit.clone();
                         row = row
                             .named_action(k.clone(), theme.ring)
+                            .ring_inside(theme.ring)
                             .map(|row| {
                                 if *kind == assets::IconName::SquareCheck {
                                     row.role(Role::CheckBox).aria_toggled((v == "true").into())
@@ -2684,6 +2696,8 @@ impl MarkdownPlugin for PropertiesPlugin {
                             language.text("Add property", "Legg til egenskap"),
                             theme.ring,
                         )
+                        .ring_inside(theme.ring)
+                        .debug_selector(|| "property-add".into())
                         .w_full()
                         .px(ui.inset)
                         .min_h(ui.target)
@@ -2727,7 +2741,9 @@ impl MarkdownPlugin for PropertiesPlugin {
             .child(
                 h_flex()
                     .id(("properties-header", key))
+                    .debug_selector(|| "properties-header".into())
                     .named_action(language.text("Properties", "Egenskaper"), theme.ring)
+                    .ring_inside(theme.ring)
                     .aria_expanded(true)
                     .aria_value(entries.len().to_string())
                     .w_full()
@@ -2984,6 +3000,7 @@ impl PropertiesPlugin {
                 let written = tag.written.as_deref().unwrap_or(&tag.label);
                 let tip: SharedString = format!("{}: {written}", tag.key).into();
                 chip.named_action(action, theme.ring)
+                    .ring_inside(theme.ring)
                     .aria_value(tag.label.clone())
                     .when(is_tag || tag.link.is_some(), |chip| chip.role(Role::Link))
                     .tooltip(move |window, cx| {
@@ -3048,7 +3065,9 @@ impl PropertiesPlugin {
                     h_flex()
                         // The expanded card's header, so keyboard focus survives.
                         .id(("properties-header", key))
+                        .debug_selector(|| "properties-header".into())
                         .named_action(label, theme.ring)
+                        .ring_inside(theme.ring)
                         .aria_expanded(false)
                         .aria_value(entries.len().to_string())
                         .min_w(px(24.))
@@ -4605,11 +4624,11 @@ impl MarkdownPlugin for TablePlugin {
             "table.head.foreground",
             theme.table_head_foreground,
         );
-        let last = table.rows.len().saturating_sub(1);
         let metrics = note_metrics(Some(&self.ctx), cx);
         let em = metrics.size;
         // A row of empty cells is still a row to click in: one line high.
-        let row_height = px(em * metrics.line_height + 16.);
+        let line_height = px(em * metrics.line_height);
+        let row_height = line_height + px(16.);
         let row_border = theme.border.opacity(0.5);
         let language = self.ctx.language;
         let (start, end, cols) = (
@@ -4634,6 +4653,17 @@ impl MarkdownPlugin for TablePlugin {
         let edited = TableEditing::in_window(window, self.ctx.doc_path.as_deref(), cx)
             .filter(|editing| editable && editing.cell.start == start && editing.cell.live == live)
             .map(|editing| (editing.cell.row, editing.cell.col, editing.field.clone()));
+        // Preview reads the note a moment after it changes. A row Tab has just
+        // added is written in before that, so it is drawn blank until then.
+        let blank: Vec<EditableCell> = (0..cols)
+            .map(|col| EditableCell {
+                display: String::new(),
+                line: 0,
+                col,
+            })
+            .collect();
+        let row = edited.as_ref().map_or(0, |(row, ..)| *row);
+        let last = row.max(table.rows.len().saturating_sub(1));
         // Header words are bold, so allow for wide letters.
         let width = |ix: usize| {
             table
@@ -4684,7 +4714,8 @@ impl MarkdownPlugin for TablePlugin {
             .border_color(row_border)
             .rounded(theme.radius)
             .overflow_hidden();
-        for (rix, row) in table.rows.iter().enumerate() {
+        for rix in 0..=last {
+            let row = table.rows.get(rix).unwrap_or(&blank);
             let row_group = SharedString::from(format!("note-table-row-{start}-{rix}"));
             let mut r = h_flex().w_full().items_stretch().group(row_group.clone());
             if rix == 0 {
@@ -4710,6 +4741,7 @@ impl MarkdownPlugin for TablePlugin {
                 r = r.child(
                     div()
                         .id(("table-cell", rix * 4096 + cix))
+                        .debug_selector(|| format!("note-table-cell-{rix}-{cix}"))
                         .relative()
                         .flex_basis(px(0.))
                         .flex_grow(table.columns.get(cix).map_or(8., |col| col.share))
@@ -4822,6 +4854,10 @@ impl MarkdownPlugin for TablePlugin {
                             cell.child(
                                 h_flex()
                                     .id("table-cell-field")
+                                    .debug_selector(|| "table-cell-field".into())
+                                    .map(|field| {
+                                        crate::app::away_from_caret(field, &self.ctx.workspace)
+                                    })
                                     .absolute()
                                     .inset(px(2.))
                                     .items_center()
@@ -4856,6 +4892,10 @@ impl MarkdownPlugin for TablePlugin {
                                             .aria_label(language.text("Cell", "Celle"))
                                             .xsmall()
                                             .text_size(px(em))
+                                            // The field's own line is as high
+                                            // as the interface's text.
+                                            .line_height(line_height)
+                                            .h(line_height)
                                             .appearance(false)
                                             .bordered(false)
                                             .focus_bordered(false)
@@ -4868,11 +4908,13 @@ impl MarkdownPlugin for TablePlugin {
             }
             tbl = tbl.child(r);
         }
+        let end = cell_at(0, 0).last_line();
         // The two handles sit on the frame and appear with the pointer or
         // keyboard focus, so a table at rest holds only the note's own rows.
         let handle = |id: &'static str, label: &'static str| {
             div()
                 .id(id)
+                .debug_selector(|| id.into())
                 .named_action(label, theme.ring)
                 .absolute()
                 .size(px(24.))

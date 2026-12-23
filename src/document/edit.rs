@@ -1,8 +1,9 @@
 //! The document's GPUI editor owns the text, selection, and undo transactions.
 //! A block editor is only a projection. For structural edits the range replaced
 //! by GPUI can differ from the writer's selection (e.g. joining paragraphs).
-use super::{ComposerHistoryDirection, Document};
+use super::{moved_selection, ComposerHistoryDirection, Document};
 use crate::line_ends::LineEnds;
+use gpui_kit::component::input::EditorState;
 use gpui_kit::{Context, EntityInputHandler, Window};
 use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -25,11 +26,14 @@ struct SelectionChange {
 #[derive(Default)]
 pub(super) struct SelectionHistory {
     changes: VecDeque<SelectionChange>,
-    pending: Option<(ComposerHistoryDirection, u64)>,
+    /// An undo or redo of a text, and the selection that waits from one before
+    /// it. The note says that it changed after both.
+    pending: Option<(ComposerHistoryDirection, u64, Option<Range<usize>>)>,
 }
 
 impl SelectionHistory {
-    fn push(&mut self, before: (&str, Range<usize>), after: (&str, Range<usize>)) {
+    /// `before` and `after` are a text and what is selected in it.
+    fn record(&mut self, before: (&str, Range<usize>), after: (&str, Range<usize>)) {
         if self.changes.len() == 200 {
             self.changes.pop_front();
         }
@@ -40,18 +44,28 @@ impl SelectionHistory {
     }
 
     pub(super) fn prepare(&mut self, direction: ComposerHistoryDirection, text: &str) {
-        self.pending = Some((direction, fingerprint(text)));
+        let from = fingerprint(text);
+        let waits = self.waiting(from);
+        self.pending = Some((direction, from, waits));
     }
 
     pub(super) fn restored(&mut self, text: &str) -> Option<Range<usize>> {
-        let (direction, from) = self.pending.take()?;
-        let to = fingerprint(text);
+        (self.waiting(fingerprint(text))).filter(|range| text.get(range.clone()).is_some())
+    }
+
+    /// The selection of the text that is there now. An undo that had nothing
+    /// to change leaves the one that waits.
+    fn waiting(&mut self, to: u64) -> Option<Range<usize>> {
+        let (direction, from, waits) = self.pending.take()?;
+        if from == to {
+            return waits;
+        }
         self.changes.iter().rev().find_map(|edit| {
             let (a, b) = match direction {
                 ComposerHistoryDirection::Undo => (&edit.after, &edit.before),
                 ComposerHistoryDirection::Redo => (&edit.before, &edit.after),
             };
-            (a.0 == from && b.0 == to && text.get(b.1.clone()).is_some()).then(|| b.1.clone())
+            (a.0 == from && b.0 == to).then(|| b.1.clone())
         })
     }
 }
@@ -130,7 +144,7 @@ impl Document {
         if !typing {
             let editor = self.editor.read(cx);
             self.selection_history
-                .push((&value, before), (&editor.value(), editor.selected_range()));
+                .record((&value, before), (&editor.value(), editor.selected_range()));
         }
     }
 
@@ -162,7 +176,35 @@ impl Document {
             editor.set_scroll_offset(scroll, cx);
             editor.value()
         });
-        self.selection_history.push((&text, before), (&now, after));
+        self.selection_history
+            .record((&text, before), (&now, after));
+    }
+
+    /// Change the note somewhere else than at the caret, as in a cell of a
+    /// drawn table. The caret stays where the writer put it, and so does what
+    /// is on the screen, also when the change is undone.
+    pub(super) fn keep_selection<R>(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut EditorState, &mut Context<EditorState>) -> R,
+    ) -> R {
+        let (before, selection) = {
+            let editor = self.editor.read(cx);
+            (editor.value(), editor.selected_range())
+        };
+        self.editor.update(cx, |editor, cx| {
+            let scroll = editor.scroll_offset();
+            let done = change(editor, cx);
+            let now = editor.value();
+            if now != before {
+                let moved = moved_selection(&before, &now, &selection);
+                editor.set_selected_range(moved.clone(), cx);
+                editor.set_scroll_offset(scroll, cx);
+                self.selection_history
+                    .record((&before, selection), (&now, moved));
+            }
+            done
+        })
     }
 
     pub(crate) fn finish_projected_edit(&mut self, cx: &mut Context<Self>) {

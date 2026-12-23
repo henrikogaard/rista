@@ -297,6 +297,13 @@ impl LiveView {
         let Some(range) = self.document_selection(cx) else {
             return;
         };
+        // The note was changed and not read again yet, so the block's places
+        // are in the text before that.
+        let read = self.last_doc_text.len();
+        let read = self.ends.place_in_note(&self.last_doc_text, read);
+        if read != self.doc.read(cx).editor.read(cx).text().len() {
+            return;
+        }
         if self.reverse_selection.as_ref() != Some(&range) {
             self.reverse_selection = None;
         }

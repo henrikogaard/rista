@@ -959,6 +959,13 @@ pub struct LiveView {
     ends: LineEnds,
     /// Exact editable body text last programmatically loaded into `block_editor`.
     last_block_text: String,
+    /// A block has been open for editing. The caret stays where it was put when
+    /// the block closes, also before all text, which is where it is in a note
+    /// nobody has clicked in.
+    caret_placed: bool,
+    /// The caret stood in a table when a cell of it was opened. Live has none
+    /// then until it is put somewhere, and the source editor keeps its own.
+    caret_given_up: bool,
     drag: Option<prose::Drag>,
     hovered_wiki: Option<(usize, PathBuf)>,
     // GPUI's public set_selected_range normalizes its endpoints. Retain the
@@ -1098,10 +1105,16 @@ impl LiveView {
         let doc_sub = cx.subscribe_in(
             &doc_editor,
             window,
-            |this, _, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::Change) {
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    // An undo can put the caret back in other text. This reads
+                    // the whole note, so only when there is a caret to give back.
+                    this.caret_given_up = this.caret_given_up && this.caret_beside_bars(cx);
                     this.follow_document(false, window, cx);
                 }
+                // Source and Split show the caret, so it is one again.
+                InputEvent::Focus => this.caret_given_up = false,
+                _ => {}
             },
         );
         // The source editor says nothing when a whole new text is loaded.
@@ -1127,6 +1140,8 @@ impl LiveView {
             last_doc_text: initial_doc_text,
             ends,
             last_block_text: String::new(),
+            caret_placed: false,
+            caret_given_up: false,
             drag: None,
             hovered_wiki: None,
             reverse_selection: None,
@@ -1181,9 +1196,8 @@ impl LiveView {
         self.update_document_text(current);
         // Nobody has put the caret anywhere yet, so there is no place to keep.
         let in_source = editor.read(cx).focus_handle(cx).is_focused(window);
-        let untouched =
-            !in_source && self.active_range.is_none() && (from_top || self.is_untouched(cx));
-        if untouched {
+        let untouched = !in_source && !self.caret_placed && (from_top || self.is_untouched(cx));
+        if untouched && !self.caret_given_up {
             editor.update(cx, |editor, cx| {
                 if editor.selected_range() != (0..0) {
                     editor.set_selected_range(0..0, cx);
@@ -1261,6 +1275,8 @@ impl LiveView {
         cx: &mut Context<Self>,
     ) {
         let caret = caret.min(body.len());
+        self.caret_placed = true;
+        self.caret_given_up = false;
         self.last_block_text = body.clone();
         self.block_editor.update(cx, |ed, cx| {
             ed.set_value(body, window, cx);
@@ -1327,17 +1343,54 @@ impl LiveView {
         })
     }
 
-    /// No block is open for editing and no caret has been placed yet.
+    /// No block is open for editing and no caret has been placed yet, or it was
+    /// given up.
     pub(crate) fn is_untouched(&self, cx: &App) -> bool {
         let editor = self.doc.read(cx).editor.read(cx);
-        self.active_range.is_none() && editor.selected_range() == (0..0) && editor.text().len() > 0
+        let placed = self.caret_placed || editor.selected_range() != (0..0);
+        self.caret_given_up || !placed && editor.text().len() > 0
+    }
+
+    /// A cell of the table with its heading on `line` opens. The table, and the
+    /// quote it is in, is text while the caret is in it, so a caret there is
+    /// given up. The note has none then, as before the first click in it.
+    pub(crate) fn give_up_caret_in_table(&mut self, line: usize, cx: &mut Context<Self>) {
+        let note = self.note(cx);
+        let heading: usize = note.split_inclusive('\n').take(line).map(str::len).sum();
+        let open = selection::project(&note, self.note_selection(cx));
+        if open.is_some_and(|block| block.span.contains(&heading.saturating_sub(1))) {
+            self.caret_placed = false;
+            self.caret_given_up = true;
+        }
+    }
+
+    /// The caret was in a table when a cell of it was opened, and has no other
+    /// place yet. The table is drawn, so nothing shows where the caret is.
+    pub(crate) fn has_given_up_caret(&self) -> bool {
+        self.caret_given_up
+    }
+
+    /// The caret goes to another place, as with a link to a heading.
+    pub(crate) fn place_caret(&mut self) {
+        self.caret_given_up = false;
+    }
+
+    /// Whether the caret can be in a table still, also one in a quote.
+    fn caret_beside_bars(&self, cx: &App) -> bool {
+        use BlockKind::{Blockquote, Other, Paragraph, Table};
+        let open = selection::project(&self.note(cx), self.note_selection(cx));
+        open.is_some_and(|block| match block.kind {
+            Table | Blockquote { .. } | Other => block.body.contains('|'),
+            // A table with `[[a|b]]` in its heading is one only when drawn.
+            Paragraph => block.body.lines().any(crate::table_edit::is_rules),
+            _ => false,
+        })
     }
 
     pub fn focus_active_or_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let sel = self.note_selection(cx);
-        if self.document_selection(cx) != Some(sel.clone())
-            && (sel.start != 0 || sel.end != 0 || self.active_range.is_some())
-        {
+        let has_caret = !self.caret_given_up && (sel != (0..0) || self.caret_placed);
+        if has_caret && self.document_selection(cx) != Some(sel.clone()) {
             self.select_document(sel.start, sel.end, window, cx);
         } else if self.active_range.is_some() {
             self.block_editor.update(cx, |ed, cx| ed.focus(window, cx));
@@ -2405,6 +2458,7 @@ impl LiveView {
                 } else if let Some(line) = actual_line {
                     let ws = self.workspace.clone();
                     cb = cb
+                        .debug_selector(|| format!("live-task-{line}"))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(move |_, window, cx| {
                             cx.stop_propagation();

@@ -1091,12 +1091,14 @@ fn window_options(bounds: WindowBounds, min_size: Size<Pixels>, cx: &App) -> Win
         window_bounds: Some(bounds),
         window_min_size: Some(min_size),
         kind: WindowKind::Normal,
-        // Linux window managers name and group windows by title and app id
-        // (WM_CLASS / xdg app_id); macOS takes both from the bundle.
+        // Linux window managers group windows by app id (WM_CLASS / xdg
+        // app_id); macOS takes it from the bundle.
         app_id: Some("no.ogard.rista".to_string()),
         icon: linux.then(window_icon).flatten(),
         titlebar: Some(TitlebarOptions {
-            title: (linux || cfg!(windows)).then(|| "Rísta".into()),
+            // Until a vault is open. The Window menu on macOS lists only windows
+            // with a title, and the bar does not draw it.
+            title: Some("Rísta".into()),
             traffic_light_position: Some(point(px(12.), px(13.))),
             ..TitleBar::title_bar_options()
         }),
@@ -2267,6 +2269,16 @@ mod tests {
             persisted.window_sessions[1].last_vault,
             Some(PathBuf::from("/vault/b"))
         );
+    }
+
+    /// The Window menu on macOS leaves out a window without a title.
+    #[gpui_kit::test]
+    fn a_window_has_a_title_before_a_vault_is_open(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{px, size, Bounds, WindowBounds};
+        let bounds = WindowBounds::Windowed(Bounds::default());
+        let options = cx.update(|cx| super::window_options(bounds, size(px(1.), px(1.)), cx));
+        let title = options.titlebar.unwrap().title;
+        assert_eq!(title.as_deref(), Some("Rísta"));
     }
 
     #[test]

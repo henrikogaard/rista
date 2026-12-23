@@ -26,10 +26,30 @@ pub(crate) enum Step {
     Right,
 }
 
+/// What stands before a table line that is in a quote or a list item, as `> `
+/// or `- `. A row cannot begin with such a mark itself: it would end the table.
+pub(crate) fn prefix(line: &str) -> &str {
+    const SPACE: [char; 2] = [' ', '\t'];
+    let mut rest = line;
+    loop {
+        rest = rest.trim_start_matches(SPACE);
+        let number = rest.trim_start_matches(|ch: char| ch.is_ascii_digit());
+        let mark = match number.len() < rest.len() {
+            true => number.strip_prefix(['.', ')']),
+            false => rest.strip_prefix(['-', '+', '*']),
+        };
+        let item = mark.filter(|after| after.starts_with(SPACE));
+        match rest.strip_prefix('>').or(item) {
+            Some(after) => rest = after,
+            None => return &line[..line.len() - rest.len()],
+        }
+    }
+}
+
 /// The cells of a table line, without the space around them. `\|` is part
 /// of a cell.
 fn cells(line: &str) -> Option<Vec<String>> {
-    let line = line.trim();
+    let line = line[prefix(line).len()..].trim();
     let inner = line.strip_prefix('|')?;
     let inner = match inner.strip_suffix('|') {
         Some(rest) if !inner.ends_with("\\|") => rest,
@@ -53,6 +73,11 @@ fn cells(line: &str) -> Option<Vec<String>> {
     )
 }
 
+/// Whether `line` is the row of dashes under the heading of a table.
+pub(crate) fn is_rules(line: &str) -> bool {
+    line.contains('|') && cells(line).is_some_and(|cells| cells.iter().all(|cell| is_rule(cell)))
+}
+
 fn is_rule(cell: &str) -> bool {
     !cell.is_empty() && cell.contains('-') && cell.chars().all(|ch| ch == '-' || ch == ':')
 }
@@ -65,10 +90,6 @@ pub(crate) fn changed(lines: &[&str], change: TableChange) -> Option<Vec<String>
     if lines.len() < 2 {
         return None;
     }
-    let indent: String = lines[0]
-        .chars()
-        .take_while(|ch| ch.is_whitespace())
-        .collect();
     let mut rows = lines
         .iter()
         .map(|line| cells(line))
@@ -122,11 +143,15 @@ pub(crate) fn changed(lines: &[&str], change: TableChange) -> Option<Vec<String>
         }
         _ => return None,
     }
-    Some(aligned(&rows, &indent))
+    // A mark belongs to its line, as only the first line of a list item has
+    // the item's. A new last line continues the one above it.
+    let before = |ix: usize| prefix(lines[ix.min(lines.len() - 1)]);
+    let rows = aligned(&rows).into_iter().enumerate();
+    Some(rows.map(|(ix, row)| before(ix).to_owned() + &row).collect())
 }
 
 /// The rows as lines, each cell as wide as its column's widest.
-fn aligned(rows: &[Vec<String>], indent: &str) -> Vec<String> {
+fn aligned(rows: &[Vec<String>]) -> Vec<String> {
     let cols = rows.first().map_or(0, Vec::len);
     let widths: Vec<usize> = (0..cols)
         .map(|col| {
@@ -142,7 +167,7 @@ fn aligned(rows: &[Vec<String>], indent: &str) -> Vec<String> {
     rows.iter()
         .enumerate()
         .map(|(ix, row)| {
-            let mut line = format!("{indent}|");
+            let mut line = String::from("|");
             for (cell, width) in row.iter().zip(&widths) {
                 let text = if ix == 1 {
                     let (left, right) = (cell.starts_with(':'), cell.ends_with(':'));
@@ -199,7 +224,7 @@ pub(crate) fn line_of(start: usize, row: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{changed, line_of, step, Step, TableChange::*};
+    use super::{changed, line_of, prefix, step, Step, TableChange::*};
 
     const TABLE: [&str; 4] = [
         "| Place | Tide |",
@@ -304,7 +329,44 @@ mod tests {
     fn lines_that_are_not_a_table_are_left_alone() {
         assert_eq!(changed(&["| a |"], RowBelow(0)), None);
         assert_eq!(changed(&["| a |", "| b |"], RowBelow(0)), None);
-        assert_eq!(changed(&["> | a |", "> | --- |"], RowBelow(0)), None);
+    }
+
+    #[test]
+    fn a_table_in_a_quote_or_a_list_keeps_what_is_before_it() {
+        let lined_up = [
+            "| A   |     |",
+            "| --- | --- |",
+            "|     |     |",
+            "| one |     |",
+        ];
+        for [first, rest] in [["> ", "> "], [">", ">"], ["- ", "  "], ["12) > ", "    > "]] {
+            let quoted = |rows: &[&str]| -> Vec<String> {
+                let marks = |ix| if ix == 0 { first } else { rest };
+                let rows = rows.iter().enumerate();
+                rows.map(|(ix, row)| format!("{}{row}", marks(ix)))
+                    .collect()
+            };
+            let lines = quoted(&["| A | |", "|---|---|", "| one |"]);
+            let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+            assert_eq!(changed(&lines, RowAbove(1)), Some(quoted(&lined_up)));
+        }
+    }
+
+    #[test]
+    fn only_marks_of_quotes_and_lists_are_before_a_row() {
+        for (line, before) in [
+            ("> - 1. > | a |", "> - 1. > "),
+            (">\t* | a |", ">\t* "),
+            ("+ a | b", "+ "),
+            ("| > a |", ""),
+            ("--- | ---", ""),
+            ("1.5 | 2", ""),
+            ("1990 | 2", ""),
+            ("-1 | 2", ""),
+            ("\\> a | b", ""),
+        ] {
+            assert_eq!(prefix(line), before, "{line}");
+        }
     }
 
     #[test]

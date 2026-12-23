@@ -1527,8 +1527,10 @@ impl Render for PropertiesPanel {
                         .trim()
                         .eq_ignore_ascii_case("true");
                     let target = row.value.clone();
-                    value_cell = value_cell.child(
+                    value_cell = value_cell.child(beside_a_field(
                         Button::new(("prop-bool", ix))
+                            .flex_1()
+                            .debug_selector(|| format!("prop-bool-{ix}"))
                             .accessibility_label(property.clone())
                             .toggled(on)
                             .small()
@@ -1553,7 +1555,7 @@ impl Render for PropertiesPanel {
                                     this.update(cx, |_panel, cx| cx.notify());
                                 }
                             }),
-                    );
+                    ));
                 }
                 PropertyControl::Date => {
                     if let Some(state) = &row.date_state {
@@ -1664,10 +1666,11 @@ impl Render for PropertiesPanel {
                     .w_full()
                     .gap_2()
                     .items_start()
-                    .child(key_cell)
+                    .child(key_cell.debug_selector(|| format!("prop-key-{ix}")))
                     .child(div().flex_1().child(value_cell))
-                    .child(
+                    .child(beside_a_field(
                         Button::new(("prop-delete", ix))
+                            .debug_selector(|| format!("prop-delete-{ix}"))
                             .ghost()
                             .small()
                             .icon(assets::IconName::Close)
@@ -1691,7 +1694,7 @@ impl Render for PropertiesPanel {
                                     });
                                 }
                             }),
-                    ),
+                    )),
             );
         }
         v_flex()
@@ -1737,6 +1740,12 @@ impl Render for PropertiesPanel {
     }
 }
 
+/// A small button in the middle of the field it stands beside: as high as an
+/// `Input`, whatever else the row holds under it.
+fn beside_a_field(button: Button) -> Div {
+    h_flex().flex_none().h_8().child(button)
+}
+
 /// Open the properties dialog for `doc`, using `schema` for typed controls.
 pub fn open_properties(
     doc: Entity<Document>,
@@ -1756,6 +1765,19 @@ pub fn open_properties(
             )
             .overlay_closable(true)
             .child(panel.clone())
+            .on_ok({
+                let panel = panel.clone();
+                move |_, window, cx| {
+                    if window.has_focused_input(cx) {
+                        // Closes the dialog itself when it could be applied.
+                        panel.update(cx, |panel, cx| panel.apply(window, cx));
+                    } else {
+                        // The key goes on to the button it was pressed on.
+                        cx.propagate();
+                    }
+                    false
+                }
+            })
     });
 }
 

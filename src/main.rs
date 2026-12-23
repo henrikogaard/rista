@@ -704,6 +704,10 @@ pub(crate) fn internal_keymap() -> Vec<KeyBinding> {
         KeyBinding::new("enter", OpenTreeEntry, Some("Tree")),
         KeyBinding::new("f2", RenameTreeEntry, Some("Tree")),
         KeyBinding::new("escape", FocusEditor, Some("Tree")),
+        // Tab would reach a button, and the next space press it.
+        KeyBinding::new("tab", NoAction {}, Some("RistaResting")),
+        KeyBinding::new("shift-tab", NoAction {}, Some("RistaResting")),
+        KeyBinding::new("escape", FocusEditor, Some("RistaResting")),
         KeyBinding::new(
             "escape",
             gpui_kit::base::actions::Cancel,

@@ -7,6 +7,7 @@
 //! waits without a clock, also while the person writes, and leaves when it is
 //! answered or closed.
 
+use std::mem::take;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -33,12 +34,23 @@ impl Tone {
     }
 }
 
+/// How much is lost with a problem that is pushed away.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Weight {
+    /// Only that something is no longer on the screen.
+    Aside,
+    Plain,
+    /// Something that is not saved. The card can hold the only copy.
+    Unsaved,
+}
+
 type Run = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
 
 #[derive(Clone)]
 pub(crate) struct Toast {
     message: SharedString,
     tone: Tone,
+    weight: Weight,
     /// The one thing to do about it: undo it, open it, show it.
     action: Option<(SharedString, Run)>,
     /// The note that waits to be saved. The card leaves once it can be.
@@ -56,6 +68,7 @@ impl Toast {
         Self {
             message: message.into(),
             tone,
+            weight: Weight::Plain,
             action: None,
             paused: None,
             seen: false,
@@ -70,6 +83,15 @@ impl Toast {
     /// Whether the card waits to be put away instead of leaving by itself.
     pub(super) fn stays(&self) -> bool {
         self.shown_for().is_none()
+    }
+
+    /// Whether this problem is kept when the problem `new` comes: it says
+    /// more, or it is about something else that is not saved.
+    fn outlasts(&self, new: &Toast) -> bool {
+        let same = self.message == new.message && self.paused == new.paused;
+        self.tone == Tone::Problem
+            && !same
+            && (self.weight > new.weight || self.weight == Weight::Unsaved)
     }
 
     /// How long the card stays. `None` keeps it until it is put away.
@@ -88,31 +110,33 @@ impl Toast {
     }
 }
 
-/// The card to bring back when the new one leaves. A note or an offer that
-/// covers an open problem keeps it. A new problem takes the place of an older
-/// one.
-fn held(before: Option<Toast>, held: Option<Toast>, new_problem: bool) -> Option<Toast> {
-    if new_problem {
-        return None;
+/// The cards to bring back when the `new` one leaves, the latest last. A note
+/// or an offer that covers an open problem keeps it. A new problem takes the
+/// place of the older ones, except those that say more.
+fn held(before: Option<Toast>, mut held: Vec<Toast>, new: &Toast) -> Vec<Toast> {
+    held.extend(before.filter(Toast::stays));
+    if new.tone == Tone::Problem {
+        held.retain(|toast| toast.outlasts(new));
     }
-    before.filter(Toast::stays).or(held)
+    held
 }
 
-/// The card shown and the card held once what one of them says is over.
+/// The card shown and the cards held once what one of them says is over.
 /// A card it covered comes back, as when it is closed.
 fn without(
     shown: Option<Toast>,
-    held: Option<Toast>,
+    mut held: Vec<Toast>,
     over: impl Fn(&Toast) -> bool,
-) -> (Option<Toast>, Option<Toast>) {
-    let held = held.filter(|toast| !over(toast));
-    match shown {
-        Some(toast) if over(&toast) => (held, None),
-        shown => (shown, held),
-    }
+) -> (Option<Toast>, Vec<Toast>) {
+    held.retain(|toast| !over(toast));
+    let shown = match shown {
+        Some(toast) if over(&toast) => held.pop(),
+        shown => shown,
+    };
+    (shown, held)
 }
 
-fn without_offer(shown: Option<Toast>, held: Option<Toast>) -> (Option<Toast>, Option<Toast>) {
+fn without_offer(shown: Option<Toast>, held: Vec<Toast>) -> (Option<Toast>, Vec<Toast>) {
     without(shown, held, |toast| toast.tone == Tone::Offer)
 }
 
@@ -131,6 +155,24 @@ impl Workspace {
         self.show_toast(Toast::new(message, Tone::Problem), cx);
     }
 
+    /// Say that something is no longer on the screen, and nothing is lost.
+    pub(crate) fn note_gone(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let mut toast = Toast::new(message, Tone::Problem);
+        toast.weight = Weight::Aside;
+        self.show_toast(toast, cx);
+    }
+
+    /// Say which words could not be saved. No other problem closes the card.
+    pub(crate) fn note_lost_words(
+        &mut self,
+        message: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut toast = Toast::new(message, Tone::Problem);
+        toast.weight = Weight::Unsaved;
+        self.show_toast(toast, cx);
+    }
+
     /// Say that `doc` is not saved for now. The card stays until it can be.
     pub(super) fn note_paused(
         &mut self,
@@ -139,6 +181,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let mut toast = Toast::new(message, Tone::Problem);
+        toast.weight = Weight::Unsaved;
         toast.paused = Some(doc);
         self.show_toast(toast, cx);
     }
@@ -147,8 +190,8 @@ impl Workspace {
     /// from under a note that covers it.
     pub(super) fn saving_resumed(&mut self, doc: EntityId) {
         (self.status_note, self.status_held) =
-            without(self.status_note.take(), self.status_held.take(), |toast| {
-                toast.paused == Some(doc)
+            without(self.status_note.take(), take(&mut self.status_held), |t| {
+                t.paused == Some(doc)
             });
     }
 
@@ -184,9 +227,8 @@ impl Workspace {
         self.status_epoch += 1;
         let epoch = self.status_epoch;
         let shown = toast.shown_for();
-        let toast_tone = toast.tone;
-        let before = self.status_note.replace(toast);
-        self.status_held = held(before, self.status_held.take(), toast_tone == Tone::Problem);
+        self.status_held = held(self.status_note.take(), take(&mut self.status_held), &toast);
+        self.status_note = Some(toast);
         if let Some(shown) = shown {
             cx.spawn(async move |this: WeakEntity<Self>, cx| {
                 smol::Timer::after(shown).await;
@@ -202,12 +244,12 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Take the card down. A problem a note had covered comes back: it was
-    /// never closed. The card's own timer is done with: left running, it
+    /// Take the card down. A problem it had covered comes back: it was never
+    /// closed. The card's own timer is done with: left running, it
     /// would take down the problem that has just come back.
     pub(super) fn put_note_away(&mut self) {
         self.status_epoch += 1;
-        self.status_note = self.status_held.take();
+        self.status_note = self.status_held.pop();
     }
 
     /// Writing on puts a note away. A problem waits to be read, and an
@@ -235,13 +277,13 @@ impl Workspace {
             self.status_epoch += 1;
         }
         (self.status_note, self.status_held) =
-            without_offer(self.status_note.take(), self.status_held.take());
+            without_offer(self.status_note.take(), take(&mut self.status_held));
     }
 
     /// Nothing said so far concerns what is open now.
     pub(super) fn clear_notes(&mut self) {
         self.status_note = None;
-        self.status_held = None;
+        self.status_held.clear();
     }
 
     /// The card is on the screen, in the window in front.
@@ -362,28 +404,53 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{held, without_offer, Toast, Tone, ACTION_TIME};
+    use super::{held, without_offer, Toast, Tone, Weight, ACTION_TIME};
     use std::rc::Rc;
+
+    fn texts(held: &[Toast]) -> Vec<&str> {
+        held.iter().map(|toast| &*toast.message).collect()
+    }
 
     #[test]
     fn a_note_covers_a_problem_without_closing_it() {
-        let problem = || Some(Toast::new("Could not save", Tone::Problem));
-        let note = || Some(Toast::new("Copied", Tone::Note));
-        let text = |toast: Option<Toast>| toast.map(|toast| toast.message.to_string());
+        let problem = || Toast::new("Could not save", Tone::Problem);
+        let note = || Toast::new("Copied", Tone::Note);
         // A note over an open problem: the problem waits behind it.
-        assert_eq!(
-            text(held(problem(), None, false)).as_deref(),
-            Some("Could not save")
-        );
+        let kept = held(Some(problem()), vec![], &note());
+        assert_eq!(texts(&kept), ["Could not save"]);
         // A second note leaves the same problem waiting.
-        assert_eq!(
-            text(held(note(), problem(), false)).as_deref(),
-            Some("Could not save")
-        );
+        let kept = held(Some(note()), kept, &note());
+        assert_eq!(texts(&kept), ["Could not save"]);
         // A note over a note holds nothing, and a new problem replaces the old.
-        assert_eq!(text(held(note(), None, false)), None);
-        assert_eq!(text(held(problem(), None, true)), None);
-        assert_eq!(text(held(note(), problem(), true)), None);
+        assert!(held(Some(note()), vec![], &note()).is_empty());
+        let other = Toast::new("Could not open", Tone::Problem);
+        assert!(held(Some(problem()), vec![], &other).is_empty());
+        assert!(held(Some(note()), kept, &other).is_empty());
+    }
+
+    #[test]
+    fn a_problem_that_says_less_covers_one_that_says_more() {
+        let problem = |message: &'static str, weight| {
+            let mut toast = Toast::new(message, Tone::Problem);
+            toast.weight = weight;
+            toast
+        };
+        let gone = || problem("No longer shown", Weight::Aside);
+        let failed = || problem("Could not open", Weight::Plain);
+        let lost = || problem("“one” was not saved", Weight::Unsaved);
+        let more = || problem("“two” was not saved", Weight::Unsaved);
+        // What says as much or more takes the place of the older one.
+        assert!(held(Some(gone()), vec![], &gone()).is_empty());
+        assert!(held(Some(gone()), vec![], &failed()).is_empty());
+        assert!(held(Some(gone()), vec![failed()], &lost()).is_empty());
+        let kept = held(Some(failed()), vec![], &gone());
+        assert_eq!(texts(&kept), ["Could not open"]);
+        // Words that were not saved wait to be read, each of them once.
+        let kept = held(Some(lost()), vec![], &failed());
+        assert_eq!(texts(&kept), ["“one” was not saved"]);
+        let kept = held(Some(lost()), vec![], &more());
+        assert_eq!(texts(&kept), ["“one” was not saved"]);
+        assert!(held(Some(gone()), kept, &lost()).is_empty());
     }
 
     #[test]
@@ -393,13 +460,13 @@ mod tests {
         // Writing on puts a note away, and neither an offer nor a problem.
         assert!(Tone::Note.settles());
         assert!(!Tone::Offer.settles() && !Tone::Problem.settles());
-        let problem = Some(Toast::new("Could not save", Tone::Problem));
-        // The offer is not a problem, so the problem it covers is kept.
-        let kept = held(problem, None, offer.tone == Tone::Problem);
-        assert_eq!(
-            kept.map(|toast| toast.message.to_string()).as_deref(),
-            Some("Could not save")
-        );
+        let problem = Toast::new("Could not save", Tone::Problem);
+        // The offer is not a problem, so the problem it covers is kept, also
+        // when a note covers them both.
+        let kept = held(Some(problem), vec![], &offer);
+        assert_eq!(texts(&kept), ["Could not save"]);
+        let kept = held(Some(offer), kept, &Toast::new("Copied", Tone::Note));
+        assert_eq!(texts(&kept), ["Could not save", "Settings found"]);
     }
 
     #[test]
@@ -409,17 +476,17 @@ mod tests {
         let problem = || Some(Toast::new("Could not save", Tone::Problem));
         let said = |toast: &Option<Toast>| toast.as_ref().map(|toast| toast.message.to_string());
         // On top of a problem: the problem comes back.
-        let (shown, held) = without_offer(offer(), problem());
+        let (shown, held) = without_offer(offer(), problem().into_iter().collect());
         assert_eq!(said(&shown).as_deref(), Some("Could not save"));
-        assert!(held.is_none());
+        assert!(held.is_empty());
         // Under a note: the note stays, and nothing returns after it.
-        let (shown, held) = without_offer(note(), offer());
+        let (shown, held) = without_offer(note(), offer().into_iter().collect());
         assert_eq!(said(&shown).as_deref(), Some("Saved"));
-        assert!(held.is_none());
+        assert!(held.is_empty());
         // With no offer, both cards are as they were.
-        let (shown, held) = without_offer(note(), problem());
+        let (shown, held) = without_offer(note(), problem().into_iter().collect());
         assert_eq!(said(&shown).as_deref(), Some("Saved"));
-        assert_eq!(said(&held).as_deref(), Some("Could not save"));
+        assert_eq!(texts(&held), ["Could not save"]);
     }
 
     #[test]
