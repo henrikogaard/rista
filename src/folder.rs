@@ -181,18 +181,37 @@ pub fn reading_line(line: &str) -> String {
     }
 }
 
+/// `text` without its `![[embeds]]`. A name can hold emphasis, so `open` is
+/// where in `out` one began that may end in a later text.
+fn append_unembedded(text: &str, open: &mut Option<usize>, out: &mut String) {
+    let mut rest = text;
+    loop {
+        if let Some(start) = *open {
+            let Some(end) = rest.find("]]") else { break };
+            out.truncate(start);
+            rest = &rest[end + 2..];
+            *open = None;
+        }
+        let Some(start) = rest.find("![[") else { break };
+        append_labels(&rest[..start], out);
+        rest = &rest[start..];
+        *open = Some(out.len());
+    }
+    append_labels(rest, out);
+}
+
 /// The words of a paragraph as a card shows them: no strike or highlight
-/// marks, no formulas, no footnote numbers and no pictures.
-fn reading(node: &markdown::mdast::Node, out: &mut String) {
+/// marks, no formulas, no footnote numbers, no pictures and no embeds.
+fn reading(node: &markdown::mdast::Node, embed: &mut Option<usize>, out: &mut String) {
     use markdown::mdast::Node;
     match node {
         Node::Text(text) => {
             // `==marked==` is not Markdown the parser knows. A lone `==`
             // is left alone: it is more likely a comparison.
             if text.value.matches("==").count() % 2 == 0 {
-                append_labels(&text.value.replace("==", ""), out)
+                append_unembedded(&text.value.replace("==", ""), embed, out)
             } else {
-                append_labels(&text.value, out)
+                append_unembedded(&text.value, embed, out)
             }
         }
         Node::InlineCode(code) => out.push_str(&code.value),
@@ -204,7 +223,7 @@ fn reading(node: &markdown::mdast::Node, out: &mut String) {
         _ => {
             if let Some(children) = node.children() {
                 for child in children {
-                    reading(child, out);
+                    reading(child, embed, out);
                 }
             }
         }
@@ -232,7 +251,7 @@ fn excerpt(body: &str) -> String {
             .filter(|n| matches!(n, markdown::mdast::Node::Paragraph(_)))
         {
             let mut words = String::new();
-            reading(paragraph, &mut words);
+            reading(paragraph, &mut None, &mut words);
             // A paragraph that was only a formula or a picture says nothing.
             if words.trim().is_empty() {
                 continue;
@@ -431,6 +450,29 @@ mod tests {
             Metadata::parse(note, "fallback").description,
             "A struck word and marked text with a == b, a link and an alias. Then 1 == 1 stays."
         );
+    }
+
+    #[test]
+    fn a_card_leaves_out_what_a_note_embeds() {
+        for (body, words) in [
+            ("![[broken.png|20]]\n\nWords.", "Words."),
+            (
+                "See ![[broken.png]] and ![[Other#Part|300x200]] here.",
+                "See and here.",
+            ),
+            (
+                "A ![[low *tide* _x_.png|The **old** pier]] b ![[_y_.png]] c",
+                "A b c",
+            ),
+            (
+                "![[a.png]] [[Port|Pier]] and `![[code.png|20]]`",
+                "Pier and ![[code.png|20]]",
+            ),
+            ("Type ![[ and [[Port", "Type ![[ and [[Port"),
+            ("Wow! [[Port]] ![](x.png) ![a](y.png)", "Wow! Port"),
+        ] {
+            assert_eq!(Metadata::parse(body, "").description, words, "{body}");
+        }
     }
 
     #[test]

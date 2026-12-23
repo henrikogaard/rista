@@ -51,7 +51,7 @@
 - Fixed on every system: a wide picture in Live fits the text column, and links in the paragraph you are writing take the colours of a theme you switch to.
 - Fixed on every system: text files other than notes open in the fixed-width font. A link to a note on a board card opens the note, and a tag in a folder's introduction searches for it.
 - Fixed on every system: dragging a card on a board by a link in it only moves the card. Drawing an edge, resizing or panning over a web link no longer opens it.
-- A picture that is missing or can't be read says so with its name. Before, there was an empty space. A property with several lines is shown on one line above the note and in **Edit properties**.
+- A picture that is missing or can't be read says so with its name. Before, there was an empty space. In the text of a note in Preview, a picture on the web that can't be fetched says so too. A picture with a size, as in `![[tide.png\|60]]`, shows in a table. A property with several lines is shown on one line above the note and in **Edit properties**.
 - The preview of a link goes away when you open the link, the tooltip of a property no longer covers its window, and a long vault name is cut off in the sidebar so its arrow and search stay in view. Settings shows only problems you have not seen yet.
 
 ### For development

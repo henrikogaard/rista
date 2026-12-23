@@ -662,6 +662,16 @@ mod navigation_tests {
                 "Can't show this picture: Low tide.png",
                 "Kan ikke vise bildet: Low tide.png",
             ),
+            (
+                "https://a.no/x.png",
+                "Can't show this picture: https://a.no/x.png",
+                "Kan ikke vise bildet: https://a.no/x.png",
+            ),
+            (
+                "https://example.invalid/along-the-whole-coast/and-back-again/pier.png",
+                "Can't show this picture: https://example.invalid/…and-back-again/pier.png",
+                "Kan ikke vise bildet: https://example.invalid/…and-back-again/pier.png",
+            ),
         ] {
             assert_eq!(super::image_problem(url, English), english);
             assert_eq!(super::image_problem(url, Norwegian), norwegian);
@@ -896,6 +906,100 @@ mod navigation_tests {
             let rendered = render_embed(target, dir, &looked);
             assert!(rendered.contains("missing:"), "{rendered}");
             assert!(super::resolve_banner_value(target, dir, &looked).is_none());
+        }
+    }
+
+    #[test]
+    fn a_bar_in_a_table_is_no_part_of_a_name() {
+        let found = std::env::temp_dir().join("tide.png");
+        let rendered = |embed: &str| {
+            let look = |name: &str| (name == "tide.png").then(|| found.clone());
+            super::render_embed(embed, std::path::Path::new("/vault"), &look)
+        };
+        for (cell, elsewhere) in [
+            (r"tide.png\|60", "tide.png|60"),
+            (r"tide.png\|The pier\|60x20", "tide.png|The pier|60x20"),
+            (r"gone.png\|60", "gone.png|60"),
+        ] {
+            assert_eq!(rendered(cell), rendered(elsewhere), "{cell}");
+        }
+        // The bar stays in the address of a note, where the table reads it.
+        assert_eq!(rendered(r"Plan\|200"), r"![](<transclude:Plan\|200>)");
+    }
+
+    /// The link reads the name of the file and holds its address, whatever is
+    /// in the name and whatever comes after it on the line.
+    #[test]
+    fn a_missing_file_is_a_link_whatever_its_name_holds() {
+        use markdown::mdast::Node;
+        let rendered = |embed: &str| {
+            let dir = std::path::Path::new("/vault");
+            super::render_embed(embed, dir, &|_| None)
+        };
+        let read = |embed: &str, constructs: markdown::Constructs| {
+            let options = markdown::ParseOptions {
+                constructs,
+                ..markdown::ParseOptions::gfm()
+            };
+            let line = format!("See {} and `code` $x$ ] ) >", rendered(embed));
+            let note = format!("{line}\n\n[b]: /url\n[^1]: Foot.\n");
+            let tree = markdown::to_mdast(&note, &options).unwrap();
+            let line = tree.children().unwrap()[0].children().unwrap();
+            let Node::Link(link) = &line[1] else {
+                panic!("{embed}: {line:?}");
+            };
+            (link.url.clone(), link.children.clone())
+        };
+        let math = || markdown::Constructs {
+            math_text: true,
+            ..markdown::Constructs::gfm()
+        };
+        for stem in [
+            "chart",
+            "not here",
+            "a [b] c",
+            "a ] b",
+            "[^1]",
+            "low (tide) )",
+            "a<b>c",
+            "<i>x",
+            "50% off",
+            "100%25",
+            "v1.2 #3",
+            "a\\_b\\c",
+            "*sea* and _pier_",
+            "R&amp;D & co",
+            "one ` tick",
+            "cost $5",
+            "www.a.no",
+            "~~kari@a.no~~",
+            "Ålesund brygge ❄ 海",
+        ] {
+            for constructs in [markdown::Constructs::gfm(), math()] {
+                let (url, label) = read(&format!("{stem}.png|300"), constructs);
+                assert_eq!(url, format!("missing:{stem}.png"));
+                // On Windows `\` ends a folder.
+                let name = if cfg!(windows) {
+                    stem.rsplit('\\').next().unwrap()
+                } else {
+                    stem
+                };
+                assert!(
+                    matches!(&label[..], [Node::Text(text)] if text.value == name),
+                    "{stem}: {label:?}"
+                );
+            }
+        }
+        // What read well is written as before.
+        assert_eq!(rendered("tide_2.png"), "[tide_2](missing:tide_2.png)");
+        // A caption keeps its emphasis, unless it breaks the link.
+        assert_eq!(
+            rendered("not here.png|The *old* `pier` [1]|20"),
+            "[The *old* `pier` [1]](<missing:not here.png>)"
+        );
+        for caption in ["a ] *b*", r"to the end\"] {
+            let (_, label) = read(&format!("x.png|{caption}"), math());
+            assert!(matches!(&label[..], [Node::Text(text)] if text.value == caption));
         }
     }
 
@@ -1453,10 +1557,16 @@ fn render_embed(
             .unwrap_or_default();
         return format!("![](<transclude:{target}{height}>)");
     }
+    // In a table the bar is written `\|`.
+    let before_bar = |text| str::strip_suffix(text, '\\').unwrap_or(text);
+    let target = match suffix {
+        "" => target,
+        _ => before_bar(target),
+    };
     // `![[img|300]]` width, `![[img|300x200]]` w×h; anything else is a caption.
     let (caption, size) = match suffix.rsplit_once('|') {
         Some((caption, size)) if parse_size_suffix(size).is_some() => {
-            (caption, parse_size_suffix(size))
+            (before_bar(caption), parse_size_suffix(size))
         }
         _ => (suffix, parse_size_suffix(suffix)),
     };
@@ -1487,7 +1597,40 @@ fn render_embed(
         }
         // Unresolved embeds aren't note links — a distinct scheme keeps a
         // click from creating `img.png.md` in `open_wikilink`.
-        None => format!("[{}](missing:{})", alt, target),
+        None => missing_link(&alt, alt == caption, target),
+    }
+}
+
+/// The link in place of a file that was not found. Signs in its name that
+/// Markdown would read are escaped, and the parser takes the escapes away.
+/// A caption is Markdown already, and stays so while the link around it holds.
+fn missing_link(label: &str, caption: bool, target: &str) -> String {
+    let escaped = |text: &str, signs: &str| {
+        let escape = |c: char| signs.contains(c).then_some('\\');
+        let chars = text.chars().flat_map(|c| escape(c).into_iter().chain([c]));
+        chars.collect::<String>()
+    };
+    let address = if target.contains(|c: char| c.is_whitespace() || r"()<>\&".contains(c)) {
+        format!("<missing:{}>", escaped(target, r"<>\&"))
+    } else {
+        format!("missing:{target}")
+    };
+    let link = |label: &str| format!("[{label}]({address})");
+    let mut options = markdown::ParseOptions::gfm();
+    options.constructs.math_text = true;
+    // Code or a formula that begins in the label may end later on the line.
+    let tree = markdown::to_mdast(&(link(label) + "`$"), &options).ok();
+    let read = tree
+        .as_ref()
+        .and_then(|tree| tree.children()?.first()?.children()?.first());
+    // `[a]` and `[^1]` may be defined elsewhere in the note.
+    let named = |link: &[mdast::Node]| {
+        !label.contains(['[', '^'])
+            && matches!(link, [mdast::Node::Text(text)] if text.value == label)
+    };
+    match read {
+        Some(mdast::Node::Link(read)) if caption || named(&read.children) => link(label),
+        _ => link(&escaped(label, r"\`*_~$[]<>&^!|:.@")),
     }
 }
 
@@ -1711,12 +1854,16 @@ fn image_file(url: &str) -> Option<PathBuf> {
     crate::native_path::local_file(&url::Url::parse(url).ok()?)
 }
 
-/// Why a picture on this computer is not on the page.
+/// Why a picture is not on the page.
 fn image_problem(url: &str, language: crate::settings::Language) -> String {
     let (problem, name) = match image_file(url) {
         Some(file) => (
             language.text("Can't show this picture", "Kan ikke vise bildet"),
             crate::native_path::name(&file),
+        ),
+        None if on_the_web(url) => (
+            language.text("Can't show this picture", "Kan ikke vise bildet"),
+            short_address(url),
         ),
         None => (
             language.text("File not found", "Fant ikke filen"),
@@ -1726,9 +1873,19 @@ fn image_problem(url: &str, language: crate::settings::Language) -> String {
     format!("{problem}: {name}")
 }
 
+/// A long address loses its middle. The site and the file are at the ends.
+fn short_address(url: &str) -> String {
+    let count = url.chars().count();
+    if count <= 48 {
+        return url.to_owned();
+    }
+    let (start, end) = (url.chars().take(24), url.chars().skip(count - 23));
+    start.chain(['…']).chain(end).collect()
+}
+
 /// The quiet line in place of a picture that was not found, or can't be read
 /// as one.
-fn image_note(
+pub(crate) fn image_note(
     url: &str,
     language: crate::settings::Language,
     cx: &App,
@@ -4842,6 +4999,17 @@ struct TranscludePlugin {
     block: bool,
 }
 
+impl TranscludePlugin {
+    fn names_a_lost_picture(&self, target: &str, cx: &App) -> bool {
+        let (note, section) = target.split_once('#').unwrap_or_default();
+        let file = target.rsplit('/').next().unwrap_or(target);
+        !note.is_empty()
+            && !note.contains('.')
+            && crate::vault::is_image_file(Path::new(section))
+            && self.ctx.vault.read(cx).image_resolver()(file).is_none()
+    }
+}
+
 impl MarkdownPlugin for TranscludePlugin {
     fn is_block(&self) -> bool {
         self.block
@@ -4988,6 +5156,13 @@ impl MarkdownPlugin for TranscludePlugin {
                             .markdown_extensions(extensions(&self.folds, Some(&nested), false)),
                     )
                     .into_any_element()
+            }
+            // A `#` may also be part of a picture's name. When there is no such
+            // note, it is the picture that was not found.
+            _ if resolved.is_none() && self.names_a_lost_picture(&embed.target, cx) => {
+                let link = missing_link(&file_stem(&embed.target), false, &embed.target);
+                let id = SharedString::from(format!("missing-{}", embed.target));
+                styled_text_view(id, link, Some(&self.ctx), cx).into_any_element()
             }
             _ => {
                 // Unresolved, empty, or too deep — fall back to the link form.

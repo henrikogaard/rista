@@ -19,6 +19,8 @@ use std::rc::Rc;
 
 #[path = "window_tests/line_ends.rs"]
 mod line_ends;
+#[path = "window_tests/pictures.rs"]
+mod pictures;
 
 /// A folder with one note, at the path the app will report for it.
 fn vault(note: &str) -> (tempfile::TempDir, PathBuf) {
