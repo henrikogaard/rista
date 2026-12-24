@@ -1939,6 +1939,218 @@ fn saving_paused_leaves_when_the_conflict_is_solved(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn what_is_not_saved_is_named_until_it_can_be(cx: &mut TestAppContext) {
+    use crate::{external_file::Choice, settings::Language};
+    type Act = fn(&Open, &Path, &mut TestAppContext);
+    let acts: [(Act, &str, &str); 4] = [
+        (
+            |_, _, cx| cx.update(crate::windows::quit),
+            "Could not save before quitting.",
+            "Kunne ikke lagre før avslutning.",
+        ),
+        (
+            |open, _, cx| assert!(!closes(open, cx)),
+            "Could not save before closing. Your changes are still open.",
+            "Kunne ikke lagre før lukking. Endringene dine er fortsatt åpne.",
+        ),
+        (
+            |open, other, cx| {
+                open.update(cx, |ws, window, cx| {
+                    assert!(!ws.open_vault_at(other.to_path_buf(), window, cx))
+                })
+            },
+            "Save your changes before switching vaults.",
+            "Lagre endringene før du bytter hvelv.",
+        ),
+        (
+            |open, _, cx| cx.dispatch_action(open.record.window, super::CloseFolder),
+            "Could not close the folder.",
+            "Kunne ikke lukke mappen.",
+        ),
+    ];
+    let (_other, other) = vault("Other.\n");
+    for (act, en, no) in acts {
+        for (language, said) in [
+            (Language::English, format!("{en} Not saved: Trips/Note.md.")),
+            (
+                Language::Norwegian,
+                format!("{no} Ikke lagret: Trips/Note.md."),
+            ),
+        ] {
+            let (_folder, root) = vault("One line.\n");
+            let note = root.join("Trips/Note.md");
+            std::fs::create_dir(root.join("Trips")).unwrap();
+            std::fs::rename(root.join("Note.md"), &note).unwrap();
+            let settings = Settings {
+                language,
+                ..Default::default()
+            };
+            start(&settings, cx);
+            let open = Open::with(&root, "Trips/Note.md", cx);
+            open.type_text("Mine. ", cx);
+            std::fs::write(&note, "Theirs.\n").unwrap();
+            act(&open, &other, cx);
+            assert_eq!(message(&open, cx).as_ref(), Some(&said));
+
+            let mine = open.text(cx);
+            open.update(cx, |_, window, cx| {
+                open.doc.update(cx, |doc, cx| {
+                    doc.resolve_comparison(&note, &mine, "Theirs.\n", Choice::Local, window, cx)
+                        .unwrap()
+                })
+            });
+            assert_eq!(message(&open, cx), None, "{said}");
+            close(open.record.window, cx);
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn notes_that_are_not_saved_are_named_and_the_rest_counted(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Text.\n");
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    // One without a file is not saved until it has one.
+    open.update(cx, |ws, window, cx| {
+        ws.attach_document(Default::default(), false, window, cx);
+        let new = ws.active_doc().unwrap().clone();
+        new.update(cx, |doc, cx| doc.append_line("New.", window, cx));
+    });
+    let said = "Could not save before closing. Your changes are still open. Not saved: Untitled";
+    assert!(!closes(&open, cx));
+    let alone = message(&open, cx);
+    assert_eq!(alone, Some(format!("{said}.")));
+    // Nothing is left to save in one that was emptied.
+    for (text, says) in [("", None), ("More.", None), ("Even more.", alone)] {
+        open.update(cx, |ws, window, cx| {
+            let new = ws.active_doc().unwrap().clone();
+            new.update(cx, |doc, cx| doc.restore_text(text.into(), window, cx));
+        });
+        assert_eq!(message(&open, cx), says, "{text}");
+        if text == "More." {
+            assert!(!closes(&open, cx));
+        }
+    }
+
+    for name in ["A.md", "B.md", "C.md", "D.md"] {
+        let path = root.join(name);
+        std::fs::write(&path, "Text.\n").unwrap();
+        open.update(cx, |ws, window, cx| {
+            ws.open_document_new_tab(path.clone(), window, cx);
+            let note = ws.active_doc().unwrap().clone();
+            note.update(cx, |doc, cx| doc.append_line("Mine.", window, cx));
+        });
+        std::fs::write(&path, "Theirs.\n").unwrap();
+    }
+    assert!(!closes(&open, cx));
+    let said = format!("{said}, A.md, B.md and 2 more.");
+    assert_eq!(message(&open, cx), Some(said));
+}
+
+/// One card for what is not saved in a note, however often it is told.
+#[gpui_kit::test]
+fn a_refusal_takes_the_place_of_the_one_before(cx: &mut TestAppContext) {
+    use crate::external_file::Choice;
+    let (_folder, root) = vault("One line.\n");
+    let (_other, other) = vault("Other.\n");
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    let window = open.record.window;
+    // What the card says, and how many more wait under it.
+    let cards = |cx: &mut TestAppContext| {
+        let held = open.workspace.read_with(cx, |ws, _| ws.status_held.len());
+        (message(&open, cx).unwrap_or_default(), held)
+    };
+    let one = |said: &str| (said.to_owned(), 0);
+    let conflict = |doc: &Entity<Document>, cx: &mut TestAppContext| {
+        let path = doc.read_with(cx, |doc, _| doc.path.clone());
+        std::fs::write(&path, "Theirs.\n").unwrap();
+        open.update(cx, |_, window, cx| {
+            doc.update(cx, |doc, cx| doc.append_line("Mine.", window, cx))
+        });
+    };
+    let solve = |doc: &Entity<Document>, cx: &mut TestAppContext| {
+        open.update(cx, |_, window, cx| {
+            doc.update(cx, |doc, cx| {
+                let (path, mine) = (doc.path.clone(), doc.editor.read(cx).value());
+                doc.resolve_comparison(&path, &mine, "Theirs.\n", Choice::Local, window, cx)
+                    .unwrap()
+            })
+        })
+    };
+    let paused = "Saving paused. Check the file or save a copy.";
+    conflict(&open.doc, cx);
+    for _ in 0..2 {
+        cx.dispatch_action(window, super::SaveFile);
+        assert_eq!(cards(cx), one(paused));
+        cx.update(crate::windows::quit);
+        let said = "Could not save before quitting. Not saved: Note.md.";
+        assert_eq!(cards(cx), one(said));
+        open.update(cx, |ws, window, cx| {
+            assert!(!ws.open_vault_at(other.clone(), window, cx))
+        });
+        let said = "Save your changes before switching vaults. Not saved: Note.md.";
+        assert_eq!(cards(cx), one(said));
+    }
+
+    // Two notes, and the message is over when both of them can be saved.
+    std::fs::write(root.join("Two.md"), "Two.\n").unwrap();
+    let two = open.update(cx, |ws, window, cx| {
+        ws.open_document_new_tab(root.join("Two.md"), window, cx);
+        ws.active_doc().unwrap().clone()
+    });
+    conflict(&two, cx);
+    let said = "Could not close the folder. Not saved: Note.md, Two.md.";
+    for _ in 0..2 {
+        cx.dispatch_action(window, super::CloseFolder);
+        assert_eq!(cards(cx), one(said));
+    }
+    solve(&open.doc, cx);
+    assert_eq!(cards(cx), one(said));
+    solve(&two, cx);
+    assert_eq!(cards(cx), one(""));
+    cx.dispatch_action(window, super::CloseFolder);
+    let (tabs, vault) = open
+        .workspace
+        .read_with(cx, |ws, cx| (ws.docs.len(), ws.vault.read(cx).root.clone()));
+    assert_eq!((tabs, vault), (0, None));
+    assert_eq!(cards(cx), one(""));
+}
+
+/// Its own change is undone, and the file is another by then. Nothing is lost,
+/// but it is that note the window stays open for.
+#[gpui_kit::test]
+fn a_note_that_was_undone_is_named_until_it_is_closed(cx: &mut TestAppContext) {
+    start(&Settings::default(), cx);
+    for (closed, gone) in [("tab", false), ("tab", true), ("folder", false)] {
+        let (_folder, root) = vault("One line.\n");
+        let open = Open::new(&root, cx);
+        let window = open.record.window;
+        open.type_text("Mine. ", cx);
+        match gone {
+            true => std::fs::remove_file(root.join("Note.md")).unwrap(),
+            false => std::fs::write(root.join("Note.md"), "Theirs.\n").unwrap(),
+        }
+        open.update(cx, |_, window, cx| {
+            open.doc.update(cx, |doc, cx| {
+                doc.restore_text("One line.\n".into(), window, cx)
+            })
+        });
+        assert!(!closes(&open, cx));
+        let said = "Could not save before closing. Your changes are still open. \
+                    Not saved: Note.md.";
+        assert_eq!(message(&open, cx).as_deref(), Some(said), "{closed} {gone}");
+        match closed {
+            "tab" => cx.simulate_keystrokes(window, "secondary-w"),
+            _ => cx.dispatch_action(window, super::CloseFolder),
+        }
+        let tabs = open.workspace.read_with(cx, |ws, _| ws.docs.len());
+        assert_eq!((tabs, message(&open, cx)), (0, None), "{closed} {gone}");
+        close(window, cx);
+    }
+}
+
+#[gpui_kit::test]
 fn a_link_says_what_it_saved_in_the_open_note(cx: &mut TestAppContext) {
     let (_folder, root) = vault("One line.\n");
     start(&Settings::default(), cx);

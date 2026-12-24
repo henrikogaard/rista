@@ -53,8 +53,8 @@ pub(crate) struct Toast {
     weight: Weight,
     /// The one thing to do about it: undo it, open it, show it.
     action: Option<(SharedString, Run)>,
-    /// The note that waits to be saved. The card leaves once it can be.
-    paused: Option<EntityId>,
+    /// The notes that wait to be saved. The card leaves once they all can be.
+    paused: Vec<EntityId>,
     /// Shown in the workspace with its window in front.
     seen: bool,
 }
@@ -70,7 +70,7 @@ impl Toast {
             tone,
             weight: Weight::Plain,
             action: None,
-            paused: None,
+            paused: Vec::new(),
             seen: false,
         }
     }
@@ -88,7 +88,11 @@ impl Toast {
     /// Whether this problem is kept when the problem `new` comes: it says
     /// more, or it is about something else that is not saved.
     fn outlasts(&self, new: &Toast) -> bool {
-        let same = self.message == new.message && self.paused == new.paused;
+        let same = match &self.paused[..] {
+            [] => self.message == new.message && new.paused.is_empty(),
+            // Their text is in the notes still, so the newest card will do.
+            notes => notes.iter().all(|doc| new.paused.contains(doc)),
+        };
         self.tone == Tone::Problem
             && !same
             && (self.weight > new.weight || self.weight == Weight::Unsaved)
@@ -155,6 +159,11 @@ impl Workspace {
         self.show_toast(Toast::new(message, Tone::Problem), cx);
     }
 
+    /// Say what did not happen once the card on the screen is put away.
+    pub(super) fn note_problem_next(&mut self, message: impl Into<SharedString>) {
+        self.status_held.push(Toast::new(message, Tone::Problem));
+    }
+
     /// Say that something is no longer on the screen, and nothing is lost.
     pub(crate) fn note_gone(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
         let mut toast = Toast::new(message, Tone::Problem);
@@ -173,26 +182,29 @@ impl Workspace {
         self.show_toast(toast, cx);
     }
 
-    /// Say that `doc` is not saved for now. The card stays until it can be.
+    /// Say that `docs` are not saved for now. The card stays until they can be.
     pub(super) fn note_paused(
         &mut self,
-        doc: EntityId,
+        docs: impl IntoIterator<Item = EntityId>,
         message: impl Into<SharedString>,
         cx: &mut Context<Self>,
     ) {
         let mut toast = Toast::new(message, Tone::Problem);
         toast.weight = Weight::Unsaved;
-        toast.paused = Some(doc);
+        toast.paused = docs.into_iter().collect();
         self.show_toast(toast, cx);
     }
 
-    /// `doc` can be saved again, so the card that said otherwise leaves, also
-    /// from under a note that covers it.
+    /// `doc` can be saved again or is closed, so the card that said otherwise
+    /// leaves, also from under a note that covers it.
     pub(super) fn saving_resumed(&mut self, doc: EntityId) {
         (self.status_note, self.status_held) =
             without(self.status_note.take(), take(&mut self.status_held), |t| {
-                t.paused == Some(doc)
+                t.paused == [doc]
             });
+        for toast in self.status_note.iter_mut().chain(&mut self.status_held) {
+            toast.paused.retain(|waits| *waits != doc);
+        }
     }
 
     /// Say what just happened and offer one thing to do about it.

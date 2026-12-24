@@ -834,35 +834,41 @@ fn the_theme_editor_shows_its_colours_and_its_hint(cx: &mut TestAppContext) {
             shown.update(cx, |view, window, cx| view.navigate(Some(page), window, cx));
             frames(window, cx);
             press(window, "space", cx);
-            frames(window, cx);
-            // One line, above the buttons and the edge of the dialog.
-            let hint = shown.find("theme-hint".into(), cx).unwrap();
-            let rem = px(font);
-            assert!(hint.size.height < rem * 1.5, "{hint:?}");
-            assert!(hint.bottom() + rem * 2. <= px(424. - 17.), "{hint:?}");
-            // #DDDDDD is 69 points wide at 16, beside a sample and an arrow.
-            let field = |border: &Border| {
-                let bounds = border.bounds;
-                bounds.left() > hint.left() + px(20.)
-                    && bounds.right() < hint.center().x
-                    && bounds.size.height == rem * 1.5
-                    && bounds.top() > px(9. * font)
-            };
-            let mut fields = shown.borders(cx);
-            fields.retain(field);
-            assert!(fields.len() > 5, "{fields:?}");
-            // The name of a colour only gives way to it in the test's font.
-            let widest = fields.iter().map(|field| field.bounds.size.width).max();
-            assert!(widest >= Some(rem * (69. + 64.) / 16.), "{fields:?}");
+            // On Linux the shadow and the frame take 42 points of the height.
+            for height in [SMALLEST.1, SMALLEST.1 - px(42.)] {
+                cx.simulate_window_resize(window, size(SMALLEST.0, height));
+                frames(window, cx);
+                // One line, above the buttons and the edge of the dialog.
+                let hint = shown.find("theme-hint".into(), cx).unwrap();
+                let rem = px(font);
+                let edge = height - px(16. + 17.);
+                assert!(hint.size.height < rem * 1.5, "{hint:?}");
+                assert!(hint.bottom() + rem * 2. <= edge, "{hint:?}");
+                // #DDDDDD is 69 points wide at 16, beside a sample and an arrow.
+                let field = |border: &Border| {
+                    let bounds = border.bounds;
+                    bounds.left() > hint.left() + px(20.)
+                        && bounds.right() < hint.center().x
+                        && bounds.size.height == rem * 1.5
+                        && bounds.top() > px(9. * font)
+                };
+                let mut fields = shown.borders(cx);
+                fields.retain(field);
+                assert!(fields.len() > 4, "{fields:?}");
+                // The name of a colour only gives way to it in the test's font.
+                let widest = fields.iter().map(|field| field.bounds.size.width).max();
+                assert!(widest >= Some(rem * (69. + 64.) / 16.), "{fields:?}");
 
-            // Eight fields and buttons, seven choices and 21 colours, each in
-            // sight when the keyboard is on it.
-            cx.simulate_keystrokes(window, "tab");
-            let first = focused(window, cx);
-            for stop in 1..=36 {
-                shown.ring("Theme editor", cx);
+                // Eight fields and buttons, seven choices and 21 colours, each
+                // in sight when the keyboard is on it.
                 cx.simulate_keystrokes(window, "tab");
-                assert_eq!(focused(window, cx) == first, stop == 36, "{stop}");
+                let first = focused(window, cx);
+                for stop in 1..=36 {
+                    let ring = shown.ring("Theme editor", cx);
+                    assert!(ring.bounds.bottom() <= edge, "{ring:?} at {height:?}");
+                    cx.simulate_keystrokes(window, "tab");
+                    assert_eq!(focused(window, cx) == first, stop == 36, "{stop}");
+                }
             }
         }
     }

@@ -214,6 +214,75 @@ fn tabs_wait_for_a_vault_that_is_away(cx: &mut TestAppContext) {
     }
 }
 
+/// Not a word about the tabs: it is the folder that is gone.
+#[gpui_kit::test]
+fn a_vault_that_is_away_is_named_when_rista_starts(cx: &mut TestAppContext) {
+    use crate::settings::Language;
+    let (_disk, disk) = vault("");
+    let (root, away) = (disk.join("Vault"), disk.join("Away"));
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("Note.md"), "Text.\n").unwrap();
+    let folder = crate::dialogs::shown_path(&root, None);
+    assert!(folder.ends_with("Vault"), "{folder}");
+    three_tabs(&root, cx);
+    let tabs = names(vec!["Note.md", "Third.md", "Second.md"]);
+    moved(&root, &away);
+    for (language, said) in [
+        (
+            Language::English,
+            format!("Folder missing: {folder}. Choose Open vault to locate it."),
+        ),
+        (
+            Language::Norwegian,
+            format!("Finner ikke mappen {folder}. Velg Åpne hvelv for å finne den."),
+        ),
+    ] {
+        let mut settings = Settings::load();
+        settings.language = language;
+        settings.save();
+        assert_eq!(told(cx), (Some(said), vec![], tabs.clone()));
+    }
+    moved(&away, &root);
+    assert_eq!(told(cx), (None, tabs.clone(), tabs));
+}
+
+/// What is missing beside the folder is told at once, and what is missing in
+/// it when it is back, however long that takes.
+#[gpui_kit::test]
+fn a_missing_tab_is_told_also_when_the_vault_was_away(cx: &mut TestAppContext) {
+    let (_disk, disk) = vault("");
+    let (root, away) = (disk.join("Vault"), disk.join("Away"));
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("Note.md"), "Text.\n").unwrap();
+    let (_elsewhere, far) = note_elsewhere();
+    three_tabs(&root, cx);
+    a_run(open(&far), cx);
+    std::fs::remove_file(root.join("Third.md")).unwrap();
+    std::fs::remove_file(&far).unwrap();
+    moved(&root, &away);
+    let folder = crate::dialogs::shown_path(&root, None);
+    let folder = format!("Folder missing: {folder}. Choose Open vault to locate it.");
+    for start in 1..=11 {
+        let mut said = Vec::new();
+        let read = |record: &WindowRecord, cx: &mut TestAppContext| {
+            while let Some(card) = card(record, cx) {
+                said.push(card);
+                let workspace = record.workspace.upgrade().unwrap();
+                workspace.update(cx, |ws, _| ws.put_note_away());
+            }
+        };
+        a_run(read, cx);
+        let all = [folder.as_str(), MISSING];
+        assert_eq!(said, all[..if start == 1 { 2 } else { 1 }], "{start}");
+    }
+    moved(&away, &root);
+    for said in [Some(MISSING.to_owned()), None] {
+        let shown = names(vec!["Note.md", "Second.md"]);
+        let kept = names(vec!["Note.md", "Third.md", "Second.md"]);
+        assert_eq!(told(cx), (said, shown, kept));
+    }
+}
+
 /// A sync service has brought one new note, and the person works in it. What
 /// they open and close leaves the tabs that wait alone.
 #[gpui_kit::test]

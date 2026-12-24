@@ -2367,7 +2367,7 @@ impl Workspace {
         this.restoring_session = true;
         let last_vault = this.settings.last_vault.clone();
         if restore_session {
-            if let Some(root) = last_vault.filter(|root| root.exists()) {
+            if let Some(root) = last_vault {
                 this.open_vault_at(root, window, cx);
             }
             let start = cx.global::<crate::windows::WindowManager>().starting;
@@ -2438,12 +2438,12 @@ impl Workspace {
                 self.stop_agent_process(cx);
                 true
             }
-            Err(_) => {
+            Err(unsaved) => {
                 let message = self.tr(
                     "Could not save before closing. Your changes are still open.",
                     "Kunne ikke lagre før lukking. Endringene dine er fortsatt åpne.",
                 );
-                self.note_unsaved(message, cx);
+                self.note_unsaved(&unsaved, message, cx);
                 false
             }
         }
@@ -2490,29 +2490,30 @@ impl Workspace {
                 );
                 return false;
             }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                self.note_problem(
-                    self.tr(
-                        "Folder missing. Choose Open vault to locate it.",
-                        "Finner ikke mappen. Velg Åpne hvelv for å finne den.",
-                    ),
-                    cx,
-                );
-                return false;
-            }
-            Err(_) => {
-                self.note_problem(
-                    self.tr("Cannot access this folder.", "Får ikke tilgang til mappen."),
-                    cx,
-                );
+            Err(err) => {
+                let folder = crate::dialogs::shown_path(&root, None);
+                let language = self.settings.language;
+                let message = if err.kind() == std::io::ErrorKind::NotFound {
+                    language.pick(
+                        format!("Folder missing: {folder}. Choose Open vault to locate it."),
+                        format!("Finner ikke mappen {folder}. Velg Åpne hvelv for å finne den."),
+                    )
+                } else {
+                    language.pick(
+                        format!("Cannot access {folder}."),
+                        format!("Får ikke tilgang til {folder}."),
+                    )
+                };
+                self.note_problem(message, cx);
                 return false;
             }
         };
         if !self.write_open_cells(window, cx) {
             return false;
         }
-        if self.save_all(cx).is_err() {
+        if let Err(unsaved) = self.save_all(cx) {
             self.note_unsaved(
+                &unsaved,
                 self.tr(
                     "Save your changes before switching vaults.",
                     "Lagre endringene før du bytter hvelv.",
@@ -2612,12 +2613,10 @@ impl Workspace {
         if !self.write_open_cells(window, cx) {
             return false;
         }
-        if let Err(err) = self.save_all(cx) {
+        if let Err(unsaved) = self.save_all(cx) {
             self.note_unsaved(
-                self.settings.language.pick(
-                    format!("Could not close the folder: {err}"),
-                    format!("Kunne ikke lukke mappen: {err}"),
-                ),
+                &unsaved,
+                self.tr("Could not close the folder.", "Kunne ikke lukke mappen."),
                 cx,
             );
             return false;
@@ -3909,7 +3908,10 @@ impl Workspace {
                         }
                     }
                     this.follow_table_cell(window, cx);
-                    if !changed_doc.read(cx).conflict {
+                    let changed = changed_doc.read(cx);
+                    let needs_a_file =
+                        changed.is_untitled() && changed.editor.read(cx).text().len() > 0;
+                    if !changed.conflict && !needs_a_file {
                         this.saving_resumed(changed_doc.entity_id());
                     }
                     this.settle_note();
@@ -4368,7 +4370,9 @@ impl Workspace {
     }
 
     fn close_all_docs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.docs.clear();
+        for doc in std::mem::take(&mut self.docs) {
+            self.saving_resumed(doc.entity.entity_id());
+        }
         self.doc_tokens.clear();
         self.layout = EditorLayout::empty();
         self.tab_viewports.clear();
@@ -4710,7 +4714,7 @@ impl Workspace {
             };
             let description: SharedString = if let Some(cell) = self.unsaved_cell(&target, cx) {
                 // The card behind the question can be about something else.
-                self.note_paused(target.entity_id(), cell.clone(), cx);
+                self.note_paused([target.entity_id()], cell.clone(), cx);
                 let keep = self.tr(
                     "Cancel to keep your edits.",
                     "Avbryt for å beholde endringene dine.",
@@ -4747,8 +4751,6 @@ impl Workspace {
                                 .iter()
                                 .position(|doc| doc.entity.entity_id() == target_id)
                             {
-                                // What the card said has been answered.
-                                this.saving_resumed(target_id);
                                 this.close_tab_now(ix, window, cx);
                             }
                         });
@@ -4820,7 +4822,8 @@ impl Workspace {
             .map(|pdf| pdf.read(cx).focus_handle(cx));
         let path = self.docs[ix].entity.read(cx).path.clone();
         let token = self.doc_tokens.get(ix).copied();
-        self.docs.remove(ix);
+        let closed = self.docs.remove(ix);
+        self.saving_resumed(closed.entity.entity_id());
         self.doc_tokens.remove(ix);
         if let Some(token) = token {
             self.layout.close(token);
@@ -4882,13 +4885,15 @@ impl Workspace {
         doc.update(cx, |doc, cx| doc.insert_at_caret(text, window, cx));
     }
 
-    pub(crate) fn save_all(&mut self, cx: &mut Context<Self>) -> std::io::Result<()> {
+    /// Saves the open notes, or gives back those that could not be saved.
+    pub(crate) fn save_all(&mut self, cx: &mut Context<Self>) -> Result<(), Vec<Entity<Document>>> {
         // One that can't be saved does not keep the others from it.
-        let mut saved = Ok(());
-        for doc in &self.docs {
-            saved = saved.and(doc.entity.update(cx, |doc, cx| doc.flush_and_save(cx)));
+        let mut unsaved: Vec<_> = self.open_docs().cloned().collect();
+        unsaved.retain(|doc| doc.update(cx, |doc, cx| doc.flush_and_save(cx)).is_err());
+        match unsaved[..] {
+            [] => Ok(()),
+            _ => Err(unsaved),
         }
-        saved
     }
 
     fn composer_change_conflicts(&self, changes: &[(PathBuf, Vec<u8>, Vec<u8>)], cx: &App) -> bool {
@@ -6285,7 +6290,7 @@ impl Workspace {
                         "Saving paused. Check the file or save a copy.",
                         "Lagring satt på pause. Kontroller filen eller lagre en kopi.",
                     );
-                    self.note_paused(doc.entity_id(), message, cx);
+                    self.note_paused([doc.entity_id()], message, cx);
                 } else {
                     let message =
                         format!("{}: {err}", self.tr("Could not save", "Kunne ikke lagre"));

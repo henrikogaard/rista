@@ -2907,10 +2907,11 @@ impl AgentPanel {
             // A deleted or inserted line can itself begin with --- or +++.
             .children(diff.lines().skip(3).map(|line| {
                 let (sign, content) = line.split_at(1);
-                let color = if sign == "+" {
-                    theme.success
-                } else {
-                    theme.danger
+                let color = match sign {
+                    "+" => theme.success,
+                    "-" => theme.danger,
+                    // The lines between two places are the same in both.
+                    _ => return div().px_1().text_color(theme.muted_foreground).child("…"),
                 };
                 h_flex()
                     .w_full()

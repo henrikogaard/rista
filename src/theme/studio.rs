@@ -6,7 +6,7 @@ use crate::accessibility::{segment_ring, KeyboardScroll, KeyboardStopExt as _};
 use crate::settings::{Appearance, Language, Settings};
 use crate::settings_panel::SettingsView;
 use crate::theme::{self, ThemeCatalog};
-use crate::workspace_design::TypeScale as _;
+use crate::workspace_design::{content_bounds, TypeScale as _};
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::color_picker::{ColorPickerEvent, ColorPickerState, ColorSelect};
@@ -39,7 +39,11 @@ pub fn entry(owner: WeakEntity<SettingsView>, lang: Language) -> Button {
                     .margin_top(((bounds.height - px(618.)) / 2.).max(px(12.)))
                     .close_button(false)
                     .overlay_closable(false)
-                    .child(editor.clone())
+                    // Not a child, which would scroll the buttons away.
+                    .content({
+                        let editor = editor.clone();
+                        move |content, _, _| content.min_h_0().child(editor.clone())
+                    })
             });
         })
 }
@@ -306,7 +310,7 @@ impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = self.lang;
         let t = |en, no| lang.text(en, no);
-        let compact = window.viewport_size().width < px(780.);
+        let compact = content_bounds(window).size.width < px(780.);
         let side = self.side;
         let variant = if self.compare {
             &self.original.0[side]
@@ -372,6 +376,7 @@ impl Render for Studio {
             .follows_keyboard(&self.scroll);
         v_flex()
             .w_full()
+            .min_h_0()
             .gap_3()
             .pt_2()
             .child(
@@ -473,6 +478,8 @@ impl Render for Studio {
                     .items_stretch()
                     .gap_3()
                     .h(height)
+                    // The colours give way, so the buttons are whole.
+                    .min_h_0()
                     .child(panel)
                     .child(sample::note(
                         variant,

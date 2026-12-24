@@ -1405,12 +1405,14 @@ pub(crate) fn quit(cx: &mut App) {
         let result = record.window.update(cx, |_, window, cx| {
             record.workspace.update(cx, |workspace, cx| {
                 let written = workspace.write_open_cells(window, cx);
-                let saved = written && workspace.save_all(cx).is_ok();
+                let result = written.then(|| workspace.save_all(cx));
+                let saved = matches!(result, Some(Ok(())));
                 if !saved {
                     // A cell that could not be written has said why, and
                     // keeps the keyboard and its text.
-                    if written {
+                    if let Some(Err(unsaved)) = result {
                         workspace.note_unsaved(
+                            &unsaved,
                             workspace.tr(
                                 "Could not save before quitting.",
                                 "Kunne ikke lagre før avslutning.",

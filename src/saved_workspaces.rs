@@ -106,6 +106,9 @@ fn saved_layout(session: &WindowSession) -> Snapshot {
 
 /// How many starts a saved tab waits for its file.
 const STARTS_TO_WAIT: u8 = 10;
+/// Kept in place of the starts while the vault of the tab can't be opened.
+/// Whether the file is missing is not known, so nothing has been said of it.
+const VAULT_AWAY: u8 = u8::MAX;
 
 /// Saved tabs whose files were not there when their window opened. The disk is
 /// not connected, a sync service has not brought them yet, or they are gone.
@@ -412,8 +415,9 @@ impl Workspace {
         if !self.write_open_cells(window, cx) {
             return;
         }
-        if self.save_all(cx).is_err() {
+        if let Err(unsaved) = self.save_all(cx) {
             self.note_unsaved(
+                &unsaved,
                 self.tr(
                     "Could not save before switching layouts. Your changes are still open.",
                     "Kunne ikke lagre før bytte av oppsett. Endringene dine er fortsatt åpne.",
@@ -528,7 +532,7 @@ impl Workspace {
 
     /// Opens the tabs of a saved window whose files are there. The others wait
     /// for the next `start`, or for their vault. A message comes the first time
-    /// one is missing.
+    /// one is missing. That a vault could not be opened has been said by then.
     pub(super) fn restore_tabs(
         &mut self,
         session: &WindowSession,
@@ -539,6 +543,8 @@ impl Workspace {
         let mut saved = saved_layout(session);
         let mut there = Vec::new();
         let mut newly_missing = false;
+        let no_vault = self.vault.read(cx).root.is_none();
+        let away = session.last_vault.as_ref().filter(|_| no_vault);
         for (token, path) in &mut saved.paths {
             let found = path.canonicalize().ok();
             // One that is not downloaded yet is not there either.
@@ -548,11 +554,18 @@ impl Workspace {
                 *path = file;
                 continue;
             }
-            let first = !saved.waited.contains_key(token);
-            *saved.waited.entry(*token).or_default() += u8::from(start);
-            newly_missing |= first && !self.pending_download(path, cx);
+            if away.is_some_and(|vault| path.starts_with(vault)) {
+                saved.waited.entry(*token).or_insert(VAULT_AWAY);
+                continue;
+            }
+            let waited = saved.waited.get(token).copied();
+            let waited = waited.filter(|starts| *starts != VAULT_AWAY);
+            newly_missing |= waited.is_none() && !self.pending_download(path, cx);
+            let starts = waited.unwrap_or_default() + u8::from(start);
+            saved.waited.insert(*token, starts);
         }
-        saved.waited.retain(|_, starts| *starts < STARTS_TO_WAIT);
+        let waits = |starts: u8| starts < STARTS_TO_WAIT || starts == VAULT_AWAY;
+        saved.waited.retain(|_, starts| waits(*starts));
         self.restoring_session = true;
         for path in there {
             self.open_document_new_tab(path, window, cx);
@@ -574,13 +587,14 @@ impl Workspace {
         });
         self.persist_tabs(cx);
         if newly_missing {
-            self.note_problem(
-                self.tr(
-                    "A saved editor tab could not be restored because its file is missing.",
-                    "En lagret redigeringsfane kunne ikke gjenopprettes fordi filen mangler.",
-                ),
-                cx,
+            let message = self.tr(
+                "A saved editor tab could not be restored because its file is missing.",
+                "En lagret redigeringsfane kunne ikke gjenopprettes fordi filen mangler.",
             );
+            match away {
+                Some(_) => self.note_problem_next(message),
+                None => self.note_problem(message, cx),
+            }
         }
     }
 

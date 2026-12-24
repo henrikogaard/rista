@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Fixed on Linux: in a low Settings window with large text, and in the smallest one also at the normal size, the buttons at the bottom of the theme editor were cut off or out of sight. Now the list of colours gets shorter.
+- When Rísta can't save before you quit, close the window, or switch or close the vault, the message names what is not saved. It goes away once all of it can be saved again.
+- Fixed: when the vault's folder was missing at start, Rísta said that the file of a saved tab was missing. It names the folder and says what to do. The tabs come back when the folder does, however many starts that takes. Before, they were let go after ten.
+- **Compare changes**, **Page history** and the agent's changes show only the lines that differ. Before, every line between two changes was shown as removed and added. With more than about 2,800 removed and added lines, everything from the first change to the last is still shown.
+
 ## v0.8.0 — 2026-12-24
 
 ### Your text is safe

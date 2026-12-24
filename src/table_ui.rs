@@ -276,11 +276,7 @@ impl Workspace {
             self.rest_keyboard(window, cx);
         }
         TableEditing::take(window, cx);
-        let doc = doc.read(cx);
-        let note = match doc.is_untitled() {
-            true => doc.title(),
-            false => self.shown_path(&doc.path, cx),
-        };
+        let note = self.shown_note(doc, cx);
         let language = self.settings.language;
         let mut problem = language.pick(
             format!("The table row changed in {note}."),
@@ -295,6 +291,14 @@ impl Workspace {
                 self.note_lost_words(problem, cx);
             }
             None => self.note_gone(problem, cx),
+        }
+    }
+
+    /// A note for a message, also one without a file.
+    fn shown_note(&self, doc: &Entity<Document>, cx: &App) -> String {
+        match doc.read(cx) {
+            doc if doc.is_untitled() => doc.title(),
+            doc => self.shown_path(&doc.path, cx),
         }
     }
 
@@ -345,25 +349,39 @@ impl Workspace {
             .iter()
             .map(|doc| self.unsaved_cell(doc, cx))
             .collect();
-        match (said, &unsaved[..]) {
-            (None, _) | (_, []) => return false,
-            (Some(said), [doc]) => self.note_paused(doc.entity_id(), said.concat(), cx),
-            (Some(said), _) => self.note_problem(said.join(" "), cx),
-        }
+        let Some(said) = said.filter(|said| !said.is_empty()) else {
+            return false;
+        };
+        let docs = unsaved.iter().map(|doc| doc.entity_id());
+        self.note_paused(docs, said.join(" "), cx);
         true
     }
 
-    /// Says that the open notes could not be saved: `message`, or the note
-    /// and the text when it is a cell that was not saved.
+    /// Says that `unsaved` could not be saved: `message` and which notes, or
+    /// the note and the text when it is a cell that was not saved.
     pub(crate) fn note_unsaved(
         &mut self,
-        message: impl Into<SharedString>,
+        unsaved: &[Entity<Document>],
+        message: &str,
         cx: &mut Context<Self>,
     ) {
-        let notes: Vec<_> = self.open_docs().cloned().collect();
-        if !self.say_unsaved_cells(&notes, cx) {
-            self.note_problem(message, cx);
+        const NAMED: usize = 3;
+        if self.say_unsaved_cells(unsaved, cx) {
+            return;
         }
+        let language = self.settings.language;
+        let names: Vec<_> = unsaved
+            .iter()
+            .take(NAMED)
+            .map(|doc| self.shown_note(doc, cx))
+            .collect();
+        let more = match unsaved.len().saturating_sub(NAMED) {
+            0 => String::new(),
+            more => language.pick(format!(" and {more} more"), format!(" og {more} til")),
+        };
+        let not_saved = language.text("Not saved:", "Ikke lagret:");
+        let message = format!("{message} {not_saved} {}{more}.", names.join(", "));
+        self.note_paused(unsaved.iter().map(|doc| doc.entity_id()), message, cx);
     }
 
     /// Saves the notes that cells of the database in this tab were written

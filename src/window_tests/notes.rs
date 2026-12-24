@@ -436,8 +436,9 @@ fn what_is_said_of_cells_is_true_for_all_that_is_not_saved(cx: &mut TestAppConte
         let new = ws.active_doc().unwrap().clone();
         new.update(cx, |doc, cx| doc.append_line("New.", window, cx));
     });
-    let general = "Could not save before closing. Your changes are still open.";
-    assert_eq!(refused(&open, cx), general);
+    let all = "Could not save before closing. Your changes are still open. \
+               Not saved: Note.md, Boat.md, Untitled.";
+    assert_eq!(refused(&open, cx), all);
     super::close(open.record.window, cx);
 
     // The cell is undone, and something else is written.

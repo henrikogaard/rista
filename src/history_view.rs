@@ -248,7 +248,8 @@ pub(super) fn render_patch(diff: &str, cx: &App) -> impl IntoElement {
         .children(patch_body(diff).map(|line| {
             let text = match line.split_at_checked(1) {
                 Some((sign @ ("+" | "-"), rest)) => format!("{sign} {rest}"),
-                _ => line.to_string(),
+                // The lines between two places are the same in both.
+                _ => "…".to_owned(),
             };
             let row = div().w_full().px_1().rounded(cx.theme().radius).child(text);
             if line.starts_with('+') {
