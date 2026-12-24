@@ -1,7 +1,8 @@
 //! Panel navigation never reconstructs an editor session or starts a tool.
 use super::*;
+use crate::accessibility::{KeyboardStopExt as _, SwitchExt as _};
 use crate::panel_layout::{Group, Row, Step};
-use crate::workspace_design::Density;
+use crate::workspace_design::{beside, Density};
 use gpui_kit::base::{resize_handle, HandleEdge};
 use gpui_kit::component::switch::Switch;
 
@@ -522,7 +523,8 @@ impl Workspace {
                                 this.settings.inspector_open = true;
                                 this.apply_panel_layout(PanelLayout::default(), cx);
                             })),
-                    ),
+                    )
+                    .keyboard_stop(),
             )
             .child(self.panel_section(false, cx))
             .child(
@@ -557,13 +559,8 @@ impl Workspace {
             )
         };
         let line = |name: &'static str, control: AnyElement| {
-            h_flex()
-                .w_full()
-                .min_h(ui.target)
-                .gap_2()
-                .items_center()
-                .child(div().flex_1().min_w_0().child(name))
-                .child(control)
+            let text = div().debug_selector(|| format!("row:{name}")).child(name);
+            beside(text, control).min_h(ui.target)
         };
         let mut body = v_flex()
             .w_full()
@@ -599,6 +596,7 @@ impl Workspace {
                         this.on_toggle_sidebar(&ToggleSidebar, window, cx);
                     }
                 }))
+                .ring_outside()
                 .into_any_element(),
             ))
             .child(line(
@@ -690,6 +688,7 @@ impl Workspace {
                             }
                         });
                     }))
+                    .ring_outside()
                     .into_any_element(),
             ));
         }
@@ -703,7 +702,7 @@ impl Workspace {
                         (self.tr("Follow workspace", "Følg arbeidsområdet"), None),
                         (self.tr("Compact", "Kompakt"), Some(Density::Compact)),
                         (
-                            self.tr("Comfortable", "Komfortabel"),
+                            self.tr("Comfortable", "Behagelig"),
                             Some(Density::Comfortable),
                         ),
                         (self.tr("Spacious", "Romslig"), Some(Density::Spacious)),
@@ -888,7 +887,8 @@ impl Workspace {
                 }
                 Row::Inspector(p) if visible => this.hide_panel(p, cx),
                 Row::Inspector(p) => this.show_panel(p, cx),
-            }));
+            }))
+            .ring_outside();
         if let Row::Inspector(panel) = row {
             // A section is as tall as its content until a height is set here
             // or its edge is dragged in the inspector.
@@ -1025,7 +1025,7 @@ impl Workspace {
                 })),
             );
         }
-        line.child(visibility)
+        line.child(visibility).keyboard_stop()
     }
 }
 

@@ -1,5 +1,6 @@
 //! Preview and edit a detached draft. Only an explicit apply publishes it.
 use super::*;
+use crate::accessibility::{KeyboardScroll, KeyboardStopExt as _};
 use crate::toolbar_layout::Tool;
 use crate::workspace_design::Density;
 use crate::workspace_presets::preview::{changed_controls, collapsed, group_height, Preview};
@@ -15,6 +16,7 @@ struct Picker {
     selected: String,
     draft: Preset,
     name: Entity<InputState>,
+    scroll: KeyboardScroll,
     error: Option<&'static str>,
     managing: bool,
     include_themes: bool,
@@ -160,6 +162,7 @@ impl Workspace {
             catalog,
             selected,
             name,
+            scroll: Default::default(),
             error: None,
             managing: false,
             include_themes: false,
@@ -375,7 +378,7 @@ impl Picker {
             .overflow_hidden()
             .bg(t.background);
         if preview.sidebar > 0. {
-            let title = l.text("Sidebar", "Sidefelt");
+            let title = l.text("Sidebar", "Sidepanel");
             description.push(format!("{title} {:.0} px", preview.sidebar));
             let mut sidebar = side(preview.sidebar, title)
                 .border_r_1()
@@ -407,11 +410,11 @@ impl Picker {
             layout = layout.child(sidebar);
         } else {
             hidden.push(if panels.sidebar_collapsed {
-                l.text("Sidebar hidden", "Sidefelt skjult")
+                l.text("Sidebar hidden", "Sidepanel skjult")
             } else {
                 l.text(
                     "Sidebar folded at this width",
-                    "Sidefelt skjult ved denne bredden",
+                    "Sidepanel skjult ved denne bredden",
                 )
             });
         }
@@ -650,7 +653,7 @@ impl Picker {
             ),
         });
         cx.spawn_in(window, async move |view, window| {
-            let Ok(Ok(Some(paths))) = receiver.await else { return };
+            let Some(paths) = crate::file_dialog::chosen(receiver, window).await else { return };
             let Some(path) = paths.into_iter().next() else { return };
             let setup = window.background_executor().spawn(async move { setup::read(&path) }).await;
             let _ = window.update(|window, cx| {
@@ -677,7 +680,7 @@ impl Picker {
             .unwrap_or_default();
         let receiver = cx.prompt_for_new_path(&dir, Some("workspace.json"));
         cx.spawn_in(window, async move |view, window| {
-            let Ok(Ok(Some(path))) = receiver.await else {
+            let Some(path) = crate::file_dialog::chosen(receiver, window).await else {
                 return;
             };
             let result = window
@@ -876,7 +879,7 @@ impl Picker {
 }
 
 impl Render for Picker {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(review) = &self.review {
             return self.render_review(review, cx).into_any_element();
         }
@@ -887,8 +890,11 @@ impl Render for Picker {
             .w_full()
             .flex_wrap()
             .gap_1()
-            .max_h(px(184.))
-            .overflow_y_scroll();
+            // Two rows of cards. The pictures in them keep their size, so
+            // smaller text needs no less room.
+            .max_h((window.rem_size() * (184. / 13.)).max(px(184.)))
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll);
         let (ring, fill) = (cx.theme().ring, cx.theme().muted_foreground);
         for (i, (key, label)) in self.catalog.entries(l).into_iter().enumerate() {
             let selected = key == self.selected;
@@ -932,7 +938,8 @@ impl Render for Picker {
                                 .update(cx, |name, cx| name.set_value("", window, cx));
                             cx.notify();
                         }
-                    })),
+                    }))
+                    .keyboard_stop(),
             );
         }
         let mut modes = h_flex().gap_1().flex_wrap();
@@ -968,7 +975,7 @@ impl Render for Picker {
             .flex_wrap()
             .child(self.toggle(
                 "preset-sidebar",
-                l.text("Sidebar", "Sidefelt"),
+                l.text("Sidebar", "Sidepanel"),
                 !panels.sidebar_collapsed,
                 |d| d.panels.sidebar_collapsed = !d.panels.sidebar_collapsed,
                 cx,
@@ -1017,7 +1024,7 @@ impl Render for Picker {
         let spacing = match panels.layout.density {
             None => l.text("Default spacing", "Standardavstand"),
             Some(Density::Compact) => l.text("Compact", "Kompakt"),
-            Some(Density::Comfortable) => l.text("Comfortable", "Komfortabel"),
+            Some(Density::Comfortable) => l.text("Comfortable", "Behagelig"),
             Some(Density::Spacious) => l.text("Spacious", "Romslig"),
         };
         styles = styles.child(
@@ -1027,7 +1034,7 @@ impl Render for Picker {
                 .label(format!("{spacing} ↻"))
                 .accessibility_label(format!(
                     "{} · {spacing}",
-                    l.text("Change sidebar density", "Endre tetthet i sidefeltet")
+                    l.text("Change sidebar density", "Endre tetthet i sidepanelet")
                 ))
                 .on_click(cx.listener(|this, _, _, cx| {
                     let density = &mut this.draft.panels.layout.density;
@@ -1057,11 +1064,12 @@ impl Render for Picker {
                 .gap_1()
                 .child(caption(label).w(px(98.)).flex_none().font_medium())
                 .child(controls.flex_1().min_w_0())
+                .keyboard_stop()
         };
         let content = v_flex()
             .flex_none()
             .gap_2()
-            .child(choices)
+            .child(choices.follows_keyboard(&self.scroll))
             .child(self.preview(&self.draft, self.viewport(cx).width, cx))
             .when_some(self.draft.themes.as_ref(), |col, themes| {
                 col.child(div().text_caption().child(format!(
@@ -1076,7 +1084,7 @@ impl Render for Picker {
             })
             .child(row(l.text("Note view", "Notatvisning"), modes))
             .child(row(l.text("Show", "Vis"), tools))
-            .child(row(l.text("Sidebar style", "Sidefeltstil"), styles))
+            .child(row(l.text("Sidebar style", "Sidepanelstil"), styles))
             .child(
                 h_flex()
                     .border_t_1()
@@ -1127,9 +1135,12 @@ impl Render for Picker {
                                 this.error = None;
                                 cx.notify();
                             })),
-                    ),
+                    )
+                    .keyboard_stop(),
             )
-            .when(self.managing, |content| content.child(self.management(cx)))
+            .when(self.managing, |content| {
+                content.child(self.management(cx).keyboard_stop())
+            })
             .when_some(self.error, |el, error| {
                 el.child(
                     div()
@@ -1202,7 +1213,8 @@ impl Render for Picker {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.commit(Commit::Apply, window, cx)
                             })),
-                    ),
+                    )
+                    .keyboard_stop(),
             )
             .into_any_element()
     }

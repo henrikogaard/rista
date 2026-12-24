@@ -32,7 +32,7 @@ helper and Share extension. The [release history](../CHANGELOG.md) records the i
 | `src/terminal_session.rs`, `src/terminal.rs` | Portable PTY lifecycle, bounded VT screen/scrollback, and native terminal input/rendering. |
 | `src/preview.rs` | Markdown preview and its `MarkdownPlugin` processing pipeline. |
 | `src/export_ui.rs`, `src/export.rs`, `src/export/`, `src/pdf_export_macos.rs` | [Document export](document-export.md) from a single editor snapshot, local image handling, WordprocessingML packaging and macOS printing. `export_ui.rs` owns the row of kinds that the note, web page and website dialogs share, so they read as one Export window. |
-| `src/bases.rs`, `src/bases/` | YAML Bases, shared [report validation](structured-reports.md), native Dataview list, table and task previews, relations and rollups. `menus.rs` builds the menus of a view's tab, a column heading and the toolbar, and names file fields and filters in words. `cell_edit.rs` turns a table cell into a field: it reads the raw value from the note, picks the field from the property's type, and writes through the workspace so an open note takes the change in its editor. `filter_builder.rs` is the Filter popover, and `view_tabs.rs` decides which view tabs fit and which go under **N more**. |
+| `src/bases.rs`, `src/bases/` | YAML Bases, shared [report validation](structured-reports.md), native Dataview list, table and task previews, relations and rollups. `menus.rs` builds the menus of a view's tab, a column heading and the toolbar, and names file fields and filters in words. `cell_edit.rs` turns a table cell into a field: it reads the raw value from the note, picks the field from the property's type, and writes through the workspace so an open note takes the change in its editor. `filter_builder.rs` is the Filter popover, and `view_tabs.rs` measures the toolbar and decides which view tabs fit, which go under **N more** and when the search field gets its own line. |
 | `src/table_edit.rs`, `src/table_ui.rs` | A Markdown table edited in Live. `table_edit.rs` is the text side: it adds, moves and removes rows and columns of the table's lines and realigns them. `table_ui.rs` owns the cell field, the keys that move between cells and the row and column menu. The table plugin in `preview.rs` has no state and cannot read the workspace while it draws, so the cell being edited is a global it looks up by window. |
 | `src/collection_import.rs`, `src/collection_import/` | Preview and import [local note collections](collection-import.md). |
 | `src/site_ui.rs`, `src/site.rs`, `src/site/destination.rs` | [Static site export](static-site.md) freezes a selection of saved notes, shares the publication renderer and checks a private receipt before updating local pages. |
@@ -98,7 +98,7 @@ restores that subset without loading a tab list from it. Only the active
 panel in each visible group renders. The graph and agent keep their existing
 views. Selecting an agent tab does not launch a process.
 
-Users can open a vault with **⌘⇧O** or a standalone Markdown file with **⌘O**. The app registers `.md` and `.markdown` documents for native opening. A `.ristaclip` document opens a review dialog. Application-level URL handling accepts file-open events, and Finder/Dock reopen events recreate a workspace after the final window has closed; no recovery click is required. When a note or a link is what starts the app, the saved windows are restored first and it opens among them. A folder is opened instead of them.
+Users can open a vault with **⌘⇧O** or a standalone Markdown file with **⌘O**. The app registers `.md` and `.markdown` documents for native opening. A `.ristaclip` document opens a review dialog. Application-level URL handling accepts file-open events, and Finder/Dock reopen events recreate a workspace after the final window has closed; no recovery click is required. When a note or a link is what starts the app, the saved windows are restored first and it opens among them. A folder is opened instead of them. Saved tabs whose files are not there wait in the session for up to ten starts (`WaitingTabs` in [saved_workspaces.rs](../src/saved_workspaces.rs)), so a start without the vault's disk does not empty it.
 
 A vault watcher observes filesystem changes and waits before it reads: 100 ms when the events so far are one indexed file written in place, and 250 ms when a file was added, removed or renamed or several files changed at once. Watcher bursts route by path: content edits refresh only the touched notes through a per-note stamp cache (mtime + size) that also feeds the tag, task, alias, and backlink indexes, while new, removed, or renamed files trigger a full tree and index rebuild. The standalone-document poll runs every 500 ms but invalidates only when the observed file metadata changes; it does not force an unconditional full content read or render each interval.
 
@@ -178,7 +178,18 @@ transactions. `src/live_editor/prose.rs` maps painted text runs to Markdown
 offsets. `src/live_editor/selection.rs` projects one block or the complete span
 of a selection into the focused editor. A selection across blocks includes the
 original Markdown between its endpoints. Rich embeds and tables retain their
-preview plugins and block editing controls.
+preview plugins and block editing controls. `src/live_editor/caret.rs` keeps
+the caret off the signs of a block that opens, such as the fences of a code
+block.
+
+A change the app makes away from the caret, such as a new name for a tag, goes
+through `Document::replace_ranges`, or `rewrite` when only the new text is
+known. Both leave the caret and the selection with their words.
+
+The editor component writes the end of a bracket or a quote, in Source, Live
+and board cards alike. `src/pairs.rs` says which signs and where.
+`Document::pair_edit` adds what the component does not do in Source: a sign
+typed on a selection goes around it.
 
 `src/document/edit.rs` applies the changed bytes to the document and remembers
 selection adjustments for structural edits. Undo and redo travel through the

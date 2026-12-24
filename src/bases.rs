@@ -5446,29 +5446,32 @@ impl Render for BaseView {
 
         // Toolbar row: view switcher on the left, "new note" on the
         // right. Views only appear when the spec declares >1.
-        let mut tabs = h_flex().gap_1();
-        // In a narrow pane the tabs that do not fit go under a menu.
-        let strip = view_tabs::tabs_in_strip(
-            &computed
-                .view_names
-                .iter()
-                .map(|name| view_tabs::tab_width(name))
-                .collect::<Vec<_>>(),
-            self.view_ix,
-            view_tabs::strip_room(
-                self.strip_width,
-                matches!(self.spec_src, SpecSrc::Doc(_)) && !computed.groupable.is_empty(),
-                matches!(self.spec_src, SpecSrc::Doc(_)),
-            ),
-        );
+        let mut tabs = h_flex().gap_1().min_w_0().overflow_hidden();
+        let writable = matches!(self.spec_src, SpecSrc::Doc(_));
+        let tabbed = computed.view_names.len() > 1 || writable;
+        // In a narrow pane the tabs that do not fit go under a menu, and
+        // the search field goes under the tabs.
+        let view_tabs::Fit {
+            tabs: strip,
+            own_line,
+            icons,
+        } = view_tabs::Widths::measure(
+            if tabbed { &computed.view_names } else { &[] },
+            writable,
+            writable && !computed.groupable.is_empty(),
+            lang,
+            window,
+        )
+        .fit(self.strip_width, self.view_ix);
+        let words = view_tabs::Words::new(lang);
         let hidden: Vec<(usize, String, Option<String>)> = computed
             .view_names
             .iter()
             .enumerate()
-            .filter(|(ix, _)| !strip.contains(ix))
+            .filter(|(ix, _)| tabbed && !strip.contains(ix))
             .map(|(ix, name)| (ix, name.clone(), computed.view_kinds.get(ix).cloned()))
             .collect();
-        if computed.view_names.len() > 1 || matches!(self.spec_src, SpecSrc::Doc(_)) {
+        if tabbed {
             for (ix, name) in computed.view_names.iter().enumerate() {
                 if !strip.contains(&ix) {
                     continue;
@@ -5478,6 +5481,10 @@ impl Render for BaseView {
                 tabs = tabs.child(
                     div()
                         .id(("base-view", ix))
+                        .debug_selector(move || format!("base-view-{ix}"))
+                        // Only the view on show is ever cut.
+                        .min_w_0()
+                        .when(!selected, |d| d.flex_shrink_0())
                         .px_2()
                         .py_0p5()
                         .rounded(theme.radius)
@@ -5491,8 +5498,8 @@ impl Render for BaseView {
                             h_flex()
                                 .gap_1()
                                 .items_center()
-                                .child(Icon::new(icon).size_3p5())
-                                .child(name.clone()),
+                                .child(Icon::new(icon).size_3p5().flex_shrink_0())
+                                .child(div().min_w_0().truncate().child(name.clone())),
                         )
                         .on_click({
                             let this = this.clone();
@@ -5594,16 +5601,17 @@ impl Render for BaseView {
                 );
             }
         }
-        // Embedded views have no writable spec. The button stays beside
-        // the strip, so it is still there when the tabs scroll.
-        let add_view = matches!(self.spec_src, SpecSrc::Doc(_)).then(|| {
+        // Embedded views have no writable spec.
+        let add_view = writable.then(|| {
             let this = this.clone();
             let names = computed.view_names.clone();
             Button::new("base-add-view")
                 .ghost()
                 .small()
                 .icon(assets::IconName::Plus)
-                .label(lang.text("View", "Visning"))
+                .accessibility_label(words.add)
+                .when(!icons, |button| button.label(words.add))
+                .debug_selector(|| "base-add-view".into())
                 .tooltip(lang.text("Add view", "Legg til visning"))
                 .dropdown_menu(move |menu, _, cx| {
                     this.update(cx, |view, cx| view.menu_opened(cx));
@@ -5612,8 +5620,8 @@ impl Render for BaseView {
         });
 
         let vault_root = self.vault.read(cx).root.clone();
-        let writable = matches!(self.spec_src, SpecSrc::Doc(_));
         let toolbar = h_flex()
+            .debug_selector(|| "base-toolbar".into())
             .w_full()
             .flex_wrap()
             .gap_2()
@@ -5637,20 +5645,18 @@ impl Render for BaseView {
                     }
                 }
             })
-            // More views than width? The strip scrolls sideways
-            // instead of clipping tabs under the search box.
             .child(
                 h_flex()
-                    .flex_1()
-                    .min_w(px(100.))
+                    .map(|strip| match own_line {
+                        true => strip.w_full(),
+                        false => strip.flex_1().min_w_0(),
+                    })
                     .gap_1()
-                    .child(
-                        gpui_kit::component::scroll::ScrollableElement::overflow_x_scrollbar(
-                            tabs.w_auto().flex_shrink_1().min_w(px(40.)),
-                        ),
-                    )
+                    // In the narrowest pane the buttons go under the tab.
+                    .when(icons, |strip| strip.flex_wrap())
+                    .child(tabs.when(icons, |tabs| tabs.w_full()))
                     .when(!hidden.is_empty(), |strip| {
-                        strip.child(view_tabs::more_views(&this, hidden, lang))
+                        strip.child(view_tabs::more_views(&this, hidden, icons, lang))
                     })
                     .children(add_view),
             )
@@ -5658,19 +5664,31 @@ impl Render for BaseView {
                 h_flex()
                     .gap_2()
                     .items_center()
-                    .flex_wrap()
-                    .max_w_full()
+                    .map(|tools| match own_line {
+                        true => tools.w_full().flex_wrap(),
+                        false => tools.flex_shrink_0(),
+                    })
                     .child(
-                        div().w(px(150.)).child(
-                            Input::new(&self.search)
-                                .appearance(true)
-                                .aria_label(placeholder),
-                        ),
+                        div()
+                            .id("base-search")
+                            .debug_selector(|| "base-search".into())
+                            .w(px(view_tabs::SEARCH))
+                            .max_w_full()
+                            // In Live a click on the database opens its text,
+                            // also one that began here and ended beside it.
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(|_, _, cx| cx.stop_propagation())
+                            .child(
+                                Input::new(&self.search)
+                                    .appearance(true)
+                                    .aria_label(placeholder),
+                            ),
                     )
                     .when(writable && !computed.groupable.is_empty(), |tools| {
                         tools.child(self.filter_button(
                             &this,
                             &filter_builder::filter_columns(&computed.groupable, &computed.columns),
+                            icons,
                             lang,
                             cx,
                         ))
@@ -5680,7 +5698,9 @@ impl Render for BaseView {
                             .ghost()
                             .small()
                             .icon(assets::IconName::FilePlus)
-                            .label(lang.text("New note", "Nytt notat"))
+                            .accessibility_label(words.note)
+                            .when(!icons, |button| button.label(words.note))
+                            .debug_selector(|| "base-new-note".into())
                             .tooltip(lang.text(
                                 "New note matching this view",
                                 "Nytt notat i denne visningen",

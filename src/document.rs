@@ -20,12 +20,14 @@ use gpui_kit::component::input::{
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::*;
+use std::ffi::OsStr;
 use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::SystemTime;
+use unicode_segmentation::UnicodeSegmentation;
 
 type SpellRequestKey = (u64, String, Vec<std::ops::Range<usize>>);
 pub(crate) type ComposerFileChange = crate::note_composer::ComposerTransactionChange;
@@ -153,9 +155,9 @@ pub enum DocumentEvent {
     Changed,
     /// Saved to disk.
     Saved,
-    /// The text is another program's version. A view that keeps places in
-    /// the text must find them again before it writes. `from_top` says that
-    /// the caret stood before all text, where a note opens.
+    /// The text is another program's version, or gets other properties. A view
+    /// that keeps places in the text must find them again before it writes.
+    /// `from_top` says that the caret stood before all text, where a note opens.
     Reloaded {
         from_top: bool,
     },
@@ -174,6 +176,15 @@ pub enum DocumentEvent {
 }
 
 impl EventEmitter<DocumentEvent> for Document {}
+
+/// What was typed in a table or database cell of a note.
+pub(crate) struct UnsavedCell {
+    typed: String,
+    /// The database it was typed in. A table in the note has none.
+    pub(crate) database: Option<EntityId>,
+    /// The note with it in, when nothing else in the note was unsaved.
+    alone: Option<SharedString>,
+}
 
 pub struct Document {
     /// Empty only for an in-memory note before its first successful save.
@@ -207,6 +218,10 @@ pub struct Document {
     pub conflict: bool,
     pub(crate) file_state: Option<FileState>,
     pub(crate) draft_failed: bool,
+    /// The cell last written in this note, until the note is saved.
+    pub(crate) unsaved_cell: Option<UnsavedCell>,
+    /// An edit was blocked, and waits for the person to save it.
+    pub(crate) held: bool,
     checkpoint: Option<PathBuf>,
     disk_bytes: Option<Vec<u8>>,
     /// Stamp (mtime, size) of the bytes last seen on disk — lets
@@ -449,6 +464,9 @@ impl Document {
         let completion_menu =
             crate::completion_menu::CompletionMenu::new(editor.clone(), window, cx);
         *menu_slot.borrow_mut() = Some(completion_menu.downgrade());
+        if !is_canvas {
+            crate::pairs::follow(&editor, window, cx);
+        }
 
         let doc_dir = path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
         let (preview_text, preview_line_offsets, image_spans) = if is_canvas {
@@ -503,6 +521,8 @@ impl Document {
             conflict: false,
             file_state: None,
             draft_failed: false,
+            unsaved_cell: None,
+            held: false,
             checkpoint: None,
             disk_bytes,
             disk_stamp,
@@ -764,7 +784,7 @@ impl Document {
                 editor.selected_range(),
             )
         });
-        let clipboard = clipboard.map(|text| ends.read(text));
+        let clipboard = clipboard.map(|text| ends.of_other().read(text));
         let outcome = self
             .vim
             .handle(&text, cursor, selection, key, clipboard.as_deref());
@@ -1166,7 +1186,7 @@ impl Document {
         });
     }
 
-    fn sync_preview(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn sync_preview(&mut self, cx: &mut Context<Self>) {
         // One buffer snapshot per sync — `value()` materialises the
         // whole rope, and a burst used to take three separate copies.
         let raw = self.editor.read(cx).value();
@@ -1629,13 +1649,27 @@ impl Document {
     }
 
     /// Append `line` at end of buffer (a leading newline is inserted
-    /// when the file doesn't end with one). The caret lands after the
-    /// inserted line; autosave persists it.
+    /// when the file doesn't end with one). The caret stays where it was. One
+    /// on the empty last line goes below what is written, and so does one at the
+    /// very top, where it is until someone puts it elsewhere; autosave persists
+    /// the line.
     pub fn append_line(&mut self, line: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_canvas {
             return;
         }
-        self.edit_lines(cx, |editor, cx| {
+        let untouched = self.has_no_caret(cx);
+        let editor = self.editor.read(cx);
+        let last = untouched || on_empty_last_line(&editor.value(), &editor.selected_range());
+        if untouched {
+            // Undo leaves it there.
+            self.editor.update(cx, |editor, cx| {
+                let end = editor.value().len();
+                editor.set_selected_range(end..end, cx);
+            });
+        }
+        self.keep_selection(cx, |editor, cx| {
+            let ends = LineEnds::of(&editor.value());
+            let mut editor = LineEditor::new(editor, ends);
             let text = editor.value();
             let len = text.len();
             editor.set_selected_range(len..len, cx);
@@ -1646,6 +1680,9 @@ impl Document {
             };
             editor.replace(format!("{prefix}{line}\n"), window, cx);
         });
+        if last {
+            self.caret_to_end(cx);
+        }
     }
 
     /// Splice a blank `|  |  |…` row after 1-based source `line` —
@@ -1660,13 +1697,16 @@ impl Document {
         if self.is_canvas {
             return;
         }
-        self.edit_lines(cx, |editor, cx| {
+        self.keep_selection(cx, |editor, cx| {
+            let ends = LineEnds::of(&editor.value());
+            let mut editor = LineEditor::new(editor, ends);
             let text = editor.value().to_string();
             let mut start = 0usize;
             for (ix, l) in text.split_inclusive('\n').enumerate() {
                 if ix + 1 == line {
                     let off = start + l.trim_end_matches('\n').len();
-                    let row = format!("\n|{}", "  |".repeat(cols.max(1)));
+                    let mark = crate::table_edit::prefix(l);
+                    let row = format!("\n{mark}|{}", "  |".repeat(cols.max(1)));
                     editor.set_selected_range(off..off, cx);
                     editor.replace(row, window, cx);
                     return;
@@ -1678,8 +1718,8 @@ impl Document {
 
     /// Append one cell to every source line in `start..=end` — the
     /// "+ column" affordance. `start + 1` is the GFM separator row and
-    /// gets ` --- `; other rows get a blank cell. Splices bottom-up so
-    /// earlier byte offsets stay valid.
+    /// gets ` --- `; other rows get a blank cell. One edit, so one undo
+    /// takes it back.
     pub fn add_table_col(
         &mut self,
         start: usize,
@@ -1690,28 +1730,21 @@ impl Document {
         if self.is_canvas {
             return;
         }
-        self.editor.update(cx, |editor, cx| {
+        self.keep_selection(cx, |editor, cx| {
             let text = editor.value().to_string();
-            let mut spans = Vec::new();
-            let mut byte = 0usize;
-            for (ix, l) in text.split_inclusive('\n').enumerate() {
-                spans.push((ix + 1, byte));
-                byte += l.len();
+            let rows = || text.split_inclusive('\n').take(end);
+            let from: usize = rows().take(start.saturating_sub(1)).map(str::len).sum();
+            let mut wider = String::new();
+            for (ix, l) in rows().enumerate().skip(start.saturating_sub(1)) {
+                let cell = if ix == start { "---" } else { " " };
+                let content = l.trim_end();
+                let closed = content.ends_with('|') && !content.ends_with("\\|");
+                let bar = if closed { "" } else { " |" };
+                wider += &format!("{content}{bar} {cell} |{}", &l[content.len()..]);
             }
-            for (ix, byte_start) in spans.iter().rev() {
-                if *ix < start || *ix > end {
-                    continue;
-                }
-                let content = text[*byte_start..]
-                    .split('\n')
-                    .next()
-                    .unwrap_or_default()
-                    .trim_end();
-                let cell = if *ix == start + 1 { "---" } else { " " };
-                let off = byte_start + content.len();
-                editor.set_selected_range(off..off, cx);
-                editor.replace(format!(" {cell} |"), window, cx);
-            }
+            let to = rows().map(str::len).sum();
+            editor.set_selected_range(from..to, cx);
+            editor.replace(wider, window, cx);
         });
     }
 
@@ -1730,7 +1763,7 @@ impl Document {
             return false;
         }
         // The lines of `start..=end`, the last without its line break.
-        self.editor.update(cx, |editor, cx| {
+        self.keep_selection(cx, |editor, cx| {
             let text = editor.value().to_string();
             let mut from = None;
             let mut to = text.len();
@@ -1954,8 +1987,14 @@ impl Document {
         }
     }
 
+    /// Where Save as writes. A name without an ending gets the note's own.
+    pub(crate) fn save_as_path(&self, typed: &Path) -> PathBuf {
+        with_ending(typed, self.path.extension())
+    }
+
     /// Save the current editor text to a new path; repoints the document at it.
-    pub fn save_as(&mut self, path: PathBuf, cx: &mut Context<Self>) -> std::io::Result<()> {
+    pub fn save_as(&mut self, typed: PathBuf, cx: &mut Context<Self>) -> std::io::Result<()> {
+        let path = self.save_as_path(&typed);
         if self.is_read_only() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -1975,8 +2014,11 @@ impl Document {
             if same_existing_path(&self.path, &path) {
                 return self.save(cx);
             }
+            // The dialog asks before it replaces the name that was typed, and
+            // not about the one that got an ending.
+            let unasked = path != typed;
             let path = canonical_save_path(&path)?;
-            if self.conflict || !path.exists() {
+            if unasked || self.conflict || !path.exists() {
                 crate::cli::write_new_file(&path, text.as_bytes())?;
             } else {
                 let before = external_file::read(&path).map_err(FileState::error)?;
@@ -2025,7 +2067,32 @@ impl Document {
         self.conflict = false;
         self.file_state = None;
         self.draft_failed = false;
+        self.unsaved_cell = None;
+        self.held = false;
         self.checkpoint = None;
+    }
+
+    /// Remembers what was typed in a cell. `before` is the note without it.
+    pub(crate) fn cell_written(
+        &mut self,
+        typed: &str,
+        database: Option<EntityId>,
+        before: &str,
+        cx: &App,
+    ) {
+        let alone = self.disk_bytes.as_deref() == Some(before.as_bytes());
+        self.unsaved_cell = Some(UnsavedCell {
+            typed: typed.to_owned(),
+            database,
+            alone: alone.then(|| self.editor.read(cx).value()),
+        });
+    }
+
+    /// What was typed in a cell, when that is all that is not saved.
+    pub(crate) fn only_cell(&self, cx: &App) -> Option<&str> {
+        let cell = self.unsaved_cell.as_ref()?;
+        let alone = cell.alone.as_ref() == Some(&self.editor.read(cx).value());
+        (alone && !cell.typed.is_empty()).then_some(&cell.typed)
     }
 
     pub(crate) fn preserve_draft(&mut self, cx: &mut Context<Self>) -> io::Result<()> {
@@ -2102,8 +2169,9 @@ impl Document {
         self.edit_lines(cx, |editor, cx| {
             let doc = editor.value().to_string();
             // The template is a file too, with line breaks of its own.
-            let cursor = cursor.map(|at| editor.ends.place_read(expanded, at));
-            let expanded = &*editor.ends.read(expanded);
+            let ends = editor.ends.of_other();
+            let cursor = cursor.map(|at| ends.place_read(expanded, at));
+            let expanded = &*ends.read(expanded);
             let (frontmatter, body) = crate::templater::merge_into(&doc, expanded);
             if frontmatter
                 .as_ref()
@@ -2162,22 +2230,14 @@ impl Document {
         if self.is_canvas {
             return;
         }
-        self.editor.update(cx, |editor, cx| {
-            let Some((range, new)) = crate::vim::diff_range(&editor.value(), now) else {
-                return;
-            };
-            let moved = |at: usize| {
-                if at >= range.end {
-                    at - range.len() + new.len()
-                } else {
-                    at.min(range.start)
-                }
-            };
-            let selection = editor.selected_range();
-            let (start, end) = (moved(selection.start), moved(selection.end));
-            editor.set_selected_range(range.clone(), cx);
-            editor.replace(new.clone(), window, cx);
-            editor.set_selected_range(start..end, cx);
+        // Told before the change, or Live takes the caret for a placed one.
+        let from_top = self.editor.read(cx).selected_range() == (0..0);
+        cx.emit(DocumentEvent::Reloaded { from_top });
+        self.keep_selection(cx, |editor, cx| {
+            if let Some((range, new)) = crate::vim::diff_range(&editor.value(), now) {
+                editor.set_selected_range(range, cx);
+                editor.replace(new, window, cx);
+            }
         });
     }
 
@@ -2557,62 +2617,12 @@ impl Document {
         if self.is_canvas || self.is_read_only() || self.conflict {
             return false;
         }
-        self.editor.update(cx, |editor, cx| {
-            let text = editor.value().to_string();
-            let mut start = 0usize;
-            for (n, l) in text.split_inclusive('\n').enumerate() {
-                if n + 1 != line {
-                    start += l.len();
-                    continue;
-                }
-                let seg = &text[start..start + l.len()];
-                let Some(rel) = seg.find('[') else {
-                    return false;
-                };
-                let at = start + rel;
-                let next = match (text.as_bytes().get(at + 1), text.as_bytes().get(at + 2)) {
-                    (Some(b' '), Some(b']')) => "x",
-                    (Some(b'x') | Some(b'X'), Some(b']')) => " ",
-                    _ => return false,
-                };
-                // `- [ ]` / `* [ ]` / `+ [ ]` / `1. [ ]` — the `[` must
-                // follow a list bullet on its line.
-                let prefix = seg[..rel].trim_end();
-                let bullet = prefix.ends_with('-')
-                    || prefix.ends_with('*')
-                    || prefix.ends_with('+')
-                    || prefix
-                        .rsplit(' ')
-                        .next()
-                        .and_then(|t| t.strip_suffix('.'))
-                        .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
-                if !bullet {
-                    return false;
-                }
-                let today = chrono::Local::now().date_naive();
-                if next == "x" {
-                    // A repeating task moves to its next day and stays open.
-                    match crate::task_plan::recurrence_edit(&text, line, today) {
-                        Ok(Some((range, date))) => {
-                            editor.set_selected_range(range, cx);
-                            editor.replace(date, window, cx);
-                            return true;
-                        }
-                        Err(()) => return false,
-                        Ok(None) => {}
-                    }
-                }
-                // One change, so one undo also takes back the day a line
-                // in Tasks notation was done.
-                let row = seg.trim_end_matches(['\n', '\r']);
-                let done = (next == "x").then_some(today);
-                let (range, mark) = crate::task_plan::tick_edit(row, rel + 1, done);
-                editor.set_selected_range(start + range.start..start + range.end, cx);
-                editor.replace(mark, window, cx);
-                return true;
-            }
-            false
-        })
+        let text = self.editor.read(cx).value();
+        let Some((range, mark)) = tick_task(&text, line) else {
+            return false;
+        };
+        self.replace_ranges(&[range], &mark, window, cx);
+        true
     }
 
     /// The raw text of the `col`-th pipe cell on `line` (1-based) —
@@ -2644,7 +2654,7 @@ impl Document {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.editor.update(cx, |editor, cx| {
+        self.keep_selection(cx, |editor, cx| {
             let text = editor.value().to_string();
             let mut start = 0usize;
             for (n, l) in text.split_inclusive('\n').enumerate() {
@@ -2658,8 +2668,18 @@ impl Document {
                 };
                 // An unescaped `|` would break the row's cells apart.
                 let escaped = new_text.trim().replace('|', "\\|");
+                // With no bar before it, an empty cell is none, and one that
+                // begins as a list or a quote does ends the table.
+                let before = match seg.start == crate::table_edit::prefix(l).len() {
+                    true if escaped.starts_with(char::is_alphabetic) => "",
+                    true => "| ",
+                    false => " ",
+                };
+                // Nor is an empty cell one with no bar after it.
+                let last = seg.end == line_end && escaped.is_empty();
+                let after = if last { " |" } else { " " };
                 editor.set_selected_range(start + seg.start..start + seg.end, cx);
-                editor.replace(format!(" {escaped} "), window, cx);
+                editor.replace(format!("{before}{escaped}{after}"), window, cx);
                 return true;
             }
             false
@@ -2844,8 +2864,9 @@ impl Document {
                 // A provider can briefly roll back to the baseline en route to
                 // another version. Require an explicit save after a blocked edit.
                 if self.conflict {
+                    let cell = self.unsaved_cell.take();
                     self.clear_block();
-                    self.dirty = true;
+                    (self.unsaved_cell, self.held, self.dirty) = (cell, true, true);
                     cx.emit(DocumentEvent::Changed);
                     cx.notify();
                 }
@@ -2865,21 +2886,10 @@ impl Document {
         let from_top = self.editor.update(cx, |editor, cx| {
             // The editor starts over with a new text. Stay where the writer was.
             let selection = editor.selected_range();
-            let old = editor.value();
-            // A line is the same line with another kind of break.
-            let (before, after) = (LineEnds::ANY.read(&old), LineEnds::ANY.read(&content));
-            let selected = LineEnds::ANY.range_read(&old, &selection);
-            let start = same_place(&before, &after, selected.start);
-            let end = match selection.is_empty() {
-                true => start,
-                false => same_place(&before, &after, selected.end),
-            };
-            // The next key replaces what is selected, so it must be the same.
-            let same = start <= end && after[start..end] == before[selected];
-            let [start, end] = [start, end].map(|at| place_with_any(&content, at));
+            let moved = moved_selection(&editor.value(), &content, &selection);
             let scroll = editor.scroll_offset();
             editor.set_value(content, window, cx);
-            editor.set_selected_range(start..if same { end } else { start }, cx);
+            editor.set_selected_range(moved, cx);
             editor.set_scroll_offset(scroll, cx);
             selection == (0..0)
         });
@@ -3161,84 +3171,11 @@ impl Document {
         })
     }
 
-    /// The keys go to the text, and not to the search field in the editor.
-    fn is_writing(&self, window: &Window, cx: &App) -> bool {
-        !self.is_canvas
-            && !self.is_read_only()
-            && self.editor.read(cx).focus_handle(cx).is_focused(window)
-    }
-
-    /// Enter in a note from Windows. The editor would add a lone "\n", so this
-    /// adds the note's own line break and the editor's indentation. False in
-    /// every other note, where the editor does it.
-    pub fn break_line(
-        &mut self,
-        tab_size: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if !self.is_writing(window, cx) {
-            return false;
-        }
-        let editor = self.editor.read(cx);
-        let note = editor.value();
-        let ends = LineEnds::of(&note);
-        if !ends.is_crlf() {
-            return false;
-        }
-        let caret = editor.cursor();
-        let start = note[..caret].rfind('\n').map_or(0, |at| at + 1);
-        let (before, after) = (&note[start..caret], &note[caret..]);
-        // Inside a later row of a wrapped line the editor does not indent.
-        let row = |at: usize| editor.range_to_bounds(&(at..at)).map(|place| place.top());
-        let previous = before.char_indices().next_back();
-        let later_row = previous
-            .is_some_and(|(at, _)| row(start + at) == row(caret) && row(start) < row(caret));
-        let indent: String = note[start..]
-            .chars()
-            .take_while(|c| !later_row && c.is_whitespace() && !matches!(c, '\r' | '\n'))
-            .collect();
-        let mut text = format!("\n{indent}");
-        if before.trim_end().ends_with(['(', '[', '{']) {
-            text.push_str(&" ".repeat(tab_size));
-        }
-        let between_brackets = editor.selected_range().is_empty()
-            && ["()", "[]", "{}"]
-                .iter()
-                .any(|pair| before.ends_with(&pair[..1]) && after.starts_with(&pair[1..]));
-        if between_brackets {
-            // The closing bracket goes on a line of its own, below the caret.
-            let at = caret + ends.write(&text).len();
-            text.push('\n');
-            text.push_str(&indent);
-            self.replace_live_range(caret..caret, &text, window, cx);
-            self.editor
-                .update(cx, |editor, cx| editor.set_selected_range(at..at, cx));
-            self.finish_projected_edit(cx);
-        } else {
-            self.insert_at_carets(&ends.write(&text), window, cx);
-        }
-        true
-    }
-
-    /// Paste `text` in a note from Windows with the note's own line breaks.
-    /// False when the editor's own paste would do the same.
-    pub fn paste_lines(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.is_writing(window, cx) {
-            return false;
-        }
-        let own = LineEnds::of(&self.editor.read(cx).value()).write(text);
-        if own == text {
-            return false;
-        }
-        self.insert_at_carets(&own, window, cx);
-        true
-    }
-
-    /// As the editor's own Enter and paste: at every caret, as one undo step.
-    fn insert_at_carets(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.editor.update(cx, |editor, cx| {
-            editor.replace_text_in_range(None, text, window, cx)
+    /// Enter and paste in the editor add the note's own line breaks.
+    pub fn follow_line_ends(&self, cx: &mut Context<Self>) {
+        self.editor.update(cx, |editor, _| {
+            let own = LineEnds::of(&editor.value()).own();
+            editor.set_line_break(own);
         });
     }
 
@@ -4091,7 +4028,7 @@ impl Document {
         true
     }
 
-    /// Replace a byte range with new text, leaving the caret at its end.
+    /// Replace a byte range that is not the caret's own.
     pub fn replace_range(
         &mut self,
         range: std::ops::Range<usize>,
@@ -4099,14 +4036,46 @@ impl Document {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.replace_ranges(&[range], &text, window, cx);
+    }
+
+    /// Makes the note `now` in one undo step. The caret and the selection stay
+    /// with their text.
+    pub(crate) fn rewrite(&mut self, now: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_canvas {
             return;
         }
+        self.keep_selection(cx, |editor, cx| editor.replace_all(now, window, cx));
+    }
+
+    /// Nobody has put the caret anywhere in the note yet.
+    pub(crate) fn has_no_caret(&self, cx: &App) -> bool {
+        self.editor.read(cx).selected_range() == (0..0)
+    }
+
+    /// Below what a command added, so that one can write on there, also after
+    /// redo.
+    pub(crate) fn caret_to_end(&mut self, cx: &mut Context<Self>) {
         self.editor.update(cx, |editor, cx| {
-            let end = range.start + text.len();
-            editor.set_selected_range(range, cx);
-            editor.replace(text, window, cx);
+            let end = editor.value().len();
             editor.set_selected_range(end..end, cx);
+        });
+        self.finish_projected_edit(cx);
+    }
+
+    /// Live and Preview do not show the properties as text. A caret that got
+    /// there in Source, or by undo, moves to the text below them. One at the
+    /// very top has not been put anywhere yet, and stays.
+    pub(crate) fn caret_below_properties(&self, cx: &mut Context<Self>) {
+        self.editor.update(cx, |editor, cx| {
+            let selection = editor.selected_range();
+            if selection == (0..0) {
+                return;
+            }
+            let below = crate::properties::below_frontmatter(&editor.value(), &selection);
+            if below != selection {
+                editor.set_selected_range(below, cx);
+            }
         });
     }
 
@@ -4203,32 +4172,46 @@ impl Document {
         })
     }
 
-    /// Auto-pair — bound on openers and symmetric chars in the "RistaEditor"
-    /// key context. Selection → wrap in the pair and re-select the inner text;
-    /// empty caret → insert the pair with the caret inside. Symmetric pairs
-    /// typed against their own closer skip over it, doubled markers
-    /// (`~~x~~`, `==x==`) close plainly after the same char, and quotes/`~`/
-    /// `=`/`%`/`$` don't pair after a letter/digit (apostrophes, `a=b`) —
-    /// the rules.
-    pub fn insert_pair(&mut self, pair: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+    /// A character of `pair` typed in Source, where the editor would only
+    /// write it: a selection gets the pair around it and stays selected, and
+    /// the closing half of `==word==` or `'word'` is stepped over.
+    pub fn pair_edit(&mut self, pair: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.is_canvas {
-            return;
+            return false;
         }
-        self.pair_edit(pair, true, window, cx);
+        let (open, close) = pair.split_at(pair.len() / 2);
+        self.editor.update(cx, |editor, cx| {
+            // The system puts the sign in the place of a dead key's.
+            if editor.marked_text_range(window, cx).is_some() {
+                return false;
+            }
+            let sel = editor.selected_range();
+            let text = editor.value();
+            if sel.is_empty() {
+                let (before, after) = text.split_at(sel.start);
+                let sign = "=%$~'".chars().find(|sign| close.starts_with(*sign));
+                let over = sign.is_some_and(|sign| {
+                    after.starts_with(sign) && crate::pairs::closes(before, sign)
+                });
+                if over {
+                    editor.set_selected_range(sel.start + 1..sel.start + 1, cx);
+                }
+                return over;
+            }
+            let inner = &text[sel.clone()];
+            // Alone, or what else is selected gets these words as well.
+            editor.set_selected_range(sel.clone(), cx);
+            editor.replace(format!("{open}{inner}{close}"), window, cx);
+            let s = sel.start + open.len();
+            editor.set_selected_range(s..s + inner.len(), cx);
+            true
+        })
     }
 
-    /// Closer key (`)`, `]`, `}`): selection → wrap in the pair; caret against
-    /// the closer → step over it; otherwise insert the closer alone.
-    pub fn close_pair(&mut self, pair: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_canvas {
-            return;
-        }
-        self.pair_edit(pair, false, window, cx);
-    }
-
-    /// Backspace with the caret inside an empty pair `( | )`/`" | "` deletes
-    /// both chars — the pair-delete. Returns false when the caret
-    /// isn't between a pair so the editor's own Backspace runs.
+    /// Backspace in Source with the caret between two signs the editor does
+    /// not pair, such as `**|**` when the words in bold are gone, deletes
+    /// both. Returns false when the caret isn't there so the editor's own
+    /// Backspace runs.
     pub fn delete_pair(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.is_canvas {
             return false;
@@ -4245,11 +4228,8 @@ impl Document {
             else {
                 return false;
             };
-            let paired = matches!(
-                (prev, next),
-                ('(', ')') | ('[', ']') | ('{', '}') | ('<', '>')
-            ) || (prev == next
-                && matches!(prev, '"' | '\'' | '`' | '~' | '=' | '%' | '$' | '*' | '_'));
+            let paired = (prev, next) == ('<', '>')
+                || (prev == next && matches!(prev, '\'' | '~' | '=' | '%' | '$' | '*' | '_'));
             if !paired {
                 return false;
             }
@@ -4257,54 +4237,6 @@ impl Document {
             editor.replace("", window, cx);
             true
         })
-    }
-
-    fn pair_edit(
-        &mut self,
-        pair: &'static str,
-        opener: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let half = pair.len() / 2;
-        let (open, close) = (&pair[..half], &pair[half..]);
-        self.editor.update(cx, |editor, cx| {
-            let sel = editor.selected_range();
-            let text = editor.value().to_string();
-            if sel.start != sel.end {
-                let inner = text[sel.clone()].to_string();
-                editor.replace(format!("{open}{inner}{close}"), window, cx);
-                let s = sel.start + open.len();
-                editor.set_selected_range(s..s + inner.len(), cx);
-                return;
-            }
-            let pos = sel.start.min(text.len());
-            let symmetric = open == close;
-            let next_is_close = text[pos..].starts_with(close);
-            if next_is_close && (!opener || symmetric) {
-                editor.set_selected_range(pos + close.len()..pos + close.len(), cx);
-                return;
-            }
-            if !opener {
-                editor.replace(close.to_string(), window, cx);
-                return;
-            }
-            let prev = text[..pos].chars().next_back();
-            // Doubled-marker close: `~~`/`==`/`%%`/`$$` typed after the same
-            // char completes the closing marker instead of nesting a pair.
-            let doubled = symmetric && prev == open.chars().next();
-            // Word guard — quotes and markdown pair chars don't pair after a
-            // letter/digit (apostrophes, `a=b`), the rule.
-            let word_guard = prev.is_some_and(|c| c.is_alphanumeric())
-                && matches!(open, "'" | "\"" | "~" | "=" | "%" | "$");
-            if doubled || word_guard {
-                editor.replace(open.to_string(), window, cx);
-                return;
-            }
-            editor.replace(pair.to_string(), window, cx);
-            let s = pos + open.len();
-            editor.set_selected_range(s..s, cx);
-        });
     }
 
     /// Tab/Shift-Tab on list lines — the reference editor indents list items two
@@ -4379,27 +4311,6 @@ impl Document {
             editor.set_selected_range(s.max(0) as usize..e.max(0) as usize, cx);
             true
         })
-    }
-
-    /// Splice a set of byte-range replacements into the source text —
-    /// link-safe rename retargets wikilinks this way. Ranges must be
-    /// sorted by start and non-overlapping; applied right-to-left so
-    /// earlier offsets stay valid.
-    pub fn apply_text_edits(
-        &mut self,
-        edits: crate::vault::TextEdits,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.is_canvas {
-            return;
-        }
-        self.editor.update(cx, |editor, cx| {
-            for (range, text) in edits.into_iter().rev() {
-                editor.set_selected_range(range, cx);
-                editor.replace(text, window, cx);
-            }
-        });
     }
 
     /// Read everything the right-click menu needs before it opens. GPUI calls
@@ -4727,6 +4638,49 @@ pub enum LinkTarget {
     Url(String),
 }
 
+/// The edit that ticks or unticks the task on `line` (1-based) of `text`.
+fn tick_task(text: &str, line: usize) -> Option<(Range<usize>, String)> {
+    let start = text
+        .split_inclusive('\n')
+        .take(line.checked_sub(1)?)
+        .map(str::len)
+        .sum::<usize>();
+    let seg = text[start..].split_inclusive('\n').next()?;
+    let rel = seg.find('[')?;
+    let next = match (seg.as_bytes().get(rel + 1), seg.as_bytes().get(rel + 2)) {
+        (Some(b' '), Some(b']')) => "x",
+        (Some(b'x') | Some(b'X'), Some(b']')) => " ",
+        _ => return None,
+    };
+    // `- [ ]` / `* [ ]` / `+ [ ]` / `1. [ ]` — the `[` must
+    // follow a list bullet on its line.
+    let prefix = seg[..rel].trim_end();
+    let bullet = prefix.ends_with('-')
+        || prefix.ends_with('*')
+        || prefix.ends_with('+')
+        || prefix
+            .rsplit(' ')
+            .next()
+            .and_then(|t| t.strip_suffix('.'))
+            .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+    if !bullet {
+        return None;
+    }
+    let today = chrono::Local::now().date_naive();
+    if next == "x" {
+        // A repeating task moves to its next day and stays open.
+        if let Some(edit) = crate::task_plan::recurrence_edit(text, line, today).ok()? {
+            return Some(edit);
+        }
+    }
+    // One change, so one undo also takes back the day a line
+    // in Tasks notation was done.
+    let row = seg.trim_end_matches(['\n', '\r']);
+    let done = (next == "x").then_some(today);
+    let (range, mark) = crate::task_plan::tick_edit(row, rel + 1, done);
+    Some((start + range.start..start + range.end, mark))
+}
+
 /// Byte offsets of the `==` highlight delimiters in `line`, in order —
 /// inline code and `===` runs don't count, as for the highlight wash.
 pub(crate) fn highlight_delimiters(line: &str) -> Vec<usize> {
@@ -4809,8 +4763,8 @@ fn note_title(path: &Path) -> String {
 }
 
 /// The `id` of a line's trailing ` ^id` block marker (or of a lone
-/// `^id` line) — the same convention block-ref completion reads.
-fn trailing_block_id(line: &str) -> Option<&str> {
+/// `^id` line). A `^` anywhere else in a line is text.
+pub(crate) fn trailing_block_id(line: &str) -> Option<&str> {
     let t = line.trim_end();
     let pos = t.rfind('^')?;
     let id = &t[pos + 1..];
@@ -4818,8 +4772,140 @@ fn trailing_block_id(line: &str) -> Option<&str> {
         && id
             .chars()
             .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
-        && (pos == 0 || t.as_bytes()[pos - 1] == b' ');
+        && (t[..pos].trim().is_empty() || t[..pos].ends_with(' '));
     valid.then_some(id)
+}
+
+/// Code, or a formula over several lines, and the line it begins on.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Literal {
+    Code(usize),
+    Formula(usize),
+}
+
+/// The lines where a `^2` at the end is text and no block id. Code is what the
+/// Markdown parser says it is, also in quotes and lists. A formula ends at the
+/// first line that ends with `$$`, which can have an id: `$$ ^id`. Nothing is
+/// parsed here, as an embedded block asks for this each time it is drawn.
+pub(crate) fn literal_lines(lines: &[&str]) -> Vec<Option<Literal>> {
+    let mut found = vec![None; lines.len()];
+    let mut fences = crate::properties::FenceTracker::default();
+    // Where the code and the formula that are open began.
+    let (mut code, mut formula) = (None::<usize>, None::<(usize, usize, usize)>);
+    // The quotes and list items the line is in: see `container`.
+    let mut inside = Vec::new();
+    // Properties hold no code.
+    let ends = |line: &&str| matches!(line.trim_end(), "---" | "...");
+    let body = match lines.split_first() {
+        Some((open, rest)) if open.trim_end() == "---" => {
+            rest.iter().position(ends).map_or(0, |at| at + 2)
+        }
+        _ => 0,
+    };
+    for (ix, line) in lines.iter().enumerate().skip(body) {
+        let line = spaces_for_tabs(line.trim_end());
+        let (mut text, mut depth) = (line.as_ref(), 0);
+        while let Some(rest) = inside.get(depth).and_then(|width| goes_on(text, *width)) {
+            (text, depth) = (rest, depth + 1);
+        }
+        // Code and formulas end with what they are in, before the blank lines.
+        if depth < inside.len() && code.take().is_some() {
+            fences = Default::default();
+            let last = lines[..ix].iter().rposition(|line| !line.trim().is_empty());
+            found[last.map_or(0, |at| at + 1)..ix].fill(None);
+        }
+        formula = formula.filter(|(_, _, at)| *at <= depth);
+        if code.is_none() {
+            inside.truncate(depth);
+            while let Some((width, rest)) = container(text) {
+                inside.push(width);
+                text = rest;
+            }
+        }
+        // Four spaces in it is code without fences, which ends with its lines.
+        let far = text.starts_with("    ");
+        if code.is_some() && far || fences.in_fence(text) {
+            if code.is_none() && far {
+                inside.push(4);
+            }
+            found[ix] = Some(Literal::Code(*code.get_or_insert(ix)));
+            code = code.filter(|_| fences.in_fence(""));
+            continue;
+        }
+        if text.matches("$$").count() % 2 == 0 {
+            continue;
+        }
+        let id = trailing_block_id(text).map_or(0, |id| id.len() + 1);
+        let text = text[..text.len() - id].trim();
+        match formula {
+            Some((at, first, _)) if text.ends_with("$$") => {
+                for line in &mut found[first..ix] {
+                    line.get_or_insert(Literal::Formula(at));
+                }
+                formula = None;
+            }
+            // `$$ ^id` can begin one too, and has no formula on its line.
+            None if text.starts_with("$$") => {
+                formula = Some((ix, ix + usize::from(text == "$$"), inside.len()));
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The quote or list item that `text` begins with: how far in its lines are,
+/// 0 for a quote, and what comes after its mark.
+fn container(text: &str) -> Option<(usize, &str)> {
+    let start = text.trim_start_matches(' ');
+    let indent = text.len() - start.len();
+    if indent > 3 {
+        return None;
+    }
+    if let Some(rest) = start.strip_prefix('>') {
+        return Some((0, rest.strip_prefix(' ').unwrap_or(rest)));
+    }
+    let digits = start.chars().take_while(char::is_ascii_digit).count();
+    let mark = match start.as_bytes().get(digits)? {
+        b'-' | b'*' | b'+' if digits == 0 => 1,
+        b'.' | b')' if (1..10).contains(&digits) => digits + 1,
+        _ => return None,
+    };
+    let rest = &start[mark..];
+    let gap = match rest.len() - rest.trim_start_matches(' ').len() {
+        0 if !rest.is_empty() => return None,
+        gap @ 1..=4 => gap,
+        _ => 1,
+    };
+    Some((indent + mark + gap, rest.get(gap..).unwrap_or_default()))
+}
+
+/// What a line has after the mark of a quote, or after the indent of a list
+/// item, that is open. `None` when the line is not in it.
+fn goes_on(text: &str, width: usize) -> Option<&str> {
+    if width == 0 {
+        return container(text).and_then(|(width, rest)| (width == 0).then_some(rest));
+    }
+    if text.trim().is_empty() {
+        return Some("");
+    }
+    let blank = text.get(..width)?.trim_start_matches(' ').is_empty();
+    blank.then(|| &text[width..])
+}
+
+/// `line` with its tabs as spaces, as wide as Markdown counts them.
+fn spaces_for_tabs(line: &str) -> std::borrow::Cow<'_, str> {
+    if !line.contains('\t') {
+        return line.into();
+    }
+    let mut out = String::with_capacity(line.len() + 8);
+    for c in line.chars() {
+        match c {
+            '\t' => out.push_str(&"    "[out.len() % 4..]),
+            c => out.push(c),
+        }
+    }
+    out.into()
 }
 
 /// A random six-character block id not yet used in `text`.
@@ -4849,6 +4935,8 @@ enum BlockKind {
     Heading,
     Anchor,
     List,
+    /// A list item that begins with a formula. The lines after it are `Para`.
+    Formula,
     Quote,
     Table,
     /// Fenced code; the payload is the opening fence's line index.
@@ -4867,6 +4955,12 @@ fn block_anchor(
     cursor: usize,
     new_id: &str,
 ) -> Option<(String, Option<(usize, String)>)> {
+    let (lines, kinds) = block_kinds(text);
+    block_anchor_in(&lines, &kinds, cursor, new_id)
+}
+
+/// The lines of `text` with their offsets, and what each belongs to.
+fn block_kinds(text: &str) -> (Vec<(usize, &str)>, Vec<BlockKind>) {
     let mut lines: Vec<(usize, &str)> = Vec::new();
     let mut off = 0;
     for l in text.split_inclusive('\n') {
@@ -4876,36 +4970,32 @@ fn block_anchor(
     if text.is_empty() || text.ends_with('\n') {
         lines.push((off, ""));
     }
-    let cur = lines.iter().rposition(|(start, _)| *start <= cursor)?;
 
-    // Frontmatter is not a block.
+    // Frontmatter is not a block: its lines stay blank.
     let mut first = 0;
     if lines[0].1 == "---" {
         if let Some(close) = lines.iter().skip(1).position(|(_, l)| *l == "---") {
             first = close + 2;
         }
     }
-    if cur < first {
-        return None;
-    }
 
+    let literal = literal_lines(&lines.iter().map(|(_, line)| *line).collect::<Vec<_>>());
+    // A quote is one block, whatever is in it.
+    let quoted = |ix: usize| lines[ix].1.trim_start().starts_with('>');
     let mut kinds = vec![BlockKind::Blank; lines.len()];
-    let mut ix = first;
-    while ix < lines.len() {
+    for ix in first..lines.len() {
         let s = lines[ix].1.trim_start();
-        if s.starts_with("```") || s.starts_with("~~~") {
-            let fence = &s[..3];
-            let open = ix;
-            kinds[ix] = BlockKind::Code(open);
-            ix += 1;
-            while ix < lines.len() {
+        match literal[ix] {
+            Some(Literal::Code(open)) if !quoted(open) => {
                 kinds[ix] = BlockKind::Code(open);
-                ix += 1;
-                if lines[ix - 1].1.trim_start().starts_with(fence) {
-                    break;
-                }
+                continue;
             }
-            continue;
+            // Also an empty line, or one that begins with a minus.
+            Some(Literal::Formula(open)) if open < ix && !quoted(open) => {
+                kinds[ix] = BlockKind::Para;
+                continue;
+            }
+            _ => {}
         }
         let b = s.as_bytes();
         let hashes = s.chars().take_while(|&c| c == '#').count();
@@ -4927,13 +5017,28 @@ fn block_anchor(
                 && matches!(b.get(digits), Some(b'.' | b')'))
                 && matches!(b.get(digits + 1), None | Some(b' ')))
         {
-            BlockKind::List
+            // An older note can have its id on the first line: `- $$ ^id`.
+            let formula = Some(Literal::Formula(ix));
+            let below = literal.get(ix + 1) == Some(&formula) && trailing_block_id(s).is_none();
+            if literal[ix] == formula || below {
+                BlockKind::Formula
+            } else {
+                BlockKind::List
+            }
         } else {
             BlockKind::Para
         };
-        ix += 1;
     }
+    (lines, kinds)
+}
 
+fn block_anchor_in(
+    lines: &[(usize, &str)],
+    kinds: &[BlockKind],
+    cursor: usize,
+    new_id: &str,
+) -> Option<(String, Option<(usize, String)>)> {
+    let cur = lines.iter().rposition(|(start, _)| *start <= cursor)?;
     let kind = kinds[cur];
     let mut last = cur;
     match kind {
@@ -4942,7 +5047,7 @@ fn block_anchor(
             return trailing_block_id(lines[cur].1).map(|id| (id.to_string(), None))
         }
         BlockKind::List => {}
-        BlockKind::Para => {
+        BlockKind::Para | BlockKind::Formula => {
             while kinds.get(last + 1) == Some(&BlockKind::Para) {
                 last += 1;
             }
@@ -4955,10 +5060,13 @@ fn block_anchor(
     }
 
     let (start, line) = lines[last];
-    if matches!(kind, BlockKind::List | BlockKind::Para) {
+    let text = matches!(kind, BlockKind::List | BlockKind::Para | BlockKind::Formula);
+    if text || kind == BlockKind::Quote {
         if let Some(id) = trailing_block_id(line) {
             return Some((id.to_string(), None));
         }
+    }
+    if text {
         let at = start + line.trim_end().len();
         return Some((new_id.to_string(), Some((at, format!(" ^{new_id}")))));
     }
@@ -5002,15 +5110,13 @@ pub(crate) struct BlockCandidate {
 pub(crate) fn block_candidates(text: &str) -> Vec<BlockCandidate> {
     let mut out: Vec<BlockCandidate> = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    let mut at = 0;
-    for line in text.split_inclusive('\n') {
-        let start = at;
-        at += line.len();
+    let (lines, kinds) = block_kinds(text);
+    for &(start, line) in &lines {
         let first_line = line.trim();
         if first_line.is_empty() {
             continue;
         }
-        let Some((id, insert)) = block_anchor(text, start, "") else {
+        let Some((id, insert)) = block_anchor_in(&lines, &kinds, start, "") else {
             continue;
         };
         // Lines of one block share its insertion point (or its id).
@@ -5098,7 +5204,7 @@ pub(crate) fn block_link_targets(text: &str) -> Vec<(String, String)> {
     let mut options = markdown::ParseOptions::gfm();
     options.constructs.frontmatter = true;
     let mut out = Vec::new();
-    if let Ok(root) = markdown::to_mdast(&visible, &options) {
+    if let Ok(root) = crate::markdown_tree::to_mdast(&visible, &options) {
         walk(&root, &mut out);
     }
     out
@@ -5119,7 +5225,9 @@ pub(crate) fn linked_block_id_edit(text: &str, id: &str) -> Option<(usize, Strin
 /// Byte ranges between the pipes of a table-row line — `| a | b |`
 /// yields the ` a ` and ` b ` segments. `\|` doesn't split; rows
 /// without leading/trailing pipes still yield their edge segments.
+/// The mark of a quote or a list item before the row is no segment.
 fn pipe_segments(line: &str) -> Vec<std::ops::Range<usize>> {
+    let start = crate::table_edit::prefix(line).len();
     let bytes = line.as_bytes();
     let mut pipes = vec![];
     for (i, &b) in bytes.iter().enumerate() {
@@ -5132,8 +5240,8 @@ fn pipe_segments(line: &str) -> Vec<std::ops::Range<usize>> {
         return segs;
     }
     let first = pipes[0];
-    if !line[..first].trim().is_empty() {
-        segs.push(0..first);
+    if !line[start..first].trim().is_empty() {
+        segs.push(start..first);
     }
     for w in pipes.windows(2) {
         segs.push(w[0] + 1..w[1]);
@@ -5263,10 +5371,26 @@ fn same_existing_path(source: &Path, target: &Path) -> bool {
             .is_some_and(|(source, target)| source == target)
 }
 
-fn save_new_note(mut path: PathBuf, bytes: &[u8]) -> io::Result<PathBuf> {
-    if path.extension().is_none() {
-        path.set_extension("md");
+/// `path` with the ending `own`, unless it was typed with one. What follows
+/// the full stop in "Meeting 12.03" or "Plan 2.1 for May" is not an ending.
+fn with_ending(path: &Path, own: Option<&OsStr>) -> PathBuf {
+    let typed = path.extension();
+    let is_ending = |ending: &str| {
+        ending.starts_with(|first: char| first.is_ascii_alphabetic())
+            && ending.chars().all(|c| c.is_ascii_alphanumeric())
+    };
+    let mut path = path.to_path_buf().into_os_string();
+    if let Some(own) = own
+        .filter(|own| typed != Some(own) && !typed.and_then(OsStr::to_str).is_some_and(is_ending))
+    {
+        path.push(".");
+        path.push(own);
     }
+    path.into()
+}
+
+fn save_new_note(path: PathBuf, bytes: &[u8]) -> io::Result<PathBuf> {
+    let path = with_ending(&path, Some("md".as_ref()));
     if !path.is_absolute() || !crate::cli::is_markdown(&path) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
@@ -5324,7 +5448,74 @@ pub fn build_conflict_diff(label: &str, disk: &str, local: &str) -> ConflictDiff
     }
 }
 
-/// Where a place in `old` is in `new`, another program's version of the note.
+/// Where a place in `text` is after each of `ranges` became `new`.
+fn moved_place(text: &str, ranges: &[Range<usize>], new: &str, at: usize) -> usize {
+    ranges.iter().rev().fold(at, |at, range| {
+        if at <= range.start {
+            at
+        } else if at >= range.end {
+            at - range.len() + new.len()
+        } else {
+            range.start + place_in_line(&text[range.clone()], new, at - range.start)
+        }
+    })
+}
+
+/// Whether the caret is on an empty last line, or in an empty note.
+fn on_empty_last_line(text: &str, selection: &Range<usize>) -> bool {
+    *selection == (text.len()..text.len()) && (text.is_empty() || text.ends_with(['\n', '\r']))
+}
+
+/// Where the caret and the selection in `old` are in `new`, a version of the
+/// note that was not written at the caret. They stay with their text. A caret
+/// on the empty last line stays last, below what was added.
+fn moved_selection(old: &str, new: &str, selection: &Range<usize>) -> Range<usize> {
+    if on_empty_last_line(old, selection) {
+        return new.len()..new.len();
+    }
+    // A line is the same line with another kind of break.
+    let (before, after) = (LineEnds::ANY.read(old), LineEnds::ANY.read(new));
+    let selected = LineEnds::ANY.range_read(old, selection);
+    let place = |at| {
+        let place = same_place(&before, &after, at);
+        // Behind a word it goes behind what the word has become.
+        let behind_word =
+            before[..at].ends_with(char::is_alphanumeric) && end_of_word(&before, at) == at;
+        match behind_word {
+            true => end_of_word(&after, place),
+            false => place,
+        }
+    };
+    let start = place(selected.start);
+    let end = match selected.is_empty() {
+        true => start,
+        false => place(selected.end),
+    };
+    // From the text it does not go up into the properties, or in front of the
+    // first ones the note gets.
+    let below = crate::properties::below_frontmatter;
+    let in_text = below(&before, &selected) == selected;
+    let Range { start, end } = match in_text {
+        true => below(&after, &(start..end)),
+        false => start..end,
+    };
+    // The next key replaces what is selected, so it must be the same.
+    let same = start <= end && after[start..end] == before[selected];
+    let [start, end] = [start, end].map(|at| place_with_any(new, at));
+    start..if same { end } else { start }
+}
+
+/// The end of the word that `at` is inside, or `at`.
+fn end_of_word(text: &str, at: usize) -> usize {
+    let line = text[..at].rfind('\n').map_or(0, |end| end + 1);
+    text[line..]
+        .split_word_bound_indices()
+        .map(|(from, _)| line + from)
+        .find(|from| *from >= at)
+        .unwrap_or(text.len())
+}
+
+/// Where a place in `old` is in `new`, another version of the note.
 /// It stays in its line. If that line is not there any more, or can't be told
 /// from others like it, the place goes with the text above it.
 fn same_place(old: &str, new: &str, at: usize) -> usize {
@@ -5369,8 +5560,13 @@ fn same_place(old: &str, new: &str, at: usize) -> usize {
             _ => (above + line.len() < head).then_some((above, count)),
         }
     });
-    let Some((mut beside, count)) = anchor else {
-        return place;
+    let breaks = |text: &str| text.matches('\n').count();
+    let (mut beside, count) = match anchor {
+        Some(anchor) => anchor,
+        // Every line around it changed, as links to a folder with a new name
+        // do. With as many lines as before it is the same one.
+        None if breaks(old) == breaks(new) => (0, breaks(&old[..start])),
+        None => return place,
     };
     for _ in 0..count {
         match new[beside..].find('\n') {
@@ -5379,10 +5575,67 @@ fn same_place(old: &str, new: &str, at: usize) -> usize {
         }
     }
     let length = new[beside..].find('\n').unwrap_or(new.len() - beside);
-    if (beside..=beside + length).contains(&place) {
-        return place;
+    beside + place_in_line(line_at(start), &new[beside..beside + length], at - start)
+}
+
+/// Where a place in a line is after some of its words changed.
+fn place_in_line(old: &str, new: &str, at: usize) -> usize {
+    let head = old.floor_char_boundary(shared_length(old.bytes(), new.bytes()));
+    let tail = shared_length(old[head..].bytes().rev(), new[head..].bytes().rev());
+    let tail = old.len() - old.ceil_char_boundary(old.len() - tail);
+    if at <= head {
+        return at;
     }
-    new.floor_char_boundary(beside + (at - start).min(length))
+    if at >= old.len() - tail {
+        return new.len() - (old.len() - at);
+    }
+    let was: Vec<_> = old[head..old.len() - tail].split_word_bounds().collect();
+    let is: Vec<_> = new[head..new.len() - tail].split_word_bounds().collect();
+    if was.len() * is.len() > 1_000_000 {
+        return new.floor_char_boundary(at.min(new.len() - tail));
+    }
+    // `common[i][j]`: how many words are the same from `was[i]` and `is[j]` on.
+    let mut common = vec![vec![0u32; is.len() + 1]; was.len() + 1];
+    for i in (0..was.len()).rev() {
+        for j in (0..is.len()).rev() {
+            common[i][j] = if was[i] == is[j] {
+                common[i + 1][j + 1] + 1
+            } else {
+                common[i + 1][j].max(common[i][j + 1])
+            };
+        }
+    }
+    // Ends of the last word that is in both.
+    let (mut old_end, mut new_end) = (head, head);
+    let (mut old_at, mut new_at) = (head, head);
+    let (mut i, mut j) = (0, 0);
+    while common[i][j] > 0 {
+        if was[i] == is[j] {
+            if at < old_at {
+                break;
+            }
+            old_at += was[i].len();
+            new_at += is[j].len();
+            if at <= old_at {
+                return new_at - (old_at - at);
+            }
+            (old_end, new_end) = (old_at, new_at);
+            (i, j) = (i + 1, j + 1);
+        } else if common[i + 1][j] >= common[i][j + 1] {
+            old_at += was[i].len();
+            i += 1;
+        } else {
+            new_at += is[j].len();
+            j += 1;
+        }
+    }
+    // In what changed after it, so not past that either.
+    let limit = if common[i][j] > 0 {
+        new_at
+    } else {
+        new.len() - tail
+    };
+    new.floor_char_boundary((new_end + (at - old_end)).min(limit))
 }
 
 /// How many bytes two texts have in common before the first that differs.
@@ -5699,9 +5952,9 @@ mod tests {
         block_anchor, block_candidates, block_link_targets, composer_history_boundary_matches,
         composer_history_buffer_conflicts, file_stamp, format_table_md, guarded_write,
         highlight_color_edit, is_embed_source_path, is_note_like_path, linked_block_id_edit,
-        new_block_id, same_line, same_place, ComposerHistoryDirection,
+        literal_lines, new_block_id, same_line, same_place, ComposerHistoryDirection, Literal,
     };
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
 
     fn test_path() -> PathBuf {
@@ -5758,7 +6011,27 @@ mod tests {
         assert_eq!(reopened.content.as_bytes(), draft);
         assert_eq!(reopened.disk_bytes.as_deref(), Some(draft));
         assert_eq!(save("Other.MARKDOWN").unwrap(), dir.join("Other.MARKDOWN"));
+        assert_eq!(save("Plan 2.1").unwrap(), dir.join("Plan 2.1.md"));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_name_typed_without_an_ending_gets_the_one_of_its_note() {
+        use std::path::Path;
+        let named = |typed: &str, note: &str| {
+            let path = super::with_ending(Path::new(typed), Path::new(note).extension());
+            path.to_str().unwrap().to_owned()
+        };
+        assert_eq!(named("Copy", "Note.md"), "Copy.md");
+        assert_eq!(named("Copy", "Note.markdown"), "Copy.markdown");
+        assert_eq!(named("Copy", "Board.canvas"), "Copy.canvas");
+        for typed in ["Meeting 12.03", "Mr. Berg", "Plan 2.1 for May", ".hidden"] {
+            assert_eq!(named(typed, "Note.md"), format!("{typed}.md"));
+        }
+        // An ending that was typed is meant, and a file can have none.
+        assert_eq!(named("Copy.txt", "Note.md"), "Copy.txt");
+        assert_eq!(named("Log.2", "Log.2"), "Log.2");
+        assert_eq!(named("Copy", "README"), "Copy");
     }
 
     #[cfg(unix)]
@@ -5807,6 +6080,68 @@ mod tests {
         }
         assert_eq!(same_place(old, "Ås\n", old.len()), "Ås\n".len());
         assert_eq!(same_place("", "New.", 0), 0);
+    }
+
+    #[test]
+    fn a_place_in_a_line_that_changed_stays_with_its_words() {
+        let moved = |old: &str, from: &str, to: &str| {
+            let at = old.find('|').unwrap();
+            let old = old.replace('|', "");
+            let mut now = old.replace(from, to);
+            now.insert(super::moved_selection(&old, &now, &(at..at)).start, '|');
+            now
+        };
+        // A new name in one line, once or more, and in every line.
+        let line = "Text.\n\n- [[Old]] and [[Old]], then [[Old]] too.\n\n[[Old]]\n";
+        let every = "[[Old/A]] one\n[[Old/B]] [[Old/B]] two\n[[Old/C]] three\n";
+        for note in [line, every, "[[Old]] x [[Old]]"] {
+            for (from, to) in [
+                ("Old", "New name"),
+                ("Old", "Older"),
+                ("Old", "N"),
+                ("[[", "![["),
+            ] {
+                for (at, _) in note.char_indices().chain([(note.len(), ' ')]) {
+                    // In the name itself there is no telling.
+                    if note
+                        .match_indices(from)
+                        .any(|(name, _)| name < at && at < name + from.len())
+                        || note[at..].starts_with(from)
+                    {
+                        continue;
+                    }
+                    let marked = format!("{}|{}", &note[..at], &note[at..]);
+                    assert_eq!(moved(&marked, from, to), marked.replace(from, to));
+                }
+            }
+        }
+        // A word that got longer, also with a new line below it.
+        for (old, now) in [
+            ("hi|", "hii|"),
+            ("Say hi| and hi", "Say hii| and hii"),
+            ("hi hi| hi hi", "hii hii| hii hii"),
+            ("hi|\n", "hii|\nNew.\n"),
+            ("hi|\n\nLast hi.", "hii|\n\nNew.\n\nLast hii."),
+            ("hi|", "hi| there"),
+        ] {
+            let at = old.find('|').unwrap();
+            let (old, new) = (old.replace('|', ""), now.replace('|', ""));
+            let place = super::moved_selection(&old, &new, &(at..at)).start;
+            assert_eq!(place, now.find('|').unwrap(), "{now}");
+        }
+        // The next key does not write over a part of it.
+        assert_eq!(super::moved_selection("Say hi", "Say hii", &(4..6)), 4..4);
+        assert_eq!(moved("A [[Ol|d]] b", "Old", "Older"), "A [[Ol|der]] b");
+        assert_eq!(moved("A [[O|ld]] b\n", "Old", "Å"), "A [[|Å]] b\n");
+        // Not up into properties that grew.
+        assert_eq!(
+            moved(
+                "---\na: 1\n---\nOne|",
+                "a: 1\n---\nOne",
+                "a: 1\nb: 2\nc: 3\n---\nTwo"
+            ),
+            "---\na: 1\nb: 2\nc: 3\n---\n|Two"
+        );
     }
 
     #[test]
@@ -6177,6 +6512,161 @@ mod tests {
             anchor("> q@uote\n\n^q1\n"),
             ("q1".into(), "> quote\n\n^q1\n".into())
         );
+        assert_eq!(
+            anchor("> q@uote\n> on ^q1\n"),
+            ("q1".into(), "> quote\n> on ^q1\n".into())
+        );
+    }
+
+    #[test]
+    fn a_formula_gets_its_id_on_its_last_line() {
+        for formula in [
+            "$$\n- x@ ^2\n\ny\n$$",
+            "- $$\n  x@ ^2\n  $$",
+            "- $@$\n  x ^2\n  $$",
+            "- one\n- $$ x@ ^2\n  y\n  $$",
+        ] {
+            let after = format!("{} ^new1\n\nText\n", formula.replace('@', ""));
+            let (id, text) = anchor(&format!("{formula}\n\nText\n"));
+            assert_eq!((id.as_str(), &text), ("new1", &after));
+            // The next time it is found.
+            assert_eq!(anchor(&text.replacen('x', "x@", 1)), (id, text));
+        }
+        // One that an earlier version wrote on the first line still counts.
+        let old = "- $$ ^old\n  x\n  $$\n";
+        assert_eq!(
+            anchor(&old.replacen('$', "$@", 1)),
+            ("old".into(), old.into())
+        );
+        // The item before it is another block.
+        assert_eq!(
+            anchor("- one\n  mo@re\n- $$ x\n  y\n  $$"),
+            (
+                "new1".into(),
+                "- one\n  more ^new1\n- $$ x\n  y\n  $$".into()
+            )
+        );
+    }
+
+    #[test]
+    fn code_gets_its_id_after_its_last_line() {
+        let after = "\n\nMiddle ^m\n\nLast.\n";
+        for code in [
+            "- `@``\n  x ^2\n  ```",
+            "- ```\n  x@ ^2\n  ```",
+            "````md\n```\nx@ ^2\n```\n````",
+            "```md\n> `@``\n> x\n```",
+        ] {
+            let shown = code.replace('@', "");
+            let (id, text) = anchor(&format!("{code}{after}"));
+            assert_eq!(
+                (id.as_str(), &text),
+                ("new1", &format!("{shown}\n\n^new1{after}"))
+            );
+            assert_eq!(anchor(&text.replacen('x', "x@", 1)), (id, text));
+            // The text after it is no part of it.
+            let text = format!("{shown}{after}");
+            assert_eq!(anchor(&text.replace("Mid", "Mid@")), ("m".into(), text));
+        }
+    }
+
+    /// What the Markdown parser says of each line.
+    fn parsed(text: &str) -> Vec<Option<Literal>> {
+        use markdown::mdast::Node;
+        let mut options = markdown::ParseOptions::gfm();
+        options.constructs.frontmatter = true;
+        options.constructs.math_flow = true;
+        let mut found = vec![None; text.lines().count()];
+        let mut nodes = vec![markdown::to_mdast(text, &options).unwrap()];
+        while let Some(mut node) = nodes.pop() {
+            let at = node.position().unwrap();
+            let (first, end) = (at.start.line - 1, at.end.line);
+            // What ends where the next line begins has nothing of it.
+            let end = end - usize::from(at.end.column == 1);
+            let first_line = text[at.start.offset..].lines().next().unwrap_or("");
+            match &node {
+                Node::Code(_) if first_line.starts_with(['`', '~']) => {
+                    found[first..end].fill(Some(Literal::Code(first)));
+                }
+                Node::Math(_) => {
+                    let alone = first_line.trim_end() == "$$";
+                    let lines = first + usize::from(alone)..end - 1;
+                    found[lines].fill(Some(Literal::Formula(first)));
+                }
+                _ => {}
+            }
+            nodes.extend(node.children_mut().map(std::mem::take).unwrap_or_default());
+        }
+        found
+    }
+
+    #[test]
+    fn code_and_formulas_are_those_of_the_markdown_parser() {
+        let mut notes = Vec::new();
+        let mut folders = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("docs")];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|kind| kind == "md") {
+                    notes.push(std::fs::read_to_string(path).unwrap());
+                }
+            }
+        }
+        assert!(notes.len() > 50);
+        // What they are in: the start of the first line, and of the others.
+        for (first, other) in [
+            ("", ""),
+            ("---\nabout: |\n  ```\n---\n", ""),
+            ("> ", "> "),
+            ("> [!note] Title\n>", ">"),
+            ("> > ", "> > "),
+            ("- ", "  "),
+            ("-\t", "\t"),
+            ("* text\n\n  ", "  "),
+            ("- text\n\t- text\n\n\t  ", "\t  "),
+            ("+ - ", "    "),
+            ("> 10) ", ">     "),
+            ("- > ", "  > "),
+        ] {
+            for body in [
+                "```\nx ^2\n\n```",
+                "~~~js\n```\nx ^2\n~~~",
+                "````md\n```\nx ^2\n```\n````",
+                "```md\n> ```\n> x ^2\n> ```\n- y ^2\n```",
+                "```\n$$\nx ^2\n```js\n   ```",
+                "```\nx ^2\n     ```\ny ^2\n```",
+                "``` a`b\nx ^id",
+                "```\nx ^2",
+                "~~~\n\nx ^2\n```",
+                "$$\nx ^2\n$$",
+                "$$\n- x ^2\n\n+ y ^2\n$$",
+                "$$ x ^2\ny ^2\n$$",
+            ] {
+                let body = body.replace('\n', &format!("\n{other}"));
+                for after in [
+                    "\n\nText ^id\n",
+                    "\nText ^id\n",
+                    "\n- item ^id\n",
+                    "\n> quote ^id\n",
+                    "\n\n```\ny ^2\n```\n\nText ^id",
+                ] {
+                    notes.push(format!("{first}{body}{after}"));
+                }
+            }
+        }
+        for note in notes {
+            for note in [note.replace('\n', "\r\n"), note] {
+                let lines: Vec<&str> = note.split_inclusive('\n').collect();
+                let found = literal_lines(&lines);
+                for (ix, parsed) in parsed(&note).into_iter().enumerate() {
+                    if !lines[ix].trim().is_empty() {
+                        assert!(found[ix] == parsed, "line {} of {note:?}", ix + 1);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -6185,6 +6675,10 @@ mod tests {
             anchor("> a@\n> b\nafter\n"),
             ("new1".into(), "> a\n> b\n\n^new1\n\nafter\n".into())
         );
+        for quote in ["> ```\n> x@ ^2\n> ```\n> b", "> $$\n> x@ ^2\n> $$\n> b"] {
+            let after = format!("{}\n\n^new1", quote.replace('@', ""));
+            assert_eq!(anchor(quote), ("new1".into(), after));
+        }
         assert_eq!(
             anchor("| a |\n|---|\n| 1@ |\n"),
             ("new1".into(), "| a |\n|---|\n| 1 |\n\n^new1\n".into())

@@ -201,8 +201,22 @@ impl ResizeImage {
     }
 }
 
+const HANDLE: f32 = 12.;
+
+/// The room for the handle beside a picture that is too small, either way, to
+/// have it on top. `None` when the column, `most` wide, has no room there.
+fn handle_room(own: Size<f32>, size: Option<(f32, Option<f32>)>, most: f32) -> Option<f32> {
+    let (width, height) = size.unwrap_or((own.width, None));
+    let height = height.unwrap_or(width * own.height / own.width) * (most / width).min(1.);
+    let width = width.min(most);
+    if width.min(height) >= 3. * HANDLE {
+        return Some(0.);
+    }
+    (width + HANDLE <= most).then_some(HANDLE)
+}
+
 impl Render for ResizeImage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let bounds = self.bounds.clone();
         let view = cx.weak_entity();
         let max_width = self.max_width.lock().ok().and_then(|width| *width);
@@ -216,11 +230,41 @@ impl Render for ResizeImage {
             }
             _ => "Drag to resize. Shift: free resize. Double-click: reset.",
         };
-        let image = img(crate::preview::image_source(&self.url));
+        let source = crate::preview::image_source(&self.url);
+        // The same reading as `img` waits for, so nothing is read twice.
+        let read = match &source {
+            ImageSource::Resource(file) => window.use_asset::<ImgResourceLoader>(file, cx),
+            _ => None,
+        };
+        // An SVG is read at a larger scale. The address of one on the web may
+        // not say what it is, so only a name that says otherwise counts.
+        let name = self.url.split(['?', '#']).next().unwrap_or_default();
+        let name = name.to_ascii_lowercase();
+        let pixels = crate::vault::is_image_file(name.as_ref()) && !name.ends_with(".svg");
+        let scale = if pixels { 1. } else { SMOOTH_SVG_SCALE_FACTOR };
+        // Only a picture has a handle, and a message has a size of its own.
+        let room = read.as_ref().and_then(|read| {
+            let own = read.as_ref().ok()?.size(0);
+            let own = own.map(|side| side.0 as f32 / scale);
+            handle_room(own, size, max_width.map_or(f32::MAX, f32::from))
+        });
+        let size = size.filter(|_| !matches!(read, Some(Err(_))));
+        let note = crate::preview::image_note(&self.url, self.language, cx);
+        // Narrower than a narrow column, since it may be in a list.
+        let note_width = max_width.map_or(px(480.), |width| (width * 0.75).min(px(480.)));
+        let image = img(source).with_fallback(move || {
+            let note = note().max_w(note_width).px_2().py_1().line_clamp(4);
+            note.into_any_element()
+        });
         div()
             .id("resizable-image")
             .track_focus(&self.focus)
             .relative()
+            // Without a size, the text view writes the picture's Markdown on
+            // one line instead, shrunk to fit the column.
+            .min_w(px(1.))
+            .min_h(px(1.))
+            .pr(px(room.unwrap_or(0.)))
             .max_w_full()
             .when_some(max_width, |image, width| image.max_w(width))
             .on_mouse_up(
@@ -238,7 +282,8 @@ impl Render for ResizeImage {
                 }
             }))
             .child(
-                crate::preview::with_image_note(image, &self.url, self.language, cx)
+                image
+                    .debug_selector(|| "resizable-picture".into())
                     .max_w_full()
                     .when_some(max_width, |image, width| image.max_w(width))
                     .when_some(size, |image, (width, height)| {
@@ -286,15 +331,17 @@ impl Render for ResizeImage {
                     },
                 )
                 .absolute()
-                .size_full(),
+                .inset_0()
+                .right(px(room.unwrap_or(0.))),
             )
-            .child(
+            .children(room.map(|_| {
                 div()
                     .id("image-resize-corner")
+                    .debug_selector(|| "image-resize-corner".into())
                     .absolute()
                     .bottom_0()
                     .right_0()
-                    .size(px(12.))
+                    .size(px(HANDLE))
                     .cursor(CursorStyle::ResizeUpLeftDownRight)
                     .bg(cx.theme().background)
                     .border_1()
@@ -326,8 +373,8 @@ impl Render for ResizeImage {
                                 cx.notify();
                             }
                         }),
-                    ),
-            )
+                    )
+            }))
     }
 }
 

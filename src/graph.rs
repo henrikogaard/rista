@@ -20,6 +20,7 @@ use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::accessibility::SwitchExt as _;
 use crate::actions::{CloseGraph, ToggleLocalGraphPanel};
 use crate::app::Workspace;
 use crate::settings::{GraphColors, GraphHidden, Language};
@@ -767,7 +768,7 @@ impl GraphView {
             Tab::new()
                 .label(label)
                 .tab_index(0)
-                .focus_visible(move |s| s.border_2().border_color(ring))
+                .focus_visible(crate::accessibility::segment_ring(ring))
         };
         let line = |label: String, control: AnyElement| {
             h_flex()
@@ -836,6 +837,7 @@ impl GraphView {
                     .on_click(move |_, _, cx| {
                         Self::change(&this, |settings| set(&mut settings.graph_hidden, shown), cx);
                     })
+                    .ring_outside()
                     .into_any_element(),
             )
         };

@@ -18,7 +18,7 @@ pub(crate) fn export_summary(source: &str, language: Language) -> String {
     let mut properties = start > 0;
     let mut links = 0;
     let mut media = false;
-    let Ok(ast) = markdown::to_mdast(&visible, &parse_options(!properties)) else {
+    let Ok(ast) = crate::markdown_tree::to_mdast(&visible, &parse_options(!properties)) else {
         return unavailable.into();
     };
     let Ok(defs) = definitions(&ast) else {

@@ -68,7 +68,7 @@ pub(crate) fn split_block_anchor(text: &str) -> (&str, &str) {
     let trimmed = text.trim_end();
     if let Some(at) = trimmed.rfind(" ^") {
         let id = &trimmed[at + 2..];
-        if !id.is_empty() && id.chars().all(|c| c.is_alphanumeric() || c == '-') {
+        if crate::document::trailing_block_id(trimmed) == Some(id) {
             return (&trimmed[..at], &trimmed[at..]);
         }
     }
@@ -767,6 +767,7 @@ mod tests {
             "- [ ] Call Ada ([[s]])"
         );
         assert_eq!(carried_line("a^b c", "s"), "- [ ] a^b c ([[s]])");
+        assert_eq!(carried_line("Call ^my_id", "s"), "- [ ] Call ([[s]])");
     }
 
     #[test]

@@ -38,8 +38,14 @@ pub struct Dashboard {
     pub layout: Layout,
     pub sort: Sort,
     pub pinned: Vec<String>,
+    #[serde(deserialize_with = "bare_tag")]
     pub tag: String,
     pub status: String,
+}
+
+/// Earlier versions saved the tag of `tags: ["#work"]` with its sign.
+fn bare_tag<'de, D: serde::Deserializer<'de>>(saved: D) -> Result<String, D::Error> {
+    String::deserialize(saved).map(|tag| tag.trim_start_matches('#').to_owned())
 }
 
 #[derive(Clone, Default)]
@@ -85,28 +91,11 @@ impl Metadata {
         } else {
             description.chars().take(180).collect()
         };
-        let tags = props
-            .iter()
-            .find(|(k, _)| k == "tags")
-            .map(|(_, v)| match v {
-                serde_yaml::Value::Sequence(values) => values
-                    .iter()
-                    .filter_map(|v| v.as_str())
-                    .map(str::to_string)
-                    .collect(),
-                serde_yaml::Value::String(value) => value
-                    .split(',')
-                    .map(str::trim)
-                    .map(str::to_string)
-                    .collect(),
-                _ => Vec::new(),
-            })
-            .unwrap_or_default();
         Self {
             title,
             description,
             icon: (!icon.is_empty()).then_some(icon),
-            tags,
+            tags: crate::properties::property_tags(&props),
             status: text("status"),
         }
     }
@@ -158,7 +147,7 @@ fn append_labels(line: &str, unwrapped: &mut String) {
 /// One line of Markdown as the words a reader sees, without list markers,
 /// emphasis or link destinations.
 pub fn inline_plain_text(line: &str) -> String {
-    let Ok(root) = markdown::to_mdast(line, &markdown::ParseOptions::gfm()) else {
+    let Ok(root) = crate::markdown_tree::to_mdast(line, &markdown::ParseOptions::gfm()) else {
         return line.to_string();
     };
     let mut text = String::new();
@@ -181,18 +170,37 @@ pub fn reading_line(line: &str) -> String {
     }
 }
 
+/// `text` without its `![[embeds]]`. A name can hold emphasis, so `open` is
+/// where in `out` one began that may end in a later text.
+fn append_unembedded(text: &str, open: &mut Option<usize>, out: &mut String) {
+    let mut rest = text;
+    loop {
+        if let Some(start) = *open {
+            let Some(end) = rest.find("]]") else { break };
+            out.truncate(start);
+            rest = &rest[end + 2..];
+            *open = None;
+        }
+        let Some(start) = rest.find("![[") else { break };
+        append_labels(&rest[..start], out);
+        rest = &rest[start..];
+        *open = Some(out.len());
+    }
+    append_labels(rest, out);
+}
+
 /// The words of a paragraph as a card shows them: no strike or highlight
-/// marks, no formulas, no footnote numbers and no pictures.
-fn reading(node: &markdown::mdast::Node, out: &mut String) {
+/// marks, no formulas, no footnote numbers, no pictures and no embeds.
+fn reading(node: &markdown::mdast::Node, embed: &mut Option<usize>, out: &mut String) {
     use markdown::mdast::Node;
     match node {
         Node::Text(text) => {
             // `==marked==` is not Markdown the parser knows. A lone `==`
             // is left alone: it is more likely a comparison.
             if text.value.matches("==").count() % 2 == 0 {
-                append_labels(&text.value.replace("==", ""), out)
+                append_unembedded(&text.value.replace("==", ""), embed, out)
             } else {
-                append_labels(&text.value, out)
+                append_unembedded(&text.value, embed, out)
             }
         }
         Node::InlineCode(code) => out.push_str(&code.value),
@@ -204,7 +212,7 @@ fn reading(node: &markdown::mdast::Node, out: &mut String) {
         _ => {
             if let Some(children) = node.children() {
                 for child in children {
-                    reading(child, out);
+                    reading(child, embed, out);
                 }
             }
         }
@@ -221,7 +229,7 @@ fn excerpt(body: &str) -> String {
         },
         ..markdown::ParseOptions::gfm()
     };
-    let Ok(root) = markdown::to_mdast(body, &options) else {
+    let Ok(root) = crate::markdown_tree::to_mdast(body, &options) else {
         return String::new();
     };
     let mut text = String::new();
@@ -232,7 +240,7 @@ fn excerpt(body: &str) -> String {
             .filter(|n| matches!(n, markdown::mdast::Node::Paragraph(_)))
         {
             let mut words = String::new();
-            reading(paragraph, &mut words);
+            reading(paragraph, &mut None, &mut words);
             // A paragraph that was only a formula or a picture says nothing.
             if words.trim().is_empty() {
                 continue;
@@ -434,6 +442,29 @@ mod tests {
     }
 
     #[test]
+    fn a_card_leaves_out_what_a_note_embeds() {
+        for (body, words) in [
+            ("![[broken.png|20]]\n\nWords.", "Words."),
+            (
+                "See ![[broken.png]] and ![[Other#Part|300x200]] here.",
+                "See and here.",
+            ),
+            (
+                "A ![[low *tide* _x_.png|The **old** pier]] b ![[_y_.png]] c",
+                "A b c",
+            ),
+            (
+                "![[a.png]] [[Port|Pier]] and `![[code.png|20]]`",
+                "Pier and ![[code.png|20]]",
+            ),
+            ("Type ![[ and [[Port", "Type ![[ and [[Port"),
+            ("Wow! [[Port]] ![](x.png) ![a](y.png)", "Wow! Port"),
+        ] {
+            assert_eq!(Metadata::parse(body, "").description, words, "{body}");
+        }
+    }
+
+    #[test]
     fn snippets_hide_syntax_without_rewriting_code_or_literal_pipes() {
         assert_eq!(
             reading_line("- [X] [[Port|Pier]] and **sky**"),
@@ -485,6 +516,23 @@ mod tests {
         config.status = "Done".into();
         assert!(!metadata.matches("", &config));
         assert_eq!(dashboard("# plain").layout, Layout::Cards);
+    }
+
+    #[test]
+    fn a_filter_saved_with_the_sign_of_its_tag_still_finds_the_notes() {
+        let raw = "---\ndashboard:\n  tag: '#work'\n---\n";
+        let saved = dashboard(raw);
+        let card = Metadata::parse("---\ntags: [\"#work\"]\n---\n", "Note");
+        assert!(card.matches("", &saved));
+        assert!(!Metadata::parse("Text.", "Note").matches("", &saved));
+        // The page can still be sorted, and the filter taken off.
+        let mut config = saved.clone();
+        config.sort = Sort::Type;
+        let yaml = shared_body(raw, &saved, &config).unwrap();
+        assert_eq!(dashboard(&format!("---\n{yaml}---\n")), config);
+        config.tag.clear();
+        let yaml = shared_body(raw, &saved, &config).unwrap();
+        assert_eq!(dashboard(&format!("---\n{yaml}---\n")), config);
     }
 
     #[test]

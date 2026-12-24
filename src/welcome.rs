@@ -152,25 +152,16 @@ impl Workspace {
         };
         let receiver = cx.prompt_for_new_path(&default_directory(), Some(name));
         cx.spawn_in(window, async move |view, window| {
-            let result = receiver.await;
+            let Some(root) = crate::file_dialog::chosen(receiver, window).await else {
+                return;
+            };
             let _ = window.update(|window, cx| {
                 view.update(cx, |this, cx| {
-                    let root = match result {
-                        Ok(Ok(Some(root))) => root,
-                        Ok(Ok(None)) => return,
-                        _ => {
-                            this.note_problem(
-                                this.tr("Could not choose a folder.", "Kunne ikke velge mappe."),
-                                cx,
-                            );
-                            return;
-                        }
-                    };
                     if !this.write_open_cells(window, cx) {
                         return;
                     }
                     if this.save_all(cx).is_err() {
-                        this.note_problem(
+                        this.note_unsaved(
                             this.tr(
                                 "Save your changes before creating a vault.",
                                 "Lagre endringene før du oppretter et hvelv.",

@@ -27,12 +27,14 @@ use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use markdown::mdast;
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 use unicode_segmentation::UnicodeSegmentation;
 
+mod caret;
 mod prose;
 mod sections;
 pub(crate) use sections::ReadingPosition;
@@ -148,6 +150,34 @@ pub struct LiveDocument {
     /// The footnotes the note defines, by lower-case label. A block rendered
     /// on its own cannot tell a reference from text in square brackets.
     pub footnotes: Vec<String>,
+    /// The parser can't read the note. It is one block, and shown as it is.
+    pub unread: bool,
+    /// Where the block that the open text stands in ends, when more of it
+    /// comes below that text. Nothing shows those lines.
+    hidden_to: usize,
+}
+
+impl LiveDocument {
+    /// Markdown reads text right below a list item as more of that item, also
+    /// while the text is `open` in a block of its own. The item ends above it.
+    fn end_above(&mut self, open: Option<&Range<usize>>) {
+        let Some(open) = open.filter(|open| !open.is_empty()) else {
+            return;
+        };
+        for block in &mut self.blocks {
+            if block.range.start < open.start && open.start < block.range.end {
+                if let Some(above) = block.source.get(..open.start - block.range.start) {
+                    let below = open.end.saturating_sub(block.range.start);
+                    let below = block.source.get(below..).unwrap_or_default();
+                    if !below.trim().is_empty() {
+                        self.hidden_to = block.range.end;
+                    }
+                    block.source = above.trim_end().to_string();
+                    block.range.end = block.range.start + block.source.len();
+                }
+            }
+        }
+    }
 }
 
 /// A visible block index plus how many subsequent blocks are folded beneath it.
@@ -322,7 +352,19 @@ pub fn parse_live_document(raw: &str) -> LiveDocument {
         }
         line
     };
-    if let Ok(mdast::Node::Root(root)) = markdown::to_mdast(body, &options) {
+    let tree = crate::markdown_tree::to_mdast(body, &options);
+    let unread = tree.is_err() && !body.trim().is_empty();
+    if unread {
+        let start = body_start + body.len() - body.trim_start().len();
+        let source = body.trim().to_string();
+        blocks.push(LiveBlock {
+            kind: BlockKind::Paragraph,
+            range: start..start + source.len(),
+            start_line: line_at(start),
+            source,
+        });
+    }
+    if let Ok(mdast::Node::Root(root)) = tree {
         for child in root.children {
             let Some(pos) = child.position() else {
                 continue;
@@ -369,6 +411,8 @@ pub fn parse_live_document(raw: &str) -> LiveDocument {
         blocks,
         reference_definitions: reference_defs.join("\n"),
         footnotes,
+        unread,
+        hidden_to: 0,
     }
 }
 
@@ -734,7 +778,8 @@ pub fn build_render_slots(
                         } else {
                             2
                         };
-                    emit_gap_empty_lines(raw, act.end, block.range.start, right_normal, &mut out);
+                    let below = act.end.max(parsed.hidden_to);
+                    emit_gap_empty_lines(raw, below, block.range.start, right_normal, &mut out);
                     out.push(RenderSlot::Block {
                         index: vis.index,
                         collapsed_count: vis.collapsed_count,
@@ -798,7 +843,8 @@ pub fn build_render_slots(
                 range: act.clone(),
                 kind: active_kind_owned,
             });
-            emit_gap_empty_lines(raw, act.end, raw.len(), 2, &mut out);
+            let below = act.end.max(parsed.hidden_to);
+            emit_gap_empty_lines(raw, below, raw.len(), 2, &mut out);
             return out;
         }
     }
@@ -945,6 +991,13 @@ pub struct LiveView {
     ends: LineEnds,
     /// Exact editable body text last programmatically loaded into `block_editor`.
     last_block_text: String,
+    /// A block has been open for editing. The caret stays where it was put when
+    /// the block closes, also before all text, which is where it is in a note
+    /// nobody has clicked in.
+    caret_placed: bool,
+    /// The caret stood in a table when a cell of it was opened. Live has none
+    /// then until it is put somewhere, and the source editor keeps its own.
+    caret_given_up: bool,
     drag: Option<prose::Drag>,
     hovered_wiki: Option<(usize, PathBuf)>,
     // GPUI's public set_selected_range normalizes its endpoints. Retain the
@@ -1025,6 +1078,10 @@ impl LiveView {
                 )));
             state
         });
+        crate::pairs::follow(&block_editor, window, cx);
+        // The block has "\n". Writing it to the note adds the note's own.
+        let clean = ends.own().map(|_| "\n");
+        block_editor.update(cx, |block, _| block.set_line_break(clean));
         let completion_menu =
             crate::completion_menu::CompletionMenu::new(block_editor.clone(), window, cx);
         *menu_slot.borrow_mut() = Some(completion_menu.downgrade());
@@ -1080,10 +1137,16 @@ impl LiveView {
         let doc_sub = cx.subscribe_in(
             &doc_editor,
             window,
-            |this, _, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::Change) {
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    // An undo can put the caret back in other text. This reads
+                    // the whole note, so only when there is a caret to give back.
+                    this.caret_given_up = this.caret_given_up && this.caret_beside_bars(cx);
                     this.follow_document(false, window, cx);
                 }
+                // Source and Split show the caret, so it is one again.
+                InputEvent::Focus => this.caret_given_up = false,
+                _ => {}
             },
         );
         // The source editor says nothing when a whole new text is loaded.
@@ -1109,6 +1172,8 @@ impl LiveView {
             last_doc_text: initial_doc_text,
             ends,
             last_block_text: String::new(),
+            caret_placed: false,
+            caret_given_up: false,
             drag: None,
             hovered_wiki: None,
             reverse_selection: None,
@@ -1152,6 +1217,9 @@ impl LiveView {
     fn follow_document(&mut self, from_top: bool, window: &mut Window, cx: &mut Context<Self>) {
         let editor = self.doc.read(cx).editor.clone();
         self.ends = LineEnds::of(&editor.read(cx).value());
+        let clean = self.ends.own().map(|_| "\n");
+        self.block_editor
+            .update(cx, |block, _| block.set_line_break(clean));
         let current = self.note(cx);
         if current == self.last_doc_text {
             // This view wrote it. Stay in the block.
@@ -1160,9 +1228,13 @@ impl LiveView {
         self.update_document_text(current);
         // Nobody has put the caret anywhere yet, so there is no place to keep.
         let in_source = editor.read(cx).focus_handle(cx).is_focused(window);
-        let untouched =
-            !in_source && self.active_range.is_none() && (from_top || self.is_untouched(cx));
-        if untouched {
+        let untouched = !in_source
+            && !self.caret_placed
+            && (from_top || self.is_untouched(cx))
+            // Source and Split show the caret, and write there.
+            && !(self.workspace.upgrade())
+                .is_some_and(|ws| ws.read(cx).shows_source(&self.doc));
+        if untouched && !self.caret_given_up {
             editor.update(cx, |editor, cx| {
                 if editor.selected_range() != (0..0) {
                     editor.set_selected_range(0..0, cx);
@@ -1240,6 +1312,8 @@ impl LiveView {
         cx: &mut Context<Self>,
     ) {
         let caret = caret.min(body.len());
+        self.caret_placed = true;
+        self.caret_given_up = false;
         self.last_block_text = body.clone();
         self.block_editor.update(cx, |ed, cx| {
             ed.set_value(body, window, cx);
@@ -1306,17 +1380,54 @@ impl LiveView {
         })
     }
 
-    /// No block is open for editing and no caret has been placed yet.
+    /// No block is open for editing and no caret has been placed yet, or it was
+    /// given up.
     pub(crate) fn is_untouched(&self, cx: &App) -> bool {
         let editor = self.doc.read(cx).editor.read(cx);
-        self.active_range.is_none() && editor.selected_range() == (0..0) && editor.text().len() > 0
+        let placed = self.caret_placed || editor.selected_range() != (0..0);
+        self.caret_given_up || !placed && editor.text().len() > 0
+    }
+
+    /// A cell of the table with its heading on `line` opens. The table, and the
+    /// quote it is in, is text while the caret is in it, so a caret there is
+    /// given up. The note has none then, as before the first click in it.
+    pub(crate) fn give_up_caret_in_table(&mut self, line: usize, cx: &mut Context<Self>) {
+        let note = self.note(cx);
+        let heading: usize = note.split_inclusive('\n').take(line).map(str::len).sum();
+        let open = selection::project(&note, self.note_selection(cx));
+        if open.is_some_and(|block| block.span.contains(&heading.saturating_sub(1))) {
+            self.caret_placed = false;
+            self.caret_given_up = true;
+        }
+    }
+
+    /// The caret was in a table when a cell of it was opened, and has no other
+    /// place yet. The table is drawn, so nothing shows where the caret is.
+    pub(crate) fn has_given_up_caret(&self) -> bool {
+        self.caret_given_up
+    }
+
+    /// The caret goes to another place, as with a link to a heading.
+    pub(crate) fn place_caret(&mut self) {
+        self.caret_given_up = false;
+    }
+
+    /// Whether the caret can be in a table still, also one in a quote.
+    fn caret_beside_bars(&self, cx: &App) -> bool {
+        use BlockKind::{Blockquote, Other, Paragraph, Table};
+        let open = selection::project(&self.note(cx), self.note_selection(cx));
+        open.is_some_and(|block| match block.kind {
+            Table | Blockquote { .. } | Other => block.body.contains('|'),
+            // A table with `[[a|b]]` in its heading is one only when drawn.
+            Paragraph => block.body.lines().any(crate::table_edit::is_rules),
+            _ => false,
+        })
     }
 
     pub fn focus_active_or_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let sel = self.note_selection(cx);
-        if self.document_selection(cx) != Some(sel.clone())
-            && (sel.start != 0 || sel.end != 0 || self.active_range.is_some())
-        {
+        let has_caret = !self.caret_given_up && (sel != (0..0) || self.caret_placed);
+        if has_caret && self.document_selection(cx) != Some(sel.clone()) {
             self.select_document(sel.start, sel.end, window, cx);
         } else if self.active_range.is_some() {
             self.block_editor.update(cx, |ed, cx| ed.focus(window, cx));
@@ -1428,6 +1539,7 @@ impl LiveView {
         };
         let body = block_editable_body(&block.kind, &block.source);
         let caret = if caret_at_start { 0 } else { body.len() };
+        let caret = caret::safe(block, &body, caret);
         self.active_range = Some(block.range.clone());
         self.active_kind = Some(block.kind.clone());
         self.load_block_editor(body, caret, window, cx);
@@ -1457,24 +1569,13 @@ impl LiveView {
         let Some(mut kind) = self.active_kind.clone() else {
             return;
         };
-        let (mut body, mut new_caret) = {
+        let (mut body, new_caret) = {
             let ed = self.block_editor.read(cx);
             (ed.value().to_string(), ed.cursor())
         };
         if body == self.last_block_text {
             return;
         }
-        // Pasted text can bring line breaks that the note's text is without
-        // here. Every place in the block would be wrong.
-        if self.ends.is_crlf() && body.contains("\r\n") {
-            new_caret -= body[..new_caret].matches("\r\n").count();
-            body = body.replace("\r\n", "\n");
-            self.block_editor.update(cx, |ed, cx| {
-                ed.set_value(body.clone(), window, cx);
-                ed.set_selected_range(new_caret..new_caret, cx);
-            });
-        }
-
         if kind == BlockKind::Other {
             let start = range.start;
             self.write_doc_range(range, body, window, cx);
@@ -1583,7 +1684,9 @@ impl LiveView {
         cx.notify();
     }
 
-    fn unwrap_list_item_to_paragraph(
+    /// With an empty line above and below, or Markdown reads the text there as
+    /// part of the paragraph.
+    fn unwrap_to_paragraph(
         &mut self,
         range: Range<usize>,
         body: String,
@@ -1593,7 +1696,13 @@ impl LiveView {
         let raw = self.note(cx);
         let before_slice = &raw[..range.start.min(raw.len())];
         let after_slice = &raw[range.end.min(raw.len())..];
-        let needs_leading_nl = before_slice.ends_with('\n') && !before_slice.ends_with("\n\n");
+        // Nothing at the top of the note can take the text in.
+        let top = parse_live_document(&raw).body_start;
+        let needs_leading_nl = before_slice.ends_with('\n')
+            && !before_slice.ends_with("\n\n")
+            && before_slice
+                .get(top..)
+                .is_some_and(|above| !above.trim().is_empty());
         let needs_trailing_nl = after_slice.starts_with('\n')
             && !after_slice.starts_with("\n\n")
             && after_slice.len() > 1;
@@ -1698,7 +1807,7 @@ impl LiveView {
         // - Non-empty item -> split into the next matching list item on the next line.
         if kind.is_list_item() {
             if body.trim().is_empty() {
-                self.unwrap_list_item_to_paragraph(range, String::new(), window, cx);
+                self.unwrap_to_paragraph(range, String::new(), window, cx);
                 return true;
             }
             let next_kind = match &kind {
@@ -1836,21 +1945,14 @@ impl LiveView {
 
         // 1. Backspace at column 0 of a Heading, List/Task item, or plain Quote unwraps
         // its block type into a plain Paragraph while keeping all text intact!
-        if kind.is_list_item() {
+        if kind.is_list_item()
+            || matches!(
+                kind,
+                BlockKind::Heading(_) | BlockKind::Blockquote { callout: None }
+            )
+        {
             let body = self.block_editor.read(cx).value().to_string();
-            self.unwrap_list_item_to_paragraph(range, body, window, cx);
-            return true;
-        }
-        if matches!(
-            kind,
-            BlockKind::Heading(_) | BlockKind::Blockquote { callout: None }
-        ) {
-            let body = self.block_editor.read(cx).value().to_string();
-            let written = self.write_doc_range(range, body.clone(), window, cx);
-            self.active_kind = Some(BlockKind::Paragraph);
-            self.active_range = Some(written);
-            self.load_block_editor(body, 0, window, cx);
-            cx.notify();
+            self.unwrap_to_paragraph(range, body, window, cx);
             return true;
         }
 
@@ -1860,6 +1962,15 @@ impl LiveView {
         let parsed = parse_live_document(&raw);
         let start = range.start.min(raw.len());
         let end = range.end.min(raw.len()).max(start);
+
+        // Markdown reads text right below a list item as more of that item. The
+        // text goes up to the end of the line above, and the whole item opens.
+        let part = |b: &LiveBlock| b.range.start < start && start < b.range.end;
+        if start < end && raw[..start].ends_with('\n') && parsed.blocks.iter().any(part) {
+            self.write_doc_range((start - 1)..start, String::new(), window, cx);
+            self.select_document(start - 1, start - 1, window, cx);
+            return true;
+        }
 
         let prev_block_ix = parsed.blocks.iter().rposition(|b| b.range.end <= start);
         let prev_end = prev_block_ix
@@ -2105,6 +2216,14 @@ impl LiveView {
             input.set_value(stem, window, cx);
             input.focus(window, cx);
         });
+        cx.notify();
+    }
+
+    /// Escape: the note keeps its title, and its file its name.
+    fn cancel_inline_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editing_title = false;
+        self.notify_selection(cx);
+        self.focus_active_or_first(window, cx);
         cx.notify();
     }
 
@@ -2386,6 +2505,7 @@ impl LiveView {
                 } else if let Some(line) = actual_line {
                     let ws = self.workspace.clone();
                     cb = cb
+                        .debug_selector(|| format!("live-task-{line}"))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(move |_, window, cx| {
                             cx.stop_propagation();
@@ -2724,8 +2844,9 @@ impl Render for LiveView {
         let theme = cx.theme().colors;
         let mark_colors = preview::MarkColors::from_theme(cx.theme());
 
-        let parsed = parse_live_document(&raw);
+        let mut parsed = parse_live_document(&raw);
         let reveal_find = self.apply_find(&parsed, window, cx);
+        parsed.end_above(self.active_range.as_ref());
         let slots = build_render_slots(
             &raw,
             &parsed,
@@ -2824,6 +2945,10 @@ impl Render for LiveView {
                     div()
                         .id("live-title-edit-wrap")
                         .w_full()
+                        .capture_action::<input::Escape>(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.cancel_inline_title(window, cx);
+                        }))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(
@@ -2838,6 +2963,7 @@ impl Render for LiveView {
                 column = column.child(
                     div()
                         .id("live-inline-title")
+                        .debug_selector(|| "live-inline-title".into())
                         .named_action(
                             settings_language.text("Edit title", "Rediger tittel"),
                             theme.ring,
@@ -3027,6 +3153,9 @@ impl Render for LiveView {
                     cx,
                 )
                 .unwrap_or_else(|| {
+                    if parsed.unread {
+                        return div().child(block.source.clone()).into_any_element();
+                    }
                     let source = match block.kind {
                         BlockKind::Code | BlockKind::ThematicBreak => preview::preprocess(
                             &block.source,
@@ -3112,6 +3241,31 @@ impl Render for LiveView {
                 text_el
             };
 
+            // A click in a code block, or in a footnote, puts the caret on the
+            // line under it.
+            let code = matches!(block.kind, BlockKind::Code | BlockKind::Other).then(|| {
+                let body_font = style.typography.body_font.clone().map(Into::into);
+                let font = layout::BlockFont::new(
+                    &block.kind,
+                    body_font_size,
+                    body_font.unwrap_or_else(|| cx.theme().font_family.clone()),
+                    cx.theme().mono_font_family.clone(),
+                    &style.typography,
+                );
+                (font, Rc::new(Cell::new(Bounds::default())))
+            });
+            let block_body_el = match &code {
+                Some((_, drawn)) => {
+                    let drawn = drawn.clone();
+                    div()
+                        .w_full()
+                        .on_prepaint(move |bounds, _, _| drawn.set(bounds))
+                        .child(block_body_el)
+                        .into_any_element()
+                }
+                None => block_body_el,
+            };
+
             let is_heading = matches!(block.kind, BlockKind::Heading(_));
             let is_table = matches!(block.kind, BlockKind::Table);
             let heading_line = block.start_line;
@@ -3133,6 +3287,7 @@ impl Render for LiveView {
 
             let mut row = h_flex()
                 .id(("live-block-row", block_ix))
+                .debug_selector(move || format!("live-block-{block_ix}"))
                 .when(window.is_a11y_active(), |row| {
                     row.role(Role::Button)
                         .aria_label(format!(
@@ -3149,9 +3304,17 @@ impl Render for LiveView {
                 .map(|el| layout::row_spacing(el, gap))
                 .cursor_text()
                 .hover(|s| s.bg(theme.muted.opacity(0.14)))
-                .on_click(cx.listener(move |this, _, window, cx| {
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     cx.stop_propagation();
                     this.activate_block_index(block_ix, false, window, cx);
+                    let at = code.as_ref().and_then(|(font, drawn)| {
+                        let body = &this.last_block_text;
+                        caret::in_code(body, font, drawn.get(), event.position(), window)
+                    });
+                    if let Some(at) = at {
+                        this.block_editor
+                            .update(cx, |ed, cx| ed.set_selected_range(at..at, cx));
+                    }
                 }));
 
             if is_heading {
@@ -3421,9 +3584,28 @@ impl Render for LiveView {
                                     }
                                 }),
                             )
+                            // Between two blocks, or beside the text. Whoever
+                            // is writing goes on where the caret is, with
+                            // nothing selected. A picture, a formula or a
+                            // table that was opened is drawn again.
                             .on_click(cx.listener(|this, _, window, cx| {
-                                if this.active_range.is_some() {
+                                let drawn = this.active_kind.as_ref().is_some_and(|kind| {
+                                    prose::is_drawn(kind, &this.block_editor.read(cx).value())
+                                });
+                                if drawn {
                                     this.deactivate_block(window, cx);
+                                } else if this.active_range.is_some() {
+                                    this.block_editor.update(cx, |ed, cx| {
+                                        let at = ed.cursor();
+                                        ed.set_selected_range(at..at, cx);
+                                        ed.focus(window, cx);
+                                    });
+                                    // Typewriter mode follows the caret now.
+                                    // The page stays until the next letter.
+                                    let scrolled = this.scroll.offset();
+                                    cx.defer_in(window, move |this, _, _| {
+                                        this.scroll.set_offset(scrolled);
+                                    });
                                 }
                             }))
                             .when_some(banner, |el, b| {

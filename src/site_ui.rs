@@ -192,12 +192,12 @@ impl SiteDialog {
         self.busy = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let picked = receiver.await;
+            let picked = crate::file_dialog::chosen(receiver, cx).await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 this.scroll = ScrollHandle::new();
                 cx.notify();
-                let Ok(Ok(Some(paths))) = picked else { return };
+                let Some(paths) = picked else { return };
                 let Some(first) = paths.first().cloned() else {
                     return;
                 };

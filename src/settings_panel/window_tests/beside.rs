@@ -350,3 +350,115 @@ fn open_pages_follow_a_language_chosen_for_all_vaults(cx: &mut TestAppContext) {
         assert_eq!(before == after, before.0);
     }
 }
+
+#[gpui_kit::test]
+fn no_heading_names_a_vault_when_none_is_open(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Work");
+    let mut settings = Settings::default();
+    settings.toolbar_layout.show_developer_tools = true;
+    let headings = |shown: &Shown, page: Category, cx: &mut TestAppContext| {
+        let window = shown.0.window;
+        cx.simulate_window_resize(window, size(px(940.), px(2000.)));
+        shown.update(cx, |view, window, cx| {
+            view.navigate(Some(Target::Category(page)), window, cx)
+        });
+        frames(window, cx);
+        ["App defaults", "This vault", "All vaults"].map(|name| {
+            let mut drawn = VisualTestContext::from_window(window, cx);
+            drawn
+                .debug_bounds(format!("heading:{name}").leak())
+                .is_some()
+        })
+    };
+    start(&settings, cx);
+    let record = cx
+        .update(|cx| windows::open_new_window(Vec::new(), cx))
+        .unwrap();
+    let empty = Open {
+        id: record.id,
+        window: record.window,
+        workspace: record.workspace.upgrade().unwrap(),
+    };
+    let shown = empty.settings(None, cx);
+    let workspace = headings(&shown, Category::Workspace, cx);
+    assert_eq!(workspace, [true, false, true]);
+    for &page in Category::ALL {
+        assert!(!headings(&shown, page, cx)[1]);
+    }
+
+    // The presets are kept for the open vault, under App defaults too.
+    let shown = Open::new(&root, cx).settings(None, cx);
+    let workspace = headings(&shown, Category::Workspace, cx);
+    assert_eq!(workspace, [false, true, true]);
+    shown.update(cx, |view, window, cx| view.choose_scope(true, window, cx));
+    let workspace = headings(&shown, Category::Workspace, cx);
+    assert_eq!(workspace, [true, true, true]);
+}
+
+#[gpui_kit::test]
+fn a_vault_says_only_what_it_has_chosen_for_itself(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Work");
+    start(&Settings::default(), cx);
+    let shown = Open::new(&root, cx).settings(None, cx);
+    let says = |page, text: &str, cx: &mut TestAppContext| {
+        shown.update(cx, |view, window, cx| {
+            view.navigate(Some(Target::Setting(page)), window, cx)
+        });
+        frames(shown.0.window, cx);
+        let mut drawn = VisualTestContext::from_window(shown.0.window, cx);
+        let found = drawn.debug_bounds(text.to_owned().leak()).is_some();
+        assert!(found, "{text}");
+    };
+    // The app hides images and has a font. This vault hides notes without
+    // links as well, and takes the font away.
+    shown.update(cx, |view, window, cx| view.choose_scope(true, window, cx));
+    shown.set(cx, |s| {
+        s.graph_hidden.attachments = true;
+        s.typography.body_font = Some("Georgia".into());
+    });
+    shown.update(cx, |view, window, cx| view.choose_scope(false, window, cx));
+    shown.set(cx, |s| {
+        s.graph_hidden.orphans = true;
+        s.typography.body_font = None;
+    });
+    says(
+        Setting::Transfer,
+        "App · Graph shows · Everything except images",
+        cx,
+    );
+    let chosen = "Graph shows · Notes without links Off";
+    says(Setting::Vault, chosen, cx);
+    says(Setting::Transfer, &format!("This vault · {chosen}"), cx);
+    let chosen = "This vault · Typography · Prose Automatic";
+    says(Setting::Transfer, chosen, cx);
+
+    shown.set(cx, |s| s.graph_hidden.attachments = false);
+    shown.set(cx, |s| s.language = Language::Norwegian);
+    let chosen = "Grafen viser · Notater uten lenker Av, Bilder På";
+    says(Setting::Vault, chosen, cx);
+    says(Setting::Transfer, &format!("Dette hvelvet · {chosen}"), cx);
+}
+
+#[gpui_kit::test]
+fn an_empty_folder_field_names_the_vault_root_in_one_way(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Work");
+    let settings = Settings {
+        language: Language::Norwegian,
+        ..Default::default()
+    };
+    start(&settings, cx);
+    let shown = Open::new(&root, cx).settings(None, cx);
+    let empty = serde_json::json!("");
+    for language in [Language::Norwegian, Language::English, Language::Norwegian] {
+        shown.set(cx, |s| s.language = language);
+        let name = crate::scoped_preferences::preference_label("daily_dir", &empty, language);
+        let default = Setting::DailyFolder.default_label(&settings, language);
+        assert_eq!(default.as_ref(), Some(&name));
+        shown.update(cx, |view, _, cx| {
+            let folders = view.periodic_inputs.iter().map(|(_, folder, _)| folder);
+            for folder in folders.chain([&view.daily_dir_input, &view.unique_dir_input]) {
+                assert_eq!(folder.read(cx).presentation().placeholder(), &name);
+            }
+        });
+    }
+}

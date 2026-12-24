@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::accessibility::IconButtonExt;
 use crate::canvas::{CanvasDocument, CanvasFragment, Geometry};
 use crate::dialogs::{DialogExt, DialogSize, Prompt};
-use crate::document::Document;
+use crate::document::{Document, DocumentEvent};
 use crate::menus::menu_row;
 use crate::settings::Language;
 use crate::workspace_design::TypeScale as _;
@@ -644,6 +644,7 @@ pub(crate) struct CanvasView {
     search_results: Vec<String>,
     search_index: usize,
     _document_subscription: Subscription,
+    _reload_subscription: Subscription,
     _vault_subscription: Subscription,
     _search_subscription: Subscription,
     _focus_subscription: Subscription,
@@ -709,6 +710,14 @@ impl CanvasView {
             this.sync_source(cx);
             cx.notify();
         });
+        // Another program's change is read while the window draws, and what is
+        // told then reaches no observer.
+        let reload_subscription = cx.subscribe(&document, |this, _, event, cx| {
+            if matches!(event, DocumentEvent::Reloaded { .. }) {
+                this.sync_source(cx);
+                cx.notify();
+            }
+        });
         let vault_subscription = cx.observe(&vault, |this, _, cx| {
             this.refresh_file_previews_from_model(cx);
             this.text_sources.clear();
@@ -757,6 +766,7 @@ impl CanvasView {
             search_results: Vec::new(),
             search_index: 0,
             _document_subscription: document_subscription,
+            _reload_subscription: reload_subscription,
             _vault_subscription: vault_subscription,
             _search_subscription: search_subscription,
             _focus_subscription: focus_subscription,
@@ -1259,6 +1269,7 @@ impl CanvasView {
             state.set_value(initial, window, cx);
             state
         });
+        crate::pairs::follow(&state, window, cx);
         let group = NEXT_EDIT_SESSION.fetch_add(1, Ordering::Relaxed);
         let id = node_id.to_string();
         let change_subscription =
@@ -1433,7 +1444,7 @@ impl CanvasView {
             ),
         });
         cx.spawn_in(window, async move |view, window| {
-            if let Ok(Ok(Some(paths))) = receiver.await {
+            if let Some(paths) = crate::file_dialog::chosen(receiver, window).await {
                 if let Some(path) = paths.into_iter().next() {
                     let _ = window.update(|window, cx| {
                         let _ = view.update(cx, |this, cx| this.add_file_path(&path, window, cx));
@@ -2206,6 +2217,11 @@ impl CanvasView {
                 .focus_handle(cx)
                 .is_focused(window)
         {
+            return;
+        }
+        // A field in a card, such as the search of a database. It passes on the
+        // keys it has no use for, and they are not for the board either.
+        if !self.focus_handle.is_focused(window) && window.has_focused_input(cx) {
             return;
         }
         if !modifiers.secondary() && !self.selected.is_empty() {

@@ -214,6 +214,8 @@ impl Workspace {
             .active_doc()
             .filter(|d| d.read(cx).path == task.path)
             .cloned();
+        // A tick leaves the caret where it was. The rest goes to the task.
+        let line = (!matches!(action, TaskAction::Complete)).then_some(task.line);
         // `Some(true)` when the note's text changed, `None` when it could not.
         let edited = doc.as_ref().and_then(|doc| {
             doc.update(cx, |doc, cx| {
@@ -256,7 +258,7 @@ impl Workspace {
             }
             self.open_tool_page(tool, window, cx);
         } else if let (Some(doc), Some(_)) = (doc, edited) {
-            self.pending_editor_focus = Some((doc, Some(task.line)));
+            self.pending_editor_focus = Some((doc, line));
             cx.notify();
         }
         if edited.is_none() {

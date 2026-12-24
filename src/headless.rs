@@ -10,10 +10,12 @@ use std::path::Path;
 
 /// The app before its first window, with `settings` as the saved ones.
 pub(crate) fn start(settings: &Settings, cx: &mut TestAppContext) {
-    // Timers, file watching and scans wake the app from their own threads.
+    // Timers and scans wake the app from their own threads.
     cx.executor().allow_parking();
     settings.save();
     cx.update(crate::install);
+    // A dialog that slides in moves away from a click on a slow machine.
+    cx.update(|cx| cx.set_reduce_motion(true));
 }
 
 /// A workspace window on `vault` with `note` in front.

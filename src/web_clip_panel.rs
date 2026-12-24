@@ -117,7 +117,7 @@ impl ClipForm {
             prompt: Some(self.language.text("Choose vault", "Velg hvelv").into()),
         });
         cx.spawn_in(window, async move |view, window| {
-            if let Ok(Ok(Some(paths))) = paths.await {
+            if let Some(paths) = crate::file_dialog::chosen(paths, window).await {
                 if let Some(root) = paths.first() {
                     let _ = window.update(|window, cx| {
                         view.update(cx, |this, cx| {

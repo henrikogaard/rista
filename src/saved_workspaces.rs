@@ -1,4 +1,6 @@
 use super::*;
+use crate::accessibility::KeyboardStopExt as _;
+use crate::editor_layout::Snapshot;
 use crate::settings::{Language, WindowSession};
 use crate::windows::in_workspace;
 use std::collections::BTreeMap;
@@ -81,6 +83,44 @@ fn prepare_workspace(
     (session, skipped)
 }
 
+/// The tabs and panes of a session, also from before there were panes.
+fn saved_layout(session: &WindowSession) -> Snapshot {
+    session.editor_session.clone().unwrap_or_else(|| {
+        let paths = session
+            .open_tabs
+            .iter()
+            .map(PathBuf::from)
+            .collect::<Vec<_>>();
+        let mode = match session.view_mode {
+            ViewMode::Live => PaneMode::Live,
+            ViewMode::Source => PaneMode::Source,
+            ViewMode::Split => PaneMode::Split,
+            ViewMode::Preview => PaneMode::Preview,
+        };
+        let active = session.active_tab.as_deref().map(Path::new);
+        EditorLayout::migrate_legacy(&paths, active, mode)
+            .0
+            .snapshot()
+    })
+}
+
+/// How many starts a saved tab waits for its file.
+const STARTS_TO_WAIT: u8 = 10;
+
+/// Saved tabs whose files were not there when their window opened. The disk is
+/// not connected, a sync service has not brought them yet, or they are gone.
+pub(super) struct WaitingTabs {
+    /// The panes as they were last written down, with the tabs that wait, and
+    /// what was open then.
+    saved: Snapshot,
+    open: Snapshot,
+    /// The folder page that was written down, and the one that was shown.
+    folder: Option<PathBuf>,
+    page: Option<PathBuf>,
+    /// The vault was gone or empty, so opening it brings them back.
+    pub(super) vault_away: bool,
+}
+
 impl Workspace {
     fn sync_workspace_catalog(&mut self, cx: &App) {
         let layouts = cx
@@ -140,11 +180,14 @@ impl Workspace {
                                 )
                             })?
                     } else {
+                        // A layout holds what is open, not what waits.
+                        let waiting = this.waiting_tabs.take();
                         this.persist_tabs(cx);
+                        this.waiting_tabs = waiting;
                         WindowSession::from_settings(0, &this.settings)
                     };
                     this.settings.workspace_layouts.insert(name, session);
-                    this.persist_settings(cx);
+                    this.persist_tabs(cx);
                     this.note_status(
                         language.text("Workspace layout saved", "Arbeidsoppsett lagret"),
                         cx,
@@ -199,7 +242,8 @@ impl Workspace {
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.show_workspace_name(None, window, cx)
                         })),
-                ),
+                )
+                .keyboard_stop(),
         );
         if names.is_empty() {
             return page.child(
@@ -278,7 +322,8 @@ impl Workspace {
                                 this.confirm_delete_workspace(name.clone(), window, cx)
                             },
                         )),
-                    ),
+                    )
+                    .keyboard_stop(),
             );
         }
         page
@@ -368,7 +413,7 @@ impl Workspace {
             return;
         }
         if self.save_all(cx).is_err() {
-            self.note_problem(
+            self.note_unsaved(
                 self.tr(
                     "Could not save before switching layouts. Your changes are still open.",
                     "Kunne ikke lagre før bytte av oppsett. Endringene dine er fortsatt åpne.",
@@ -389,28 +434,7 @@ impl Workspace {
                 }
             })
         });
-        if session.editor_session.is_none() {
-            let paths = session
-                .open_tabs
-                .iter()
-                .map(PathBuf::from)
-                .collect::<Vec<_>>();
-            let mode = match session.view_mode {
-                ViewMode::Live => PaneMode::Live,
-                ViewMode::Source => PaneMode::Source,
-                ViewMode::Split => PaneMode::Split,
-                ViewMode::Preview => PaneMode::Preview,
-            };
-            session.editor_session = Some(
-                EditorLayout::migrate_legacy(
-                    &paths,
-                    session.active_tab.as_deref().map(Path::new),
-                    mode,
-                )
-                .0
-                .snapshot(),
-            );
-        }
+        session.editor_session = Some(saved_layout(&session));
         let previous = self.settings.clone();
         self.restoring_session = true;
         crate::windows::apply_session(&mut self.settings, &session);
@@ -433,6 +457,7 @@ impl Workspace {
             }
             self.graph_dock = None;
         }
+        self.waiting_tabs = None;
         self.sync_panel_state(cx);
         self.folder = None;
         self.graph = None;
@@ -471,17 +496,7 @@ impl Workspace {
                 self.open_document_new_tab(path.clone(), window, cx);
             }
         }
-        self.restore_editor_session(
-            session.editor_session.clone(),
-            session.active_tab.as_deref().map(Path::new),
-            match session.view_mode {
-                ViewMode::Live => PaneMode::Live,
-                ViewMode::Source => PaneMode::Source,
-                ViewMode::Split => PaneMode::Split,
-                ViewMode::Preview => PaneMode::Preview,
-            },
-            cx,
-        );
+        self.restore_editor_session(session.editor_session.clone(), PaneMode::Live, cx);
         skipped |= self.docs.len() < paths.len();
         for doc in &mut self.docs {
             doc.preview = false;
@@ -509,6 +524,96 @@ impl Workspace {
             },
             cx,
         );
+    }
+
+    /// Opens the tabs of a saved window whose files are there. The others wait
+    /// for the next `start`, or for their vault. A message comes the first time
+    /// one is missing.
+    pub(super) fn restore_tabs(
+        &mut self,
+        session: &WindowSession,
+        start: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut saved = saved_layout(session);
+        let mut there = Vec::new();
+        let mut newly_missing = false;
+        for (token, path) in &mut saved.paths {
+            let found = path.canonicalize().ok();
+            // One that is not downloaded yet is not there either.
+            if let Some(file) = found.filter(|file| crate::external_file::state(file).is_none()) {
+                saved.waited.remove(token);
+                there.push(file.clone());
+                *path = file;
+                continue;
+            }
+            let first = !saved.waited.contains_key(token);
+            *saved.waited.entry(*token).or_default() += u8::from(start);
+            newly_missing |= first && !self.pending_download(path, cx);
+        }
+        saved.waited.retain(|_, starts| *starts < STARTS_TO_WAIT);
+        self.restoring_session = true;
+        for path in there {
+            self.open_document_new_tab(path, window, cx);
+        }
+        if let Some(folder) = session.active_folder.clone().filter(|path| path.is_dir()) {
+            self.open_folder_page(folder, window, cx);
+        }
+        self.restore_editor_session(Some(saved.clone()), PaneMode::Live, cx);
+        self.restoring_session = false;
+        // A new tab never gets the number of one that waits.
+        self.layout.reserve(&saved);
+        let page = self.folder.as_ref().filter(|page| page.tool.is_none());
+        self.waiting_tabs = Some(WaitingTabs {
+            open: self.layout.snapshot(),
+            saved,
+            folder: session.active_folder.clone(),
+            page: page.map(|page| page.path.clone()),
+            vault_away: self.vault.read(cx).notes.is_empty(),
+        });
+        self.persist_tabs(cx);
+        if newly_missing {
+            self.note_problem(
+                self.tr(
+                    "A saved editor tab could not be restored because its file is missing.",
+                    "En lagret redigeringsfane kunne ikke gjenopprettes fordi filen mangler.",
+                ),
+                cx,
+            );
+        }
+    }
+
+    /// The open tabs and those that wait, in their panes.
+    pub(super) fn layout_to_save(&self) -> Snapshot {
+        match &self.waiting_tabs {
+            Some(waiting) => self.layout.snapshot_with(&waiting.saved, &waiting.open),
+            None => self.layout.snapshot(),
+        }
+    }
+
+    /// Adds the tabs that wait to what is written down about the open ones.
+    pub(super) fn keep_waiting_tabs(&mut self) {
+        let saved = self.layout_to_save();
+        if saved.waited.is_empty() {
+            self.waiting_tabs = None;
+        }
+        let Some(waiting) = &mut self.waiting_tabs else {
+            return;
+        };
+        let open = self.layout.snapshot();
+        let settings = &mut self.settings;
+        let front = |layout: &Snapshot| layout.front().map(Path::to_path_buf);
+        if settings.active_folder != waiting.page || front(&open) != front(&waiting.open) {
+            waiting.page = settings.active_folder.take();
+            waiting.folder = waiting.page.clone();
+        }
+        let shown = |path: &Path| path.display().to_string();
+        settings.active_folder = waiting.folder.clone();
+        settings.open_tabs = saved.files().map(shown).collect();
+        settings.active_tab = saved.front().map(shown);
+        settings.editor_session = Some(saved.clone());
+        (waiting.saved, waiting.open) = (saved, open);
     }
 
     pub(super) fn saved_dock_height(&self, name: &str) -> Option<Pixels> {

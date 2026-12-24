@@ -355,9 +355,11 @@ impl Workspace {
                         this.open_document(target.clone(), window, cx);
                         if let (Some(line), Some(doc)) = (
                             line,
-                            this.active_doc().filter(|d| d.read(cx).path == target),
+                            this.active_doc()
+                                .filter(|d| d.read(cx).path == target)
+                                .cloned(),
                         ) {
-                            doc.update(cx, |doc, cx| doc.jump_to_line(line, window, cx));
+                            this.go_to_line(&doc, line, window, cx);
                         }
                     })),
             );

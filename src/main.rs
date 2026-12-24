@@ -35,6 +35,7 @@ mod explorer;
 mod export;
 mod extensions;
 mod external_file;
+mod file_dialog;
 mod file_preview;
 mod folder;
 mod graph;
@@ -49,6 +50,7 @@ mod inbox;
 mod line_ends;
 mod link_health;
 mod live_editor;
+mod markdown_tree;
 mod math;
 mod media;
 mod menus;
@@ -56,6 +58,7 @@ mod mermaid;
 mod native_path;
 mod note_composer;
 mod note_icons;
+mod pairs;
 mod panel_layout;
 mod pdf;
 mod pdf_backend;
@@ -102,6 +105,15 @@ use gpui_kit::*;
 
 fn install_style_snippet_runtime(cx: &mut App) {
     let directory = style_snippets::snippets_dir();
+    // Every test starts the app, and what watches the folder stays for as long
+    // as the process. Linux allows fewer than a run needs, so a test reads the
+    // folder once, before its first window.
+    if cfg!(test) {
+        let _ = std::fs::create_dir_all(&directory);
+        let snapshot = style_snippets::scan(&directory);
+        cx.set_global(style_snippets::StyleSnippetCatalog::new(snapshot));
+        return;
+    }
     let parent = directory.parent().unwrap_or(&directory).to_path_buf();
     let (tx, rx) = smol::channel::bounded::<style_snippets::ReloadRequest>(1);
     let queue = style_snippets::StyleSnippetReloadQueue::new(tx);
@@ -287,6 +299,7 @@ fn show_startup_error(message: &str) {
 fn install(cx: &mut App) {
     theme::register_window_theme(cx);
     gpui_kit::init(cx);
+    pairs::install(cx);
     pdf::init(cx);
     theme::install_themes(cx);
     #[cfg(feature = "perf-probe")]
@@ -700,6 +713,10 @@ pub(crate) fn internal_keymap() -> Vec<KeyBinding> {
         KeyBinding::new("enter", OpenTreeEntry, Some("Tree")),
         KeyBinding::new("f2", RenameTreeEntry, Some("Tree")),
         KeyBinding::new("escape", FocusEditor, Some("Tree")),
+        // Tab would reach a button, and the next space press it.
+        KeyBinding::new("tab", NoAction {}, Some("RistaResting")),
+        KeyBinding::new("shift-tab", NoAction {}, Some("RistaResting")),
+        KeyBinding::new("escape", FocusEditor, Some("RistaResting")),
         KeyBinding::new(
             "escape",
             gpui_kit::base::actions::Cancel,
@@ -713,8 +730,8 @@ pub(crate) fn internal_keymap() -> Vec<KeyBinding> {
         KeyBinding::new(redo_key, input::Redo, Some("RistaLiveBlock")),
         KeyBinding::new(undo_key, input::Undo, Some("Rista")),
         KeyBinding::new(redo_key, input::Redo, Some("Rista")),
-        // Auto-pairs — "RistaEditor" scopes them to the document
-        // editor so search/dialog inputs still type the plain characters.
+        // "RistaEditor" scopes these to the document editor, so that
+        // search/dialog inputs still type the plain characters.
         KeyBinding::new("(", PairInsert { pair: "()" }, Some("RistaEditor")),
         KeyBinding::new("[", PairInsert { pair: "[]" }, Some("RistaEditor")),
         KeyBinding::new("{", PairInsert { pair: "{}" }, Some("RistaEditor")),
@@ -725,9 +742,9 @@ pub(crate) fn internal_keymap() -> Vec<KeyBinding> {
         KeyBinding::new("=", PairInsert { pair: "==" }, Some("RistaEditor")),
         KeyBinding::new("%", PairInsert { pair: "%%" }, Some("RistaEditor")),
         KeyBinding::new("$", PairInsert { pair: "$$" }, Some("RistaEditor")),
-        KeyBinding::new(")", PairClose { pair: "()" }, Some("RistaEditor")),
-        KeyBinding::new("]", PairClose { pair: "[]" }, Some("RistaEditor")),
-        KeyBinding::new("}", PairClose { pair: "{}" }, Some("RistaEditor")),
+        KeyBinding::new(")", PairInsert { pair: "()" }, Some("RistaEditor")),
+        KeyBinding::new("]", PairInsert { pair: "[]" }, Some("RistaEditor")),
+        KeyBinding::new("}", PairInsert { pair: "{}" }, Some("RistaEditor")),
     ];
     if !cfg!(target_os = "macos") {
         for ctx in [

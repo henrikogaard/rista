@@ -1,7 +1,7 @@
 //! Search and navigation are local to the settings window. Entries only
 //! identify destinations, so finding a shortcut never dispatches its command.
 use super::*;
-use crate::accessibility::ActionExt;
+use crate::accessibility::{ActionExt, KeyboardScroll, KeyboardStopExt as _};
 use crate::actions::{CloseTab, OpenSettings};
 use crate::windows::leave_settings;
 use gpui_kit::assets::IconName;
@@ -9,8 +9,11 @@ use gpui_kit::base::actions::Cancel;
 use gpui_kit::component::input::{Enter, MoveDown, MoveUp};
 use gpui_kit::component::{Icon, TitleBar};
 
-/// Width of the category column.
+/// Width of the category column at the ordinary interface size. It grows with
+/// the text, but leaves a small window two thirds for the page. A name that
+/// has no room for one line there takes two.
 const CATEGORIES: f32 = 200.;
+const CATEGORIES_SHARE: f32 = 0.32;
 
 pub(super) struct Navigation {
     pub search: Entity<InputState>,
@@ -22,8 +25,9 @@ pub(super) struct Navigation {
     query: String,
     pub(super) results: Vec<Target>,
     pub(super) selected: usize,
-    pub(super) scroll: ScrollHandle,
-    results_scroll: ScrollHandle,
+    pub(super) scroll: KeyboardScroll,
+    results_scroll: KeyboardScroll,
+    categories_scroll: KeyboardScroll,
     focus_control: bool,
     /// Marks where the page begins in tab order.
     pub(super) pane: FocusHandle,
@@ -38,8 +42,9 @@ impl Navigation {
             query: String::new(),
             results: Vec::new(),
             selected: 0,
-            scroll: ScrollHandle::new(),
-            results_scroll: ScrollHandle::new(),
+            scroll: Default::default(),
+            results_scroll: Default::default(),
+            categories_scroll: Default::default(),
             focus_control: false,
             pane,
         }
@@ -76,6 +81,7 @@ fn scope_tabs(language: Language, name: &str, show_app: bool, cx: &App) -> TabBa
         .selected_index(usize::from(show_app))
         .children([vault, app].into_iter().enumerate().map(|(ix, label)| {
             Tab::new()
+                .debug_selector(|| format!("choice:{label}"))
                 .label(label)
                 .aria_label(if ix == 0 {
                     format!("{vault} · {name}")
@@ -84,7 +90,7 @@ fn scope_tabs(language: Language, name: &str, show_app: bool, cx: &App) -> TabBa
                 })
                 .tab_index(0)
                 .when(ix == usize::from(show_app), |tab| tab.font_semibold())
-                .focus_visible(move |style| style.border_2().border_color(ring))
+                .focus_visible(segment_ring(ring))
         }))
 }
 
@@ -371,8 +377,9 @@ impl SettingsView {
             let categories = self.categories();
             let current = self.nav.page.map_or(self.nav.last, Target::category);
             let at = categories.iter().position(|&c| c == current).unwrap_or(0) as isize;
-            let next = categories[(at + delta).rem_euclid(categories.len() as isize) as usize];
-            self.show(Target::Category(next), window, cx);
+            let next = (at + delta).rem_euclid(categories.len() as isize) as usize;
+            self.show(Target::Category(categories[next]), window, cx);
+            self.nav.categories_scroll.scroll_to_item(next);
             return;
         }
         if self.nav.page.is_some() {
@@ -495,7 +502,7 @@ impl SettingsView {
                             {
                                 group
                             }
-                            _ => return row.into_any_element(),
+                            _ => return row.keyboard_stop(),
                         };
                         v_flex()
                             .flex_shrink_0()
@@ -511,9 +518,10 @@ impl SettingsView {
                                     .font_semibold(),
                             )
                             .child(row)
-                            .into_any_element()
+                            .keyboard_stop()
                     }),
             )
+            .follows_keyboard(&self.nav.results_scroll)
     }
 
     /// Which values the page edits. A window without a vault has one answer.
@@ -527,7 +535,8 @@ impl SettingsView {
                 .text_color(cx.theme().muted_foreground)
                 .child(text)
         };
-        let bar = h_flex().flex_none().min_w_0().ml_auto().gap_2();
+        // The name gives way, never the choice beside it.
+        let bar = h_flex().min_w_0().ml_auto().gap_2();
         let Some(root) = &self.settings_cache.last_vault else {
             return bar.child(caption(app.into()));
         };
@@ -542,11 +551,11 @@ impl SettingsView {
         } else {
             name.to_string()
         };
-        bar.child(caption(target).max_w(px(180.))).child(
-            scope_tabs(language, &name, self.app_defaults, cx).on_click(
-                cx.listener(|this, &ix: &usize, window, cx| this.choose_scope(ix == 1, window, cx)),
-            ),
-        )
+        let tabs = scope_tabs(language, &name, self.app_defaults, cx).on_click(
+            cx.listener(|this, &ix: &usize, window, cx| this.choose_scope(ix == 1, window, cx)),
+        );
+        bar.child(caption(target).max_w(px(180.)))
+            .child(div().flex_none().child(tabs))
     }
 
     /// The window is about to go, by any of its own controls.
@@ -597,13 +606,24 @@ impl SettingsView {
     }
 
     /// The left column: search on top, then every category.
-    fn sidebar(&self, language: Language, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sidebar(
+        &self,
+        language: Language,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let colors = cx.theme().colors;
+        // The focus ring has its room from the start, so a name never wraps
+        // differently when the keyboard reaches it.
+        let inset = window.rem_size() * 0.5 - px(2.);
         let metrics = crate::workspace_design::Metrics::get(cx);
         let current = self.nav.page.map(Target::category);
         let radius = cx.theme().radius;
         v_flex()
-            .w(px(CATEGORIES))
+            .debug_selector(|| "settings-sidebar".into())
+            .w(rems(CATEGORIES / 13.))
+            .min_w(px(CATEGORIES))
+            .max_w(relative(CATEGORIES_SHARE))
             .flex_none()
             .h_full()
             .bg(colors.sidebar)
@@ -632,9 +652,11 @@ impl SettingsView {
             .child(
                 v_flex()
                     .id("settings-categories")
+                    .debug_selector(|| "settings-categories".into())
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.nav.categories_scroll)
                     .px_2()
                     .gap_0p5()
                     .children(
@@ -649,10 +671,12 @@ impl SettingsView {
                                     .named_action(name, colors.ring)
                                     .aria_selected(selected)
                                     .w_full()
-                                    .h(metrics.row)
+                                    .min_h(metrics.row)
                                     .flex_shrink_0()
                                     .cursor_pointer()
-                                    .px_2()
+                                    .border_2()
+                                    .border_color(transparent_black())
+                                    .px(inset)
                                     .gap_2()
                                     .rounded(radius)
                                     .text_label()
@@ -667,17 +691,30 @@ impl SettingsView {
                                                 .text_color(colors.foreground)
                                         })
                                     })
-                                    .child(Icon::new(category_icon(category)).size_3p5())
-                                    .child(div().flex_1().min_w_0().truncate().child(name))
+                                    .child(
+                                        Icon::new(category_icon(category)).size_3p5().flex_none(),
+                                    )
+                                    .child(
+                                        div()
+                                            .debug_selector(|| format!("category:{name}"))
+                                            .flex_1()
+                                            .min_w_0()
+                                            .line_height(relative(1.25))
+                                            .child(name),
+                                    )
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.clear_search(window, cx);
                                         this.navigate(Some(Target::Category(category)), window, cx);
                                     }))
+                                    .keyboard_stop()
                             }),
-                    ),
+                    )
+                    .follows_keyboard(&self.nav.categories_scroll),
             )
             .child(
                 div()
+                    .debug_selector(|| "settings-saved".into())
+                    .flex_none()
                     .px_4()
                     .py_2()
                     .text_caption()
@@ -960,7 +997,7 @@ impl Render for SettingsView {
                     .flex_1()
                     .min_h_0()
                     .items_start()
-                    .child(self.sidebar(language, cx))
+                    .child(self.sidebar(language, window, cx))
                     .child(pane),
             )
             .children(problem)

@@ -15,7 +15,7 @@ impl SettingsView {
                 .checked(layout.show_developer_tools)
                 .on_click(cx.listener(|this, checked, window, cx| {
                     this.update_setting(cx, |s| s.toolbar_layout.show_developer_tools = *checked, window);
-                }))))
+                })).ring_outside()))
             .child(div().text_caption().text_color(cx.theme().muted_foreground).child(language.text(
                 "Hiding Agent, Terminal and Tools also disables their shortcuts. Running sessions stay open.",
                 "Når du skjuler Agent, Terminal og Verktøy, slås også snarveiene av. Aktive økter fortsetter.",
@@ -28,7 +28,7 @@ impl SettingsView {
                         s.toolbar_layout = ToolbarLayout::default();
                         s.toolbar_layout.show_developer_tools = show;
                     }, window);
-                })));
+                })).keyboard_stop());
         for bar in Bar::ALL {
             rows = rows.child(
                 ui.section(bar.label(language), cx)
@@ -140,7 +140,8 @@ impl SettingsView {
                                         |s| s.toolbar_layout.set_pinned(tool, *checked),
                                         window,
                                     );
-                                })),
+                                }))
+                                .ring_outside(),
                         ),
                     )
                     .min_h(ui.target)

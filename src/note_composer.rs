@@ -745,7 +745,7 @@ pub fn parse(text: &str) -> Result<Node, ComposeError> {
     options.constructs.frontmatter = true;
     options.constructs.math_flow = true;
     options.constructs.math_text = true;
-    markdown::to_mdast(text, &options).map_err(|_| ComposeError::InvalidMarkdown)
+    crate::markdown_tree::to_mdast(text, &options).map_err(|_| ComposeError::InvalidMarkdown)
 }
 
 pub fn heading_section(
@@ -843,6 +843,12 @@ fn heading_keys(text: &str) -> Vec<String> {
 }
 
 fn block_ids(text: &str) -> Result<Vec<String>, ComposeError> {
+    // Without code and formulas. `$$ ^id` is no end of one for the parser.
+    let lines: Vec<&str> = text.lines().collect();
+    let literal = crate::document::literal_lines(&lines);
+    let kept = lines.into_iter().zip(literal);
+    let kept = kept.filter_map(|(line, literal)| literal.is_none().then_some(line));
+    let text = &kept.collect::<Vec<_>>().join("\n").replace("$$", "$");
     let root = parse(text)?;
     let mut ids = Vec::new();
     fn collect(node: &Node, text: &str, ids: &mut Vec<String>) {
@@ -861,15 +867,8 @@ fn block_ids(text: &str) -> Result<Vec<String>, ComposeError> {
                 let end = position.end.offset.min(text.len());
                 if start <= end && text.is_char_boundary(start) && text.is_char_boundary(end) {
                     for line in text[start..end].lines() {
-                        if let Some((_, id)) = line.trim().rsplit_once('^') {
-                            let id = id.trim();
-                            if !id.is_empty()
-                                && id
-                                    .chars()
-                                    .all(|ch| ch.is_alphanumeric() || ch == '-' || ch == '_')
-                            {
-                                ids.push(id.to_lowercase());
-                            }
+                        if let Some(id) = crate::document::trailing_block_id(line) {
+                            ids.push(id.to_lowercase());
                         }
                     }
                 }
@@ -1092,6 +1091,22 @@ mod tests {
             merge_text(target, "Paragraph ^BLOCK-A\n", MergeOrder::Append),
             Err(ComposeError::AnchorConflict)
         );
+        // A sign in the text or in a formula is no block id.
+        assert!(merge_text("Area r^2\n", "Side (a)^2\n", MergeOrder::Append).is_ok());
+        let formula = |name: &str| format!("> $$\n> {name} ^2\n> $$\n");
+        assert!(merge_text(&formula("x"), &formula("y"), MergeOrder::Append).is_ok());
+        // The id of a formula is one, and so is what comes after it or after code.
+        for source in [
+            "$$\nx\n$$ ^block-a\n",
+            "$$\nx\n$$ ^one\n\nText ^block-a\n",
+            "```\n> ```\n```\n\nText ^block-a\n",
+            "- ``` x\n\nText ^block-a\n",
+        ] {
+            assert_eq!(
+                merge_text(target, source, MergeOrder::Append),
+                Err(ComposeError::AnchorConflict)
+            );
+        }
         let links = "# Source\n\n[a][ref]\n\n[ref]: first.md\n";
         let conflicting_links = "# Target\n\n[b][ref]\n\n[ref]: second.md\n";
         assert_eq!(

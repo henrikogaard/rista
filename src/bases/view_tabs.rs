@@ -1,73 +1,187 @@
-//! The view tabs of a database in a narrow pane: the tabs that fit stay in
-//! the strip, the rest go under a menu beside it.
+//! The toolbar of a database in a narrow pane: the tabs that fit stay in the
+//! strip and the rest go under a menu beside it. The search field and its
+//! buttons get a line of their own when there is no room beside the tabs.
 
 use super::*;
 
-/// The room between two tabs.
-const GAP: f32 = 4.;
-/// The room the menu of the remaining views takes.
-const MORE: f32 = 64.;
+/// The room between two tabs, and before the buttons after them, in rem.
+const GAP: f32 = 0.25;
+/// The room around the search field and between its buttons, in rem.
+const TOOL_GAP: f32 = 0.5;
+/// The search field makes room for a tab this wide, in rem. A wider one is
+/// cut beside it.
+const WIDE_TAB: f32 = 12.;
+/// The least of a tab that still tells which view it is, in rem.
+const LEAST_TAB: f32 = 5.;
+/// How wide the search field is, in pixels.
+pub(super) const SEARCH: f32 = 150.;
 
-/// How wide a tab is drawn: its icon, its name and the padding around them.
-/// A little generous, so a tab is never cut off by a narrow letter count.
-pub(super) fn tab_width(name: &str) -> f32 {
-    28. + 5.6 * name.chars().count() as f32
+/// The words on the toolbar's buttons.
+pub(super) struct Words {
+    pub add: &'static str,
+    pub filter: &'static str,
+    pub note: &'static str,
 }
 
-/// The room the strip has in a toolbar `width` wide, beside the search
-/// field, the buttons right of it and the button that adds a view.
-pub(super) fn strip_room(width: f32, filter: bool, add_view: bool) -> f32 {
-    if width <= 0. {
-        // Not measured yet: every tab shows.
-        return f32::INFINITY;
+impl Words {
+    pub(super) fn new(lang: Language) -> Self {
+        Self {
+            add: lang.text("View", "Visning"),
+            filter: lang.text("Filter", "Filtrer"),
+            note: lang.text("New note", "Nytt notat"),
+        }
     }
-    // The longer of the two languages' labels.
-    let tools = 150. + 8. + 84. + if filter { 66. } else { 0. };
-    let add = if add_view { 66. } else { 0. };
-    width - 24. - 8. - tools - add
 }
 
-/// The tabs that stay in the strip: all of them when they fit, otherwise
-/// the view on show and as many of the first ones as fit beside it.
-pub(super) fn tabs_in_strip(widths: &[f32], selected: usize, room: f32) -> Vec<usize> {
-    let all = widths.iter().sum::<f32>() + GAP * widths.len().saturating_sub(1) as f32;
-    if all <= room {
-        return (0..widths.len()).collect();
-    }
-    let mut left = room - MORE - widths.get(selected).copied().unwrap_or(0.);
-    let mut shown = Vec::new();
-    for (ix, width) in widths.iter().enumerate() {
-        if ix == selected {
-            continue;
+/// How wide the parts of the toolbar are drawn, in pixels. The text is
+/// measured, since the same words are wider in another font.
+pub(super) struct Widths {
+    pub rem: f32,
+    pub tabs: Vec<f32>,
+    /// The menu of the views without a tab, with the gap before it.
+    pub more: f32,
+    /// The button that adds a view, with the gap before it. Nothing in an
+    /// embedded view.
+    pub add: f32,
+    pub note: f32,
+    /// The search field and its buttons, with the gap before them.
+    pub tools: f32,
+}
+
+/// What a toolbar has room for.
+#[derive(Debug, PartialEq)]
+pub(super) struct Fit {
+    /// The views with a tab.
+    pub tabs: Vec<usize>,
+    /// The search field and its buttons are on a line of their own.
+    pub own_line: bool,
+    /// The buttons show their icons only.
+    pub icons: bool,
+}
+
+impl Widths {
+    pub(super) fn measure(
+        names: &[String],
+        add: bool,
+        filter: bool,
+        lang: Language,
+        window: &Window,
+    ) -> Self {
+        let rem = f32::from(window.rem_size());
+        let style = window.text_style();
+        // An icon, a gap and the text, with padding at both ends. The pixel
+        // is for rounding, so a name that fits is never cut.
+        let part = |text: &str, size: f32| {
+            let text = SharedString::from(text.replace('\n', " "));
+            let run = style.to_run(text.len());
+            let line = window
+                .text_system()
+                .shape_line(text, px(size * rem), &[run], None);
+            f32::from(line.width) + (0.5 + 0.875 + 0.25 + 0.5) * rem + 1.
+        };
+        let button = |text: &str| part(text, 0.875);
+        let words = Words::new(lang);
+        let note = button(words.note);
+        let filter = if filter {
+            button(words.filter) + TOOL_GAP * rem
+        } else {
+            0.
+        };
+        Self {
+            rem,
+            // `text_caption`.
+            tabs: names.iter().map(|name| part(name, 11. / 13.)).collect(),
+            more: button(&more_label(names.len(), lang)) + GAP * rem,
+            add: if add {
+                button(words.add) + GAP * rem
+            } else {
+                0.
+            },
+            note,
+            tools: SEARCH + filter + note + 2. * TOOL_GAP * rem,
         }
-        if left < width + GAP {
-            break;
+    }
+
+    /// What a toolbar `width` wide has room for. The tabs come first, so the
+    /// search field moves before a name is cut.
+    pub(super) fn fit(&self, width: f32, selected: usize) -> Fit {
+        if width <= 0. {
+            // Not measured yet: every tab shows.
+            return Fit {
+                tabs: (0..self.tabs.len()).collect(),
+                own_line: false,
+                icons: false,
+            };
         }
-        left -= width + GAP;
-        shown.push(ix);
+        // `px_3` at both ends.
+        let line = width - 1.5 * self.rem;
+        let beside = line - self.add - self.tools;
+        let more = if self.tabs.len() > 1 { self.more } else { 0. };
+        let widest = self.tabs.iter().copied().fold(0., f32::max);
+        // The same for every view, so choosing one does not move the search.
+        let own_line = self.all_tabs() > beside && widest.min(WIDE_TAB * self.rem) + more > beside;
+        let least = widest.min(LEAST_TAB * self.rem) + more + self.add;
+        Fit {
+            tabs: self.tabs_in(if own_line { line - self.add } else { beside }, selected),
+            own_line,
+            icons: line < least.max(self.note),
+        }
     }
-    if selected < widths.len() {
-        shown.push(selected);
+
+    /// All tabs side by side.
+    fn all_tabs(&self) -> f32 {
+        let gap = GAP * self.rem;
+        self.tabs.iter().map(|tab| tab + gap).sum::<f32>() - gap
     }
-    shown.sort_unstable();
-    shown
+
+    /// The tabs that stay in a strip with this room: all of them when they
+    /// fit, otherwise the view on show and as many of the first ones as fit
+    /// beside it.
+    fn tabs_in(&self, room: f32, selected: usize) -> Vec<usize> {
+        if self.all_tabs() <= room {
+            return (0..self.tabs.len()).collect();
+        }
+        let gap = GAP * self.rem;
+        let mut left = room - self.more - self.tabs.get(selected).copied().unwrap_or(0.);
+        let mut shown = Vec::new();
+        for (ix, width) in self.tabs.iter().enumerate() {
+            if ix == selected {
+                continue;
+            }
+            if left < width + gap {
+                break;
+            }
+            left -= width + gap;
+            shown.push(ix);
+        }
+        if selected < self.tabs.len() {
+            shown.push(selected);
+        }
+        shown.sort_unstable();
+        shown
+    }
+}
+
+fn more_label(hidden: usize, lang: Language) -> String {
+    lang.pick(format!("{hidden} more"), format!("{hidden} til"))
 }
 
 /// The menu of the views that did not fit in the strip.
 pub(super) fn more_views(
     this: &Entity<BaseView>,
     hidden: Vec<(usize, String, Option<String>)>,
+    icons: bool,
     lang: Language,
 ) -> impl IntoElement {
     let this = this.clone();
+    let label = more_label(hidden.len(), lang);
     Button::new("base-more-views")
         .ghost()
         .small()
         .icon(assets::IconName::ChevronDown)
-        .label(lang.pick(
-            format!("{} more", hidden.len()),
-            format!("{} til", hidden.len()),
-        ))
+        .accessibility_label(label.clone())
+        .when(!icons, |button| button.label(label))
+        .debug_selector(|| "base-more-views".into())
         .tooltip(lang.text("More views", "Flere visninger"))
         .dropdown_menu(move |menu, _, _| {
             hidden.iter().fold(menu, |menu, (ix, name, kind)| {
@@ -86,35 +200,55 @@ pub(super) fn more_views(
 #[cfg(test)]
 mod tests {
     // Not `super::*`: the GPUI glob import there shadows `#[test]`.
-    use super::{strip_room, tab_width, tabs_in_strip};
+    use super::{Fit, Widths};
+
+    /// Four pixels between two tabs, and a menu that takes 64 with its gap.
+    fn widths(tabs: &[f32]) -> Widths {
+        Widths {
+            rem: 16.,
+            tabs: tabs.to_vec(),
+            more: 64.,
+            add: 66.,
+            note: 80.,
+            tools: 310.,
+        }
+    }
 
     #[test]
     fn every_tab_shows_when_there_is_room_or_no_measure_yet() {
-        let widths = [60., 70., 80.];
-        assert_eq!(tabs_in_strip(&widths, 0, 218.), [0, 1, 2]);
-        assert_eq!(
-            tabs_in_strip(&widths, 2, strip_room(0., true, true)),
-            [0, 1, 2]
-        );
-        assert!(tabs_in_strip(&[], 0, 10.).is_empty());
+        let bar = widths(&[60., 70., 80.]);
+        assert_eq!(bar.tabs_in(218., 0), [0, 1, 2]);
+        assert_eq!(bar.fit(0., 2).tabs, [0, 1, 2]);
+        assert!(widths(&[]).tabs_in(10., 0).is_empty());
     }
 
     #[test]
     fn a_narrow_strip_keeps_the_first_tabs_and_the_view_on_show() {
-        let widths = [60., 70., 80., 90., 100.];
+        let bar = widths(&[60., 70., 80., 90., 100.]);
         // The menu takes its room first.
-        assert_eq!(tabs_in_strip(&widths, 0, 230.), [0, 1]);
+        assert_eq!(bar.tabs_in(230., 0), [0, 1]);
         // The view on show stays, in its place among the others.
-        assert_eq!(tabs_in_strip(&widths, 3, 230.), [0, 3]);
-        assert_eq!(tabs_in_strip(&widths, 4, 380.), [0, 1, 4]);
+        assert_eq!(bar.tabs_in(230., 3), [0, 3]);
+        assert_eq!(bar.tabs_in(380., 4), [0, 1, 4]);
         // With no room for anything else it still shows.
-        assert_eq!(tabs_in_strip(&widths, 2, 40.), [2]);
+        assert_eq!(bar.tabs_in(40., 2), [2]);
     }
 
     #[test]
-    fn the_strip_gets_what_the_tools_leave() {
-        assert_eq!(strip_room(1000., true, true), 1000. - 24. - 8. - 308. - 66.);
-        assert_eq!(strip_room(1000., false, false), 1000. - 24. - 8. - 242.);
-        assert!(tab_width("Calendar") > tab_width("All"));
+    fn the_search_moves_before_a_name_is_cut_and_the_words_go_last() {
+        let bar = widths(&[60., 70., 80.]);
+        let fit = |width| bar.fit(width, 2);
+        let wide = |tabs: &[usize], own_line, icons| Fit {
+            tabs: tabs.to_vec(),
+            own_line,
+            icons,
+        };
+        // The edges take 24, the search and its buttons 310, the button 66.
+        assert_eq!(fit(618.), wide(&[0, 1, 2], false, false));
+        assert_eq!(fit(617.), wide(&[0, 2], false, false));
+        assert_eq!(fit(544.), wide(&[2], false, false));
+        assert_eq!(fit(543.), wide(&[0, 1, 2], true, false));
+        assert_eq!(fit(234.), wide(&[2], true, false));
+        assert_eq!(fit(233.), wide(&[2], true, true));
     }
 }

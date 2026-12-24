@@ -1,6 +1,6 @@
 //! One frame for every dialog, so they share a surface, a padding, three
 //! widths, a heading, a way out and a pair of buttons.
-use crate::accessibility::{ActionExt, IconButtonExt};
+use crate::accessibility::{ActionExt, IconButtonExt, SwitchExt as _};
 use crate::settings::Language;
 use crate::workspace_design::Metrics;
 use gpui_kit::assets::IconName;
@@ -192,6 +192,20 @@ pub(crate) fn dialog_footer_enabled(
     enabled: bool,
 ) -> DialogFooter {
     footer_then(cancel, action, confirm, enabled, Rc::new(|_, _| {}))
+}
+
+/// Enter closes the dialog as its main button does. When the kit closes it, it
+/// hands the keyboard back a moment later, and takes it from the note that got
+/// it from `confirm`.
+pub(crate) fn enter_confirms(
+    confirm: DialogConfirm,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) -> bool {
+    move |event, window, cx| {
+        if confirm(event, window, cx) {
+            window.close_dialog(cx);
+        }
+        false
+    }
 }
 
 /// What a dialog still has to do once it is gone, such as putting the
@@ -536,7 +550,8 @@ pub(crate) fn switch_row(
                 .checked(on)
                 .disabled(!enabled)
                 .accessibility_label(name)
-                .on_click(change),
+                .on_click(change)
+                .ring_outside(),
         )
 }
 

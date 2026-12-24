@@ -119,7 +119,12 @@ codegen-units = 1
 [profile.dev.package."*"]
 opt-level = 2
 
-# Inline `<mark>` highlights in Markdown previews (colored highlights).
-# Pinned to longbridge/gpui-kit#3425 until it ships in a release.
+# Inline `<mark>` highlights in Markdown previews (colored highlights), pinned
+# to longbridge/gpui-kit#3425 until it ships in a release, and
+# `set_line_break`, for Enter and paste in a note with CRLF line endings. A text
+# the Markdown parser panics on is an error in its text view.
 [patch.crates-io]
-gpui-base = { git = "https://github.com/henrikogaard/gpui-kit", rev = "b470bda9fdff7fcb242a10fe38455562f2fc5b41" }
+gpui-base = { git = "https://github.com/henrikogaard/gpui-kit", rev = "05b493548dc63311b72e8c1c9b01622a97d5fe0a" }
+# `markdown` 1.0.0 with wooorm/markdown-rs#267. Without it the parser panics on
+# a list item with unclosed code above another kind of list.
+markdown = { git = "https://github.com/wooorm/markdown-rs", rev = "ccc6ed01ea1ca7b21a610cd6b6c92e3135ded15e" }

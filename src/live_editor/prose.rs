@@ -45,7 +45,8 @@ pub(super) struct Source<'a> {
 
 impl Prose {
     fn parse(body: &str, prepared: &str, style: &TextViewStyle) -> Option<Self> {
-        let Node::Root(root) = markdown::to_mdast(prepared, &markdown::ParseOptions::gfm()).ok()?
+        let Node::Root(root) =
+            crate::markdown_tree::to_mdast(prepared, &markdown::ParseOptions::gfm()).ok()?
         else {
             return None;
         };
@@ -252,6 +253,28 @@ fn footnote_marks(text: &str) -> Vec<Range<usize>> {
 fn display_math(body: &str) -> bool {
     let body = body.trim();
     body.len() > 4 && !body.contains('\n') && body.starts_with("$$") && body.ends_with("$$")
+}
+
+/// Whether a closed block shows something else than the words in `body`, such
+/// as a picture, a formula, a table or a diagram.
+pub(super) fn is_drawn(kind: &BlockKind, body: &str) -> bool {
+    let first = body.trim_start().lines().next().unwrap_or_default();
+    match kind {
+        BlockKind::Table | BlockKind::ThematicBreak => true,
+        BlockKind::Blockquote { callout: Some(_) } => true,
+        BlockKind::Code => {
+            let language = first.trim_start_matches(['`', '~']);
+            let word = language.split_whitespace().next().unwrap_or_default();
+            language.len() < first.len()
+                && matches!(
+                    word.to_lowercase().as_str(),
+                    "mermaid" | "query" | "columns" | "base" | "dataview" | "dataviewjs"
+                )
+        }
+        // Also a selection over several blocks.
+        BlockKind::Other => first.starts_with("$$") || first.starts_with('<'),
+        _ => first.starts_with("$$") || body.contains("!["),
+    }
 }
 
 #[derive(Clone, Copy)]

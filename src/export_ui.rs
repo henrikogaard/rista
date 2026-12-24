@@ -497,7 +497,7 @@ impl Workspace {
         let receiver = cx.prompt_for_new_path(dir, Some(&name));
         let language = self.settings.language;
         cx.spawn_in(window, async move |view, window| {
-            let Ok(Ok(Some(destination))) = receiver.await else {
+            let Some(destination) = crate::file_dialog::chosen(receiver, window).await else {
                 return;
             };
             if crate::file_preview::extension(&destination) != extension {

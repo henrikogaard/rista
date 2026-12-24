@@ -350,7 +350,7 @@ pub fn navigation_blocks(preview: &str, line_offsets: &[usize]) -> Navigation {
     let mut options = markdown::ParseOptions::gfm();
     options.constructs.frontmatter = true;
     let mut out = Navigation::default();
-    if let Ok(node) = markdown::to_mdast(preview, &options) {
+    if let Ok(node) = crate::markdown_tree::to_mdast(preview, &options) {
         collect(&node, &mut out.blocks);
         out.rows = node
             .children()
@@ -395,7 +395,7 @@ pub fn headings(source: &str) -> Vec<(usize, usize, String)> {
     let mut options = markdown::ParseOptions::gfm();
     options.constructs.frontmatter = true;
     let mut out = Vec::new();
-    if let Ok(node) = markdown::to_mdast(source, &options) {
+    if let Ok(node) = crate::markdown_tree::to_mdast(source, &options) {
         collect(&node, &mut out);
     }
     out
@@ -484,50 +484,38 @@ pub(crate) fn preprocess_with_images(
     image_resolver: &dyn Fn(&str) -> Option<PathBuf>,
     marks: &MarkColors,
 ) -> (String, Vec<usize>, Vec<crate::image_resize::SourceImage>) {
-    let doc_dir = doc_path
-        .parent()
-        .map(|p| p.to_path_buf())
-        .unwrap_or_default();
-    let doc_dir = doc_dir.as_path();
+    use crate::document::{literal_lines, Literal};
+    // A byte order mark is no text, and in front of properties it hides them.
+    let text = source.strip_prefix('\u{feff}').unwrap_or(source);
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let literal = literal_lines(&lines);
     let mut out = String::with_capacity(source.len() + 128);
-    let mut in_fence = false;
-    let mut fence_marker = "";
+    let ends_properties = |line: &&str| matches!(line.trim_end(), "---" | "...");
+    let has_properties = lines.iter().skip(1).any(ends_properties);
     let mut in_frontmatter = false;
     let mut in_comment = false;
     let mut in_columns = false;
     let mut line_offsets = Vec::new();
     let mut images = Vec::new();
-    let mut source_offset = 0;
+    let mut source_offset = source.len() - text.len();
 
-    for (index, line) in source.split_inclusive('\n').enumerate() {
+    for (index, line) in lines.into_iter().enumerate() {
+        let in_formula = matches!(literal[index], Some(Literal::Formula(_)));
         let line_start = source_offset;
         source_offset += line.len();
         line_offsets.push(out.len());
         let trimmed = line.trim_start();
         // YAML frontmatter is untouched — wikilinks in `banner:` etc. are data.
-        if index == 0 && trimmed.trim_end() == "---" {
-            in_frontmatter = true;
+        if index == 0 && line.trim_end() == "---" {
+            in_frontmatter = has_properties;
         }
         if in_frontmatter {
             out.push_str(line);
-            if index > 0 && (trimmed.trim_end() == "---" || trimmed.trim_end() == "...") {
-                in_frontmatter = false;
-            }
+            in_frontmatter = index == 0 || !ends_properties(&line);
             continue;
         }
         // Fenced code blocks are untouched.
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            let marker = &trimmed[..3];
-            if !in_fence {
-                in_fence = true;
-                fence_marker = marker;
-            } else if marker == fence_marker {
-                in_fence = false;
-            }
-            out.push_str(line);
-            continue;
-        }
-        if in_fence {
+        if matches!(literal[index], Some(Literal::Code(_))) {
             out.push_str(line);
             continue;
         }
@@ -549,7 +537,7 @@ pub(crate) fn preprocess_with_images(
                     line_start,
                     rewrite_line(
                         line,
-                        doc_dir,
+                        in_formula,
                         doc_path,
                         vault_root,
                         image_resolver,
@@ -568,7 +556,7 @@ pub(crate) fn preprocess_with_images(
 
         let line = rewrite_line(
             line,
-            doc_dir,
+            in_formula,
             doc_path,
             vault_root,
             image_resolver,
@@ -661,6 +649,16 @@ mod navigation_tests {
                 broken.as_str(),
                 "Can't show this picture: Low tide.png",
                 "Kan ikke vise bildet: Low tide.png",
+            ),
+            (
+                "https://a.no/x.png",
+                "Can't show this picture: https://a.no/x.png",
+                "Kan ikke vise bildet: https://a.no/x.png",
+            ),
+            (
+                "https://example.invalid/along-the-whole-coast/and-back-again/pier.png",
+                "Can't show this picture: https://example.invalid/…and-back-again/pier.png",
+                "Kan ikke vise bildet: https://example.invalid/…and-back-again/pier.png",
             ),
         ] {
             assert_eq!(super::image_problem(url, English), english);
@@ -900,6 +898,100 @@ mod navigation_tests {
     }
 
     #[test]
+    fn a_bar_in_a_table_is_no_part_of_a_name() {
+        let found = std::env::temp_dir().join("tide.png");
+        let rendered = |embed: &str| {
+            let look = |name: &str| (name == "tide.png").then(|| found.clone());
+            super::render_embed(embed, std::path::Path::new("/vault"), &look)
+        };
+        for (cell, elsewhere) in [
+            (r"tide.png\|60", "tide.png|60"),
+            (r"tide.png\|The pier\|60x20", "tide.png|The pier|60x20"),
+            (r"gone.png\|60", "gone.png|60"),
+        ] {
+            assert_eq!(rendered(cell), rendered(elsewhere), "{cell}");
+        }
+        // The bar stays in the address of a note, where the table reads it.
+        assert_eq!(rendered(r"Plan\|200"), r"![](<transclude:Plan\|200>)");
+    }
+
+    /// The link reads the name of the file and holds its address, whatever is
+    /// in the name and whatever comes after it on the line.
+    #[test]
+    fn a_missing_file_is_a_link_whatever_its_name_holds() {
+        use markdown::mdast::Node;
+        let rendered = |embed: &str| {
+            let dir = std::path::Path::new("/vault");
+            super::render_embed(embed, dir, &|_| None)
+        };
+        let read = |embed: &str, constructs: markdown::Constructs| {
+            let options = markdown::ParseOptions {
+                constructs,
+                ..markdown::ParseOptions::gfm()
+            };
+            let line = format!("See {} and `code` $x$ ] ) >", rendered(embed));
+            let note = format!("{line}\n\n[b]: /url\n[^1]: Foot.\n");
+            let tree = markdown::to_mdast(&note, &options).unwrap();
+            let line = tree.children().unwrap()[0].children().unwrap();
+            let Node::Link(link) = &line[1] else {
+                panic!("{embed}: {line:?}");
+            };
+            (link.url.clone(), link.children.clone())
+        };
+        let math = || markdown::Constructs {
+            math_text: true,
+            ..markdown::Constructs::gfm()
+        };
+        for stem in [
+            "chart",
+            "not here",
+            "a [b] c",
+            "a ] b",
+            "[^1]",
+            "low (tide) )",
+            "a<b>c",
+            "<i>x",
+            "50% off",
+            "100%25",
+            "v1.2 #3",
+            "a\\_b\\c",
+            "*sea* and _pier_",
+            "R&amp;D & co",
+            "one ` tick",
+            "cost $5",
+            "www.a.no",
+            "~~kari@a.no~~",
+            "Ålesund brygge ❄ 海",
+        ] {
+            for constructs in [markdown::Constructs::gfm(), math()] {
+                let (url, label) = read(&format!("{stem}.png|300"), constructs);
+                assert_eq!(url, format!("missing:{stem}.png"));
+                // On Windows `\` ends a folder.
+                let name = if cfg!(windows) {
+                    stem.rsplit('\\').next().unwrap()
+                } else {
+                    stem
+                };
+                assert!(
+                    matches!(&label[..], [Node::Text(text)] if text.value == name),
+                    "{stem}: {label:?}"
+                );
+            }
+        }
+        // What read well is written as before.
+        assert_eq!(rendered("tide_2.png"), "[tide_2](missing:tide_2.png)");
+        // A caption keeps its emphasis, unless it breaks the link.
+        assert_eq!(
+            rendered("not here.png|The *old* `pier` [1]|20"),
+            "[The *old* `pier` [1]](<missing:not here.png>)"
+        );
+        for caption in ["a ] *b*", r"to the end\"] {
+            let (_, label) = read(&format!("x.png|{caption}"), math());
+            assert!(matches!(&label[..], [Node::Text(text)] if text.value == caption));
+        }
+    }
+
+    #[test]
     fn a_sound_beside_a_note_is_found_only_inside_the_vault() {
         use super::beside_in_vault;
         let top = std::env::temp_dir().join(format!("rista-beside-{}", std::process::id()));
@@ -946,6 +1038,106 @@ mod navigation_tests {
             slice_section(tail, "^t1").as_deref(),
             Some("| a |\n|---|\n| 1 |")
         );
+    }
+
+    #[test]
+    fn a_block_id_is_hidden_only_where_a_link_can_name_it() {
+        for (line, shown, id) in [
+            ("Fotnote a ^x b og ^y^ slutt.", None, None),
+            ("So (a + b)^2", None, None),
+            ("| a ^x | b |", None, None),
+            ("Text ^x.", None, None),
+            ("Text ^id", Some("Text"), Some("id")),
+            ("Text ^x b ^blå-1  ", Some("Text ^x b  "), Some("blå-1")),
+            ("- [ ] Call ^my_id", Some("- [ ] Call"), Some("my_id")),
+            ("\t^id", Some("\t"), Some("id")),
+        ] {
+            let marks = super::MarkColors::default();
+            let rendered = super::preprocess(line, Path::new("/v/n.md"), None, &|_| None, &marks);
+            assert_eq!(rendered, shown.unwrap_or(line));
+            // What a link finds, and what the note says it has.
+            for name in ["x", "y", "2", "id", "blå-1", "my_id"] {
+                let found = super::block_lines(&[line], name).is_some();
+                assert_eq!(found, id == Some(name), "{line:?} {name}");
+            }
+            let block = crate::document::block_candidates(line).remove(0);
+            assert_eq!(block.id.as_deref(), id, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn a_formula_over_several_lines_keeps_its_exponents() {
+        let shown = |note: &str| {
+            let marks = super::MarkColors::default();
+            super::preprocess(note, Path::new("/v/n.md"), None, &|_| None, &marks)
+        };
+        for formula in [
+            "$$\nx ^2\n$$",
+            "$$\n- x ^2\n\n+ y ^2\n$$",
+            "$$ a ^2\n+ b ^2\n$$",
+            "$$\\begin{aligned}\na ^2\n\\end{aligned}$$",
+            "> $$\n> x ^2\n> $$",
+            "1. $$\n   x ^2\n   $$",
+        ] {
+            assert_eq!(shown(formula), formula);
+            // The text after it still has its ids, and so has the formula.
+            let note = format!("{formula}\n\nText ^id\n\n{formula} ^two\n");
+            assert_eq!(shown(&note), format!("{formula}\n\nText\n\n{formula}\n"));
+            let lines: Vec<&str> = note.lines().collect();
+            let at = formula.lines().count() + 1;
+            assert_eq!(super::block_lines(&lines, "id"), Some((at, at)));
+            let last = lines.len() - 1;
+            assert_eq!(super::block_lines(&lines, "two"), Some((at + 2, last)));
+        }
+        // One `$$` too many, or one in code, is no formula.
+        for text in [
+            "> $$\n\n$$\nx ^2\n$$\n\nText",
+            "> ```\n\n$$\nx ^2\n$$\n\nText",
+            "It costs $$\n\nText",
+            "$$ or so\n\nText",
+            "- ```\n  $$\n  ```\n- Text",
+        ] {
+            assert_eq!(shown(&format!("{text} ^id")), text);
+        }
+        // Code between two of them is still code.
+        let code = "$$ or so\n\n```\n[[x]]\n```\n\n$$\n";
+        assert_eq!(shown(code), code);
+    }
+
+    #[test]
+    fn the_text_after_code_keeps_its_links_and_its_id() {
+        for code in [
+            "```md\n> ```js\n> x\n> ```\n```",
+            "- ``` starts code",
+            "- ```\n  x\n- next",
+            "1. Text\n\n   ~~~\n   x",
+            "Text\n\n    ```\n    x\n    ```",
+            "> - ```\n>   x",
+            "[^1]: ```\n    x",
+            "---\nabout: |\n  ```\n---",
+        ] {
+            let marks = super::MarkColors::default();
+            let note = format!("{code}\n\nSee [[Other]] and #tag ^p\n");
+            assert_eq!(
+                super::preprocess(&note, Path::new("/v/n.md"), None, &|_| None, &marks),
+                format!("{code}\n\nSee [Other](wiki:Other) and [#tag](tag:tag)\n")
+            );
+            let lines: Vec<&str> = note.lines().collect();
+            let last = lines.len() - 1;
+            assert_eq!(
+                super::block_lines(&lines, "p"),
+                Some((last, last)),
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_link_finds_a_block_before_a_sign_in_code_or_a_formula() {
+        let lines = ["```", "a ^2", "```", "", "$$", "b ^2", "$$", "", "Area ^2"];
+        assert_eq!(super::block_lines(&lines, "2"), Some((8, 8)));
+        // With nothing else to find it goes where it went before.
+        assert_eq!(super::block_lines(&lines[..4], "2"), Some((0, 2)));
     }
 
     #[test]
@@ -1091,6 +1283,16 @@ mod navigation_tests {
     }
 
     #[test]
+    fn a_line_on_top_is_no_properties_when_none_end() {
+        let note = Path::new("/vault/note.md");
+        let shown = |source| super::preprocess(source, note, None, &|_| None, &Default::default());
+        assert!(shown("---\n[[Other]]\n---\n").contains("[[Other]]"));
+        assert!(!shown("---\n\n[[Other]]\n").contains("[[Other]]"));
+        assert!(!shown("---\n\n[[Other]]\n\n- So:\n\n  ---\n").contains("[[Other]]"));
+        assert!(!shown(" ---\n\n[[Other]]\n\n---\n").contains("[[Other]]"));
+    }
+
+    #[test]
     fn preview_rows_follow_source_lines_after_multiline_comments() {
         let source = "# Først\n\n%% hidden\nmore\nend %%\n\n## Neste\n\nText";
         let (text, offsets) = preprocess_mapped(
@@ -1162,13 +1364,14 @@ fn colon_fence(line: &str) -> Option<String> {
 
 fn rewrite_line(
     line: &str,
-    doc_dir: &Path,
+    in_formula: bool,
     doc_path: &Path,
     vault_root: Option<&Path>,
     image_resolver: &dyn Fn(&str) -> Option<PathBuf>,
     marks: &MarkColors,
     in_comment: &mut bool,
 ) -> (String, Vec<crate::image_resize::SourceImage>) {
+    let doc_dir = doc_path.parent().unwrap_or(Path::new(""));
     let mut out = String::with_capacity(line.len() + 32);
     let mut images = Vec::new();
     let bytes = line.as_bytes();
@@ -1303,24 +1506,15 @@ fn rewrite_line(
                     continue;
                 }
             }
-        } else if ch == '^' {
-            // `^block-id` — word chars at line end (or followed by whitespace).
-            let rest = &line[i + 1..];
-            let id_len: usize = rest
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-                .map(char::len_utf8)
-                .sum();
-            let after = &rest[id_len..];
-            let at_line_end = after.trim_end().is_empty() || after.starts_with(char::is_whitespace);
-            let preceded =
-                i == 0 || bytes[i - 1].is_ascii_whitespace() || bytes[i - 1].is_ascii_punctuation();
-            if id_len > 0 && at_line_end && preceded {
+        } else if ch == '^' && !in_formula {
+            // `^block-id` — only one that a link can name. Elsewhere it is text.
+            let id = crate::document::trailing_block_id(line);
+            if let Some(id) = id.filter(|id| i + 1 + id.len() == line.trim_end().len()) {
                 // Drop the marker; also eat a trailing space before it.
                 if out.ends_with(' ') {
                     out.pop();
                 }
-                i += 1 + id_len;
+                i += 1 + id.len();
                 continue;
             }
         } else if ch == '[' {
@@ -1379,7 +1573,7 @@ fn render_markdown_image(
     doc_path: &Path,
     vault_root: Option<&Path>,
 ) -> Option<String> {
-    let tree = markdown::to_mdast(token, &markdown::ParseOptions::default()).ok()?;
+    let tree = crate::markdown_tree::to_mdast(token, &markdown::ParseOptions::default()).ok()?;
     let image = tree.children()?.first()?.children()?.first()?;
     let mdast::Node::Image(image) = image else {
         return None;
@@ -1453,10 +1647,16 @@ fn render_embed(
             .unwrap_or_default();
         return format!("![](<transclude:{target}{height}>)");
     }
+    // In a table the bar is written `\|`.
+    let before_bar = |text| str::strip_suffix(text, '\\').unwrap_or(text);
+    let target = match suffix {
+        "" => target,
+        _ => before_bar(target),
+    };
     // `![[img|300]]` width, `![[img|300x200]]` w×h; anything else is a caption.
     let (caption, size) = match suffix.rsplit_once('|') {
         Some((caption, size)) if parse_size_suffix(size).is_some() => {
-            (caption, parse_size_suffix(size))
+            (before_bar(caption), parse_size_suffix(size))
         }
         _ => (suffix, parse_size_suffix(suffix)),
     };
@@ -1487,7 +1687,40 @@ fn render_embed(
         }
         // Unresolved embeds aren't note links — a distinct scheme keeps a
         // click from creating `img.png.md` in `open_wikilink`.
-        None => format!("[{}](missing:{})", alt, target),
+        None => missing_link(&alt, alt == caption, target),
+    }
+}
+
+/// The link in place of a file that was not found. Signs in its name that
+/// Markdown would read are escaped, and the parser takes the escapes away.
+/// A caption is Markdown already, and stays so while the link around it holds.
+fn missing_link(label: &str, caption: bool, target: &str) -> String {
+    let escaped = |text: &str, signs: &str| {
+        let escape = |c: char| signs.contains(c).then_some('\\');
+        let chars = text.chars().flat_map(|c| escape(c).into_iter().chain([c]));
+        chars.collect::<String>()
+    };
+    let address = if target.contains(|c: char| c.is_whitespace() || r"()<>\&".contains(c)) {
+        format!("<missing:{}>", escaped(target, r"<>\&"))
+    } else {
+        format!("missing:{target}")
+    };
+    let link = |label: &str| format!("[{label}]({address})");
+    let mut options = markdown::ParseOptions::gfm();
+    options.constructs.math_text = true;
+    // Code or a formula that begins in the label may end later on the line.
+    let tree = crate::markdown_tree::to_mdast(&(link(label) + "`$"), &options).ok();
+    let read = tree
+        .as_ref()
+        .and_then(|tree| tree.children()?.first()?.children()?.first());
+    // `[a]` and `[^1]` may be defined elsewhere in the note.
+    let named = |link: &[mdast::Node]| {
+        !label.contains(['[', '^'])
+            && matches!(link, [mdast::Node::Text(text)] if text.value == label)
+    };
+    match read {
+        Some(mdast::Node::Link(read)) if caption || named(&read.children) => link(label),
+        _ => link(&escaped(label, r"\`*_~$[]<>&^!|:.@")),
     }
 }
 
@@ -1711,12 +1944,16 @@ fn image_file(url: &str) -> Option<PathBuf> {
     crate::native_path::local_file(&url::Url::parse(url).ok()?)
 }
 
-/// Why a picture on this computer is not on the page.
+/// Why a picture is not on the page.
 fn image_problem(url: &str, language: crate::settings::Language) -> String {
     let (problem, name) = match image_file(url) {
         Some(file) => (
             language.text("Can't show this picture", "Kan ikke vise bildet"),
             crate::native_path::name(&file),
+        ),
+        None if on_the_web(url) => (
+            language.text("Can't show this picture", "Kan ikke vise bildet"),
+            short_address(url),
         ),
         None => (
             language.text("File not found", "Fant ikke filen"),
@@ -1726,9 +1963,19 @@ fn image_problem(url: &str, language: crate::settings::Language) -> String {
     format!("{problem}: {name}")
 }
 
+/// A long address loses its middle. The site and the file are at the ends.
+fn short_address(url: &str) -> String {
+    let count = url.chars().count();
+    if count <= 48 {
+        return url.to_owned();
+    }
+    let (start, end) = (url.chars().take(24), url.chars().skip(count - 23));
+    start.chain(['…']).chain(end).collect()
+}
+
 /// The quiet line in place of a picture that was not found, or can't be read
 /// as one.
-fn image_note(
+pub(crate) fn image_note(
     url: &str,
     language: crate::settings::Language,
     cx: &App,
@@ -2234,6 +2481,14 @@ impl MarkdownPlugin for PropertiesPlugin {
                                 let target = target.clone();
                                 chip = chip
                                     .named_action(target.clone(), theme.ring)
+                                    // Around the name, which has no room for
+                                    // it inside and stays where it is.
+                                    .focus_visible(|s| {
+                                        s.border_2()
+                                            .border_color(theme.ring)
+                                            .m(px(-2.))
+                                            .min_h(px(28.))
+                                    })
                                     .role(Role::Link)
                                     .cursor_pointer()
                                     .hover(|c| c.underline())
@@ -2325,6 +2580,7 @@ impl MarkdownPlugin for PropertiesPlugin {
                                     format!("{} {k}", language.text("Edit", "Rediger")),
                                     theme.ring,
                                 )
+                                .ring_inside(theme.ring)
                                 .aria_value(v.clone())
                                 .cursor_pointer()
                                 .hover(|c| c.underline())
@@ -2366,6 +2622,7 @@ impl MarkdownPlugin for PropertiesPlugin {
                                     let tag = tag.to_string();
                                     chip = chip
                                         .named_action(format!("#{tag}"), theme.ring)
+                                        .ring_inside(theme.ring)
                                         .role(Role::Link)
                                         .cursor_pointer()
                                         .hover(|c| c.underline())
@@ -2400,6 +2657,7 @@ impl MarkdownPlugin for PropertiesPlugin {
                 }
                 let mut row = h_flex()
                     .id(("property-row", ix))
+                    .debug_selector(|| format!("property-row-{ix}"))
                     .w_full()
                     .px(ui.inset)
                     .min_h(ui.target)
@@ -2408,13 +2666,14 @@ impl MarkdownPlugin for PropertiesPlugin {
                     .border_t_1()
                     .border_color(theme.border.opacity(0.5))
                     .child(key_cell)
-                    .child(value_cell);
+                    .child(value_cell.debug_selector(|| format!("property-value-{ix}")));
                 if links.is_none() {
                     if let Some(workspace) = edit_ctx.clone() {
                         let k = k.clone();
                         let edit = edit.clone();
                         row = row
                             .named_action(k.clone(), theme.ring)
+                            .ring_inside(theme.ring)
                             .map(|row| {
                                 if *kind == assets::IconName::SquareCheck {
                                     row.role(Role::CheckBox).aria_toggled((v == "true").into())
@@ -2449,6 +2708,8 @@ impl MarkdownPlugin for PropertiesPlugin {
                             language.text("Add property", "Legg til egenskap"),
                             theme.ring,
                         )
+                        .ring_inside(theme.ring)
+                        .debug_selector(|| "property-add".into())
                         .w_full()
                         .px(ui.inset)
                         .min_h(ui.target)
@@ -2492,7 +2753,9 @@ impl MarkdownPlugin for PropertiesPlugin {
             .child(
                 h_flex()
                     .id(("properties-header", key))
+                    .debug_selector(|| "properties-header".into())
                     .named_action(language.text("Properties", "Egenskaper"), theme.ring)
+                    .ring_inside(theme.ring)
                     .aria_expanded(true)
                     .aria_value(entries.len().to_string())
                     .w_full()
@@ -2749,6 +3012,7 @@ impl PropertiesPlugin {
                 let written = tag.written.as_deref().unwrap_or(&tag.label);
                 let tip: SharedString = format!("{}: {written}", tag.key).into();
                 chip.named_action(action, theme.ring)
+                    .ring_inside(theme.ring)
                     .aria_value(tag.label.clone())
                     .when(is_tag || tag.link.is_some(), |chip| chip.role(Role::Link))
                     .tooltip(move |window, cx| {
@@ -2813,7 +3077,9 @@ impl PropertiesPlugin {
                     h_flex()
                         // The expanded card's header, so keyboard focus survives.
                         .id(("properties-header", key))
+                        .debug_selector(|| "properties-header".into())
                         .named_action(label, theme.ring)
+                        .ring_inside(theme.ring)
                         .aria_expanded(false)
                         .aria_value(entries.len().to_string())
                         .min_w(px(24.))
@@ -4370,11 +4636,11 @@ impl MarkdownPlugin for TablePlugin {
             "table.head.foreground",
             theme.table_head_foreground,
         );
-        let last = table.rows.len().saturating_sub(1);
         let metrics = note_metrics(Some(&self.ctx), cx);
         let em = metrics.size;
         // A row of empty cells is still a row to click in: one line high.
-        let row_height = px(em * metrics.line_height + 16.);
+        let line_height = px(em * metrics.line_height);
+        let row_height = line_height + px(16.);
         let row_border = theme.border.opacity(0.5);
         let language = self.ctx.language;
         let (start, end, cols) = (
@@ -4399,6 +4665,17 @@ impl MarkdownPlugin for TablePlugin {
         let edited = TableEditing::in_window(window, self.ctx.doc_path.as_deref(), cx)
             .filter(|editing| editable && editing.cell.start == start && editing.cell.live == live)
             .map(|editing| (editing.cell.row, editing.cell.col, editing.field.clone()));
+        // Preview reads the note a moment after it changes. A row Tab has just
+        // added is written in before that, so it is drawn blank until then.
+        let blank: Vec<EditableCell> = (0..cols)
+            .map(|col| EditableCell {
+                display: String::new(),
+                line: 0,
+                col,
+            })
+            .collect();
+        let row = edited.as_ref().map_or(0, |(row, ..)| *row);
+        let last = row.max(table.rows.len().saturating_sub(1));
         // Header words are bold, so allow for wide letters.
         let width = |ix: usize| {
             table
@@ -4449,7 +4726,8 @@ impl MarkdownPlugin for TablePlugin {
             .border_color(row_border)
             .rounded(theme.radius)
             .overflow_hidden();
-        for (rix, row) in table.rows.iter().enumerate() {
+        for rix in 0..=last {
+            let row = table.rows.get(rix).unwrap_or(&blank);
             let row_group = SharedString::from(format!("note-table-row-{start}-{rix}"));
             let mut r = h_flex().w_full().items_stretch().group(row_group.clone());
             if rix == 0 {
@@ -4475,6 +4753,7 @@ impl MarkdownPlugin for TablePlugin {
                 r = r.child(
                     div()
                         .id(("table-cell", rix * 4096 + cix))
+                        .debug_selector(|| format!("note-table-cell-{rix}-{cix}"))
                         .relative()
                         .flex_basis(px(0.))
                         .flex_grow(table.columns.get(cix).map_or(8., |col| col.share))
@@ -4587,6 +4866,15 @@ impl MarkdownPlugin for TablePlugin {
                             cell.child(
                                 h_flex()
                                     .id("table-cell-field")
+                                    .debug_selector(|| "table-cell-field".into())
+                                    // In Live a click that began here and ended
+                                    // beside it opens the table's text.
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .map(|field| {
+                                        crate::app::away_from_caret(field, &self.ctx.workspace)
+                                    })
                                     .absolute()
                                     .inset(px(2.))
                                     .items_center()
@@ -4621,6 +4909,10 @@ impl MarkdownPlugin for TablePlugin {
                                             .aria_label(language.text("Cell", "Celle"))
                                             .xsmall()
                                             .text_size(px(em))
+                                            // The field's own line is as high
+                                            // as the interface's text.
+                                            .line_height(line_height)
+                                            .h(line_height)
                                             .appearance(false)
                                             .bordered(false)
                                             .focus_bordered(false)
@@ -4633,11 +4925,13 @@ impl MarkdownPlugin for TablePlugin {
             }
             tbl = tbl.child(r);
         }
+        let end = cell_at(0, 0).last_line();
         // The two handles sit on the frame and appear with the pointer or
         // keyboard focus, so a table at rest holds only the note's own rows.
         let handle = |id: &'static str, label: &'static str| {
             div()
                 .id(id)
+                .debug_selector(|| id.into())
                 .named_action(label, theme.ring)
                 .absolute()
                 .size(px(24.))
@@ -4708,18 +5002,22 @@ const TRANSCLUDE_MAX_DEPTH: usize = 2;
 /// heading anchors return the heading through the line before the next
 /// heading of equal-or-higher level; `^block` anchors return the block
 /// paragraph with the `^id` marker stripped. Fenced code can't spoof
-/// either kind. `None` when the anchor isn't in the text.
+/// a heading. `None` when the anchor isn't in the text.
 /// First and last line of the block a `^id` marker names: the
 /// contiguous non-blank lines around a trailing ` ^id`, or — for a lone
 /// `^id` line set off by a blank line, the structured-block convention
-/// for quotes, tables, and code fences — the block above it.
+/// for quotes, tables, and code fences — the block above it. A marker in
+/// code or a formula counts only when no other line has it.
 pub(crate) fn block_lines(lines: &[&str], id: &str) -> Option<(usize, usize)> {
     let marker = format!("^{id}");
-    let at = lines.iter().position(|l| {
-        let t = l.trim_end();
-        t.trim_start() == marker || t.ends_with(&format!(" {marker}"))
-    })?;
-    let blank = |i: usize| lines[i].trim().is_empty();
+    let literal = crate::document::literal_lines(lines);
+    let at = (0..lines.len())
+        .filter(|&ix| {
+            let t = lines[ix].trim_end();
+            t.trim_start() == marker || t.ends_with(&format!(" {marker}"))
+        })
+        .min_by_key(|&ix| literal[ix].is_some())?;
+    let blank = |i: usize| literal[i].is_none() && lines[i].trim().is_empty();
     let mut e = at;
     if lines[at].trim() == marker && at > 0 && blank(at - 1) {
         e = (0..at).rev().find(|&i| !blank(i))?;
@@ -4840,6 +5138,17 @@ struct TranscludePlugin {
     ctx: PreviewCtx,
     folds: CalloutFolds,
     block: bool,
+}
+
+impl TranscludePlugin {
+    fn names_a_lost_picture(&self, target: &str, cx: &App) -> bool {
+        let (note, section) = target.split_once('#').unwrap_or_default();
+        let file = target.rsplit('/').next().unwrap_or(target);
+        !note.is_empty()
+            && !note.contains('.')
+            && crate::vault::is_image_file(Path::new(section))
+            && self.ctx.vault.read(cx).image_resolver()(file).is_none()
+    }
 }
 
 impl MarkdownPlugin for TranscludePlugin {
@@ -4988,6 +5297,13 @@ impl MarkdownPlugin for TranscludePlugin {
                             .markdown_extensions(extensions(&self.folds, Some(&nested), false)),
                     )
                     .into_any_element()
+            }
+            // A `#` may also be part of a picture's name. When there is no such
+            // note, it is the picture that was not found.
+            _ if resolved.is_none() && self.names_a_lost_picture(&embed.target, cx) => {
+                let link = missing_link(&file_stem(&embed.target), false, &embed.target);
+                let id = SharedString::from(format!("missing-{}", embed.target));
+                styled_text_view(id, link, Some(&self.ctx), cx).into_any_element()
             }
             _ => {
                 // Unresolved, empty, or too deep — fall back to the link form.

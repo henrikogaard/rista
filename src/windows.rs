@@ -6,6 +6,7 @@ pub(crate) use settings_window::{
 
 use crate::app::Workspace;
 use crate::editor_layout::{PaneMode, TabToken};
+use crate::line_ends::LineEnds;
 use crate::settings::{Settings, WindowSession};
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
@@ -14,6 +15,9 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 const MAX_RESTORED_WINDOWS: usize = 64;
+/// The smallest workspace.
+const MIN_WIDTH: f32 = 720.;
+const MIN_HEIGHT: f32 = 480.;
 
 const LOCAL_FIELDS: &[&str] = &[
     "last_vault",
@@ -131,7 +135,7 @@ pub(crate) struct WindowManager {
     pub(crate) settings: Settings,
     pub(crate) records: Vec<WindowRecord>,
     pub(crate) next_id: u64,
-    /// No window has been open in this run yet.
+    /// Until the first window of this run has opened, or all the saved ones.
     pub(crate) starting: bool,
     pub(crate) restoring: bool,
     pub(crate) quitting: bool,
@@ -192,7 +196,8 @@ impl WindowManager {
         window: AnyWindowHandle,
         workspace: WeakEntity<Workspace>,
     ) {
-        self.starting = false;
+        // The saved windows come back together.
+        self.starting &= self.restoring;
         self.records.push(WindowRecord {
             id,
             window,
@@ -473,7 +478,7 @@ pub(crate) fn execute_cli_write(
 }
 
 fn execute_cli_write_with_settings(
-    request: crate::cli::CliRequest,
+    mut request: crate::cli::CliRequest,
     settings: Settings,
     now: chrono::NaiveDateTime,
     cx: &mut App,
@@ -492,6 +497,19 @@ fn execute_cli_write_with_settings(
         }
     }
 
+    // The command line adds the bytes it was given. Text from a link gets the
+    // note's own line breaks, as text that is pasted does.
+    if let (
+        crate::cli::RequestOrigin::Url,
+        crate::cli::Command::Append {
+            text: Some(text), ..
+        },
+    ) = (&request.origin, &mut request.command)
+    {
+        if let Ok(note) = std::fs::read_to_string(&destination) {
+            *text = LineEnds::of(&note).write(text).into_owned();
+        }
+    }
     if let crate::cli::Command::Append {
         text: Some(text), ..
     } = &request.command
@@ -814,6 +832,7 @@ fn restore_startup(cx: &mut App) {
     let settings = {
         let manager = cx.global_mut::<WindowManager>();
         manager.restoring = false;
+        manager.starting &= manager.records.is_empty();
         for session in &mut restored {
             session.geometry = manager.session(session.id).and_then(|saved| saved.geometry);
         }
@@ -834,13 +853,16 @@ fn restore_startup(cx: &mut App) {
 }
 
 /// GPUI 0.3.8 puts a window with its own title bar half a resize frame above
-/// the place it is given on Windows. Keep the title bar on the screen. A window
-/// left at the top edge is saved this much below it, so it stays where it was.
+/// the place it is given on Windows. A window left at the top edge is saved
+/// this much below it.
+const HALF_FRAME: f32 = 4.;
+
+/// Keep the title bar on the screen, and a window left at the top edge where
+/// it was.
 fn keep_title_bar_on_screen(
     mut bounds: Bounds<Pixels>,
     screens: &[Bounds<Pixels>],
 ) -> Bounds<Pixels> {
-    const HALF_FRAME: f32 = 4.;
     if let Some(screen) = screens
         .iter()
         .find(|screen| screen.contains(&bounds.center()))
@@ -848,6 +870,203 @@ fn keep_title_bar_on_screen(
         bounds.origin.y = bounds.origin.y.max(screen.top() + px(HALF_FRAME));
     }
     bounds
+}
+
+/// The part of a display that a window may take.
+fn free_part(display: &dyn PlatformDisplay) -> Bounds<Pixels> {
+    let visible = display.visible_bounds();
+    if cfg!(any(target_os = "linux", target_os = "freebsd")) {
+        below_panel(visible)
+    } else {
+        visible
+    }
+}
+
+/// GPUI knows the whole screen on Linux and not what the desktop's panel takes
+/// of it. The panels of XFCE (27 points at 100 %), GNOME (32) and KDE (44) are
+/// all lower than this. The first two are at the top, where a title bar behind
+/// one could not be reached.
+fn below_panel(mut screen: Bounds<Pixels>) -> Bounds<Pixels> {
+    const PANEL: Pixels = px(48.);
+    screen.origin.y += PANEL;
+    screen.size.height -= PANEL;
+    screen
+}
+
+/// A display as a window that opens sees it.
+#[derive(Clone, Copy)]
+struct Room {
+    /// Where a window can have been left.
+    whole: Bounds<Pixels>,
+    /// Where a window goes that no longer fits.
+    free: Bounds<Pixels>,
+    /// How far outside a window that fits can be saved.
+    margin: Pixels,
+}
+
+/// With a compositor on Linux, the saved size and place of a window count the
+/// shadow that is drawn around it.
+const SHADOW: Pixels = px(20.);
+
+impl Room {
+    fn of(display: &dyn PlatformDisplay, maximized: bool) -> Self {
+        let visible = display.visible_bounds();
+        let mut room = Self {
+            // On a Mac a part of a window can be left behind the Dock.
+            whole: if cfg!(target_os = "macos") {
+                display.bounds()
+            } else {
+                visible
+            },
+            // The window manager sees to the panel when it maximizes one.
+            free: if maximized {
+                visible
+            } else {
+                free_part(display)
+            },
+            margin: if cfg!(any(target_os = "linux", target_os = "freebsd")) {
+                SHADOW
+            } else {
+                px(0.)
+            },
+        };
+        if cfg!(windows) {
+            room.whole.origin.y += px(HALF_FRAME);
+            room.free.origin.y += px(HALF_FRAME);
+        }
+        room
+    }
+}
+
+/// Whether enough of a window's title bar is in view to take hold of it. The
+/// Dock hides it. A window left at the top is in reach, also when the menu bar
+/// has grown since.
+fn in_reach(window: &Bounds<Pixels>, room: &Room) -> bool {
+    let top = point(room.free.left(), room.whole.top());
+    let view = Bounds::from_corners(top, room.free.bottom_right());
+    let bar = Bounds::new(window.origin, size(window.size.width, px(20.)));
+    let seen = bar.intersect(&view).size;
+    seen.width >= px(100.) && seen.height >= px(20.)
+}
+
+/// Where a window opens, and in which of the rooms. One that was `left`
+/// somewhere it still fits stays as it was. Otherwise it is no larger than the
+/// free part and wholly inside it, however large the display and its scale
+/// were before. With `strays`, a window that only stands partly outside stays
+/// too, if its title bar is in reach. Otherwise its display counts as gone.
+fn place_in_room(
+    left: Option<Bounds<Pixels>>,
+    size: Size<Pixels>,
+    min: Size<Pixels>,
+    rooms: &[Room],
+    strays: bool,
+) -> (usize, Bounds<Pixels>) {
+    let shared = |ix: usize, left: &Bounds<Pixels>| {
+        let shared = rooms[ix].whole.intersect(left).size;
+        f32::from(shared.width) * f32::from(shared.height)
+    };
+    let home = left.and_then(|left| {
+        (0..rooms.len())
+            .rev()
+            .filter(|&ix| shared(ix, &left) > 0.)
+            .max_by(|&a, &b| shared(a, &left).total_cmp(&shared(b, &left)))
+            .filter(|&ix| !strays || in_reach(&left, &rooms[ix]))
+            .map(|ix| (ix, left))
+    });
+    let Some((ix, left)) = home else {
+        // A new window, or one whose display is gone.
+        let free = rooms[0].free;
+        let size = left.map_or(size, |left| left.size);
+        let size = size.min(&free.size).max(&min);
+        let centered = Bounds::centered_at(free.center(), size);
+        return (0, Bounds::new(centered.origin.max(&free.origin), size));
+    };
+    let Room {
+        whole,
+        free,
+        margin,
+    } = rooms[ix];
+    // Scaled displays round the edges.
+    let slack = px(1.);
+    // Linux saves a full-screen window as one that covers the display.
+    let edges = |at: Bounds<Pixels>| [at.left(), at.top(), at.right(), at.bottom()];
+    let mut sides = edges(left).into_iter().zip(edges(whole));
+    let covers = sides.all(|(left, whole)| (left - whole).abs() <= slack);
+    let no_larger = left.size.min(&whole.size) == left.size;
+    if strays && no_larger && !covers {
+        return (ix, left);
+    }
+    let along = |start: Pixels, length: Pixels, whole: [Pixels; 2], free: [Pixels; 2], min| {
+        let out = margin + slack;
+        if !covers && start >= whole[0] - out && start + length <= whole[1] + out {
+            return (start, length);
+        }
+        let length = length.min(free[1] - free[0]).max(min);
+        (start.min(free[1] - length).max(free[0]), length)
+    };
+    let (x, width) = along(
+        left.left(),
+        left.size.width,
+        [whole.left(), whole.right()],
+        [free.left(), free.right()],
+        min.width,
+    );
+    let (y, height) = along(
+        left.top(),
+        left.size.height,
+        [whole.top(), whole.bottom()],
+        [free.top(), free.bottom()],
+        min.height,
+    );
+    (ix, Bounds::new(point(x, y), gpui_kit::size(width, height)))
+}
+
+/// Where a workspace opens, and the display it is on when GPUI has to be told.
+fn workspace_place(
+    left: Option<&crate::settings::WindowGeometry>,
+    min: Size<Pixels>,
+    mut displays: Vec<std::rc::Rc<dyn PlatformDisplay>>,
+    primary: Option<std::rc::Rc<dyn PlatformDisplay>>,
+) -> (Option<DisplayId>, Bounds<Pixels>) {
+    let maximized = left.is_some_and(|left| left.maximized);
+    let left = left.map(|left| {
+        Bounds::new(
+            point(px(left.x), px(left.y)),
+            size(px(left.width), px(left.height)),
+        )
+    });
+    let new = size(px(1280.), px(800.));
+    // On Wayland GPUI names no first display, and gives the others too small
+    // with a scale such as 125 %. The compositor sees to the size there.
+    let Some(primary) = primary else {
+        return (
+            None,
+            left.unwrap_or_else(|| Bounds::new(Point::default(), new)),
+        );
+    };
+    // Places on a Mac count from a corner of their own display, and GPUI
+    // opens every window on the first one.
+    displays.retain(|display| !cfg!(target_os = "macos") && display.id() != primary.id());
+    displays.insert(0, primary);
+    let rooms: Vec<_> = displays
+        .iter()
+        .map(|display| Room::of(display.as_ref(), maximized))
+        .collect();
+    let (ix, bounds) = place_in_room(left, new, min, &rooms, cfg!(target_os = "macos"));
+    // Windows opens on the first display when it hears of no other.
+    (cfg!(windows).then(|| displays[ix].id()), bounds)
+}
+
+/// Rísta's icon for window managers that take it from the window. The other
+/// systems take it from the bundle, the program or the desktop entry.
+fn window_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
+    static ICON: std::sync::LazyLock<Option<std::sync::Arc<image::RgbaImage>>> =
+        std::sync::LazyLock::new(|| {
+            let icon = image::load_from_memory(include_bytes!("../public/icon.png")).ok()?;
+            // The whole picture is more than an X11 request holds.
+            Some(icon.thumbnail(128, 128).into_rgba8().into())
+        });
+    ICON.clone()
 }
 
 /// What the windows of the app have in common.
@@ -872,11 +1091,14 @@ fn window_options(bounds: WindowBounds, min_size: Size<Pixels>, cx: &App) -> Win
         window_bounds: Some(bounds),
         window_min_size: Some(min_size),
         kind: WindowKind::Normal,
-        // Linux window managers name and group windows by title and app id
-        // (WM_CLASS / xdg app_id); macOS takes both from the bundle.
+        // Linux window managers group windows by app id (WM_CLASS / xdg
+        // app_id); macOS takes it from the bundle.
         app_id: Some("no.ogard.rista".to_string()),
+        icon: linux.then(window_icon).flatten(),
         titlebar: Some(TitlebarOptions {
-            title: (linux || cfg!(windows)).then(|| "Rísta".into()),
+            // Until a vault is open. The Window menu on macOS lists only windows
+            // with a title, and the bar does not draw it.
+            title: Some("Rísta".into()),
             traffic_light_position: Some(point(px(12.), px(13.))),
             ..TitleBar::title_bar_options()
         }),
@@ -911,34 +1133,17 @@ fn create_workspace(
     let geometry = session
         .as_ref()
         .and_then(|session| session.geometry.as_ref())
-        .filter(|geometry| valid_geometry(geometry) && visible_on_display(geometry, cx));
-    let fallback_size = size(px(1280.), px(800.));
-    let bounds = geometry.map_or_else(
-        || Bounds::centered(None, fallback_size, cx),
-        |geometry| {
-            Bounds::new(
-                point(px(geometry.x), px(geometry.y)),
-                size(px(geometry.width), px(geometry.height)),
-            )
-        },
-    );
-    let window_bounds = session
-        .as_ref()
-        .and_then(|session| session.geometry.as_ref())
-        .filter(|geometry| valid_geometry(geometry) && visible_on_display(geometry, cx))
-        .map(|geometry| {
-            let bounds = Bounds::new(
-                point(px(geometry.x), px(geometry.y)),
-                size(px(geometry.width), px(geometry.height)),
-            );
-            if geometry.maximized {
-                WindowBounds::Maximized(bounds)
-            } else {
-                WindowBounds::Windowed(bounds)
-            }
-        })
-        .unwrap_or(WindowBounds::Windowed(bounds));
-    let options = window_options(window_bounds, size(px(720.), px(480.)), cx);
+        .filter(|geometry| valid_geometry(geometry));
+    let min_size = size(px(MIN_WIDTH), px(MIN_HEIGHT));
+    let (display_id, bounds) =
+        workspace_place(geometry, min_size, cx.displays(), cx.primary_display());
+    let window_bounds = if geometry.is_some_and(|geometry| geometry.maximized) {
+        WindowBounds::Maximized(bounds)
+    } else {
+        WindowBounds::Windowed(bounds)
+    };
+    let mut options = window_options(window_bounds, min_size, cx);
+    options.display_id = display_id;
     let result = gpui_kit::open_window(options, cx, move |window, cx| {
         // GPUI asks for this before the window is on screen, and X11 window
         // managers do not hear it then.
@@ -1062,23 +1267,10 @@ fn valid_geometry(geometry: &crate::settings::WindowGeometry) -> bool {
         && geometry.y.is_finite()
         && geometry.width.is_finite()
         && geometry.height.is_finite()
-        && geometry.width >= 720.
-        && geometry.height >= 480.
+        && geometry.width >= MIN_WIDTH
+        && geometry.height >= MIN_HEIGHT
         && geometry.width <= 10000.
         && geometry.height <= 10000.
-}
-
-fn visible_on_display(geometry: &crate::settings::WindowGeometry, cx: &App) -> bool {
-    let right = geometry.x + geometry.width;
-    let bottom = geometry.y + geometry.height;
-    cx.displays().iter().any(|display| {
-        let bounds = display.bounds();
-        let left = f32::from(bounds.origin.x);
-        let top = f32::from(bounds.origin.y);
-        let display_right = left + f32::from(bounds.size.width);
-        let display_bottom = top + f32::from(bounds.size.height);
-        geometry.x < display_right && right > left && geometry.y < display_bottom && bottom > top
-    })
 }
 
 /// The workspace, or its Settings, is in front.
@@ -1218,7 +1410,7 @@ pub(crate) fn quit(cx: &mut App) {
                     // A cell that could not be written has said why, and
                     // keeps the keyboard and its text.
                     if written {
-                        workspace.note_problem(
+                        workspace.note_unsaved(
                             workspace.tr(
                                 "Could not save before quitting.",
                                 "Kunne ikke lagre før avslutning.",
@@ -1645,9 +1837,10 @@ mod tests {
         clear_fallback_session_without_live_windows, merge_shared_settings, next_available_id,
         normalize_sessions, prepare_explicit_startup, prepare_new_window_session,
         remove_closed_session, replace_session_snapshot, sync_compatibility_facade, update_session,
-        with_local_settings,
+        with_local_settings, Room,
     };
     use crate::settings::{Appearance, Settings, TreeSort, ViewMode, WindowSession};
+    use gpui_kit::{point, px, size, Bounds, Pixels};
     use std::{
         collections::{BTreeSet, HashMap},
         path::PathBuf,
@@ -2078,17 +2271,242 @@ mod tests {
         );
     }
 
+    /// The Window menu on macOS leaves out a window without a title.
+    #[gpui_kit::test]
+    fn a_window_has_a_title_before_a_vault_is_open(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{px, size, Bounds, WindowBounds};
+        let bounds = WindowBounds::Windowed(Bounds::default());
+        let options = cx.update(|cx| super::window_options(bounds, size(px(1.), px(1.)), cx));
+        let title = options.titlebar.unwrap().title;
+        assert_eq!(title.as_deref(), Some("Rísta"));
+    }
+
     #[test]
     fn the_title_bar_stays_on_the_screen() {
-        use gpui_kit::{point, px, size, Bounds};
-        let area = |x: f32, y: f32, width: f32, height: f32| {
-            Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
-        };
         let screens = [area(0., 0., 1280., 752.), area(0., -1080., 1920., 1040.)];
         let top = |bounds| super::keep_title_bar_on_screen(bounds, &screens).origin.y;
         assert_eq!(top(area(0., 0., 1280., 752.)), px(4.));
         assert_eq!(top(area(0., 4., 1280., 748.)), px(4.));
         assert_eq!(top(area(100., 30., 800., 600.)), px(30.));
         assert_eq!(top(area(0., -1080., 1280., 752.)), px(-1076.));
+    }
+
+    fn area(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
+        Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
+    }
+
+    /// A display on Linux, where a window can be left behind the panel.
+    fn linux(whole: Bounds<Pixels>) -> Room {
+        Room {
+            whole,
+            free: super::below_panel(whole),
+            margin: super::SHADOW,
+        }
+    }
+
+    /// One on the other systems.
+    fn other(whole: Bounds<Pixels>, free: Bounds<Pixels>) -> Room {
+        let margin = px(0.);
+        Room {
+            whole,
+            free,
+            margin,
+        }
+    }
+
+    fn placed(left: Option<Bounds<Pixels>>, rooms: &[Room], strays: bool) -> (usize, [f32; 4]) {
+        let min = size(px(super::MIN_WIDTH), px(super::MIN_HEIGHT));
+        let new = size(px(1280.), px(800.));
+        let (ix, at) = super::place_in_room(left, new, min, rooms, strays);
+        let at = [at.left(), at.top(), at.size.width, at.size.height];
+        (ix, at.map(|side| f32::from(side).round()))
+    }
+
+    #[test]
+    fn a_window_fits_a_display_that_got_another_scale() {
+        // Left at 100 % on a display of 1280 × 800, under a panel of 27.
+        let left = area(0., 27., 1280., 773.);
+        for (scale, expected) in [
+            (1., [0., 27., 1280., 773.]),
+            (1.25, [0., 48., 1024., 592.]),
+            (1.5, [0., 48., 853., 485.]),
+            // No smaller than a workspace gets.
+            (2., [0., 48., 720., 480.]),
+        ] {
+            let rooms = [linux(area(0., 0., 1280. / scale, 800. / scale))];
+            assert_eq!(placed(Some(left), &rooms, false), (0, expected), "{scale}");
+        }
+        // The same on Windows, over a taskbar of 40.
+        for (scale, expected) in [
+            (1., [100., 60., 1700., 900.]),
+            (1.25, [0., 4., 1536., 824.]),
+            (1.5, [0., 4., 1280., 680.]),
+            (2., [0., 4., 960., 500.]),
+        ] {
+            let free = area(0., 4., 1920. / scale, 1080. / scale - 40.);
+            let rooms = [other(free, free)];
+            let left = area(100., 60., 1700., 900.);
+            assert_eq!(placed(Some(left), &rooms, false), (0, expected), "{scale}");
+        }
+    }
+
+    #[test]
+    fn a_window_stays_where_it_fits_and_comes_back_from_a_lost_display() {
+        let rooms = [
+            linux(area(0., 0., 1920., 1080.)),
+            linux(area(1920., 0., 2560., 1440.)),
+            linux(area(-1280., 0., 1280., 800.)),
+        ];
+        for (left, expected) in [
+            // It fits, also behind the panel and at the other displays.
+            (area(40., 0., 900., 640.), (0, [40., 0., 900., 640.])),
+            (
+                area(2000., 100., 2400., 1300.),
+                (1, [2000., 100., 2400., 1300.]),
+            ),
+            (
+                area(-1200., 50., 1000., 700.),
+                (2, [-1200., 50., 1000., 700.]),
+            ),
+            // Over the edge between two, it goes to the one with most of it.
+            (
+                area(1800., 100., 1200., 700.),
+                (1, [1920., 100., 1200., 700.]),
+            ),
+            (
+                area(1000., 900., 1000., 700.),
+                (0, [920., 380., 1000., 700.]),
+            ),
+        ] {
+            assert_eq!(placed(Some(left), &rooms, false), expected);
+        }
+        // The display it was on is gone.
+        let one = &rooms[..1];
+        for (left, expected) in [
+            (area(2000., 100., 1000., 700.), [460., 214., 1000., 700.]),
+            (area(2000., 100., 2400., 1300.), [0., 48., 1920., 1032.]),
+        ] {
+            assert_eq!(placed(Some(left), one, false), (0, expected));
+        }
+        // A new window is as large as there is room for.
+        assert_eq!(placed(None, one, false), (0, [320., 164., 1280., 800.]));
+        let small = [linux(area(0., 0., 1280., 800.))];
+        assert_eq!(placed(None, &small, false), (0, [0., 48., 1280., 752.]));
+    }
+
+    #[test]
+    fn a_maximized_or_full_screen_window_keeps_to_its_display() {
+        let whole = area(0., 0., 1280., 800.);
+        // The window manager keeps a maximized window clear of the panel.
+        let maximized = [other(whole, whole)];
+        assert_eq!(
+            placed(Some(whole), &maximized, false),
+            (0, [0., 0., 1280., 800.])
+        );
+        // What it goes back to still fits after another scale.
+        let scaled = area(0., 0., 1024., 640.);
+        let scaled = [other(scaled, scaled)];
+        assert_eq!(
+            placed(Some(area(100., 100., 1100., 700.)), &scaled, false),
+            (0, [0., 0., 1024., 640.])
+        );
+        // Linux saves a full-screen window as one that covers the display.
+        let covered = placed(Some(whole), &[linux(whole)], false);
+        assert_eq!(covered, (0, [0., 48., 1280., 752.]));
+    }
+
+    /// With a compositor, 20 points on each side of what is saved are shadow.
+    #[test]
+    fn a_shadow_does_not_make_a_window_too_large() {
+        for (screen, seen) in [
+            // From the panel to the bottom, and from side to side.
+            (area(0., 0., 1920., 1080.), area(0., 27., 1200., 1053.)),
+            (area(0., 0., 1920., 1080.), area(0., 27., 1920., 1053.)),
+            (area(0., 0., 1280., 800.), area(0., 27., 1280., 773.)),
+            (area(0., 0., 1280., 800.), area(480., 320., 800., 480.)),
+        ] {
+            let saved = area(
+                f32::from(seen.left()) - 20.,
+                f32::from(seen.top()) - 20.,
+                f32::from(seen.size.width) + 40.,
+                f32::from(seen.size.height) + 40.,
+            );
+            let sides = [
+                saved.left(),
+                saved.top(),
+                saved.size.width,
+                saved.size.height,
+            ];
+            let expected = (0, sides.map(f32::from));
+            assert_eq!(placed(Some(saved), &[linux(screen)], false), expected);
+        }
+        // One that is too large for another reason still is.
+        let saved = area(-20., 7., 1320., 813.);
+        let screen = linux(area(0., 0., 1024., 640.));
+        let expected = (0, [0., 48., 1024., 592.]);
+        assert_eq!(placed(Some(saved), &[screen], false), expected);
+    }
+
+    /// GPUI names no first display on Wayland, and the sizes it gives are wrong.
+    #[gpui_kit::test]
+    fn the_compositor_sees_to_the_size_on_wayland(cx: &mut gpui_kit::TestAppContext) {
+        let min = size(px(super::MIN_WIDTH), px(super::MIN_HEIGHT));
+        let left = crate::settings::WindowGeometry {
+            width: 2400.,
+            height: 1300.,
+            ..Default::default()
+        };
+        let displays = cx.update(|cx| cx.displays());
+        assert!(displays[0].bounds().size.width < px(2400.));
+        for displays in [displays, Vec::new()] {
+            let place = |left| super::workspace_place(left, min, displays.clone(), None);
+            assert_eq!(place(Some(&left)), (None, area(0., 0., 2400., 1300.)));
+            assert_eq!(place(None), (None, area(0., 0., 1280., 800.)));
+        }
+    }
+
+    #[test]
+    fn a_window_partly_off_the_screen_stays_there_on_a_mac() {
+        let rooms = [other(area(0., 0., 1440., 900.), area(0., 25., 1440., 805.))];
+        for (left, expected) in [
+            (area(900., 500., 1000., 700.), [900., 500., 1000., 700.]),
+            (area(-300., 200., 1000., 700.), [-300., 200., 1000., 700.]),
+            (area(1300., 805., 1000., 700.), [1300., 805., 1000., 700.]),
+            // Behind the Dock.
+            (area(1300., 860., 1000., 700.), [220., 78., 1000., 700.]),
+            (area(170., 840., 1100., 560.), [170., 148., 1100., 560.]),
+            // From a display that is gone: too little to take hold of.
+            (area(1400., 300., 1100., 800.), [170., 28., 1100., 800.]),
+            (area(1430., 880., 1000., 500.), [220., 178., 1000., 500.]),
+            (area(-950., 300., 1000., 500.), [220., 178., 1000., 500.]),
+            (area(200., 890., 1000., 500.), [220., 178., 1000., 500.]),
+            // One from a larger display does not fit however it stands.
+            (area(200., 100., 1900., 1000.), [0., 25., 1440., 805.]),
+        ] {
+            assert_eq!(placed(Some(left), &rooms, true), (0, expected));
+        }
+        // A Dock at the side, and a taller menu bar than the window was under.
+        let rooms = [other(
+            area(0., 0., 1512., 982.),
+            area(70., 38., 1442., 944.),
+        )];
+        for (left, expected) in [
+            (area(-900., 300., 1000., 500.), [291., 260., 1000., 500.]),
+            (area(-830., 300., 1000., 500.), [-830., 300., 1000., 500.]),
+            (area(200., 25., 1000., 700.), [200., 25., 1000., 700.]),
+        ] {
+            assert_eq!(placed(Some(left), &rooms, true), (0, expected));
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_window_on_linux_has_an_icon_an_x11_request_holds(cx: &mut gpui_kit::TestAppContext) {
+        let icon = super::window_icon().unwrap();
+        assert_eq!(icon.dimensions(), (128, 128));
+        assert_eq!(icon.get_pixel(64, 64).0[3], 255);
+        let bounds = gpui_kit::WindowBounds::Windowed(area(0., 0., 900., 640.));
+        let options = cx.update(|cx| super::window_options(bounds, size(px(720.), px(480.)), cx));
+        let linux = cfg!(any(target_os = "linux", target_os = "freebsd"));
+        assert_eq!(options.icon.is_some(), linux);
     }
 }

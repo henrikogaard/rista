@@ -49,6 +49,13 @@ pub(crate) fn caret_below_frontmatter(text: &str, selection: &Range<usize>) -> O
     (selection.start == 0 && selection.end == 0).then_some(span.end)
 }
 
+/// `selection` without what is in the properties, for where they are not shown
+/// as text.
+pub(crate) fn below_frontmatter(text: &str, selection: &Range<usize>) -> Range<usize> {
+    let end = frontmatter_span(text).map_or(0, |span| span.end);
+    selection.start.max(end)..selection.end.max(end)
+}
+
 /// YAML body inside the frontmatter block (between the delimiters).
 pub(crate) fn frontmatter_yaml(text: &str) -> Option<String> {
     let span = frontmatter_span(text)?;
@@ -591,7 +598,7 @@ fn value_from_text(kind: PropKind, raw: &str) -> Value {
 /// deduplicated, bare names (no `#`). Bases expose this as `file.tags`.
 pub fn note_tags(text: &str, props: &[(String, Value)]) -> Vec<String> {
     let mut found = std::collections::BTreeSet::new();
-    for tag in property_list(props, &["tags"]) {
+    for tag in property_tags(props) {
         found.insert(tag);
     }
     for tag in inline_tags(text) {
@@ -603,10 +610,19 @@ pub fn note_tags(text: &str, props: &[(String, Value)]) -> Vec<String> {
 /// A note's first tag as written — the first `tags:` entry, else the
 /// first inline `#tag`. The graph groups tag colors by it.
 pub fn first_tag(text: &str) -> Option<String> {
-    property_list(&properties(text), &["tags"])
+    property_tags(&properties(text))
         .into_iter()
         .next()
         .or_else(|| inline_tags(text).into_iter().next())
+}
+
+/// The `tags:` entries as names: `"#work"` in quotes is the tag `work`.
+pub(crate) fn property_tags(props: &[(String, Value)]) -> Vec<String> {
+    property_list(props, &["tags"])
+        .iter()
+        .map(|tag| tag.trim().trim_start_matches('#').to_owned())
+        .filter(|tag| !tag.is_empty())
+        .collect()
 }
 
 /// Tags and aliases both accept YAML sequences and comma-separated scalars.
@@ -842,20 +858,18 @@ fn inline_tag_spans(text: &str) -> Vec<(Range<usize>, String)> {
     tags
 }
 
-/// Edits renaming tag `old` → `new` throughout `text`: inline `#old`
-/// and `#old/sub` (→ `#new`/`#new/sub`) plus `tags:` frontmatter
-/// entries written without the `#`. Tag characters only — `old` must
-/// already be a bare tag name.
-pub fn tag_rename_edits(text: &str, old: &str, new: &str) -> Vec<(Range<usize>, String)> {
-    let mut edits = Vec::new();
+/// Where tag `old` stands throughout `text`, for a new name: inline `#old` and
+/// the first part of `#old/sub`, plus `tags:` frontmatter entries written
+/// without the `#`. Tag characters only — `old` must already be a bare tag
+/// name.
+pub fn tag_ranges(text: &str, old: &str) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
     for (span, tag) in inline_tag_spans(text) {
-        if tag == old {
-            edits.push((span.start + 1..span.end, new.to_string()));
-        } else if let Some(suffix) = tag.strip_prefix(&format!("{old}/")) {
-            edits.push((span.start + 1..span.end, format!("{new}/{suffix}")));
+        if is_or_under(&tag, old) {
+            ranges.push(span.start + 1..span.start + 1 + old.len());
         }
     }
-    // `tags:` frontmatter — same swap on each bare token (the `- `
+    // `tags:` frontmatter — same on each bare token (the `- `
     // list item or `tags: [a, b]` inline list), nested `old/x` kept.
     if let Some(fm) = frontmatter_span(text) {
         let mut offset = fm.start;
@@ -863,33 +877,31 @@ pub fn tag_rename_edits(text: &str, old: &str, new: &str) -> Vec<(Range<usize>, 
         for line in text[fm].split_inclusive('\n') {
             let t = line.trim_start();
             if in_tags && (t.starts_with("- ") || t.trim_end().is_empty()) {
-                tag_token_edits(line, offset, old, new, &mut edits);
+                tag_tokens(line, offset, old, &mut ranges);
             } else if let Some(values) = t.strip_prefix("tags:") {
                 in_tags = true;
                 let start = offset + line.len() - values.len();
-                tag_token_edits(values, start, old, new, &mut edits);
+                tag_tokens(values, start, old, &mut ranges);
             } else if !t.trim_end().is_empty() {
                 in_tags = false;
             }
             offset += line.len();
         }
     }
-    edits.sort_by_key(|(r, _)| r.start);
+    ranges.sort_by_key(|range| range.start);
     // `"#tag"` in the properties is found both ways.
-    edits.dedup();
-    edits
+    ranges.dedup();
+    ranges
 }
 
-/// Token-bounded `old`/`old/sub` → `new`/`new/sub` inside `slice` —
-/// scans tag characters only, so `,`, `]`, `'` and `- ` boundaries are
-/// left alone.
-fn tag_token_edits(
-    slice: &str,
-    base: usize,
-    old: &str,
-    new: &str,
-    out: &mut Vec<(Range<usize>, String)>,
-) {
+fn is_or_under(tag: &str, old: &str) -> bool {
+    tag.strip_prefix(old)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// Token-bounded `old`/`old/sub` inside `slice` — scans tag characters only,
+/// so `,`, `]`, `'` and `- ` boundaries are left alone.
+fn tag_tokens(slice: &str, base: usize, old: &str, out: &mut Vec<Range<usize>>) {
     let mut i = 0;
     while i < slice.len() {
         let start = i;
@@ -904,12 +916,8 @@ fn tag_token_edits(
             i += slice[i..].chars().next().unwrap().len_utf8();
             continue;
         }
-        let token = &slice[start..i];
-        if let Some(suffix) = token
-            .strip_prefix(old)
-            .filter(|s| s.is_empty() || s.starts_with('/'))
-        {
-            out.push((base + start..base + i, format!("{new}{suffix}")));
+        if is_or_under(&slice[start..i], old) {
+            out.push(base + start..base + start + old.len());
         }
     }
 }
@@ -1519,8 +1527,10 @@ impl Render for PropertiesPanel {
                         .trim()
                         .eq_ignore_ascii_case("true");
                     let target = row.value.clone();
-                    value_cell = value_cell.child(
+                    value_cell = value_cell.child(beside_a_field(
                         Button::new(("prop-bool", ix))
+                            .flex_1()
+                            .debug_selector(|| format!("prop-bool-{ix}"))
                             .accessibility_label(property.clone())
                             .toggled(on)
                             .small()
@@ -1545,7 +1555,7 @@ impl Render for PropertiesPanel {
                                     this.update(cx, |_panel, cx| cx.notify());
                                 }
                             }),
-                    );
+                    ));
                 }
                 PropertyControl::Date => {
                     if let Some(state) = &row.date_state {
@@ -1656,10 +1666,11 @@ impl Render for PropertiesPanel {
                     .w_full()
                     .gap_2()
                     .items_start()
-                    .child(key_cell)
+                    .child(key_cell.debug_selector(|| format!("prop-key-{ix}")))
                     .child(div().flex_1().child(value_cell))
-                    .child(
+                    .child(beside_a_field(
                         Button::new(("prop-delete", ix))
+                            .debug_selector(|| format!("prop-delete-{ix}"))
                             .ghost()
                             .small()
                             .icon(assets::IconName::Close)
@@ -1683,7 +1694,7 @@ impl Render for PropertiesPanel {
                                     });
                                 }
                             }),
-                    ),
+                    )),
             );
         }
         v_flex()
@@ -1729,6 +1740,12 @@ impl Render for PropertiesPanel {
     }
 }
 
+/// A small button in the middle of the field it stands beside: as high as an
+/// `Input`, whatever else the row holds under it.
+fn beside_a_field(button: Button) -> Div {
+    h_flex().flex_none().h_8().child(button)
+}
+
 /// Open the properties dialog for `doc`, using `schema` for typed controls.
 pub fn open_properties(
     doc: Entity<Document>,
@@ -1748,6 +1765,19 @@ pub fn open_properties(
             )
             .overlay_closable(true)
             .child(panel.clone())
+            .on_ok({
+                let panel = panel.clone();
+                move |_, window, cx| {
+                    if window.has_focused_input(cx) {
+                        // Closes the dialog itself when it could be applied.
+                        panel.update(cx, |panel, cx| panel.apply(window, cx));
+                    } else {
+                        // The key goes on to the button it was pressed on.
+                        cx.propagate();
+                    }
+                    false
+                }
+            })
     });
 }
 
@@ -2188,11 +2218,30 @@ mod tests {
     }
 
     #[test]
+    fn a_tag_in_quotes_is_the_same_tag() {
+        for tags in [
+            "[\"#work\", home]",
+            "\"#work, home\"",
+            "\n- '#work'\n- home",
+        ] {
+            let text = format!("---\ntags: {tags}\n---\nInline #work\n");
+            let props = super::properties(&text);
+            let found = super::note_tags(&text, &props);
+            assert_eq!(found, ["home", "work"], "{tags}");
+            // The tag filter and `rista query` read them on their own.
+            assert_eq!(crate::search_query::extract_tags(&text, &props), found);
+            assert_eq!(super::first_tag(&text).as_deref(), Some("work"));
+            let card = crate::folder::Metadata::parse(&text, "Note");
+            assert_eq!(card.tags, ["work", "home"], "{tags}");
+        }
+    }
+
+    #[test]
     fn renaming_a_tag_changes_each_place_once() {
         let renamed = |text: &str, old: &str, new: &str| {
             let mut text = text.to_owned();
-            for (range, new) in super::tag_rename_edits(&text, old, new).into_iter().rev() {
-                text.replace_range(range, &new);
+            for range in super::tag_ranges(&text, old).into_iter().rev() {
+                text.replace_range(range, new);
             }
             text
         };

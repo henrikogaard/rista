@@ -182,7 +182,9 @@ def deb(binary, record, directory):
             "Maintainer: Rísta contributors <noreply@github.com>\n"
             f"Installed-Size: {size}\n"
             f"Depends: {deps[len(prefix):]}, libvulkan1, libwayland-client0, xdg-utils\n"
-            "Recommends: mesa-vulkan-drivers | vulkan-icd\n"
+            # The file dialogs come from the desktop's portal.
+            "Recommends: mesa-vulkan-drivers | vulkan-icd,"
+            " xdg-desktop-portal-gtk | xdg-desktop-portal-backend\n"
             "Description: Local-first Markdown editor (experimental)\n"
             " Unsigned package without automatic updates. Needs a graphical session\n"
             " and a graphics driver with Vulkan or OpenGL ES.\n",

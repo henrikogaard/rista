@@ -117,10 +117,12 @@ impl BaseView {
         &self,
         this: &Entity<Self>,
         columns: &[String],
+        icons: bool,
         lang: Language,
         cx: &App,
     ) -> impl IntoElement {
         let columns = columns.to_vec();
+        let word = view_tabs::Words::new(lang).filter;
         gpui_kit::component::popover::Popover::new("base-filter-builder")
             .anchor(gpui_kit::Anchor::TopRight)
             .open(self.filter_open)
@@ -136,7 +138,12 @@ impl BaseView {
                     .ghost()
                     .small()
                     .icon(assets::IconName::Funnel)
-                    .label(lang.text("Filter", "Filtrer")),
+                    .accessibility_label(word)
+                    .map(|button| match icons {
+                        true => button.tooltip(word),
+                        false => button.label(word),
+                    })
+                    .debug_selector(|| "base-filter".into()),
             )
             .content({
                 let this = this.clone();

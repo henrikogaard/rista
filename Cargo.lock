@@ -2429,7 +2429,7 @@ dependencies = [
 [[package]]
 name = "gpui-base"
 version = "0.7.1"
-source = "git+https://github.com/henrikogaard/gpui-kit?rev=b470bda9fdff7fcb242a10fe38455562f2fc5b41#b470bda9fdff7fcb242a10fe38455562f2fc5b41"
+source = "git+https://github.com/henrikogaard/gpui-kit?rev=05b493548dc63311b72e8c1c9b01622a97d5fe0a#05b493548dc63311b72e8c1c9b01622a97d5fe0a"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -4226,8 +4226,7 @@ dependencies = [
 [[package]]
 name = "markdown"
 version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a5cab8f2cadc416a82d2e783a1946388b31654d391d1c7d92cc1f03e295b1deb"
+source = "git+https://github.com/wooorm/markdown-rs?rev=ccc6ed01ea1ca7b21a610cd6b6c92e3135ded15e#ccc6ed01ea1ca7b21a610cd6b6c92e3135ded15e"
 dependencies = [
  "serde",
  "unicode-id",

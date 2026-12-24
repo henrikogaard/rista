@@ -247,7 +247,7 @@ refresh. The current toolbars are shorter and folder paths are plain text.
 
 The native captures below show the density comparison before toolbar
 customization. They include the earlier status bar and its panel buttons.
-The last row shows Settings from before it had a window of its own.
+The last row is from 23 December 2026 and shows Settings in its own window.
 
 | View | Density | Width | Dark | Light |
 | --- | --- | ---: | --- | --- |

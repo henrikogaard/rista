@@ -84,10 +84,33 @@ pub(crate) struct Snapshot {
     pub(crate) paths: BTreeMap<TabToken, PathBuf>,
     #[serde(default)]
     pub(crate) focused: GroupId,
+    /// Tabs whose files are not there, and for how many starts. Rísta 0.7.0
+    /// does not know this and skips it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) waited: BTreeMap<TabToken, u8>,
 }
 
 fn default_snapshot_version() -> u8 {
     1
+}
+
+impl Snapshot {
+    /// The files of the tabs, in the order of the panes.
+    pub(crate) fn files(&self) -> impl Iterator<Item = &Path> {
+        let mut groups = Vec::new();
+        collect_groups(&self.root, &mut groups);
+        groups
+            .into_iter()
+            .filter_map(|id| find_group(&self.root, id))
+            .flat_map(|group| &group.tabs)
+            .filter_map(|token| self.paths.get(token).map(PathBuf::as_path))
+    }
+
+    /// The file in front in the pane with the focus.
+    pub(crate) fn front(&self) -> Option<&Path> {
+        let token = find_group(&self.root, self.focused)?.selected?;
+        self.paths.get(&token).map(PathBuf::as_path)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -101,17 +124,6 @@ pub(crate) struct EditorLayout {
 }
 
 impl EditorLayout {
-    pub(crate) fn snapshot_for_startup(
-        snapshot: Option<Snapshot>,
-        has_explicit_paths: bool,
-    ) -> Option<Snapshot> {
-        if has_explicit_paths {
-            None
-        } else {
-            snapshot
-        }
-    }
-
     pub(crate) fn empty() -> Self {
         let group = GroupId(1);
         Self {
@@ -225,7 +237,74 @@ impl EditorLayout {
             root: saved.root,
             paths: saved.paths,
             focused: saved.focused,
+            waited: BTreeMap::new(),
         }
+    }
+
+    /// As `snapshot`, with the tabs that wait in `saved`, each in its pane after
+    /// the one it stood after. A pane keeps the tab it had in front there,
+    /// unless another with a file has been chosen since `open`.
+    pub(crate) fn snapshot_with(&self, saved: &Snapshot, open: &Snapshot) -> Snapshot {
+        let shown = self.snapshot();
+        let opened = shown.paths.values().collect::<BTreeSet<_>>();
+        // Drafts go last, so that the pane of one stays for the tabs that wait.
+        let mut all = self.clone();
+        let mut waited = BTreeMap::new();
+        let mut groups = Vec::new();
+        collect_groups(&saved.root, &mut groups);
+        for id in groups {
+            let front = |layout: &Snapshot| find_group(&layout.root, id).map(|pane| pane.selected);
+            let (now, then) = (front(&shown), front(open));
+            // The person can have closed the pane.
+            let there = self.find_group(id).is_some();
+            let pane = if there { id } else { self.focused };
+            let (Some(before), Some(pane)) = (
+                find_group(&saved.root, id),
+                find_group_mut(&mut all.root, pane),
+            ) else {
+                continue;
+            };
+            if let Some(front) = now {
+                pane.selected = front;
+            }
+            let mut place = if there { 0 } else { pane.tabs.len() };
+            for token in &before.tabs {
+                if let Some(ix) = pane.tabs.iter().position(|tab| tab == token) {
+                    place = ix + 1;
+                    continue;
+                }
+                let (Some(starts), Some(path)) = (saved.waited.get(token), saved.paths.get(token))
+                else {
+                    continue;
+                };
+                // The person can have opened it since it came.
+                if opened.contains(path) {
+                    continue;
+                }
+                pane.tabs.insert(place, *token);
+                place += 1;
+                all.paths.insert(*token, path.clone());
+                waited.insert(*token, *starts);
+            }
+            if there
+                && (now.is_none() || now == then)
+                && before
+                    .selected
+                    .is_some_and(|front| pane.tabs.contains(&front))
+            {
+                pane.selected = before.selected;
+            }
+        }
+        Snapshot {
+            waited,
+            ..all.snapshot()
+        }
+    }
+
+    /// Gives no new tab a token that `saved` has.
+    pub(crate) fn reserve(&mut self, saved: &Snapshot) {
+        let used = saved.paths.keys().map(|token| token.0).collect();
+        self.next_token = next_id(&used).max(self.next_token);
     }
 
     pub(crate) fn root(&self) -> &Node {
@@ -483,17 +562,11 @@ impl EditorLayout {
     }
 
     fn find_group(&self, id: GroupId) -> Option<&Group> {
-        find_group_node(&self.root, id).and_then(|n| match n {
-            Node::Group(g) => Some(g),
-            Node::Split { .. } => None,
-        })
+        find_group(&self.root, id)
     }
 
     fn find_group_mut(&mut self, id: GroupId) -> Option<&mut Group> {
-        find_group_node_mut(&mut self.root, id).and_then(|n| match n {
-            Node::Group(g) => Some(g),
-            Node::Split { .. } => None,
-        })
+        find_group_mut(&mut self.root, id)
     }
 
     fn group_of(&self, token: TabToken) -> Option<GroupId> {
@@ -634,6 +707,20 @@ fn find_group_node_mut(node: &mut Node, id: GroupId) -> Option<&mut Node> {
             find_group_node_mut(first, id).or_else(|| find_group_node_mut(second, id))
         }
     }
+}
+
+fn find_group(node: &Node, id: GroupId) -> Option<&Group> {
+    find_group_node(node, id).and_then(|n| match n {
+        Node::Group(g) => Some(g),
+        Node::Split { .. } => None,
+    })
+}
+
+fn find_group_mut(node: &mut Node, id: GroupId) -> Option<&mut Group> {
+    find_group_node_mut(node, id).and_then(|n| match n {
+        Node::Group(g) => Some(g),
+        Node::Split { .. } => None,
+    })
 }
 
 fn collect_groups(node: &Node, out: &mut Vec<GroupId>) {
@@ -912,6 +999,7 @@ mod tests {
             },
             paths: BTreeMap::from([(token, path("same"))]),
             focused: empty,
+            waited: BTreeMap::new(),
         };
         let (restored, bindings) = EditorLayout::restore_for_documents(snapshot, &[path("same")]);
         assert_eq!(bindings, vec![Some(token)]);
@@ -946,10 +1034,91 @@ mod tests {
     }
 
     #[test]
-    fn explicit_startup_paths_do_not_restore_saved_snapshot() {
-        let snapshot = EditorLayout::empty().snapshot();
-        assert!(EditorLayout::snapshot_for_startup(Some(snapshot.clone()), true).is_none());
-        assert!(EditorLayout::snapshot_for_startup(Some(snapshot), false).is_some());
+    fn tabs_that_wait_keep_their_place() {
+        let names = |layout: &Snapshot| {
+            let names = layout.files().filter_map(Path::file_stem);
+            let names = names.map(|name| name.to_string_lossy().into_owned());
+            names.collect::<Vec<_>>().join(" ")
+        };
+        let mut layout = EditorLayout::empty();
+        let left = layout.focused();
+        let [one, two, three, again, four] =
+            ["one", "two", "three", "three", "four"].map(|name| layout.new_token(path(name)));
+        for token in [one, two, three, again, four] {
+            layout.add_tab(left, token);
+        }
+        let right = layout.split(left, again, Axis::Horizontal).unwrap();
+        layout.move_tab(four, right, 1);
+        layout.select(left, two);
+        layout.select(right, four);
+        let mut saved = layout.snapshot();
+        assert_eq!(names(&saved), "one two three three four");
+        saved.waited = [two, three, again].map(|token| (token, 1)).into();
+
+        let there = [path("one"), path("four")];
+        let (mut layout, _) = EditorLayout::restore_for_documents(saved.clone(), &there);
+        layout.reserve(&saved);
+        let open = layout.snapshot();
+        let written = |layout: &EditorLayout| layout.snapshot_with(&saved, &open);
+        assert_eq!(names(&open), "one four");
+        assert_eq!(names(&written(&layout)), names(&saved));
+        assert_eq!(written(&layout).waited, saved.waited);
+
+        // The tab they came after is closed, and a new one is opened.
+        let five = layout.new_token(path("five"));
+        assert!(!saved.paths.contains_key(&five));
+        layout.add_tab(left, five);
+        layout.close(one);
+        assert_eq!(names(&written(&layout)), "two three five three four");
+        // Their pane is closed.
+        layout.close(five);
+        assert_eq!(names(&written(&layout)), "three four two three");
+        assert_eq!(written(&layout).front(), Some(path("four").as_path()));
+        // One of them is opened by hand.
+        let three = layout.new_token(path("three"));
+        layout.add_tab(right, three);
+        assert_eq!(names(&written(&layout)), "four three two");
+    }
+
+    /// It has no file to write down, so its pane stays as it was, with the tabs
+    /// that wait there. The tab beside it is in front when it is closed.
+    #[test]
+    fn a_draft_leaves_the_tabs_that_wait_alone() {
+        let mut layout = EditorLayout::empty();
+        let left = layout.focused();
+        let [one, two, three, four, five] =
+            ["one", "two", "three", "four", "five"].map(|name| layout.new_token(path(name)));
+        for token in [one, two, three, four, five] {
+            layout.add_tab(left, token);
+        }
+        let right = layout.split(left, four, Axis::Horizontal).unwrap();
+        layout.move_tab(five, right, 1);
+        layout.select(right, four);
+        layout.select(left, one);
+        let mut saved = layout.snapshot();
+        saved.waited = [three, four, five].map(|token| (token, 1)).into();
+        let there = [path("one"), path("two")];
+        let (mut layout, _) = EditorLayout::restore_for_documents(saved.clone(), &there);
+        layout.reserve(&saved);
+        let open = layout.snapshot();
+
+        // Alone in the right pane, with the focus in the left one.
+        let draft = layout.new_token(PathBuf::new());
+        layout.add_tab(right, draft);
+        let written = serde_json::to_value(layout.snapshot_with(&saved, &open));
+        assert_eq!(written.unwrap(), serde_json::to_value(&saved).unwrap());
+        // The person closes it, and the pane with it.
+        layout.close(draft);
+        let written = layout.snapshot_with(&saved, &open);
+        assert_eq!(written.files().count(), 5);
+        assert_eq!(written.front(), Some(path("one").as_path()));
+        // Beside other tabs.
+        let draft = layout.new_token(PathBuf::new());
+        layout.add_tab(left, draft);
+        let written = layout.snapshot_with(&saved, &open);
+        assert_eq!(written.front(), Some(path("two").as_path()));
+        layout.close(draft);
+        assert_eq!(layout.selected(left), Some(two));
     }
 
     #[test]
@@ -1022,6 +1191,7 @@ mod tests {
             },
             paths: BTreeMap::from([(token, path("first"))]),
             focused: GroupId(u64::MAX),
+            waited: BTreeMap::new(),
         };
         let mut restored = EditorLayout::restore(snapshot, &BTreeSet::from([path("first")]));
         let groups = restored.groups_in_order();

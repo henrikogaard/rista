@@ -344,10 +344,12 @@ fn change_task(
 }
 
 fn insert_template(note: &str, expanded: &str) -> Result<String, CliError> {
+    let ends = crate::line_ends::LineEnds::of(note);
+    let expanded = &*ends.of_other().read(expanded);
     let (edit, body) = crate::templater::merge_into(note, expanded);
     let mut updated = note.to_owned();
     if let Some((range, block)) = edit {
-        updated.replace_range(range, &block);
+        updated.replace_range(range, &ends.write(&block));
     }
     if !body.is_empty() {
         if !updated.is_empty() && !updated.ends_with('\n') {
@@ -357,7 +359,7 @@ fn insert_template(note: &str, expanded: &str) -> Result<String, CliError> {
                 "\n"
             });
         }
-        updated.push_str(&body);
+        updated.push_str(&ends.write(&body));
     }
     // The editor's merge preserves source formatting by copying key blocks.
     // Reject YAML layouts that cannot be merged that way without losing data.

@@ -1107,8 +1107,7 @@ impl Workspace {
             .child(
                 div().px(ui.inset).py_2().child(
                     Input::new(&self.folder_search)
-                        .aria_label(self.tr("Search this folder", "Søk i denne mappen"))
-                        .small(),
+                        .aria_label(self.tr("Search this folder", "Søk i denne mappen")),
                 ),
             )
             .child(header)
@@ -1236,8 +1235,7 @@ impl Workspace {
             .child(
                 div().w(px(180.)).flex_grow(1.).min_w_0().child(
                     Input::new(&self.folder_search)
-                        .aria_label(self.tr("Search this folder", "Søk i denne mappen"))
-                        .small(),
+                        .aria_label(self.tr("Search this folder", "Søk i denne mappen")),
                 ),
             )
             .child(

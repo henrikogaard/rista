@@ -1,5 +1,5 @@
 use super::{classes, reset, Overrides};
-use crate::accessibility::ActionExt as _;
+use crate::accessibility::{ActionExt as _, KeyboardStopExt as _};
 use crate::app::Workspace;
 use crate::document::Document;
 use crate::properties::frontmatter_cssclasses;
@@ -346,9 +346,9 @@ impl Panel {
                         "Settes fra menyer og kommandoer",
                     )),
                 };
-                grouped.push(caption.into_any_element());
+                grouped.push(caption.keyboard_stop().into_any_element());
             }
-            grouped.push(row.into_any_element());
+            grouped.push(row.keyboard_stop().into_any_element());
         }
         grouped
     }
@@ -479,46 +479,74 @@ fn value_label(value: &serde_json::Value, language: Language) -> String {
     }
 }
 
-/// What the graph leaves out, in words: the stored value is three switches.
-fn hidden_label(value: &serde_json::Value, l: Language) -> String {
-    let parts: Vec<&str> = [
+/// What the graph shows, in the words of its three switches. They are stored
+/// as what to hide. A vault keeps only those it has chosen, and only they are
+/// named.
+fn shown_label(value: &serde_json::Value, l: Language) -> String {
+    let switches = [
         (
             "orphans",
-            l.text("notes without links", "notater uten lenker"),
+            l.text("Notes without links", "Notater uten lenker"),
         ),
         (
             "unresolved",
-            l.text("notes not written yet", "notater som ikke er skrevet"),
+            l.text("Notes not written yet", "Notater som ikke er skrevet"),
         ),
-        ("attachments", l.text("images", "bilder")),
-    ]
-    .into_iter()
-    .filter(|(key, _)| value[key] == true)
-    .map(|(_, name)| name)
-    .collect();
-    if parts.is_empty() {
-        l.text("Shows everything", "Viser alt").into()
-    } else {
-        format!("{} {}", l.text("Hides", "Skjuler"), parts.join(", "))
+        ("attachments", l.text("Images", "Bilder")),
+    ];
+    let whole = switches.iter().all(|(key, _)| value[*key].is_boolean());
+    let named = switches.into_iter().filter_map(|(key, name)| {
+        let hidden = value[key].as_bool()?;
+        if whole {
+            return hidden.then(|| name.to_lowercase());
+        }
+        Some(format!("{name} {}", value_label(&(!hidden).into(), l)))
+    });
+    let named = named.collect::<Vec<_>>().join(", ");
+    match named.is_empty() {
+        true => l.text("Everything", "Alt").into(),
+        false if whole => format!("{} {named}", l.text("Everything except", "Alt unntatt")),
+        false => named,
     }
 }
 
-fn choice_label(row: &Row, l: Language) -> String {
-    if row.key == "graph_hidden" {
-        return hidden_label(&row.value, l);
+/// The value of a preference, in the words of the page that changes it.
+pub(crate) fn preference_label(key: &str, value: &serde_json::Value, l: Language) -> String {
+    if key == "graph_hidden" {
+        return shown_label(value, l);
     }
-    match (row.key, row.value.as_str().unwrap_or_default()) {
+    if key == "typography" {
+        // A vault keeps only what it has chosen, and "automatic" is a choice.
+        // A whole value has every key, and those not set go without saying.
+        let unset = serde_json::json!(crate::style_snippets::Typography::default());
+        let keys = |value: &serde_json::Value| value.as_object().map(serde_json::Map::len);
+        let base = if keys(value) == keys(&unset) {
+            &unset
+        } else {
+            &serde_json::Value::Null
+        };
+        let chosen = typography_changes(value, base)
+            .map(|(key, value)| format!("{} {}", typography_label(key, l), value_label(value, l)))
+            .collect::<Vec<_>>();
+        if chosen.is_empty() {
+            return l.text("Automatic", "Automatisk").into();
+        }
+        return chosen.join(", ");
+    }
+    match (key, value.as_str().unwrap_or_default()) {
+        ("language", "english") => l.text("English", "Engelsk"),
+        ("language", "norwegian") => l.text("Norwegian", "Norsk"),
         ("appearance", "dark") => l.text("Dark", "Mørk"),
         ("appearance", "light") => l.text("Light", "Lys"),
         ("appearance", "system") => l.text("System", "System"),
         ("density", "compact") => l.text("Compact", "Kompakt"),
-        ("density", "comfortable") => l.text("Comfortable", "Komfortabel"),
+        ("density", "comfortable") => l.text("Comfortable", "Behagelig"),
         ("density", "spacious") => l.text("Spacious", "Romslig"),
         ("focus_dimming", "balanced") => l.text("Balanced", "Balansert"),
         ("focus_dimming", "gentle") => l.text("Gentle", "Svak"),
         ("focus_dimming", "strong") => l.text("Strong", "Sterk"),
         ("properties_visibility", "expanded") => l.text("Expanded", "Utvidet"),
-        ("properties_visibility", "collapsed") => l.text("Collapsed", "Sammentrukket"),
+        ("properties_visibility", "collapsed") => l.text("Collapsed", "Sammenfoldet"),
         ("properties_visibility", "hidden") => l.text("Hidden", "Skjult"),
         ("tree_sort", "modified") => l.text("Modified", "Endret"),
         ("tree_sort", "name") => l.text("Name", "Navn"),
@@ -527,35 +555,35 @@ fn choice_label(row: &Row, l: Language) -> String {
         ("graph_colors", "off") => l.text("Off", "Av"),
         ("graph_colors", "folder") => l.text("Folder", "Mappe"),
         ("graph_colors", "tag") => l.text("Tag", "Tagg"),
-        ("link_format", "shortest") => l.text("Shortest", "Kortest"),
+        ("link_format", "shortest") => l.text("Shortest", "Korteste"),
         ("link_format", "relative") => l.text("Relative", "Relativ"),
         ("link_format", "absolute") => l.text("Absolute", "Absolutt"),
-        _ => return value_label(&row.value, l),
+        _ => return value_label(value, l),
     }
     .to_owned()
 }
 
 fn typography_label(key: &str, l: Language) -> &'static str {
     match key {
-        "body_font" => l.text("Body", "Brødtekst"),
+        "body_font" => l.text("Prose", "Brødtekst"),
         "editor_font" => l.text("Source", "Kilde"),
         "code_font" => l.text("Code", "Kode"),
         "heading_font" => l.text("Headings", "Overskrifter"),
         "ui_font" => l.text("Interface", "Grensesnitt"),
-        "body_fallback" => l.text("Body fallback", "Brødtekstreserve"),
+        "body_fallback" => l.text("Prose fallback", "Brødtekstreserve"),
         "heading_fallback" => l.text("Heading fallback", "Overskriftsreserve"),
         "code_fallback" => l.text("Code fallback", "Kodereserve"),
         "editor_fallback" => l.text("Source fallback", "Kildereserve"),
         "ui_fallback" => l.text("Interface fallback", "Grensesnittreserve"),
-        "ui_size" => l.text("Interface size", "Grensesnittstørrelse"),
+        "ui_size" => l.text("Interface size", "Størrelse på grensesnitt"),
         "editor_size" => l.text("Source size", "Kildestørrelse"),
         "code_size" => l.text("Code size", "Kodestørrelse"),
-        "letter_spacing" => l.text("Letter spacing", "Tegnavstand"),
-        "paragraph_spacing" => l.text("Paragraph spacing", "Avsnittsavstand"),
-        "list_spacing" => l.text("List spacing", "Listeavstand"),
-        "page_margin" => l.text("Margin", "Marg"),
+        "letter_spacing" => l.text("Letter spacing", "Bokstavavstand"),
+        "paragraph_spacing" => l.text("Paragraph gap", "Avsnittsavstand"),
+        "list_spacing" => l.text("List gap", "Listeavstand"),
+        "page_margin" => l.text("Page margins", "Sidemarger"),
         "align_left" => l.text("Left aligned", "Venstrestilt"),
-        "body_size" => l.text("Body size", "Tekststørrelse"),
+        "body_size" => l.text("Prose size", "Brødtekststørrelse"),
         "line_height" => l.text("Line height", "Linjehøyde"),
         "heading_sizes" => l.text("Heading sizes", "Overskriftstørrelser"),
         "heading_weights" => l.text("Heading weights", "Skriftvekter"),
@@ -644,10 +672,10 @@ impl Render for Panel {
                 Some(patch) => (patch, &serde_json::Value::Null),
                 None => (&row.value, &default.value),
             };
-            let value = if key == "typography" {
-                typography_summary(changed, base, language)
-            } else {
-                choice_label(&row, language)
+            let value = match key {
+                "typography" => typography_summary(changed, base, language),
+                "graph_hidden" => preference_label(key, changed, language),
+                _ => preference_label(key, &row.value, language),
             };
             let name = format!("{reset_label} {} · {source} · {value}", row.label);
             let page = field_page(key);
@@ -661,16 +689,19 @@ impl Render for Panel {
                 h_flex()
                     .gap_2()
                     .flex_none()
+                    .flex_wrap()
                     .w_full()
                     .items_center()
                     .min_h(px(26.))
                     .child(div().w(px(200.)).flex_none().child(row.label))
-                    .child(div().flex_1().min_w_0().child(
+                    // Room for a few words. A button without room moves below.
+                    .child(div().flex_1().min_w(rems(7.)).child(
                         if key == "typography"
                             && enabled
                             && typography_changes(changed, base).next().is_some()
                         {
                             Button::new("typography-changes")
+                                .debug_selector(|| "typography-changes".into())
                                 .ghost()
                                 .small()
                                 .label(value)
@@ -686,6 +717,7 @@ impl Render for Panel {
                                 .into_any_element()
                         } else {
                             div()
+                                .debug_selector(|| format!("{} · {value}", row.label))
                                 .text_color(cx.theme().muted_foreground)
                                 .child(value)
                                 .into_any_element()
@@ -720,13 +752,19 @@ impl Render for Panel {
             ));
             if key == "typography" && self.expanded && enabled {
                 for (key, value) in typography_changes(changed, base) {
+                    let name = typography_label(key, language);
                     rows.push((
                         page,
                         h_flex()
                             .pl_3()
                             .gap_2()
                             .text_caption()
-                            .child(div().w(px(112.)).child(typography_label(key, language)))
+                            .child(
+                                div()
+                                    .debug_selector(|| format!("row:{name}"))
+                                    .w(px(188.))
+                                    .child(name),
+                            )
                             .child(div().flex_1().min_w_0().child(value_label(value, language))),
                     ));
                 }
@@ -759,7 +797,10 @@ impl Render for Panel {
         if (note.is_some() || message.is_some()) && (!self.show_app || self.root.is_none()) {
             view = view.child(
                 section()
-                    .children(note.map(|doc| self.style_section(doc.read(cx), language, cx)))
+                    .children(note.map(|doc| {
+                        self.style_section(doc.read(cx), language, cx)
+                            .keyboard_stop()
+                    }))
                     .children(message.map(|message| {
                         let text = message.text(language);
                         div()

@@ -2,6 +2,7 @@ use super::{
     current, entries, files, hotkeys, missing_asset, review, selection, style_snippets, theme,
     Bindings, Language, Receipt, Row, Settings, Status, Value,
 };
+use crate::accessibility::KeyboardStopExt as _;
 use crate::app::Workspace;
 use crate::style_snippets::StyleSnippetCatalog;
 use crate::windows::{self, WindowManager};
@@ -133,7 +134,7 @@ impl Panel {
             ),
         });
         cx.spawn(async move |view, cx| {
-            let Ok(Ok(Some(paths))) = receiver.await else {
+            let Some(paths) = crate::file_dialog::chosen(receiver, cx).await else {
                 return;
             };
             let Some(path) = paths.into_iter().next() else {
@@ -162,7 +163,7 @@ impl Panel {
             .unwrap_or_default();
         let receiver = cx.prompt_for_new_path(&home, Some("rista-preferences.json"));
         cx.spawn(async move |view, cx| {
-            let Ok(Ok(Some(path))) = receiver.await else {
+            let Some(path) = crate::file_dialog::chosen(receiver, cx).await else {
                 return;
             };
             let result = smol::unblock(move || files::export(&path, &profile)).await;
@@ -322,10 +323,10 @@ impl Panel {
                     _ => None,
                 });
             let before = self.undo.as_ref().map(|r| r.before[&row.group].get(key));
-            let value = display(before.unwrap_or(Some(&row.value)), l);
+            let value = display(row, before.unwrap_or(Some(&row.value)), l);
             detail.push(
                 if matches!(row.status, Status::Conflict | Status::Add) || before.is_some() {
-                    format!("{} → {value}", display(old, l))
+                    format!("{} → {value}", display(row, old, l))
                 } else {
                     value
                 },
@@ -350,57 +351,17 @@ impl Panel {
     }
 }
 
-fn display(value: Option<&Value>, l: Language) -> String {
+/// A value in words, or the keys of a shortcut as they are shown.
+fn display(row: &Row, value: Option<&Value>, l: Language) -> String {
     match value {
         None => l.text("Inherit", "Arv").into(),
-        Some(Value::Bool(true)) => l.text("On", "På").into(),
-        Some(Value::Bool(false)) => l.text("Off", "Av").into(),
-        Some(Value::String(name)) => match name.as_str() {
-            "" => l.text("Not set", "Ikke angitt"),
-            "dark" => l.text("Dark", "Mørk"),
-            "light" => l.text("Light", "Lys"),
-            "system" => l.text("System", "System"),
-            "norwegian" => l.text("Norwegian", "Norsk"),
-            "english" => l.text("English", "Engelsk"),
-            "compact" => l.text("Compact", "Kompakt"),
-            "comfortable" => l.text("Comfortable", "Behagelig"),
-            "spacious" => l.text("Spacious", "Romslig"),
-            "gentle" => l.text("Gentle", "Svak"),
-            "balanced" => l.text("Balanced", "Balansert"),
-            "strong" => l.text("Strong", "Sterk"),
-            "folder" => l.text("Folder", "Mappe"),
-            "tag" => l.text("Tag", "Emneknagg"),
-            "off" => l.text("Off", "Av"),
-            "name" => l.text("Name", "Navn"),
-            "modified" => l.text("Modified", "Endret"),
-            "size" => l.text("Size", "Størrelse"),
-            "shortest" => l.text("Shortest", "Korteste"),
-            "relative" => l.text("Relative", "Relativ"),
-            "absolute" => l.text("Absolute", "Absolutt"),
-            _ => name,
+        Some(value) if matches!(row.group.as_str(), "app" | "vault") => {
+            crate::scoped_preferences::preference_label(&row.name, value, l)
         }
-        .to_owned(),
-        Some(Value::Object(obj)) => {
-            let parts = obj
-                .iter()
-                .filter(|(_, v)| !v.is_null())
-                .map(|(k, v)| format!("{k} {}", display(Some(v), l)))
-                .collect::<Vec<_>>();
-            if parts.is_empty() {
-                l.text("Default", "Standard").into()
-            } else {
-                parts.join(", ")
-            }
-        }
-        Some(Value::Null) => l.text("Unset", "Ikke angitt").into(),
-        // A list reads as its items, never as brackets.
-        Some(Value::Array(items)) if items.is_empty() => l.text("None", "Ingen").into(),
-        Some(Value::Array(items)) => items
-            .iter()
-            .map(|item| display(Some(item), l))
-            .collect::<Vec<_>>()
-            .join(", "),
-        Some(v) => v.to_string(),
+        Some(value) => match value.as_str() {
+            Some(keys) => crate::settings_panel::key_label(keys),
+            None => l.text("Unset", "Ikke angitt").into(),
+        },
     }
     .chars()
     .take(220)
@@ -503,6 +464,7 @@ impl Render for Panel {
             };
             list = list.child(
                 h_flex()
+                    .debug_selector(|| label.clone())
                     .w_full()
                     .min_h(px(24.))
                     .gap_3()
@@ -522,14 +484,15 @@ impl Render for Panel {
                     )
                     .child(
                         div()
+                            .debug_selector(|| format!("value:{detail}"))
                             .flex_1()
                             .min_w_0()
-                            .truncate()
                             .text_right()
                             .text_caption()
                             .text_color(muted)
                             .child(detail),
-                    ),
+                    )
+                    .keyboard_stop(),
             );
         }
         let run = if undo {
@@ -573,7 +536,7 @@ impl Render for Panel {
             .w_full()
             .gap_3()
             .text_label()
-            .child(controls)
+            .child(controls.keyboard_stop())
             .child(div().text_color(muted).child(hint));
         if let Some(path) = &self.root {
             panel = panel.child(
@@ -584,7 +547,7 @@ impl Render for Panel {
                     .line_height(rems(1.35)),
             );
         }
-        panel = panel.child(actions);
+        panel = panel.child(actions.keyboard_stop());
         if let Some(message) = self.message.as_ref().or(self.conflict.as_ref()) {
             panel = panel.child(
                 div()
@@ -601,12 +564,12 @@ impl Render for Panel {
 
 #[cfg(test)]
 mod tests {
-    use super::{display, selection, Language, Panel};
+    use super::{display, selection, Language, Panel, Row, Status};
     use crate::headless::{open_note, open_settings, start};
     use crate::settings::Settings;
     use crate::windows::{save_preferences, WindowManager};
     use gpui_kit::{AppContext, TestAppContext};
-    use serde_json::json;
+    use serde_json::{json, Value};
 
     #[gpui_kit::test]
     fn an_export_follows_choices_made_beside_it(cx: &mut TestAppContext) {
@@ -646,17 +609,90 @@ mod tests {
         });
     }
 
+    fn shown(group: &str, name: &str, value: Option<Value>, l: Language) -> String {
+        let row = Row {
+            group: group.into(),
+            name: name.into(),
+            value: Value::Null,
+            status: Status::Same,
+            note: String::new(),
+            selected: false,
+        };
+        display(&row, value.as_ref(), l)
+    }
+
     #[test]
     fn values_read_as_words_never_as_raw_json() {
-        let l = Language::English;
-        assert_eq!(display(Some(&json!([])), l), "None");
-        assert_eq!(display(Some(&json!(["a.css", "b.css"])), l), "a.css, b.css");
-        assert_eq!(display(Some(&json!([true, "dark"])), l), "On, Dark");
-        assert_eq!(display(Some(&json!("")), l), "Not set");
-        assert_eq!(display(Some(&json!(false)), l), "Off");
-        assert_eq!(display(None, l), "Inherit");
+        let app = |name, value| shown("app", name, Some(value), Language::English);
+        let snippets = "enabled_style_snippets";
+        assert_eq!(app(snippets, json!([])), "None");
+        assert_eq!(app(snippets, json!(["a.css", "b.css"])), "a.css, b.css");
+        assert_eq!(app("appearance", json!("dark")), "Dark");
+        assert_eq!(app("language", json!("norwegian")), "Norwegian");
+        assert_eq!(app("soft_wrap", json!(false)), "Off");
+        assert_eq!(app("ui_font_size", json!(15.0)), "15");
+        assert_eq!(app("column_width", Value::Null), "Automatic");
+        let mut typography = crate::style_snippets::Typography::default();
+        assert_eq!(app("typography", json!(typography)), "Automatic");
+        typography.ui_size = Some(15.);
+        typography.align_left = Some(true);
+        assert_eq!(
+            app("typography", json!(typography)),
+            "Interface size 15, Left aligned On"
+        );
         let nb = Language::Norwegian;
-        assert_eq!(display(Some(&json!([])), nb), "Ingen");
-        assert_eq!(display(Some(&json!("")), nb), "Ikke angitt");
+        assert_eq!(shown("vault", snippets, Some(json!([])), nb), "Ingen");
+        assert_eq!(shown("vault", "appearance", None, nb), "Arv");
+        assert_eq!(
+            shown("vault", "density", Some(json!("comfortable")), nb),
+            "Behagelig"
+        );
+    }
+
+    #[test]
+    fn what_the_graph_shows_is_said_as_on_the_workspace_page() {
+        let shown = |value, l| shown("app", "graph_hidden", Some(value), l);
+        let (en, nb) = (Language::English, Language::Norwegian);
+        let all = json!({"orphans": false, "unresolved": false, "attachments": false});
+        assert_eq!(shown(all.clone(), en), "Everything");
+        assert_eq!(shown(all, nb), "Alt");
+        let some = json!({"orphans": true, "unresolved": false, "attachments": true});
+        assert_eq!(
+            shown(some.clone(), en),
+            "Everything except notes without links, images"
+        );
+        assert_eq!(shown(some, nb), "Alt unntatt notater uten lenker, bilder");
+        // A vault keeps only the switches it has chosen.
+        let on = json!({"unresolved": false});
+        assert_eq!(shown(on.clone(), en), "Notes not written yet On");
+        assert_eq!(shown(on, nb), "Notater som ikke er skrevet På");
+    }
+
+    #[test]
+    fn a_shortcut_is_shown_with_the_keys_of_this_computer() {
+        let l = Language::English;
+        let keys = crate::settings_panel::key_label("secondary-n");
+        assert!(!keys.contains("secondary"));
+        let row = |value| shown("shortcuts", "new_file", Some(value), l);
+        assert_eq!(row(json!("secondary-n")), keys);
+        assert_eq!(row(Value::Null), "Unset");
+    }
+
+    /// Every value of a full export, in both languages.
+    #[test]
+    fn no_exported_preference_shows_a_stored_key() {
+        let mut settings = Settings::default();
+        settings.graph_hidden.orphans = true;
+        let typography = &mut settings.typography;
+        typography.body_font = Some("Georgia".into());
+        typography.heading_sizes = Some(vec![None, Some(24.)]);
+        typography.align_left = Some(true);
+        let values = super::super::app_values(&settings);
+        for l in [Language::English, Language::Norwegian] {
+            for (name, value) in values.as_object().unwrap() {
+                let text = shown("app", name, Some(value.clone()), l);
+                assert!(!text.contains(['_', '{', '[', '"']), "{name}: {text}");
+            }
+        }
     }
 }

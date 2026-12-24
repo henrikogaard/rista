@@ -1,10 +1,10 @@
-//! A note from Windows does what the same note with "\n" does, and keeps its
-//! own line breaks.
-use super::{live, open_note, save_outside, start, vault, Open};
+//! A note from Windows does what the same note with "\n" does, and both keep
+//! their own line breaks.
+use super::{ask_to_append, live, open_note, save_outside, start, vault, Open};
 use crate::document::Document;
 use crate::settings::{Settings, ViewMode};
 use gpui_kit::component::input::{Redo, Undo};
-use gpui_kit::{AppContext, ClipboardItem, Context, TestAppContext, Window};
+use gpui_kit::{AppContext, ClipboardItem, Context, TestAppContext, VisualTestContext, Window};
 use std::path::PathBuf;
 
 #[derive(Clone, Copy)]
@@ -62,34 +62,33 @@ impl Twins {
 
     /// Both notes hold `note`, with the caret at the start of `line`.
     fn load(&self, note: &str, line: usize, cx: &mut TestAppContext) {
-        for (at, (open, ..)) in self.open.iter().enumerate() {
-            let text = if at == 0 { note.into() } else { crlf(note) };
-            open.update(cx, |_, window, cx| {
-                open.doc
-                    .update(cx, |doc, cx| doc.restore_text(text, window, cx))
-            });
-            let live = self.live.then(|| live(open, cx));
-            open.update(cx, |_, window, cx| match live {
-                Some(live) => {
-                    live.update(cx, |live, cx| live.focus_block_for_line(line, window, cx))
-                }
-                None => open
-                    .doc
-                    .update(cx, |doc, cx| doc.jump_to_line(line, window, cx)),
-            });
-        }
+        self.put(0, note.into(), line, cx);
+        self.put(1, crlf(note), line, cx);
+    }
+
+    fn put(&self, at: usize, text: String, line: usize, cx: &mut TestAppContext) {
+        let open = &self.open[at].0;
+        open.update(cx, |_, window, cx| {
+            open.doc
+                .update(cx, |doc, cx| doc.restore_text(text, window, cx))
+        });
+        let live = self.live.then(|| live(open, cx));
+        open.update(cx, |_, window, cx| match live {
+            Some(live) => live.update(cx, |live, cx| live.focus_block_for_line(line, window, cx)),
+            None => open
+                .doc
+                .update(cx, |doc, cx| doc.jump_to_line(line, window, cx)),
+        });
     }
 
     fn step(&self, step: Step, cx: &mut TestAppContext) {
-        for (at, (open, ..)) in self.open.iter().enumerate() {
+        for (open, ..) in &self.open {
             let window = open.record.window;
             match step {
                 Keys(keys) => cx.simulate_keystrokes(window, keys),
                 Type(text) => cx.simulate_input(window, text),
                 Paste(text) | VimPaste(text) => {
-                    // Text from Windows goes as it is into a note with "\n".
-                    let text = if at == 0 { unix(text) } else { text.into() };
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
                     let keys = match step {
                         Paste(_) => "secondary-v",
                         _ => "\" + p",
@@ -302,6 +301,62 @@ fn writing_in_source_keeps_the_line_breaks_of_a_note_from_windows(cx: &mut TestA
     twins.save(cx);
 }
 
+/// Several insertion points get the note's line breaks too, each with its own
+/// indentation, and lines that are pasted go to one insertion point each.
+#[gpui_kit::test]
+fn writing_at_several_places_keeps_the_line_breaks_of_a_note_from_windows(cx: &mut TestAppContext) {
+    let below = if cfg!(target_os = "macos") {
+        "cmd-alt-down cmd-alt-down"
+    } else if cfg!(windows) {
+        "ctrl-alt-down ctrl-alt-down"
+    } else {
+        "shift-alt-down shift-alt-down"
+    };
+    let add = Keys(below);
+    let words = Keys("shift-right shift-right shift-right");
+    let cut = Keys("secondary-x");
+    let back = Keys("secondary-v");
+    let mark = Type("!");
+    let written_at = |places: usize, twins: &Twins, cx: &mut TestAppContext| {
+        for (open, ..) in &twins.open {
+            assert_eq!(open.text(cx).matches('!').count(), places);
+        }
+    };
+
+    let twins = Twins::new(ViewMode::Source, cx);
+    for (note, first) in [
+        ("a1\n  b\n    c\n", "right right"),
+        ("f()\ngh\nij\n", "right right"),
+        // The lines below are shorter, and one is empty.
+        ("a long line\nab\n\n", "end"),
+    ] {
+        twins.run(note, 1, &[Keys(first), add, Keys("enter"), mark], cx);
+        written_at(3, &twins, cx);
+    }
+    let words_note = "one\ntwo\nsix\n";
+    for steps in [
+        &[add, words, cut, back, mark][..],
+        &[add, Paste("1\r\n2\r\n3"), mark, Keys("enter")],
+        &[add, Paste("1\r\n2"), mark, Keys("enter")],
+        &[add, words, Paste("1\r\n2\r\n3\r\n4"), mark],
+    ] {
+        twins.run(words_note, 1, steps, cx);
+        written_at(3, &twins, cx);
+    }
+    twins.save(cx);
+
+    let twins = Twins::new(ViewMode::Live, cx);
+    for steps in [
+        &[add, Paste("1\r\n2\r\n3"), mark][..],
+        &[add, Paste("1\r\n2"), mark],
+        &[add, words, cut, back, mark],
+    ] {
+        twins.run(&format!("{words_note}\nEnd.\n"), 1, steps, cx);
+        written_at(3, &twins, cx);
+    }
+    twins.save(cx);
+}
+
 #[gpui_kit::test]
 fn commands_keep_the_line_breaks_of_a_note_from_windows(cx: &mut TestAppContext) {
     let twins = Twins::new(ViewMode::Source, cx);
@@ -431,12 +486,8 @@ fn commands_keep_the_line_breaks_of_a_note_from_windows(cx: &mut TestAppContext)
             text,
             3,
             Command("template", |doc, w, cx| {
-                // The template is from Windows as well.
-                if doc.editor.read(cx).value().contains('\r') {
-                    doc.insert_template("---\r\nb: 1\r\n---\r\nx\r\ny\r\n", Some(17), w, cx);
-                } else {
-                    doc.insert_template("---\nb: 1\n---\nx\ny\n", Some(14), w, cx);
-                }
+                // The template is from Windows, also for the note with "\n".
+                doc.insert_template("---\r\nb: 1\r\n---\r\nx\r\ny\r\n", Some(17), w, cx);
             }),
         ),
         (
@@ -563,24 +614,74 @@ fn other_notes_get_the_line_breaks_they_got_before(cx: &mut TestAppContext) {
             ("Alone.", 1, "Alone.{}New"),
         ] {
             twins.load("", 1, cx);
-            open.update(cx, |_, window, cx| {
-                open.doc
-                    .update(cx, |doc, cx| doc.restore_text(note.into(), window, cx))
-            });
-            let live = twins.live.then(|| live(open, cx));
-            open.update(cx, |_, window, cx| match live {
-                Some(live) => {
-                    live.update(cx, |live, cx| live.focus_block_for_line(line, window, cx))
-                }
-                None => open
-                    .doc
-                    .update(cx, |doc, cx| doc.jump_to_line(line, window, cx)),
-            });
+            twins.put(0, note.into(), line, cx);
             cx.simulate_keystrokes(window, "end enter");
             cx.simulate_input(window, "New");
             let between = if twins.live { "\n\n" } else { "\n" };
             assert_eq!(open.text(cx), now.replace("{}", between), "{view:?}");
         }
+    }
+}
+
+/// Text from Windows gets the line breaks of a note that has one kind, and
+/// goes as it is into any other.
+#[gpui_kit::test]
+fn pasted_text_gets_the_line_breaks_of_the_note(cx: &mut TestAppContext) {
+    for (view_mode, vim_mode) in [
+        (ViewMode::Source, false),
+        (ViewMode::Split, false),
+        (ViewMode::Live, false),
+        (ViewMode::Source, true),
+    ] {
+        let settings = Settings {
+            view_mode,
+            vim_mode,
+            ..Default::default()
+        };
+        let twins = Twins::with(settings, cx);
+        let paste = if vim_mode { VimPaste } else { Paste };
+        for (note, own) in [
+            ("One.\nTwo.\n\nLast.", "\n"),
+            ("One.\r\nTwo.\r\n\r\nLast.", "\r\n"),
+            ("One.\r\nTwo.\n\nLast.", "\r\n"),
+            ("One.\nTwo.\r\n\r\nLast.", "\r\n"),
+            ("Last.", "\r\n"),
+        ] {
+            twins.put(0, note.into(), note.lines().count(), cx);
+            twins.step(Keys(if vim_mode { "$" } else { "end" }), cx);
+            twins.step(paste("p1\r\np2"), cx);
+            let written = twins.open[0].0.text(cx);
+            let pasted = format!("{note}p1{own}p2");
+            assert_eq!(written, pasted, "{view_mode:?}, Vim: {vim_mode}");
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn text_from_a_link_gets_the_line_breaks_of_the_note(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Open.\n");
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    for (name, note, own) in [
+        ("Note.md", "Open.\n", "\n"),
+        ("Unix.md", "One.\n", "\n"),
+        ("Windows.md", "One.\r\n", "\r\n"),
+        ("Both.md", "One.\r\nTwo.\n", "\r\n"),
+    ] {
+        let path = root.join(name);
+        if name != "Note.md" {
+            std::fs::write(&path, note).unwrap();
+        }
+        ask_to_append(&open, &path, "p1\r\np2", cx);
+        let mut drawn = VisualTestContext::from_window(open.record.window, cx);
+        let confirm = drawn.debug_bounds("confirm-cli-write").unwrap();
+        drawn.simulate_click(confirm.center(), Default::default());
+        drawn.run_until_parked();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            format!("{note}p1{own}p2"),
+            "{name}"
+        );
     }
 }
 
@@ -767,7 +868,7 @@ fn a_note_from_windows_keeps_its_line_breaks_when_a_part_becomes_a_note(cx: &mut
     assert_eq!(crlf(&unix(&left)), left);
     assert_eq!(
         std::fs::read_to_string(root.join("New.md")).unwrap(),
-        "Two [x][ref].\r\n\r\n[ref]: https://example.invalid"
+        "Two [x][ref].\r\n\r\n[ref]: https://example.invalid\r\n"
     );
 }
 

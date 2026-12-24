@@ -3,7 +3,7 @@
 //! save cannot accidentally persist the preview.
 use super::store::{Failure, Gallery};
 use super::{browse, change, pair, theme, Change, Item, Language, Style, BASES, MODES};
-use crate::accessibility::ActionExt;
+use crate::accessibility::{ActionExt, KeyboardScroll, KeyboardStopExt as _};
 use crate::app::Workspace;
 use crate::settings::{config_dir, Appearance};
 use crate::workspace_design::Metrics;
@@ -27,7 +27,7 @@ struct Browser {
     matches: Vec<usize>,
     selected: usize,
     side: usize,
-    scroll: ScrollHandle,
+    scroll: KeyboardScroll,
     /// A palette from this page is on the workspace, unless something else
     /// has set its colours since.
     preview: bool,
@@ -73,7 +73,7 @@ pub(crate) fn page(
             matches: Vec::new(),
             selected: 0,
             side: usize::from(!cx.theme().is_dark()),
-            scroll: ScrollHandle::new(),
+            scroll: Default::default(),
             preview: false,
             confirm_remove: false,
             status: None,
@@ -327,6 +327,7 @@ impl Browser {
         };
         h_flex()
             .flex_none()
+            .max_w_full()
             .flex_wrap()
             .gap_x_3()
             .gap_y_1()
@@ -368,6 +369,7 @@ impl Browser {
                     ),
                 )
             }))
+            .keyboard_stop()
     }
 
     fn card(&self, index: usize, item: &Item, cx: &Context<Self>) -> impl IntoElement {
@@ -434,6 +436,7 @@ impl Browser {
             )
             .child(div().text_color(theme.muted_foreground).child(summary))
             .on_click(cx.listener(move |view, _, _, cx| view.select(index, cx)))
+            .keyboard_stop()
     }
 
     fn actions(&self, item: &Item, status: &'static str, cx: &Context<Self>) -> impl IntoElement {
@@ -566,9 +569,7 @@ impl Render for Browser {
         let chrome = if compact { 270. } else { 240. };
         let height = (viewport.height - Metrics::get(cx).title_height() - px(chrome))
             .clamp(px(230.), px(424.));
-        let search = Input::new(&self.search)
-            .small()
-            .aria_label(l.text("Search themes", "Søk etter tema"));
+        let search = Input::new(&self.search).aria_label(l.text("Search themes", "Søk etter tema"));
         let mut panel = base.child(
             h_flex()
                 .w_full()
@@ -593,7 +594,8 @@ impl Render for Browser {
                         }))
                         .child(search),
                 )
-                .child(self.filters(cx)),
+                .child(self.filters(cx))
+                .keyboard_stop(),
         );
         if self.gallery.skipped > 0 {
             panel = panel.child(
@@ -647,7 +649,7 @@ impl Render for Browser {
             .id("gallery-list")
             .track_scroll(&self.scroll)
             .overflow_y_scroll()
-            .vertical_scrollbar(&self.scroll)
+            .vertical_scrollbar(&*self.scroll)
             .pr_2()
             .gap_2()
             .children(
@@ -695,7 +697,7 @@ impl Render for Browser {
                     .items_stretch()
                     .w_full()
                     .h(height)
-                    .child(list)
+                    .child(list.follows_keyboard(&self.scroll))
                     .child(sample),
             )
             .child(
@@ -703,7 +705,7 @@ impl Render for Browser {
                     .pt_2()
                     .border_t_1()
                     .border_color(cx.theme().border)
-                    .child(self.actions(item, status, cx)),
+                    .child(self.actions(item, status, cx).keyboard_stop()),
             )
     }
 }

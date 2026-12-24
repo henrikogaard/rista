@@ -143,8 +143,8 @@ impl Publication {
         self.notice = None;
         cx.notify();
         cx.spawn_in(window, async move |view, window| {
-            let result = match receiver.await {
-                Ok(Ok(Some(paths))) => smol::unblock(move || {
+            let result = match crate::file_dialog::chosen(receiver, window).await {
+                Some(paths) => smol::unblock(move || {
                     Destination::inspect(
                         &source,
                         root.as_deref(),
@@ -154,8 +154,7 @@ impl Publication {
                 })
                 .await
                 .map(Some),
-                Ok(Ok(None)) => Ok(None),
-                _ => Err(Error::Folder),
+                None => Ok(None),
             };
             let _ = view.update(window, |this, cx| {
                 this.busy = false;

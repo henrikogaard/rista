@@ -864,6 +864,12 @@ pub(crate) fn group(id: &str) -> Group {
     }
 }
 
+/// Whether the command changes the note where its caret stands.
+pub(crate) fn writes_at_caret(id: &str) -> bool {
+    id.starts_with("insert_")
+        || group(id) == Group::Writing && !matches!(id, "copy_link" | "copy_link_to_heading")
+}
+
 /// The command's action, so a menu row can show the keys bound to it.
 pub(crate) fn action(id: &str) -> Option<Box<dyn Action>> {
     command(id).map(action_for)

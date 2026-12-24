@@ -1,6 +1,6 @@
 //! Convert between document bytes and the local editor's prefix-free text.
-use super::LiveView;
 use super::{block_editable_body, parse_live_document, BlockKind, LiveBlock};
+use super::{caret, LiveView};
 use gpui_kit::{App, Context, EntityInputHandler, Pixels, Point, Window};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
@@ -71,13 +71,18 @@ fn body_runs<'a>(
         )
 }
 
-fn source_byte(kind: &BlockKind, source: &str, body: &str, local: usize) -> Option<usize> {
+pub(super) fn source_byte(
+    kind: &BlockKind,
+    source: &str,
+    body: &str,
+    local: usize,
+) -> Option<usize> {
     let (shown, raw) =
         body_runs(kind, source, body).find(|(r, _)| r.start <= local && local <= r.end)?;
     Some(raw.start + (local - shown.start))
 }
 
-fn body_byte(block: &LiveBlock, body: &str, offset: usize) -> Option<usize> {
+pub(super) fn body_byte(block: &LiveBlock, body: &str, offset: usize) -> Option<usize> {
     let byte = offset.checked_sub(block.range.start)?;
     let (shown, raw) = body_runs(&block.kind, &block.source, body)
         .find(|(_, r)| r.start <= byte && byte <= r.end)?;
@@ -292,6 +297,13 @@ impl LiveView {
         let Some(range) = self.document_selection(cx) else {
             return;
         };
+        // The note was changed and not read again yet, so the block's places
+        // are in the text before that.
+        let read = self.last_doc_text.len();
+        let read = self.ends.place_in_note(&self.last_doc_text, read);
+        if read != self.doc.read(cx).editor.read(cx).text().len() {
+            return;
+        }
         if self.reverse_selection.as_ref() != Some(&range) {
             self.reverse_selection = None;
         }
@@ -311,10 +323,13 @@ impl LiveView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = anchor.min(head)..anchor.max(head);
-        // Text above the properties would stop them from being properties.
-        let range = crate::properties::caret_below_frontmatter(&self.last_doc_text, &range)
-            .map_or(range, |at| at..at);
+        // The properties are not shown as text, and text above them would stop
+        // them from being properties.
+        let range = crate::properties::below_frontmatter(
+            &self.last_doc_text,
+            &(anchor.min(head)..anchor.max(head)),
+        );
+        let range = caret::below_properties(&self.last_doc_text, &range).map_or(range, |at| at..at);
         let Some(view) = project(&self.last_doc_text, range.clone()) else {
             return;
         };
