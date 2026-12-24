@@ -178,7 +178,7 @@ doesn't cover the next.
 
 Apps that are only on the internal track [don't need the Data safety form](https://support.google.com/googleplay/android-developer/answer/10787469).
 Every other track needs it, and a privacy policy. The answers below follow
-from the code at version 0.7.0. The owner submits them.
+from the code at version 0.8.0. The owner submits them.
 
 | Question | Answer | Basis |
 | --- | --- | --- |

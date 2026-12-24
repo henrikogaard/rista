@@ -101,7 +101,7 @@ C++ runtime was installed on the Windows desktop.
 **Failed, and fixed after this check:**
 
 - In Live, typing after another program had changed the open note overwrote
-  other text. This affected macOS as well, and releases 0.6.0 and 0.7.0.
+  other text. This affected macOS as well, and every release since 0.4.0.
 - With a Norwegian layout on Ubuntu, `æ` and `å` typed quotes and brackets in
   Source and Split.
 - No `rista:` link worked on Windows.
