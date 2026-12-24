@@ -44,8 +44,12 @@ Note-formatting, template, and property commands do not modify Canvas JSON.
 - Command-F searches parsed card text, labels, URLs, and file names on the
   current board. Enter advances; Shift-Enter moves backward; Escape closes
   search. Hidden JSON geometry and unknown metadata are not indexed.
-- Space-drag or middle-drag pans. Pinch and Command-plus/minus zoom. **Fit**
-  frames the board; **More → Fit selection** frames selected cards.
+- Space-drag or middle-drag pans. A pinch zooms around the pointer, and
+  Command-plus/minus around the middle of the board's pane. **Fit** frames the
+  board; **More → Fit selection** frames selected cards.
+- An edge label with no room between its two cards is left out until you zoom
+  in, unless the edge is selected. At 400%, the closest zoom, every label
+  shows. Below 35% no labels are drawn. A label is always one row.
 
 Text cards and Markdown file-card excerpts use the existing Markdown preview
 pipeline. A link in a card opens what the same link in a note opens. File cards show supported image and PDF previews, note excerpts, and

@@ -3,9 +3,11 @@
 ## Unreleased
 
 - Fixed on Linux: in a low Settings window with large text, and in the smallest one also at the normal size, the buttons at the bottom of the theme editor were cut off or out of sight. Now the list of colours gets shorter.
-- When Rísta can't save before you quit, close the window, or switch or close the vault, the message names what is not saved. It goes away once all of it can be saved again.
-- Fixed: when the vault's folder was missing at start, Rísta said that the file of a saved tab was missing. It names the folder and says what to do. The tabs come back when the folder does, however many starts that takes. Before, they were let go after ten.
+- When Rísta can't save before you quit, close the window, or switch or close the vault, the message names what is not saved. It stays until all of it is saved.
+- Fixed: when the vault's folder was missing at start, Rísta said that the file of a saved tab was missing. It names the folder and says what to do. The tabs come back when the folder does, however many starts that takes. Before, they were let go after ten. They also come along when you open the folder in its new place. If another vault is opened instead, Rísta says that the tabs are closed.
 - **Compare changes**, **Page history** and the agent's changes show only the lines that differ. Before, every line between two changes was shown as removed and added. With more than about 2,800 removed and added lines, everything from the first change to the last is still shown.
+- Fixed: **⌘+** and **⌘−** on a board moved the cards you were looking at out of view. The middle of the board's pane now stays where it is. A pinch still zooms around the pointer.
+- Fixed: on a board that was zoomed out, the labels of the edges covered the borders and the first letters of the cards. A label with no room between its two cards is left out until you zoom in. At 400%, the closest zoom, every label shows. The label of a selected edge stays.
 
 ## v0.8.0 — 2026-12-24
 

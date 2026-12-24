@@ -2539,11 +2539,7 @@ impl Workspace {
             }
         }
         self.commit_settings_text(window, cx);
-        // The vault that was away brings its tabs back. Any other, and one that
-        // is open already, lets them go.
-        let back = self.waiting_tabs.take().is_some_and(|tabs| tabs.vault_away)
-            && self.settings.last_vault.as_ref() == Some(&root);
-        let back = back.then(|| crate::settings::WindowSession::from_settings(0, &self.settings));
+        let back = self.take_waiting_tabs(&root);
         let previous = self.vault.read(cx).root.clone();
         self.agent_panel.update(cx, |panel, cx| {
             panel.vault_changed(previous, Some(root.clone()), window, cx)
@@ -2599,9 +2595,13 @@ impl Workspace {
         self.clear_notes();
         self.open_folder_page(root, window, cx);
         if !self.restoring_session {
-            if let Some(session) = back {
-                self.restore_tabs(&session, false, window, cx);
-                self.focus_active_pane_after_mount(window, cx);
+            match back {
+                Ok(Some(session)) => {
+                    self.restore_tabs(&session, false, window, cx);
+                    self.focus_active_pane_after_mount(window, cx);
+                }
+                Ok(None) => {}
+                Err(gone) => self.note_gone(gone, cx),
             }
             self.queue_vault_settings_offer(window, cx);
         }
@@ -3911,7 +3911,8 @@ impl Workspace {
                     let changed = changed_doc.read(cx);
                     let needs_a_file =
                         changed.is_untitled() && changed.editor.read(cx).text().len() > 0;
-                    if !changed.conflict && !needs_a_file {
+                    // One that is held can be saved again, and is not saved yet.
+                    if !changed.conflict && !changed.held && !needs_a_file {
                         this.saving_resumed(changed_doc.entity_id());
                     }
                     this.settle_note();
@@ -4488,6 +4489,8 @@ impl Workspace {
                 if let Some(token) = token {
                     self.docs.push(doc);
                     self.doc_tokens.push(token);
+                } else {
+                    self.saving_resumed(doc.entity.entity_id());
                 }
             }
             self.layout = layout;

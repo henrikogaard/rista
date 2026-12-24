@@ -591,9 +591,50 @@ impl Workspace {
                 "A saved editor tab could not be restored because its file is missing.",
                 "En lagret redigeringsfane kunne ikke gjenopprettes fordi filen mangler.",
             );
-            match away {
-                Some(_) => self.note_problem_next(message),
-                None => self.note_problem(message, cx),
+            self.note_problem_too(message, cx);
+        }
+    }
+
+    /// The tabs that waited for the vault that is opened now, at `root`. It can
+    /// have been moved: a folder with all their files is that vault. Any other
+    /// lets them go, and the error says so. One that was open already lets them
+    /// go as well.
+    pub(super) fn take_waiting_tabs(
+        &mut self,
+        root: &Path,
+    ) -> Result<Option<WindowSession>, String> {
+        let waited = self.waiting_tabs.take().is_some_and(|tabs| tabs.vault_away);
+        let mut session = WindowSession::from_settings(0, &self.settings);
+        let Some(old) = session.last_vault.clone().filter(|_| waited) else {
+            return Ok(None);
+        };
+        let paths = session.editor_session.iter_mut();
+        let paths = paths.flat_map(|layout| layout.paths.values_mut());
+        let (mut tabs, mut there) = (0, 0);
+        for path in paths.filter(|path| path.starts_with(&old)) {
+            crate::explorer::repoint_path(path, &old, root);
+            tabs += 1;
+            there += usize::from(path.exists());
+        }
+        if let Some(page) = &mut session.active_folder {
+            crate::explorer::repoint_path(page, &old, root);
+        }
+        match tabs {
+            _ if old == root => Ok(Some(session)),
+            0 => Ok(None),
+            _ if there == tabs => Ok(Some(session)),
+            _ => {
+                let old = crate::dialogs::shown_path(&old, None);
+                Err(self.settings.language.pick(
+                    format!(
+                        "The saved tabs from {old} are closed. \
+                         Some of their files are not in this folder."
+                    ),
+                    format!(
+                        "De lagrede fanene fra {old} er lukket. \
+                         Noen av filene deres finnes ikke i denne mappen."
+                    ),
+                ))
             }
         }
     }

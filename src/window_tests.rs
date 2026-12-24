@@ -459,6 +459,10 @@ impl Board {
             })
             .collect();
         let board = serde_json::json!({ "nodes": nodes, "edges": [] });
+        Self::open(root, name, &board, cx)
+    }
+
+    fn open(root: &Path, name: &str, board: &serde_json::Value, cx: &mut TestAppContext) -> Self {
         let path = root.join(name);
         std::fs::write(&path, board.to_string()).unwrap();
         let record = open_note(root, name, cx);
@@ -589,6 +593,249 @@ fn a_drag_that_ends_on_a_link_does_not_open_it(cx: &mut TestAppContext) {
     drawn.run_until_parked();
     assert_eq!(cx.opened_url(), None, "the board");
     assert_eq!(board.word(0, cx), to);
+}
+
+/// No pointer tells where a key or the menu zooms. A pinch has one.
+#[gpui_kit::test]
+fn a_board_zooms_around_its_middle_or_the_pointer(cx: &mut TestAppContext) {
+    use crate::actions::{SplitPaneRight, ZoomIn, ZoomOut};
+    type Act = fn(AnyWindowHandle, &mut TestAppContext);
+    let (_folder, root) = vault("Text.\n");
+    start(&Settings::default(), cx);
+    let board = Board::new(&root, "Board.canvas", &["One"], cx);
+    let window = board.record.window;
+    let near = |a: Point<Pixels>, b: Point<Pixels>| {
+        (a.x - b.x).abs() < px(1.) && (a.y - b.y).abs() < px(1.)
+    };
+    // With shift the key is no shortcut, and the board reads it itself.
+    let acts: [(&str, f32, Act); 6] = [
+        ("key in", 1.2, |window, cx| {
+            cx.simulate_keystrokes(window, "secondary-=")
+        }),
+        ("menu in", 1.2, |window, cx| {
+            cx.dispatch_action(window, ZoomIn)
+        }),
+        ("read in", 1.2, |window, cx| {
+            cx.simulate_keystrokes(window, "secondary-shift-=")
+        }),
+        ("key out", 1. / 1.2, |window, cx| {
+            cx.simulate_keystrokes(window, "secondary--")
+        }),
+        ("menu out", 1. / 1.2, |window, cx| {
+            cx.dispatch_action(window, ZoomOut)
+        }),
+        ("read out", 1. / 1.2, |window, cx| {
+            cx.simulate_keystrokes(window, "secondary-shift--")
+        }),
+    ];
+    let mut middle = Point::default();
+    for pane in ["whole", "split"] {
+        if pane == "split" {
+            cx.dispatch_action(window, SplitPaneRight);
+        }
+        // This puts the only card in the middle of the pane it is in.
+        cx.simulate_keystrokes(window, "secondary-0");
+        let fitted = board.card(0, cx);
+        assert!(!near(fitted.center(), middle), "{pane}");
+        middle = fitted.center();
+        let mut width = fitted.size.width;
+        for (name, factor, act) in acts {
+            act(window, cx);
+            let card = board.card(0, cx);
+            width = width * factor;
+            assert!(
+                (card.size.width - width).abs() < px(1.),
+                "{pane}, {name}: {card:?}"
+            );
+            assert!(near(card.center(), middle), "{pane}, {name}: {card:?}");
+        }
+        // As far in as it goes, and then once more.
+        for _ in 0..12 {
+            cx.simulate_keystrokes(window, "secondary-=");
+        }
+        let card = board.card(0, cx);
+        assert_eq!(card.size.width, px(1200.), "{pane}");
+        assert!(near(card.center(), middle), "{pane}: {card:?}");
+        cx.simulate_keystrokes(window, "secondary-=");
+        assert_eq!(board.card(0, cx), card, "{pane}");
+    }
+
+    cx.simulate_keystrokes(window, "secondary-0");
+    let card = board.card(0, cx);
+    let at = card.origin + point(px(30.), px(20.));
+    let mut drawn = VisualTestContext::from_window(window, cx);
+    drawn.simulate_mouse_move(at, None, Default::default());
+    drawn.simulate_event(gpui_kit::PinchEvent {
+        position: at,
+        delta: 0.1,
+        ..Default::default()
+    });
+    let pinched = board.card(0, cx);
+    assert!(
+        near(pinched.origin, at - point(px(33.), px(22.))),
+        "{card:?}, {pinched:?}"
+    );
+
+    // A card in the hand is let go where it is seen.
+    let held = pinched.center();
+    let to = held + point(px(40.), px(60.));
+    drawn.simulate_mouse_down(held, MouseButton::Left, Default::default());
+    drawn.simulate_mouse_move(to, MouseButton::Left, Default::default());
+    drawn.simulate_keystrokes("secondary-=");
+    drawn.simulate_mouse_move(to, MouseButton::Left, Default::default());
+    let seen = board.card(0, &mut drawn);
+    drawn.simulate_mouse_up(to, MouseButton::Left, Default::default());
+    assert_eq!(board.card(0, cx), seen);
+    assert_ne!(board.saved(cx)["nodes"][0]["y"], 0);
+}
+
+#[gpui_kit::test]
+fn the_name_of_a_line_waits_until_the_line_can_hold_it(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Text.\n");
+    let card = |id: &str, x: i32, y: i32| {
+        serde_json::json!({
+            "id": id, "type": "text", "text": "Card", "x": x, "y": y, "width": 300, "height": 120,
+        })
+    };
+    // Every gap is 40. A line that goes down holds a name by its height.
+    let content = serde_json::json!({
+        "nodes": [card("0", 0, 0), card("1", 340, 0), card("2", 0, 160)],
+        "edges": [
+            {"id": "curved", "fromNode": "0", "toNode": "1", "label": "depends"},
+            {"id": "straight", "fromNode": "0", "toNode": "1", "label": "WWW", "curve": "straight"},
+            {"id": "down", "fromNode": "0", "toNode": "2", "label": "goes on in the next one"},
+        ],
+    });
+    const LABELS: [&str; 3] = [
+        "edge-label-curved",
+        "edge-label-straight",
+        "edge-label-down",
+    ];
+    for (name, ui_font_size) in [("Board.canvas", 13.), ("Large.canvas", 20.)] {
+        let settings = Settings {
+            ui_font_size,
+            ..Default::default()
+        };
+        start(&settings, cx);
+        let board = Board::open(&root, name, &content, cx);
+        let window = board.record.window;
+        let mut drawn = VisualTestContext::from_window(window, cx);
+        for _ in 0..5 {
+            drawn.simulate_keystrokes("secondary-=");
+        }
+        let sizes = LABELS.map(|label| drawn.debug_bounds(label).expect(label).size);
+        let mut left_out = [0; 3];
+        // Out until the cards are flat shapes, and in again.
+        for key in ["secondary--", "secondary-="] {
+            for _ in 0..16 {
+                drawn.simulate_keystrokes(key);
+                let Some(first) = drawn.debug_bounds("card-0") else {
+                    assert!(LABELS
+                        .iter()
+                        .all(|label| drawn.debug_bounds(label).is_none()));
+                    continue;
+                };
+                let gap = first.size.width * (40. / 300.);
+                let cards = ["card-0", "card-1", "card-2"].map(|card| drawn.debug_bounds(card));
+                for (ix, label) in LABELS.into_iter().enumerate() {
+                    let needed = [sizes[ix].width, sizes[ix].height][usize::from(ix == 2)];
+                    let shown = drawn.debug_bounds(label);
+                    left_out[ix] += usize::from(shown.is_none());
+                    if (gap - needed).abs() > px(1.) {
+                        assert_eq!(shown.is_some(), gap > needed, "{name}, {label}, {gap:?}");
+                    }
+                    for card in cards.iter().flatten() {
+                        let covered = shown.map(|shown| shown.intersect(card).size);
+                        assert!(
+                            covered.is_none_or(|size| size.width < px(1.) || size.height < px(1.)),
+                            "{name}, {label}, {gap:?}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(left_out.iter().all(|times| *times > 1), "{left_out:?}");
+        assert!(LABELS
+            .iter()
+            .all(|label| drawn.debug_bounds(label).is_some()));
+
+        // The name of a selected line shows whatever room it has.
+        drawn.simulate_keystrokes("secondary-0 secondary--");
+        while drawn.debug_bounds("edge-label-straight").is_some() {
+            drawn.simulate_keystrokes("secondary--");
+        }
+        let cards = ["card-0", "card-1"].map(|card| drawn.debug_bounds(card).unwrap());
+        let middle = point(
+            (cards[0].right() + cards[1].left()) / 2.,
+            cards[0].center().y,
+        );
+        drawn.simulate_click(middle, Default::default());
+        assert!(
+            drawn.debug_bounds("edge-label-straight").is_some(),
+            "{name}"
+        );
+        assert!(drawn.debug_bounds("edge-label-curved").is_none(), "{name}");
+        assert_eq!(board.saved(&drawn), content, "{name}");
+    }
+}
+
+/// Also where no zoom makes room for it between the cards.
+#[gpui_kit::test]
+fn every_line_has_its_name_when_the_board_is_zoomed_all_the_way_in(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Text.\n");
+    start(&Settings::default(), cx);
+    let card = |id: &str, x: i32, y: i32, height: i32| {
+        serde_json::json!({
+            "id": id, "type": "text", "text": "Card",
+            "x": x, "y": y, "width": 300, "height": height,
+        })
+    };
+    let mut heights = Vec::new();
+    for (name, label, to, other) in [
+        (
+            "Long",
+            "is needed before we can start on",
+            "1",
+            (340, 0, 120),
+        ),
+        ("Near", "next", "1", (302, 0, 320)),
+        ("Itself", "again", "0", (340, 0, 120)),
+        // Another app can write more than one line. Here they are one.
+        ("Lines", "one\ntwo", "1", (0, 160, 120)),
+    ] {
+        let content = serde_json::json!({
+            "nodes": [card("0", 0, 0, 120), card("1", other.0, other.1, other.2)],
+            "edges": [{"id": "line", "fromNode": "0", "toNode": to, "label": label}],
+        });
+        let board = Board::open(&root, &format!("{name}.canvas"), &content, cx);
+        let mut drawn = VisualTestContext::from_window(board.record.window, cx);
+        // The space between the cards is in the middle of the pane.
+        drawn.simulate_keystrokes("secondary-0");
+        for _ in 0..16 {
+            drawn.simulate_keystrokes("secondary-=");
+        }
+        // Out until the cards are flat shapes.
+        let mut shown = Vec::new();
+        while let Some(card) = drawn.debug_bounds("card-0") {
+            let label = drawn.debug_bounds("edge-label-line");
+            if let Some(label) = label {
+                heights.push(label.size.height);
+                let covered = label.intersect(&card).size;
+                assert!(
+                    shown.is_empty() || covered.width < px(1.) || covered.height < px(1.),
+                    "{name}, {card:?}, {label:?}"
+                );
+            }
+            shown.push(label.is_some());
+            drawn.simulate_keystrokes("secondary--");
+        }
+        // It is there, and once it is gone it stays away.
+        assert!(shown.len() > 10 && shown[0], "{name}: {shown:?}");
+        assert!(shown.is_sorted_by(|a, b| a >= b), "{name}: {shown:?}");
+        assert_eq!(shown[1], name == "Lines", "{name}: {shown:?}");
+        assert_eq!(board.saved(&drawn), content, "{name}");
+    }
+    assert!(heights.iter().all(|height| *height == heights[0]));
 }
 
 /// Let go at `at`, and move there once more before the next page is drawn.
@@ -2115,6 +2362,57 @@ fn a_refusal_takes_the_place_of_the_one_before(cx: &mut TestAppContext) {
         .read_with(cx, |ws, cx| (ws.docs.len(), ws.vault.read(cx).root.clone()));
     assert_eq!((tabs, vault), (0, None));
     assert_eq!(cards(cx), one(""));
+}
+
+/// Rísta looks at the open notes when another file changes, also after its own
+/// save. This one is as it was on the disk then, and still can't be written.
+#[gpui_kit::test]
+fn a_refusal_stays_until_the_note_is_saved(cx: &mut TestAppContext) {
+    start(&Settings::default(), cx);
+    let (_folder, root) = vault("One line.\n");
+    let (note, other) = (root.join("Note.md"), root.join("Other.md"));
+    std::fs::write(&other, "Other.\n").unwrap();
+    let writable = std::fs::metadata(&note).unwrap().permissions();
+    let mut locked = writable.clone();
+    locked.set_readonly(true);
+    let open = Open::new(&root, cx);
+    let said = "Could not save before closing. Your changes are still open. Not saved: Note.md.";
+    let refuse = |cx: &mut TestAppContext| {
+        open.type_text("Mine. ", cx);
+        std::fs::set_permissions(&note, locked.clone()).unwrap();
+        assert!(!closes(&open, cx));
+        for _ in 0..2 {
+            assert_eq!(message(&open, cx).as_deref(), Some(said));
+            let changed = Some(vec![other.clone()]);
+            open.update(cx, |ws, _, cx| {
+                ws.vault
+                    .update(cx, |_, cx| cx.emit(VaultEvent::Files { changed }))
+            });
+            assert!(!open.doc.read_with(cx, |doc, _| doc.conflict));
+        }
+        std::fs::set_permissions(&note, writable.clone()).unwrap();
+    };
+    refuse(cx);
+    cx.dispatch_action(open.record.window, super::SaveFile);
+    assert_eq!(message(&open, cx), None);
+    assert_eq!(std::fs::read_to_string(&note).unwrap(), open.text(cx));
+
+    // A layout without the note saves it and closes its tab.
+    refuse(cx);
+    open.update(cx, |ws, window, cx| {
+        let mut layout = WindowSession::from_settings(0, ws.settings());
+        layout.editor_session = None;
+        layout.open_tabs = vec![other.to_string_lossy().into()];
+        let manager = cx.global_mut::<crate::windows::WindowManager>();
+        let layouts = &mut manager.settings.workspace_layouts;
+        layouts.insert("Other".into(), layout);
+        ws.load_workspace("Other", window, cx)
+    });
+    assert_eq!(std::fs::read_to_string(&note).unwrap(), open.text(cx));
+    let loaded = message(&open, cx);
+    assert_eq!(loaded.as_deref(), Some("Workspace layout loaded"));
+    open.update(cx, |ws, _, _| ws.put_note_away());
+    assert_eq!(message(&open, cx), None);
 }
 
 /// Its own change is undone, and the file is another by then. Nothing is lost,

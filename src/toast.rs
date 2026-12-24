@@ -53,7 +53,7 @@ pub(crate) struct Toast {
     weight: Weight,
     /// The one thing to do about it: undo it, open it, show it.
     action: Option<(SharedString, Run)>,
-    /// The notes that wait to be saved. The card leaves once they all can be.
+    /// The notes that wait to be saved. The card leaves once they all are.
     paused: Vec<EntityId>,
     /// Shown in the workspace with its window in front.
     seen: bool,
@@ -159,9 +159,16 @@ impl Workspace {
         self.show_toast(Toast::new(message, Tone::Problem), cx);
     }
 
-    /// Say what did not happen once the card on the screen is put away.
-    pub(super) fn note_problem_next(&mut self, message: impl Into<SharedString>) {
-        self.status_held.push(Toast::new(message, Tone::Problem));
+    /// Say what else did not happen, on the card of the problem that is shown.
+    /// A card of its own could be gone before it was seen.
+    pub(super) fn note_problem_too(&mut self, message: &'static str, cx: &mut Context<Self>) {
+        match &mut self.status_note {
+            Some(card) if card.tone == Tone::Problem => {
+                card.message = format!("{} {message}", card.message).into();
+                cx.notify();
+            }
+            _ => self.note_problem(message, cx),
+        }
     }
 
     /// Say that something is no longer on the screen, and nothing is lost.
@@ -182,7 +189,7 @@ impl Workspace {
         self.show_toast(toast, cx);
     }
 
-    /// Say that `docs` are not saved for now. The card stays until they can be.
+    /// Say that `docs` are not saved for now. The card stays until they are.
     pub(super) fn note_paused(
         &mut self,
         docs: impl IntoIterator<Item = EntityId>,
@@ -195,8 +202,8 @@ impl Workspace {
         self.show_toast(toast, cx);
     }
 
-    /// `doc` can be saved again or is closed, so the card that said otherwise
-    /// leaves, also from under a note that covers it.
+    /// `doc` has nothing left to save or is closed, so the card that said
+    /// otherwise leaves, also from under a note that covers it.
     pub(super) fn saving_resumed(&mut self, doc: EntityId) {
         (self.status_note, self.status_held) =
             without(self.status_note.take(), take(&mut self.status_held), |t| {

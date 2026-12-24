@@ -263,17 +263,12 @@ fn a_missing_tab_is_told_also_when_the_vault_was_away(cx: &mut TestAppContext) {
     let folder = crate::dialogs::shown_path(&root, None);
     let folder = format!("Folder missing: {folder}. Choose Open vault to locate it.");
     for start in 1..=11 {
-        let mut said = Vec::new();
-        let read = |record: &WindowRecord, cx: &mut TestAppContext| {
-            while let Some(card) = card(record, cx) {
-                said.push(card);
-                let workspace = record.workspace.upgrade().unwrap();
-                workspace.update(cx, |ws, _| ws.put_note_away());
-            }
+        // On one card: a second one could be gone before it was seen.
+        let said = match start {
+            1 => format!("{folder} {MISSING}"),
+            _ => folder.clone(),
         };
-        a_run(read, cx);
-        let all = [folder.as_str(), MISSING];
-        assert_eq!(said, all[..if start == 1 { 2 } else { 1 }], "{start}");
+        assert_eq!(told(cx).0, Some(said), "{start}");
     }
     moved(&away, &root);
     for said in [Some(MISSING.to_owned()), None] {
@@ -586,6 +581,43 @@ fn a_vault_that_is_opened_again_brings_its_tabs(cx: &mut TestAppContext) {
     let (_, saved) = a_run(connect, cx);
     let expected = [vec!["Note.md", "Third.md"], vec!["Second.md", "Far.md"]];
     assert_eq!(panes(&saved), expected);
+}
+
+/// Its folder got a new name or place, and the person opens it there.
+#[gpui_kit::test]
+fn a_vault_that_was_moved_brings_its_tabs_along(cx: &mut TestAppContext) {
+    let (_disk, disk) = vault("");
+    let (root, new) = (disk.join("Vault"), disk.join("New"));
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("Note.md"), "Text.\n").unwrap();
+    let (_other, other) = vault("Text.\n");
+    let before = three_tabs(&root, cx);
+    let all = names(vec!["Note.md", "Third.md", "Second.md"]);
+    moved(&root, &new);
+    let find = |record: &WindowRecord, cx: &mut TestAppContext| {
+        assert!(card(record, cx).unwrap().starts_with("Folder missing: "));
+        pick(&new, record, cx);
+        assert_eq!((card(record, cx), notes(record, cx)), (None, all.clone()));
+    };
+    let (_, saved) = a_run(find, cx);
+    assert_eq!(
+        (panes(&saved), front(&saved)),
+        (panes(&before), front(&before))
+    );
+    assert!(saved.0.iter().all(|tab| Path::new(tab).starts_with(&new)));
+    assert_eq!(untouched(cx), (all, saved));
+
+    // Another vault has a note with the same name, and is not that one.
+    moved(&new, &root);
+    let switch = |record: &WindowRecord, cx: &mut TestAppContext| {
+        pick(&other, record, cx);
+        let folder = crate::dialogs::shown_path(&new, None);
+        let said = format!(
+            "The saved tabs from {folder} are closed. Some of their files are not in this folder."
+        );
+        assert_eq!((card(record, cx), notes(record, cx)), (Some(said), vec![]));
+    };
+    assert_eq!(a_run(switch, cx).1 .0, [""; 0]);
 }
 
 /// The vault was there all the time, so opening it starts afresh as before.
