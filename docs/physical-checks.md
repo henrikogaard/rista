@@ -8,7 +8,7 @@ section.
 | --- | --- | --- |
 | [Canvas](#canvas-on-a-trackpad) | Apple Silicon Mac with macOS 27 and a trackpad | #274 |
 | [Finder](#finder-in-a-temporary-account) | A Mac without Rísta and an administrator | #330 |
-| [Shared folder](#a-folder-shared-by-two-macs) | Two Macs signed in to the same provider | #407 |
+| [Shared folder](#a-folder-shared-by-two-macs) | Two Macs that share a folder through the same provider | #407 |
 | [iPhone](#iphone) | An iPhone with a signed build | #404 |
 | [iPad](#ipad) | An iPad with a signed build and a hardware keyboard | #405 |
 | [Android](#android-phone-and-tablet) | A phone and a tablet with a signed build | #406 |
@@ -106,7 +106,10 @@ rm /Users/Shared/acceptance.py
 
 Follow [Two Macs and a provider](external-file-recovery.md#two-macs-and-a-provider)
 once for each provider and reconnect order. Most steps run over SSH. The guide
-lists the ones that need the screen, what is recorded and when it passes.
+lists the ones that need the screen, what is recorded and when it passes. One
+of the Macs can stay behind its lock screen.
+[Syncthing](external-file-recovery.md#the-run-with-syncthing) was run on
+24 December 2026. iCloud Drive has not been run.
 
 **Paste** the comparisons and the step report into #407.
 
