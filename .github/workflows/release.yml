@@ -23,7 +23,7 @@ on:
         description: SHA-256 of the verified installer, or empty to leave Windows out
         type: string
       evidence:
-        description: Link to the installed results on #329 or #477
+        description: "Link to the installed results on #329 or #477"
         required: true
         type: string
 
