@@ -2336,6 +2336,8 @@ impl Workspace {
                         )
                     } else {
                         this.focus_workspace(window, cx);
+                        // GPUI does not draw again for this by itself.
+                        window.defer(cx, |window, _| window.refresh());
                         return;
                     };
                     this.rest_keyboard(window, cx);
@@ -3298,14 +3300,20 @@ impl Workspace {
             .into_iter()
             .find(|(id, _, _, _)| *id == group)?
             .3;
-        Some(crate::windows::TabWindowMove {
+        let snapshot = crate::windows::TabWindowMove {
             token,
             path,
             text: editor.value().to_string(),
             cursor: editor.cursor(),
             pinned: self.is_pinned(&doc.path),
             mode,
-        })
+        };
+        // This window is drawn again before the tab is gone from it. A row that
+        // leaves its database with what was just written is no news by then.
+        if self.in_open_cell(window, cx) {
+            self.focus_workspace(window, cx);
+        }
+        Some(snapshot)
     }
 
     pub(crate) fn accept_tab_window_move(
@@ -8968,7 +8976,7 @@ impl Workspace {
                         if let Some(shortcut) = hotkeys::shortcut(cx, shortcut_id) {
                             let keys = shortcut
                                 .split_whitespace()
-                                .filter_map(|stroke| Keystroke::parse(stroke).ok())
+                                .filter_map(|stroke| hotkeys::parse_keystroke(stroke).ok())
                                 .map(Kbd::new);
                             row = row.child(h_flex().items_center().gap_1().children(keys));
                         } else if hotkeys::command(shortcut_id)
@@ -10604,7 +10612,7 @@ impl Workspace {
                         this.set_note_property(
                             path.clone(),
                             &prop,
-                            dt.date().format("%Y-%m-%d").to_string().as_str().into(),
+                            dt.date().to_string().as_str().into(),
                             window,
                             cx,
                         );
@@ -12405,7 +12413,7 @@ impl Workspace {
                 .overflow_hidden()
                 .child(div().absolute().inset_0().child(self.render_tab_strip(
                     self.layout.focused(),
-                    true,
+                    Some(window),
                     cx,
                 )))
                 .into_any_element()
@@ -12706,7 +12714,7 @@ impl Workspace {
                         Self::inspector_link(("backlink-side", ix), &rel, snippet, cx)
                             .on_click(cx.listener(
                                 move |this, ev: &gpui::ClickEvent, window, cx| {
-                                    if ev.modifiers().secondary() {
+                                    if ev.modifiers().secondary(cx) {
                                         this.open_document_new_tab(open.clone(), window, cx);
                                     } else {
                                         this.open_document_pub(open.clone(), window, cx);
@@ -12759,7 +12767,7 @@ impl Workspace {
                             Self::inspector_link(("unlinked-side", ix), &rel, snippet, cx)
                                 .on_click(cx.listener(
                                     move |this, ev: &gpui::ClickEvent, window, cx| {
-                                        if ev.modifiers().secondary() {
+                                        if ev.modifiers().secondary(cx) {
                                             this.open_document_new_tab(open.clone(), window, cx);
                                         } else {
                                             this.open_document_pub(open.clone(), window, cx);
@@ -12876,7 +12884,7 @@ impl Workspace {
                         Self::inspector_link(("outgoing-side", ix), &rel, None, cx)
                             .on_click(cx.listener(
                                 move |this, ev: &gpui::ClickEvent, window, cx| {
-                                    if ev.modifiers().secondary() {
+                                    if ev.modifiers().secondary(cx) {
                                         this.open_document_new_tab(open.clone(), window, cx);
                                     } else {
                                         this.open_document_pub(open.clone(), window, cx);
@@ -13430,7 +13438,7 @@ impl Workspace {
                                 .hover(|s| s.bg(theme.muted.opacity(0.5)))
                                 .on_click(cx.listener(
                                     move |this, ev: &gpui::ClickEvent, window, cx| {
-                                        if ev.modifiers().secondary() {
+                                        if ev.modifiers().secondary(cx) {
                                             this.open_document_new_tab(path.clone(), window, cx);
                                         } else {
                                             this.open_document(path.clone(), window, cx);
@@ -14184,7 +14192,7 @@ impl Workspace {
                                                 let path = path.clone();
                                                 move |this, ev: &gpui::ClickEvent, window, cx| {
                                                     if is_file {
-                                                        if ev.modifiers().secondary() {
+                                                        if ev.modifiers().secondary(cx) {
                                                             this.open_document_new_tab(
                                                                 path.clone(),
                                                                 window,
@@ -14410,12 +14418,18 @@ impl Workspace {
                     }
                 }),
             )
-            .on_action(cx.listener(move |this, _: &input::Undo, _, cx| {
+            .on_action(cx.listener(move |this, _: &input::Undo, window, cx| {
+                if in_text_field(window) {
+                    return;
+                }
                 this.pending_preview_history
                     .push((undo_doc.clone(), Box::new(input::Undo)));
                 cx.notify();
             }))
-            .on_action(cx.listener(move |this, _: &input::Redo, _, cx| {
+            .on_action(cx.listener(move |this, _: &input::Redo, window, cx| {
+                if in_text_field(window) {
+                    return;
+                }
                 this.pending_preview_history
                     .push((redo_doc.clone(), Box::new(input::Redo)));
                 cx.notify();
@@ -14583,7 +14597,7 @@ impl Workspace {
             .border_b_1()
             .border_color(cx.theme().border.opacity(0.55))
             .items_center()
-            .child(self.render_tab_strip(group, false, cx))
+            .child(self.render_tab_strip(group, None, cx))
             .into_any_element()
     }
 
@@ -14631,9 +14645,10 @@ impl Workspace {
     fn render_tab_strip(
         &self,
         group: GroupId,
-        floating_in_title_bar: bool,
+        in_title_bar_of: Option<&Window>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let floating_in_title_bar = in_title_bar_of.is_some();
         let ui = Metrics::get(cx);
         let theme = cx.theme();
         let tokens = self.layout.group_tokens(group);
@@ -14679,7 +14694,6 @@ impl Workspace {
         };
         let crowded = crowded_tabs(viewport.width, tabs.len(), ui);
         let mut entries = Vec::new();
-        let tab_row = viewport.scroll.clone();
         let tab_items = tabs.into_iter().enumerate().map(|(index, (token, ix))| {
             let tab_title = &titles[ix];
             let title = tab_title.label();
@@ -14917,28 +14931,45 @@ impl Workspace {
                 this.on_new_file(&NewFile, window, cx);
             }));
 
-        h_flex()
+        let open_tabs = h_flex()
+            .id(("pane-open-tabs", group.value()))
+            .role(Role::TabList)
+            .aria_label(self.tr("Open notes", "Åpne notater"))
+            .min_w_0()
+            .h_full()
+            .gap(px(2.))
+            .items_center()
+            .overflow_x_scroll()
+            .track_scroll(&viewport.scroll)
+            .children(tab_items);
+        let menu = {
+            let view = view.clone();
+            move |menu, _: &mut Window, cx: &mut Context<PopupMenu>| {
+                Self::tab_menu(menu, &view, group, cx)
+            }
+        };
+        // Beside the tabs, the title bar on Linux answers with the window's
+        // menu. It does not hear of a click that a menu here takes.
+        let window_menu = in_title_bar_of.is_some_and(|window| {
+            matches!(
+                window.window_decorations(),
+                gpui::Decorations::Client { .. }
+            )
+        });
+        let (open_tabs, menu) = if window_menu {
+            (open_tabs.context_menu(menu).into_any_element(), None)
+        } else {
+            (open_tabs.into_any_element(), Some(menu))
+        };
+
+        let strip = h_flex()
             .id(("pane-tab-strip", group.value()))
             .w_full()
             .h_full()
             .gap(px(2.))
             .items_center()
             // Only the tabs scroll. Keep New note fully visible beside them.
-            .child(
-                h_flex()
-                    .id(("pane-open-tabs", group.value()))
-                    .role(Role::TabList)
-                    .aria_label(self.tr("Open notes", "Åpne notater"))
-                    .min_w_0()
-                    .h_full()
-                    .gap(px(2.))
-                    .items_center()
-                    .overflow_x_scroll()
-                    .track_scroll(&viewport.scroll)
-                    // The title bar on Linux answers with the window's menu.
-                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                    .children(tab_items),
-            )
+            .child(open_tabs)
             .when_some(crowded, |strip, (_, width)| {
                 strip.child(self.open_tabs_button(group, entries, width, cx))
             })
@@ -14986,23 +15017,11 @@ impl Workspace {
                         this.open_document_new_tab(path, window, cx);
                     });
                 }
-            })
-            .context_menu({
-                let view = view.clone();
-                move |menu, window, cx| {
-                    // Beside the tabs, that title bar opens the window's menu.
-                    let window_menu = floating_in_title_bar
-                        && matches!(
-                            window.window_decorations(),
-                            gpui::Decorations::Client { .. }
-                        );
-                    if window_menu && !tab_row.bounds().contains(&window.mouse_position()) {
-                        return menu;
-                    }
-                    Self::tab_menu(menu, &view, group, cx)
-                }
-            })
-            .into_any_element()
+            });
+        match menu {
+            Some(menu) => strip.context_menu(menu).into_any_element(),
+            None => strip.into_any_element(),
+        }
     }
 
     fn render_editor_group(&self, group: GroupId, cx: &mut Context<Self>) -> AnyElement {
@@ -15565,7 +15584,7 @@ impl Workspace {
             .capture_any_mouse_down(cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                 if event.button == MouseButton::Right {
                     context_doc.update(cx, |doc, cx| doc.prepare_source_menu(event.position, cx));
-                } else if event.button == MouseButton::Left && event.modifiers.secondary() {
+                } else if event.button == MouseButton::Left && event.modifiers.secondary(cx) {
                     // ⌘+click in Source mode follows [[wikilinks]] and URLs under the clicked offset.
                     let doc = context_doc.clone();
                     let view = cx.entity();
@@ -16249,6 +16268,13 @@ impl Workspace {
     }
 }
 
+/// Whether a text field has the keyboard. With nothing left to undo it passes
+/// Undo on, and that is not meant for the note beside it.
+pub(crate) fn in_text_field(window: &Window) -> bool {
+    let contexts = window.context_stack();
+    contexts.iter().any(|context| context.contains("Input"))
+}
+
 /// Where the keyboard has left the note's own caret: at rest, or in an open
 /// cell. What changes the note at that caret asks for a click instead.
 pub(crate) fn away_from_caret<E: InteractiveElement>(
@@ -16490,6 +16516,10 @@ impl Render for Workspace {
                         .w_full()
                         .h_0()
                         .overflow_hidden()
+                        // With nothing left the editor passes them on, and the
+                        // workspace would ask it again in every frame.
+                        .on_action(|_: &input::Undo, _, _| {})
+                        .on_action(|_: &input::Redo, _, _| {})
                         .child(self.editor_container(&document, cx)),
                 )
             })
@@ -16548,7 +16578,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::on_save))
             .on_action(cx.listener(Self::on_save_as))
             .on_action(cx.listener(|this, _: &input::Undo, window, cx| {
-                if window.has_active_dialog(cx) || this.folder.is_some() || this.graph.is_some() {
+                let elsewhere = this.folder.is_some() || this.graph.is_some();
+                if window.has_active_dialog(cx) || elsewhere || in_text_field(window) {
                     return;
                 }
                 if this.settings.view_mode == ViewMode::Live {
@@ -16564,7 +16595,8 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &input::Redo, window, cx| {
-                if window.has_active_dialog(cx) || this.folder.is_some() || this.graph.is_some() {
+                let elsewhere = this.folder.is_some() || this.graph.is_some();
+                if window.has_active_dialog(cx) || elsewhere || in_text_field(window) {
                     return;
                 }
                 if this.settings.view_mode == ViewMode::Live {
@@ -16911,7 +16943,7 @@ impl Render for Workspace {
             })
             .when_some(self.peek.as_ref(), |this, (kind, pos)| {
                 this.capture_any_mouse_down(cx.listener(|this, _, _, cx| this.dismiss_peek(cx)))
-                    .on_scroll_wheel(cx.listener(|this, _, _, cx| this.dismiss_peek(cx)))
+                    .on_scroll(cx.listener(|this, _, _, cx| this.dismiss_peek(cx)))
                     .child(self.render_peek_card(kind, *pos, window, cx))
             })
             .when_some(self.file_menu.clone(), |this, (menu, pos)| {
@@ -17467,10 +17499,10 @@ pub(crate) fn template_files(root: &std::path::Path, templates_dir: &str) -> Vec
 
 /// `YYYY-MM-DD` / `YYYY/MM/DD` property values get the date picker;
 /// datetimes stay text so a pick can't silently drop a time.
-fn is_iso_date(s: &str) -> Option<chrono::NaiveDate> {
+fn is_iso_date(s: &str) -> Option<jiff::civil::Date> {
     let s = s.trim();
     for fmt in ["%Y-%m-%d", "%Y/%m/%d"] {
-        if let Ok(d) = chrono::NaiveDate::parse_from_str(s, fmt) {
+        if let Ok(d) = jiff::civil::Date::strptime(fmt, s) {
             return Some(d);
         }
     }

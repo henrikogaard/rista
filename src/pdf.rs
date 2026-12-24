@@ -133,11 +133,12 @@ impl PdfTarget {
 }
 
 pub fn init(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new(
-        "secondary-c",
-        input::Copy,
-        Some("PdfViewer"),
-    )]);
+    let copy = if cfg!(target_os = "macos") {
+        "cmd-c"
+    } else {
+        "ctrl-c"
+    };
+    cx.bind_keys([KeyBinding::new(copy, input::Copy, Some("PdfViewer"))]);
 }
 
 pub struct PdfView {

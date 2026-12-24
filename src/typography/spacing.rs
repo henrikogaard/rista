@@ -41,6 +41,7 @@ impl Platform for WritingPlatform {
     }
 
     forward! {
+        fn platform_info() -> PlatformInfo;
         fn background_executor() -> BackgroundExecutor;
         fn foreground_executor() -> ForegroundExecutor;
         fn run(callback: Box<dyn FnOnce()>);
@@ -55,6 +56,7 @@ impl Platform for WritingPlatform {
         fn unhide_other_apps();
         fn displays() -> Vec<Rc<dyn PlatformDisplay>>;
         fn primary_display() -> Option<Rc<dyn PlatformDisplay>>;
+        fn on_displays_changed(callback: Box<dyn FnMut()>);
         fn active_window() -> Option<AnyWindowHandle>;
         fn window_stack() -> Option<Vec<AnyWindowHandle>>;
         fn is_screen_capture_supported() -> bool;
@@ -63,6 +65,8 @@ impl Platform for WritingPlatform {
         fn window_appearance() -> WindowAppearance;
         fn set_window_appearance(appearance: Option<WindowAppearance>);
         fn button_layout() -> Option<WindowButtonLayout>;
+        fn text_scale_factor() -> f32;
+        fn on_text_scale_factor_change(callback: Box<dyn FnMut()>);
         fn open_url(url: &str);
         fn on_open_urls(callback: Box<dyn FnMut(Vec<String>)>);
         fn register_url_scheme(url: &str) -> Task<Result<()>>;
@@ -87,12 +91,15 @@ impl Platform for WritingPlatform {
         fn on_app_menu_action(callback: Box<dyn FnMut(&dyn Action)>);
         fn on_will_open_app_menu(callback: Box<dyn FnMut()>);
         fn on_validate_app_menu_command(callback: Box<dyn FnMut(&dyn Action) -> bool>);
+        fn debug_state() -> serde_json::Value;
         fn thermal_state() -> ThermalState;
         fn on_thermal_state_change(callback: Box<dyn FnMut()>);
         fn prevent_idle_sleep(reason: &str) -> Task<Result<ActivityGuard>>;
+        fn power_mode() -> PowerMode;
+        fn on_power_mode_change(callback: Box<dyn FnMut()>);
         fn set_app_identity(identifier: &str, name: &str);
         fn show_system_notification(notification: SystemNotification);
-        fn dismiss_system_notification(tag: &str);
+        fn dismiss_system_notification(tag: &str) -> Task<()>;
         fn on_system_notification_response(callback: Box<dyn FnMut(SystemNotificationResponse)>);
         fn compositor_name() -> &'static str;
         fn graphical_environment() -> Option<GraphicalEnvironment>;
@@ -114,6 +121,8 @@ impl Platform for WritingPlatform {
         #[cfg(target_os="macos")]
         fn write_to_find_pasteboard(item: ClipboardItem);
         fn write_credentials(url: &str, username: &str, password: &[u8]) -> Task<Result<()>>;
+        #[cfg(target_os="macos")]
+        fn write_credentials_if_not_exists(url: &str, username: &str, password: &[u8]) -> Task<Result<bool>>;
         fn read_credentials(url: &str) -> Task<Result<Option<(String, Vec<u8>)>>>;
         fn delete_credentials(url: &str) -> Task<Result<()>>;
         fn keyboard_layout() -> Box<dyn PlatformKeyboardLayout>;
@@ -247,26 +256,30 @@ fn space_clusters(line: &mut LineLayout, text: &str, gap: Pixels) {
     let mut previous = None;
     let mut offset = px(0.);
     let bytes = text.as_bytes();
-    for glyph in line.runs.iter_mut().flat_map(|r| &mut r.glyphs) {
-        // Avoid allocating a boundary table and searching it for every glyph
-        // when most of a line is plain text with an occasional accent.
-        let i = glyph.index;
-        let cluster =
-            if i == 0 || i >= bytes.len() || (bytes[i].is_ascii() && bytes[i - 1].is_ascii()) {
-                i
-            } else {
-                let mut cursor = GraphemeCursor::new(i, bytes.len(), true);
-                if cursor.is_boundary(text, 0) == Ok(false) {
-                    cursor.prev_boundary(text, 0).ok().flatten().unwrap_or(i)
-                } else {
+    for run in &mut line.runs {
+        let mut glyphs = std::mem::take(&mut run.glyphs).into_vec();
+        for glyph in &mut glyphs {
+            // Avoid allocating a boundary table and searching it for every glyph
+            // when most of a line is plain text with an occasional accent.
+            let i = glyph.index;
+            let cluster =
+                if i == 0 || i >= bytes.len() || (bytes[i].is_ascii() && bytes[i - 1].is_ascii()) {
                     i
-                }
-            };
-        if previous.is_some_and(|last| last != cluster) {
-            offset += gap;
+                } else {
+                    let mut cursor = GraphemeCursor::new(i, bytes.len(), true);
+                    if cursor.is_boundary(text, 0) == Ok(false) {
+                        cursor.prev_boundary(text, 0).ok().flatten().unwrap_or(i)
+                    } else {
+                        i
+                    }
+                };
+            if previous.is_some_and(|last| last != cluster) {
+                offset += gap;
+            }
+            glyph.position.x += offset;
+            previous = Some(cluster);
         }
-        glyph.position.x += offset;
-        previous = Some(cluster);
+        run.glyphs = ShapedGlyphs::from_vec(glyphs);
     }
     // The editor measures a prefix in isolation. TextView uses the next
     // glyph's x in the full line. Include the final cluster's advance so

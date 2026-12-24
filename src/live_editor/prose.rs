@@ -493,7 +493,7 @@ impl LiveView {
                                 ws.open_wikilink_from(
                                     target,
                                     Some(&source),
-                                    ev.modifiers.secondary(),
+                                    ev.modifiers.secondary(cx),
                                     window,
                                     cx,
                                 );

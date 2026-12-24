@@ -13,7 +13,7 @@ use catalog::{Scope, Setting};
 use navigation::{search_prompt, Navigation};
 use preview::{Preview, Refresh};
 
-use crate::accessibility::{segment_ring, KeyboardScroll, KeyboardStopExt as _, SwitchExt as _};
+use crate::accessibility::{KeyboardScroll, KeyboardStopExt as _, SwitchExt as _};
 use crate::app::Workspace;
 use crate::dialogs::AlertExt;
 use crate::hotkeys::{self, CommandSpec, HotkeyNotice};
@@ -56,7 +56,8 @@ pub struct SettingsView {
     hotkey_search: Entity<InputState>,
     spell_language_search: Entity<InputState>,
     choosing_spell_languages: bool,
-    spell_system_focus: FocusHandle,
+    /// Around the choice of languages, for when the list of them goes away.
+    spell_choice_focus: FocusHandle,
     spell_scroll: KeyboardScroll,
     /// The language and text size of the last draw.
     words: Option<(Language, Pixels)>,
@@ -356,7 +357,7 @@ impl SettingsView {
             hotkey_search,
             spell_language_search,
             choosing_spell_languages: false,
-            spell_system_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            spell_choice_focus: cx.focus_handle(),
             spell_scroll: Default::default(),
             words: None,
             installed_spell_languages,
@@ -695,7 +696,7 @@ impl SettingsView {
             self.stop_recording(window, cx);
             return;
         }
-        let shortcut = event.keystroke.unparse();
+        let shortcut = event.keystroke.unparse(cx.platform_info().os);
         let root = self.shortcut_root();
         let result = hotkeys::set_binding(cx, root.as_deref(), &id, Some(shortcut));
         self.recording = None;
@@ -710,7 +711,7 @@ impl SettingsView {
         };
         let keys = shortcut
             .split_whitespace()
-            .filter_map(|stroke| Keystroke::parse(stroke).ok())
+            .filter_map(|stroke| hotkeys::parse_keystroke(stroke).ok())
             .map(Kbd::new)
             .collect::<Vec<_>>();
         if keys.is_empty() {
@@ -936,7 +937,7 @@ impl SettingsView {
                     });
                     true
                 })
-        })
+        });
     }
 
     fn hotkey_row(
@@ -1230,7 +1231,6 @@ impl SettingsView {
             ),
             (Density::Spacious, language.text("Spacious", "Romslig")),
         ];
-        let ring = cx.theme().ring;
         Self::row(
             cx,
             label,
@@ -1244,11 +1244,10 @@ impl SettingsView {
                 )
                 .children(choices.map(|(density, text)| {
                     Tab::new()
+                        .debug_selector(|| format!("choice:{label} · {text}"))
                         .label(text)
                         .aria_label(format!("{label} · {text}"))
-                        .tab_index(0)
                         .when(density == settings.density, |tab| tab.font_semibold())
-                        .focus_visible(segment_ring(ring))
                 }))
                 .on_click(cx.listener(move |this, &ix: &usize, window, cx| {
                     this.update_setting(cx, |s| s.density = choices[ix].0, window);
@@ -1307,43 +1306,47 @@ impl SettingsView {
         let selected = &settings.spellcheck_languages;
         let choosing = self.choosing_spell_languages || !selected.is_empty();
         let ring = cx.theme().ring;
+        let label = language.text("Languages", "Språk");
+        let choices = [
+            language.text("System languages", "Systemspråk"),
+            language.text("Choose languages", "Velg språk"),
+        ];
+        let choices = TabBar::new("spellcheck-languages")
+            .segmented()
+            .selected_index(usize::from(choosing))
+            .children(choices.into_iter().enumerate().map(|(ix, label)| {
+                Tab::new()
+                    .debug_selector(|| format!("choice:{label}"))
+                    .label(label)
+                    .when(ix == usize::from(choosing), |tab| tab.font_semibold())
+            }))
+            .on_click(cx.listener(move |this, &index, window, cx| {
+                this.choosing_spell_languages = index == 1;
+                if index == 1 {
+                    this.spell_language_search.update(cx, |input, cx| {
+                        if !choosing {
+                            input.set_value("", window, cx);
+                        }
+                        input.focus(window, cx);
+                        input.select_all(window, cx);
+                    });
+                } else if !this.settings_cache.spellcheck_languages.is_empty() {
+                    this.update_setting(cx, |s| s.spellcheck_languages.clear(), window);
+                }
+                cx.notify();
+            }));
         view = view.child(Self::row(
             cx,
-            language.text("Languages", "Språk"),
-            TabBar::new("spellcheck-languages")
-                .segmented()
-                .selected_index(usize::from(choosing))
-                .children([
-                    Tab::new()
-                        .label(language.text("System languages", "Systemspråk"))
-                        .track_focus(&self.spell_system_focus)
-                        .tab_index(0)
-                        .when(!choosing, |tab| tab.font_semibold())
-                        .focus_visible(segment_ring(ring)),
-                    Tab::new()
-                        .label(language.text("Choose languages", "Velg språk"))
-                        .tab_index(0)
-                        .when(choosing, |tab| tab.font_semibold())
-                        .focus_visible(segment_ring(ring)),
-                ])
-                .on_click(cx.listener(move |this, &index, window, cx| {
-                    this.choosing_spell_languages = index == 1;
-                    if index == 1 {
-                        this.spell_language_search.update(cx, |input, cx| {
-                            if !choosing {
-                                input.set_value("", window, cx);
-                            }
-                            input.focus(window, cx);
-                            input.select_all(window, cx);
-                        });
-                    } else {
-                        this.spell_system_focus.focus(window, cx);
-                        if !this.settings_cache.spellcheck_languages.is_empty() {
-                            this.update_setting(cx, |s| s.spellcheck_languages.clear(), window);
-                        }
-                    }
-                    cx.notify();
-                })),
+            label,
+            div()
+                .id("spellcheck-choice")
+                .role(Role::Group)
+                .aria_label(label)
+                .track_focus(&self.spell_choice_focus)
+                .rounded(cx.theme().radius)
+                // The padding gives back the room the border takes.
+                .focus_visible(move |s| s.border_2().border_color(ring).p(px(-2.)))
+                .child(choices),
         ));
         if !choosing {
             return view;
@@ -1456,7 +1459,7 @@ impl SettingsView {
             window,
         );
         if self.settings_cache.spellcheck_languages.is_empty() {
-            self.spell_system_focus.focus(window, cx);
+            self.spell_choice_focus.focus(window, cx);
         }
     }
 
@@ -1794,13 +1797,10 @@ impl SettingsView {
             .language
             .text("Interface size", "Størrelse på grensesnitt");
 
-        let ring = cx.theme().ring;
         let choice = |label: &'static str| {
             Tab::new()
                 .debug_selector(|| format!("choice:{label}"))
                 .label(label)
-                .tab_index(0)
-                .focus_visible(segment_ring(ring))
         };
         let defaults = Settings::default();
         let language = settings.language;

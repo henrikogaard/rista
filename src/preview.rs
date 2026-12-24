@@ -1322,12 +1322,10 @@ mod navigation_tests {
 
     #[test]
     fn colored_highlights_use_the_theme_color_and_hide_the_emoji() {
-        let theme = gpui_kit::component::theme::ThemeColor {
-            red: gpui_kit::rgb(0xff0000).into(),
-            yellow: gpui_kit::rgb(0xffff00).into(),
-            warning: gpui_kit::rgb(0x00ff00).into(),
-            ..Default::default()
-        };
+        let mut theme = gpui_kit::component::theme::ThemeColor::default();
+        theme.red = gpui_kit::rgb(0xff0000).into();
+        theme.yellow = gpui_kit::rgb(0xffff00).into();
+        theme.warning = gpui_kit::rgb(0x00ff00).into();
         let marks = super::MarkColors::from_theme(&theme);
         let render =
             |src: &str| super::preprocess(src, Path::new("/v/n.md"), None, &|_| None, &marks);
@@ -2500,7 +2498,7 @@ impl MarkdownPlugin for PropertiesPlugin {
                                                 return;
                                             };
                                             workspace.update(cx, |workspace, cx| {
-                                                if ev.modifiers().secondary() {
+                                                if ev.modifiers().secondary(cx) {
                                                     workspace
                                                         .open_wikilink_new_tab(&target, window, cx);
                                                 } else {
@@ -3038,7 +3036,7 @@ impl PropertiesPlugin {
                         };
                         if let Some(target) = &tag.link {
                             ws.update(cx, |ws, cx| {
-                                if event.modifiers().secondary() {
+                                if event.modifiers().secondary(cx) {
                                     ws.open_wikilink_new_tab(target, window, cx);
                                 } else {
                                     ws.open_wikilink(target, window, cx);
@@ -5319,7 +5317,7 @@ impl MarkdownPlugin for TranscludePlugin {
                         keep_click(window, cx);
                         let target = target.clone();
                         let _ = workspace.update(cx, |ws, cx| {
-                            if ev.modifiers().secondary() {
+                            if ev.modifiers().secondary(cx) {
                                 ws.open_wikilink_new_tab(&target, window, cx)
                             } else {
                                 ws.open_wikilink(&target, window, cx)
@@ -5522,7 +5520,7 @@ impl MarkdownPlugin for WikiLinkPlugin {
                     ws.open_wikilink_from(
                         &target,
                         source_path.as_deref(),
-                        ev.modifiers().secondary(),
+                        ev.modifiers().secondary(cx),
                         window,
                         cx,
                     );
@@ -6480,7 +6478,9 @@ impl MarkdownPlugin for FootnoteDefPlugin {
         let (label, body) = node.data::<(String, String)>().expect("footnote-def data");
         let theme = cx.theme();
         let nested = self.ctx.clone();
+        let selector = format!("footnote-{label}");
         h_flex()
+            .debug_selector(move || selector)
             .w_full()
             .items_start()
             .my_0p5()

@@ -2281,7 +2281,7 @@ impl CanvasView {
             cx.notify();
             return;
         }
-        if self.editing.is_some() && modifiers.secondary() && matches!(key, "enter" | "return") {
+        if self.editing.is_some() && modifiers.secondary(cx) && matches!(key, "enter" | "return") {
             self.finish_inline_edit(window, cx);
             cx.stop_propagation();
             return;
@@ -2303,7 +2303,7 @@ impl CanvasView {
         if !self.focus_handle.is_focused(window) && window.has_focused_input(cx) {
             return;
         }
-        if !modifiers.secondary() && !self.selected.is_empty() {
+        if !modifiers.secondary(cx) && !self.selected.is_empty() {
             let distance = if modifiers.shift { 10 } else { 1 };
             let (dx, dy) = match key {
                 "left" => (-distance, 0),
@@ -2327,43 +2327,43 @@ impl CanvasView {
             self.space_down = true;
             return;
         }
-        if modifiers.secondary() && (key == "+" || key == "=") {
+        if modifiers.secondary(cx) && (key == "+" || key == "=") {
             self.zoom_step(1.2, window, cx);
             cx.stop_propagation();
             return;
         }
-        if modifiers.secondary() && key == "-" {
+        if modifiers.secondary(cx) && key == "-" {
             self.zoom_step(1. / 1.2, window, cx);
             cx.stop_propagation();
             return;
         }
-        if modifiers.secondary() && key == "0" {
+        if modifiers.secondary(cx) && key == "0" {
             self.fit_selection(false, window, cx);
             cx.stop_propagation();
             return;
         }
-        if modifiers.secondary() && key.eq_ignore_ascii_case("d") && !self.selected.is_empty() {
+        if modifiers.secondary(cx) && key.eq_ignore_ascii_case("d") && !self.selected.is_empty() {
             self.duplicate_selected(window, cx);
             cx.stop_propagation();
             return;
         }
-        if modifiers.secondary() && key.eq_ignore_ascii_case("c") {
+        if modifiers.secondary(cx) && key.eq_ignore_ascii_case("c") {
             self.copy_selected(cx);
             cx.stop_propagation();
             return;
         }
-        if modifiers.secondary() && key.eq_ignore_ascii_case("x") {
+        if modifiers.secondary(cx) && key.eq_ignore_ascii_case("x") {
             self.copy_selected(cx);
             self.delete_selected(window, cx);
             cx.stop_propagation();
             return;
         }
-        if modifiers.secondary() && key.eq_ignore_ascii_case("v") {
+        if modifiers.secondary(cx) && key.eq_ignore_ascii_case("v") {
             self.paste(window, cx);
             cx.stop_propagation();
             return;
         }
-        if modifiers.secondary() && key.eq_ignore_ascii_case("a") {
+        if modifiers.secondary(cx) && key.eq_ignore_ascii_case("a") {
             if let Some(model) = &self.model {
                 self.selected = model
                     .nodes()
@@ -2404,7 +2404,7 @@ impl CanvasView {
                 }
                 cx.stop_propagation();
             }
-        } else if modifiers.secondary() && key.eq_ignore_ascii_case("z") {
+        } else if modifiers.secondary(cx) && key.eq_ignore_ascii_case("z") {
             if let Some(document) = self.document.upgrade() {
                 let redo = modifiers.shift;
                 document.update(cx, |document, cx| {
@@ -2696,7 +2696,7 @@ impl CanvasView {
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape"
                     || (this.editing.is_some()
-                        && event.keystroke.modifiers.secondary()
+                        && event.keystroke.modifiers.secondary(cx)
                         && matches!(event.keystroke.key.as_str(), "enter" | "return"))
                 {
                     this.on_key_down(event, window, cx);
@@ -4061,7 +4061,7 @@ impl Render for CanvasView {
                     cx.notify();
                 }),
             )
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                 this.pan_by(event.delta.pixel_delta(px(20.)));
                 cx.notify();
             }))

@@ -87,13 +87,6 @@ pub trait ActionExt: StatefulInteractiveElement + Styled + Sized {
 
 impl<T: StatefulInteractiveElement + Styled> ActionExt for T {}
 
-/// The ring of the choice that has the keyboard, in a segmented control. A
-/// border takes room of its own, and the choices beside it would move. The
-/// padding, none otherwise, gives the same room back.
-pub(crate) fn segment_ring(ring: Hsla) -> impl Fn(StyleRefinement) -> StyleRefinement {
-    move |style| style.border_2().border_color(ring).p(px(-2.))
-}
-
 /// Where a page is scrolled to, and what had the keyboard on it last.
 #[derive(Clone, Default)]
 pub(crate) struct KeyboardScroll {
@@ -156,14 +149,6 @@ impl SwitchExt for Switch {
             ring: true,
             ..self.focus_ring(false).keyboard_stop()
         }
-    }
-}
-
-impl IntoElement for KeyboardStop {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
     }
 }
 

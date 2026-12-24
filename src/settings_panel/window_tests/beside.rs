@@ -111,9 +111,7 @@ fn a_workspace_stays_as_it_was_beside_settings(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn an_untitled_note_goes_on_beside_settings(cx: &mut TestAppContext) {
     start(&Settings::default(), cx);
-    let record = cx
-        .update(|cx| windows::open_new_window(Vec::new(), cx))
-        .unwrap();
+    let record = open_window(Vec::new(), cx);
     let open = Open {
         id: record.id,
         window: record.window,
@@ -371,9 +369,7 @@ fn no_heading_names_a_vault_when_none_is_open(cx: &mut TestAppContext) {
         })
     };
     start(&settings, cx);
-    let record = cx
-        .update(|cx| windows::open_new_window(Vec::new(), cx))
-        .unwrap();
+    let record = open_window(Vec::new(), cx);
     let empty = Open {
         id: record.id,
         window: record.window,

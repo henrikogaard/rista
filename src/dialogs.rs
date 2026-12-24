@@ -132,7 +132,21 @@ struct DialogHeading {
 }
 
 impl RenderOnce for DialogHeading {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // The kit puts the keyboard on the first control, where Return would
+        // cancel a question and close a form. From the heading it answers the
+        // dialog, and Tab goes on to that control.
+        let focus = window.use_keyed_state("dialog-heading-focus", cx, |window, cx| {
+            let (focus, opened) = (cx.focus_handle(), window.focused(cx));
+            let heading = focus.clone();
+            window.defer(cx, move |window, cx| {
+                if window.focused(cx) != opened {
+                    heading.focus(window, cx);
+                }
+            });
+            focus
+        });
+        let focus = focus.read(cx).clone();
         let ui = Metrics::get(cx);
         h_flex()
             .w_full()
@@ -143,6 +157,7 @@ impl RenderOnce for DialogHeading {
             .child(
                 div()
                     .id("dialog-heading")
+                    .track_focus(&focus)
                     .role(Role::Heading)
                     .aria_label(self.title.clone())
                     .flex_1()

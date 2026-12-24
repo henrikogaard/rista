@@ -218,10 +218,6 @@ struct MenuSubscription {
 
 impl Global for MenuSubscription {}
 
-fn open_paths(paths: Vec<std::path::PathBuf>, cx: &mut App) {
-    windows::open_paths(paths, cx);
-}
-
 /// Under the performance probe, says how long the process had run when a
 /// phase of the start ended. The first call starts the clock.
 #[cfg(feature = "perf-probe")]
@@ -487,7 +483,9 @@ fn main() {
     app.on_open_urls(move |urls| {
         let _ = open_url_tx.try_send(urls);
     });
-    app.on_reopen(|cx| open_paths(Vec::new(), cx));
+    app.on_reopen(|cx| {
+        windows::in_turn(cx, async |cx| windows::open_paths(Vec::new(), cx).await).detach();
+    });
     #[cfg(any(target_os = "linux", windows))]
     let failed = std::rc::Rc::new(std::cell::Cell::new(false));
     #[cfg(any(target_os = "linux", windows))]
@@ -507,7 +505,7 @@ fn main() {
         #[cfg(target_os = "macos")]
         cx.on_action(|_: &DesktopCapture, cx| {
             if !cli::desktop::launch_helper() {
-                cx.defer(|cx| {
+                windows::in_turn(cx, async |cx| {
                     windows::show_cli_error(
                         &cli::CliError::new(
                             "Open Desktop Capture from the packaged app, or use Quick Capture.",
@@ -515,16 +513,18 @@ fn main() {
                         ),
                         cx,
                     )
-                });
+                    .await
+                })
+                .detach();
             }
         });
         // Global actions still hold the dispatching window. Release that borrow
         // before visiting every workspace through its window handle.
-        cx.on_action(|_: &Quit, cx| cx.defer(windows::quit));
+        cx.on_action(|_: &Quit, cx| {
+            windows::in_turn(cx, async |cx| cx.update(windows::quit)).detach();
+        });
         cx.on_action(|_: &NewWindow, cx| {
-            cx.defer(|cx| {
-                windows::open_new_window(Vec::new(), cx);
-            });
+            windows::open_new_window(Vec::new(), cx).detach();
         });
         cx.on_action(|_: &OpenInNewWindow, cx| {
             cx.defer(windows::open_active_document_in_new_window);
@@ -534,26 +534,31 @@ fn main() {
         });
         cx.on_action(|action: &OpenPathInNewWindow, cx| {
             let path = std::path::PathBuf::from(&action.path);
-            cx.defer(move |cx| {
-                windows::open_new_window(vec![path], cx);
-            });
+            windows::open_new_window(vec![path], cx).detach();
         });
         cx.activate(true);
         updater::start();
 
-        dispatch_cli_requests(startup, cx);
-        #[cfg(feature = "perf-probe")]
-        startup_phase("window");
-        #[cfg(any(target_os = "linux", windows))]
-        if cx.global::<windows::WindowManager>().records.is_empty() {
-            startup_failed.set(true);
-            #[cfg(target_os = "linux")]
-            eprintln!("Check your graphical session and Vulkan driver (vulkaninfo --summary).");
-            // The Linux event loop resets its stop flag as it starts.
-            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
-            return;
-        }
         cx.spawn(async move |cx| {
+            answer_cli_requests(startup, cx).await;
+            #[cfg(feature = "perf-probe")]
+            startup_phase("window");
+            #[cfg(any(target_os = "linux", windows))]
+            if cx.update(|cx| cx.global::<windows::WindowManager>().records.is_empty()) {
+                startup_failed.set(true);
+                #[cfg(target_os = "linux")]
+                eprintln!("Check your graphical session and Vulkan driver (vulkaninfo --summary).");
+                cx.update(|cx| cx.quit());
+                return;
+            }
+            #[cfg(unix)]
+            cx.spawn(async move |cx| {
+                while let Ok((request, reply)) = ipc_rx.recv().await {
+                    let response = answer_cli_requests(vec![request], cx).await;
+                    let _ = reply.send(response);
+                }
+            })
+            .detach();
             while let Ok(urls) = open_url_rx.recv().await {
                 for url in urls {
                     let request = if url::Url::parse(&url)
@@ -570,23 +575,18 @@ fn main() {
                     };
                     match request {
                         Ok(request) => {
-                            cx.update(|cx| {
-                                dispatch_cli_requests(vec![request], cx);
-                            });
+                            answer_cli_requests(vec![request], cx).await;
                         }
                         Err(error) => {
-                            cx.update(|cx| windows::show_cli_error(&error, cx));
+                            cx.update(|cx| {
+                                windows::in_turn(cx, async move |cx| {
+                                    windows::show_cli_error(&error, cx).await
+                                })
+                            })
+                            .await;
                         }
                     }
                 }
-            }
-        })
-        .detach();
-        #[cfg(unix)]
-        cx.spawn(async move |cx| {
-            while let Ok((request, reply)) = ipc_rx.recv().await {
-                let response = cx.update(|cx| dispatch_cli_requests(vec![request], cx));
-                let _ = reply.send(response);
             }
         })
         .detach();
@@ -604,34 +604,53 @@ fn main() {
     }
 }
 
-fn dispatch_cli_requests(requests: Vec<cli::CliRequest>, cx: &mut App) -> cli::CliResponse {
+/// Do what was asked for on the command line or by a link, when no other
+/// windows are opening.
+async fn answer_cli_requests(
+    requests: Vec<cli::CliRequest>,
+    cx: &mut AsyncApp,
+) -> cli::CliResponse {
+    cx.update(|cx| {
+        windows::in_turn(cx, async move |cx| {
+            dispatch_cli_requests(requests, cx).await
+        })
+    })
+    .await
+}
+
+async fn dispatch_cli_requests(
+    requests: Vec<cli::CliRequest>,
+    cx: &mut AsyncApp,
+) -> cli::CliResponse {
     let mut output = Vec::new();
     if requests.is_empty() {
-        open_paths(Vec::new(), cx);
+        windows::open_paths(Vec::new(), cx).await;
         return cli::CliResponse::success(Vec::new());
     }
     for request in requests {
-        let result = (|| -> Result<Vec<String>, cli::CliError> {
+        let result: Result<Vec<String>, cli::CliError> = async {
             match &request.command {
                 cli::Command::Open { vault, note } => {
                     if note.is_none() && request.origin == cli::RequestOrigin::Terminal {
                         // A folder is opened instead of the saved windows.
-                        cx.global_mut::<windows::WindowManager>().starting = false;
+                        cx.update(|cx| {
+                            cx.global_mut::<windows::WindowManager>().starting = false;
+                        });
                     }
-                    windows::open_cli_vault(vault, note.as_deref(), cx)?;
+                    windows::open_cli_vault(vault, note.as_deref(), cx).await?;
                     Ok(Vec::new())
                 }
                 cli::Command::OpenPaths { paths } => {
-                    windows::open_paths_checked(paths.clone(), cx)?;
+                    windows::open_paths_checked(paths.clone(), cx).await?;
                     Ok(Vec::new())
                 }
                 cli::Command::Search { vault, query } => {
-                    windows::open_cli_search(vault, query, cx)?;
+                    windows::open_cli_search(vault, query, cx).await?;
                     Ok(Vec::new())
                 }
                 cli::Command::Query { vault, .. } | cli::Command::Tasks { vault, .. } => {
                     let lines = cli::run_read_only(&request.command, false)?;
-                    let language = cx.global::<windows::WindowManager>().settings.language;
+                    let language = cx.update(interface_language);
                     let title = if matches!(request.command, cli::Command::Tasks { .. }) {
                         language.text("Open tasks", "Åpne oppgaver")
                     } else {
@@ -642,12 +661,13 @@ fn dispatch_cli_requests(requests: Vec<cli::CliRequest>, cx: &mut App) -> cli::C
                         format!("{title} ({})", lines.len()),
                         lines,
                         cx,
-                    )?;
+                    )
+                    .await?;
                     Ok(Vec::new())
                 }
                 cli::Command::Links { vault, .. } | cli::Command::Backlinks { vault, .. } => {
                     let lines = cli::run_read_only(&request.command, false)?;
-                    let language = cx.global::<windows::WindowManager>().settings.language;
+                    let language = cx.update(interface_language);
                     let count = lines.len();
                     let title = match (&request.command, language) {
                         (cli::Command::Links { .. }, settings::Language::English) => {
@@ -661,35 +681,42 @@ fn dispatch_cli_requests(requests: Vec<cli::CliRequest>, cx: &mut App) -> cli::C
                             format!("Tilbakekoblinger ({count})")
                         }
                     };
-                    windows::show_cli_results(vault.as_deref(), title, lines.clone(), cx)?;
+                    windows::show_cli_results(vault.as_deref(), title, lines.clone(), cx).await?;
                     Ok(lines)
                 }
-                cli::Command::DesktopCapture(_) => windows::execute_cli_write(request.clone(), cx),
+                cli::Command::DesktopCapture(_) => {
+                    cx.update(|cx| windows::execute_cli_write(request.clone(), cx))
+                }
                 cli::Command::New { .. }
                 | cli::Command::Edit(_)
                 | cli::Command::Daily { .. }
                 | cli::Command::Append { .. }
                 | cli::Command::Inbox { .. } => {
                     if request.origin == cli::RequestOrigin::Url {
-                        windows::confirm_cli_write(request.clone(), cx)?;
+                        windows::confirm_cli_write(request.clone(), cx).await?;
                         Ok(Vec::new())
                     } else {
-                        windows::execute_cli_write(request.clone(), cx)
+                        cx.update(|cx| windows::execute_cli_write(request.clone(), cx))
                     }
                 }
             }
-        })();
+        }
+        .await;
         match result {
             Ok(lines) => output.extend(lines),
             Err(error) => {
                 if !matches!(request.command, cli::Command::DesktopCapture(_)) {
-                    windows::show_cli_error(&error, cx);
+                    windows::show_cli_error(&error, cx).await;
                 }
                 return cli::CliResponse::failure(error);
             }
         }
     }
     cli::CliResponse::success(output)
+}
+
+fn interface_language(cx: &mut App) -> settings::Language {
+    cx.global::<windows::WindowManager>().settings.language
 }
 
 /// The interface and Source font family are global. Note sizes resolve per document.

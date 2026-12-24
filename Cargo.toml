@@ -8,7 +8,7 @@ publish = false
 
 [dependencies]
 # The grammars colour code blocks in notes. JSON comes with the kit.
-gpui-kit = { version = "0.7.1", features = [
+gpui-kit = { version = "1.1.0", features = [
     "tree-sitter-bash",
     "tree-sitter-css",
     "tree-sitter-html",
@@ -31,6 +31,8 @@ unicode-segmentation = "1.13.3"
 unicode-normalization = "0.1.25"
 directories = "6"
 chrono = "0.4"
+# The date picker's own date type.
+jiff = "1"
 smol = "2"
 # GPUI's Platform trait exposes both types in its public signatures.
 futures-channel = "0.3"
@@ -74,7 +76,7 @@ resvg = { version = "0.45", default-features = false, features = ["text", "syste
 
 # Headless windows for tests. The normal build does not see this feature.
 [dev-dependencies]
-gpui-kit = { version = "0.7.1", features = ["test-support"] }
+gpui-kit = { version = "1.1.0", features = ["test-support"] }
 
 [features]
 # Opt-in native window regression run, driven by scripts/dev/performance.py.
@@ -119,12 +121,13 @@ codegen-units = 1
 [profile.dev.package."*"]
 opt-level = 2
 
-# Inline `<mark>` highlights in Markdown previews (colored highlights), pinned
-# to longbridge/gpui-kit#3425 until it ships in a release, and
-# `set_line_break`, for Enter and paste in a note with CRLF line endings. A text
-# the Markdown parser panics on is an error in its text view.
+# `gpui-kit` 1.1.0 with `set_line_break`, for Enter and paste in a note with
+# CRLF line endings, and with added cursors kept out of a CRLF pair. A language
+# can keep the next line's indentation out of Enter. Its text view leaves a
+# footnote where a plugin draws it, and reads properties only between two `---`
+# lines.
 [patch.crates-io]
-gpui-base = { git = "https://github.com/henrikogaard/gpui-kit", rev = "05b493548dc63311b72e8c1c9b01622a97d5fe0a" }
+gpui-base = { git = "https://github.com/henrikogaard/gpui-kit", rev = "5c60a83557f09e8696ab7c7b3416d17dd3443152" }
 # `markdown` 1.0.0 with wooorm/markdown-rs#267. Without it the parser panics on
 # a list item with unclosed code above another kind of list.
 markdown = { git = "https://github.com/wooorm/markdown-rs", rev = "ccc6ed01ea1ca7b21a610cd6b6c92e3135ded15e" }

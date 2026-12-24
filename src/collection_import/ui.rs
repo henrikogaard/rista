@@ -41,9 +41,9 @@ pub(crate) fn open(lang: Language, root: Option<&Path>, window: &mut Window, cx:
             )
             .overlay_closable(false)
             .child(view.clone())
-            .on_ok(move |_, _, cx| {
+            .on_ok(move |_, window, cx| {
                 // Return in a path field can only preview, never authorize writes.
-                submit.update(cx, |this, cx| this.preview(cx));
+                submit.update(cx, |this, cx| this.preview(window, cx));
                 false
             })
             .on_cancel(move |_, _, cx| !matches!(cancel.read(cx).stage, Stage::Writing))
@@ -72,25 +72,34 @@ struct ImportView {
 }
 
 impl ImportView {
-    fn preview(&mut self, cx: &mut Context<Self>) {
+    fn preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.stage, Stage::Choose) {
             return;
         }
         let source = from_home_path(&self.source.read(cx).value());
         let destination = from_home_path(&self.destination.read(cx).value());
         let lang = self.lang;
+        // The field is away until the folder is read, and the dialog takes the
+        // keyboard from it.
+        let field = [&self.source, &self.destination]
+            .into_iter()
+            .find(|field| field.focus_handle(cx).is_focused(window))
+            .cloned();
         self.stage = Stage::Scanning;
         self.message = None;
         self.page = 0;
         cx.notify();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let result = smol::unblock(move || preview(&source, &destination, lang)).await;
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 match result {
                     Ok(plan) => this.stage = Stage::Review(Arc::new(plan)),
                     Err(message) => {
                         this.stage = Stage::Choose;
                         this.message = Some(message);
+                        if let Some(field) = field {
+                            field.update(cx, |field, cx| field.focus(window, cx));
+                        }
                     }
                 }
                 cx.notify();
@@ -385,7 +394,7 @@ impl Render for ImportView {
                     Button::new("preview-import")
                         .primary()
                         .label(l.text("Preview", "Forhåndsvis"))
-                        .on_click(cx.listener(|this, _, _, cx| this.preview(cx))),
+                        .on_click(cx.listener(|this, _, window, cx| this.preview(window, cx))),
                 );
                 self.form(cx).into_any_element()
             }

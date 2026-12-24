@@ -72,25 +72,19 @@ pub(super) fn search_prompt(language: Language) -> &'static str {
     language.text("Search settings…", "Søk i innstillinger…")
 }
 
-fn scope_tabs(language: Language, name: &str, show_app: bool, cx: &App) -> TabBar {
+fn scope_tabs(language: Language, name: &str, show_app: bool) -> TabBar {
     let app = language.text("App defaults", "Standardvalg");
     let vault = language.text("This vault", "Dette hvelvet");
-    let ring = cx.theme().ring;
+    let choices = [(vault, format!("{vault} · {name}")), (app, app.to_owned())];
     TabBar::new("settings-scope")
         .segmented()
         .selected_index(usize::from(show_app))
-        .children([vault, app].into_iter().enumerate().map(|(ix, label)| {
+        .children(choices.into_iter().enumerate().map(|(ix, (label, name))| {
             Tab::new()
-                .debug_selector(|| format!("choice:{label}"))
+                .debug_selector(|| format!("choice:{name}"))
                 .label(label)
-                .aria_label(if ix == 0 {
-                    format!("{vault} · {name}")
-                } else {
-                    app.to_string()
-                })
-                .tab_index(0)
+                .aria_label(name)
                 .when(ix == usize::from(show_app), |tab| tab.font_semibold())
-                .focus_visible(segment_ring(ring))
         }))
 }
 
@@ -551,7 +545,7 @@ impl SettingsView {
         } else {
             name.to_string()
         };
-        let tabs = scope_tabs(language, &name, self.app_defaults, cx).on_click(
+        let tabs = scope_tabs(language, &name, self.app_defaults).on_click(
             cx.listener(|this, &ix: &usize, window, cx| this.choose_scope(ix == 1, window, cx)),
         );
         bar.child(caption(target).max_w(px(180.)))

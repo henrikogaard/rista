@@ -174,14 +174,6 @@ struct WrapKey {
     text: Rope,
 }
 
-impl IntoElement for WrappedRows {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for WrappedRows {
     type RequestLayoutState = ();
     type PrepaintState = ();

@@ -3,10 +3,10 @@
 use crate::settings::Settings;
 use crate::windows::{self, WindowManager, WindowRecord};
 use gpui_kit::{
-    div, AnyWindowHandle, App, AppContext, Context, IntoElement, Render, TestAppContext, Window,
-    WindowOptions,
+    div, AnyWindowHandle, App, AppContext, AsyncApp, Context, IntoElement, Render, Task,
+    TestAppContext, Window, WindowOptions,
 };
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The app before its first window, with `settings` as the saved ones.
 pub(crate) fn start(settings: &Settings, cx: &mut TestAppContext) {
@@ -18,12 +18,28 @@ pub(crate) fn start(settings: &Settings, cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_reduce_motion(true));
 }
 
+/// Do what opens windows, and wait until it has.
+pub(crate) fn in_turn<R: 'static>(
+    cx: &mut TestAppContext,
+    job: impl AsyncFnOnce(&mut AsyncApp) -> R + 'static,
+) -> R {
+    let task = cx.update(|cx| windows::in_turn(cx, job));
+    finish(task, cx)
+}
+
+fn finish<R: 'static>(task: Task<R>, cx: &mut TestAppContext) -> R {
+    cx.foreground_executor().clone().block_test(task)
+}
+
+/// A workspace window on `paths`.
+pub(crate) fn open_window(paths: Vec<PathBuf>, cx: &mut TestAppContext) -> WindowRecord {
+    let task = cx.update(|cx| windows::open_new_window(paths, cx));
+    finish(task, cx).expect("the workspace opens headlessly")
+}
+
 /// A workspace window on `vault` with `note` in front.
 pub(crate) fn open_note(vault: &Path, note: &str, cx: &mut TestAppContext) -> WindowRecord {
-    let paths = vec![vault.to_path_buf(), vault.join(note)];
-    let record = cx
-        .update(|cx| windows::open_new_window(paths, cx))
-        .expect("the workspace opens headlessly");
+    let record = open_window(vec![vault.to_path_buf(), vault.join(note)], cx);
     cx.run_until_parked();
     record
 }
@@ -54,13 +70,12 @@ pub(crate) fn open_reader(
     read: impl Fn(&App) + 'static,
     cx: &mut TestAppContext,
 ) -> AnyWindowHandle {
-    let (window, _) = cx
-        .update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
-                cx.new(|_| Reader(Box::new(read)))
-            })
+    let task = cx.update(|cx| {
+        gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+            cx.new(|_| Reader(Box::new(read)))
         })
-        .expect("the second window opens headlessly");
+    });
+    let (window, _) = finish(task, cx).expect("the second window opens headlessly");
     cx.run_until_parked();
     window
 }

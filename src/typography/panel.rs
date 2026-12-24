@@ -621,7 +621,8 @@ impl Render for Panel {
                 "Style snippets can override these choices.",
                 "Stilutdrag kan overstyre disse valgene.",
             )))
-            .child(self.sample(ws, cx));
+            // Tab goes to the link in it.
+            .child(self.sample(ws, cx).keyboard_stop());
         if wide {
             h_flex()
                 .w_full()

@@ -11,8 +11,10 @@ use crate::settings::{Settings, WindowSession};
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 use serde_json::Value;
+use smol::lock::Mutex;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 const MAX_RESTORED_WINDOWS: usize = 64;
 /// The smallest workspace.
@@ -85,50 +87,56 @@ pub(crate) fn move_active_document_to_new_window(cx: &mut App) {
 }
 
 pub(crate) fn move_tab_to_new_window(id: u64, token: Option<TabToken>, cx: &mut App) {
-    let Some(source) = cx
-        .global::<WindowManager>()
-        .records
-        .iter()
-        .find(|record| record.id == id)
-        .cloned()
-    else {
-        return;
-    };
-    let snapshot = source.window.update(cx, |_, window, cx| {
-        source.workspace.update(cx, |workspace, cx| {
-            workspace.prepare_tab_window_move(token, window, cx)
-        })
+    in_turn(cx, async move |cx| move_tab(id, token, cx).await).detach();
+}
+
+async fn move_tab(id: u64, token: Option<TabToken>, cx: &mut AsyncApp) {
+    let prepared = cx.update(|cx| {
+        let source = cx
+            .global::<WindowManager>()
+            .records
+            .iter()
+            .find(|record| record.id == id)
+            .cloned()?;
+        let snapshot = source.window.update(cx, |_, window, cx| {
+            source.workspace.update(cx, |workspace, cx| {
+                workspace.prepare_tab_window_move(token, window, cx)
+            })
+        });
+        Some((source, snapshot.ok()?.ok()??))
     });
-    let Ok(Ok(Some(snapshot))) = snapshot else {
+    let Some((source, snapshot)) = prepared else {
         return;
     };
     // The source remains mounted until the new window has loaded matching bytes.
     let Some(destination) =
-        open_new_window_from_source(vec![snapshot.path.clone()], Some(source.clone()), cx)
+        open_new_window_from_source(vec![snapshot.path.clone()], Some(source.clone()), cx).await
     else {
         return;
     };
-    let accepted = destination.window.update(cx, |_, window, cx| {
-        destination.workspace.update(cx, |workspace, cx| {
-            workspace.accept_tab_window_move(&snapshot, window, cx)
-        })
-    });
-    let _ = source.window.update(cx, |_, window, cx| {
-        let _ = source.workspace.update(cx, |workspace, cx| {
-            if matches!(accepted, Ok(Ok(true)))
-                && workspace.finish_tab_window_move(&snapshot, window, cx)
-            {
-                return;
-            }
-            workspace.note_problem(
-                workspace.tr("Move failed; tab kept.", "Flytting feilet; fane beholdt."),
-                cx,
-            );
+    cx.update(|cx| {
+        let accepted = destination.window.update(cx, |_, window, cx| {
+            destination.workspace.update(cx, |workspace, cx| {
+                workspace.accept_tab_window_move(&snapshot, window, cx)
+            })
         });
+        let _ = source.window.update(cx, |_, window, cx| {
+            let _ = source.workspace.update(cx, |workspace, cx| {
+                if matches!(accepted, Ok(Ok(true)))
+                    && workspace.finish_tab_window_move(&snapshot, window, cx)
+                {
+                    return;
+                }
+                workspace.note_problem(
+                    workspace.tr("Move failed; tab kept.", "Flytting feilet; fane beholdt."),
+                    cx,
+                );
+            });
+        });
+        let _ = destination
+            .window
+            .update(cx, |_, window, _cx| window.activate_window());
     });
-    let _ = destination
-        .window
-        .update(cx, |_, window, _cx| window.activate_window());
 }
 
 pub(crate) struct WindowManager {
@@ -142,9 +150,26 @@ pub(crate) struct WindowManager {
     /// Where a Settings window was last put, and on which display. Kept for
     /// this run only.
     pub(crate) settings_bounds: Option<(DisplayId, Bounds<Pixels>)>,
+    /// Held by what opens windows or quits. See `in_turn`.
+    turn: Rc<Mutex<()>>,
 }
 
 impl Global for WindowManager {}
+
+/// GPUI opens a window a moment after it is asked to, and something else can be
+/// asked for in between. What opens windows, and quitting, takes turns: the
+/// saved windows come back once, and none of them is left out as the app quits.
+/// A job must not take a turn of its own.
+pub(crate) fn in_turn<R: 'static>(
+    cx: &App,
+    job: impl AsyncFnOnce(&mut AsyncApp) -> R + 'static,
+) -> Task<R> {
+    let turn = cx.global::<WindowManager>().turn.clone();
+    cx.spawn(async move |cx| {
+        let _turn = turn.lock().await;
+        job(cx).await
+    })
+}
 
 #[derive(Clone)]
 pub(crate) struct SharedPreferences {
@@ -173,6 +198,7 @@ impl WindowManager {
             restoring: false,
             quitting: false,
             settings_bounds: None,
+            turn: Rc::default(),
         }
     }
 
@@ -244,22 +270,19 @@ pub(crate) fn open_active_document_in_new_window(cx: &mut App) {
             .flatten()
     });
     if let Some(path) = path {
-        open_new_window(vec![path], cx);
+        open_new_window(vec![path], cx).detach();
     }
 }
 
-pub(crate) fn open_paths(paths: Vec<PathBuf>, cx: &mut App) {
-    let record = {
+pub(crate) async fn open_paths(paths: Vec<PathBuf>, cx: &mut AsyncApp) {
+    let routed = cx.update(|cx| {
         let manager = cx.global_mut::<WindowManager>();
-        let record = manager.active().or_else(|| manager.records.last().cloned());
-        if let Some(record) = &record {
-            manager.settings.active_window_id = Some(record.id);
-            sync_compatibility_facade(&mut manager.settings);
-            manager.settings.save();
-        }
-        record
-    };
-    if let Some(record) = record {
+        let Some(record) = manager.active().or_else(|| manager.records.last().cloned()) else {
+            return false;
+        };
+        manager.settings.active_window_id = Some(record.id);
+        sync_compatibility_facade(&mut manager.settings);
+        manager.settings.save();
         let routed = record.window.update(cx, |_, window, cx| {
             record.workspace.update(cx, |workspace, cx| {
                 for path in &paths {
@@ -268,43 +291,42 @@ pub(crate) fn open_paths(paths: Vec<PathBuf>, cx: &mut App) {
                 window.activate_window();
             })
         });
-        if matches!(routed, Ok(Ok(()))) {
-            return;
-        }
+        matches!(routed, Ok(Ok(())))
+    });
+    if routed {
+        return;
     }
 
     if paths.is_empty() {
-        restore_startup(cx);
+        restore_startup(cx).await;
     } else {
-        let manager = cx.global_mut::<WindowManager>();
-        prepare_explicit_startup(&mut manager.settings);
-        open_workspace(paths, false, cx);
+        cx.update(|cx| {
+            let manager = cx.global_mut::<WindowManager>();
+            prepare_explicit_startup(&mut manager.settings);
+        });
+        open_workspace(paths, false, cx).await;
     }
 }
 
-pub(crate) fn open_paths_checked(
+pub(crate) async fn open_paths_checked(
     paths: Vec<PathBuf>,
-    cx: &mut App,
+    cx: &mut AsyncApp,
 ) -> Result<(), crate::cli::CliError> {
     if paths.is_empty() {
-        open_paths(paths, cx);
+        open_paths(paths, cx).await;
         return Ok(());
     }
     // A clip is a review dialog in the last vault and tabs, so they come back
     // for it. A note that starts the app joins them, and a folder is opened
     // instead of them.
     if paths.iter().any(|path| crate::web_clip::is_clip(path)) {
-        if cx.global::<WindowManager>().records.is_empty() {
-            restore_startup(cx);
+        if cx.update(|cx| cx.global::<WindowManager>().records.is_empty()) {
+            restore_startup(cx).await;
         }
     } else if !paths.iter().any(|path| path.is_dir()) {
-        restore_before_opening(cx);
+        restore_before_opening(cx).await;
     }
-    let record = {
-        let manager = cx.global::<WindowManager>();
-        manager.active().or_else(|| manager.records.last().cloned())
-    };
-    let Some(record) = record else {
+    let Some(record) = cx.update(|cx| front_record(cx)) else {
         let mut valid = Vec::new();
         let mut first_error = None;
         for path in paths {
@@ -316,44 +338,52 @@ pub(crate) fn open_paths_checked(
             }
         }
         if !valid.is_empty() {
-            open_paths(valid, cx);
+            open_paths(valid, cx).await;
         }
         return first_error.map_or(Ok(()), Err);
     };
-    let mut first_error = None;
-    for path in paths {
-        let result = record.window.update(cx, |_, window, cx| {
-            record.workspace.update(cx, |workspace, cx| {
-                workspace.cli_open_path(path, window, cx)
-            })
-        });
-        match result {
-            Ok(Ok(Ok(()))) => {}
-            Ok(Ok(Err(error))) => {
-                first_error.get_or_insert(error);
-            }
-            _ => {
-                first_error.get_or_insert_with(cli_window_unavailable);
+    cx.update(|cx| {
+        let mut first_error = None;
+        for path in paths {
+            let result = record.window.update(cx, |_, window, cx| {
+                record.workspace.update(cx, |workspace, cx| {
+                    workspace.cli_open_path(path, window, cx)
+                })
+            });
+            match result {
+                Ok(Ok(Ok(()))) => {}
+                Ok(Ok(Err(error))) => {
+                    first_error.get_or_insert(error);
+                }
+                _ => {
+                    first_error.get_or_insert_with(cli_window_unavailable);
+                }
             }
         }
-    }
-    if let Some(error) = first_error {
-        Err(error)
-    } else {
-        record
-            .window
-            .update(cx, |_, window, _| window.activate_window())
-            .map_err(|_| cli_window_unavailable())
-    }
+        if let Some(error) = first_error {
+            Err(error)
+        } else {
+            record
+                .window
+                .update(cx, |_, window, _| window.activate_window())
+                .map_err(|_| cli_window_unavailable())
+        }
+    })
 }
 
-pub(crate) fn open_cli_vault(
+/// The window a request goes to when it names none.
+fn front_record(cx: &App) -> Option<WindowRecord> {
+    let manager = cx.global::<WindowManager>();
+    manager.active().or_else(|| manager.records.last().cloned())
+}
+
+pub(crate) async fn open_cli_vault(
     vault: &Path,
     note: Option<&Path>,
-    cx: &mut App,
+    cx: &mut AsyncApp,
 ) -> Result<(), crate::cli::CliError> {
     let (root, note) = crate::cli::resolve_open_target(vault, note)?;
-    let record = cli_vault_record(&root, cx)?;
+    let record = cli_vault_record(&root, cx).await?;
     let opened = record.window.update(cx, |_, window, cx| {
         record.workspace.update(cx, |workspace, cx| {
             if let Some(note) = note {
@@ -370,13 +400,13 @@ pub(crate) fn open_cli_vault(
     }
 }
 
-pub(crate) fn open_cli_search(
+pub(crate) async fn open_cli_search(
     vault: &Path,
     query: &str,
-    cx: &mut App,
+    cx: &mut AsyncApp,
 ) -> Result<(), crate::cli::CliError> {
     let root = crate::cli::canonical_vault(vault)?;
-    let record = cli_vault_record(&root, cx)?;
+    let record = cli_vault_record(&root, cx).await?;
     let Some(workspace) = record.workspace.upgrade() else {
         return Err(cli_window_unavailable());
     };
@@ -395,17 +425,17 @@ pub(crate) fn open_cli_search(
     }
 }
 
-pub(crate) fn show_cli_results(
+pub(crate) async fn show_cli_results(
     vault: Option<&Path>,
     title: String,
     lines: Vec<String>,
-    cx: &mut App,
+    cx: &mut AsyncApp,
 ) -> Result<(), crate::cli::CliError> {
     let root = match vault {
         Some(vault) => crate::cli::canonical_vault(vault)?,
         None => crate::cli::canonical_vault(Path::new("."))?,
     };
-    let record = cli_vault_record(&root, cx)?;
+    let record = cli_vault_record(&root, cx).await?;
     let shown = record.window.update(cx, |_, window, cx| {
         let result = record.workspace.update(cx, |workspace, cx| {
             workspace.show_cli_results(title, lines, window, cx);
@@ -420,21 +450,13 @@ pub(crate) fn show_cli_results(
     }
 }
 
-pub(crate) fn show_cli_error(error: &crate::cli::CliError, cx: &mut App) {
-    let (language, record) = {
-        let manager = cx.global::<WindowManager>();
-        (
-            manager.settings.language,
-            manager.active().or_else(|| manager.records.last().cloned()),
-        )
-    };
+pub(crate) async fn show_cli_error(error: &crate::cli::CliError, cx: &mut AsyncApp) {
+    let language = cx.update(|cx| cx.global::<WindowManager>().settings.language);
+    let mut record = cx.update(|cx| front_record(cx));
     if record.is_none() {
-        restore_startup(cx);
+        restore_startup(cx).await;
+        record = cx.update(|cx| front_record(cx));
     }
-    let record = record.or_else(|| {
-        let manager = cx.global::<WindowManager>();
-        manager.active().or_else(|| manager.records.last().cloned())
-    });
     if let Some(record) = record {
         let message = error.message(language).to_owned();
         let _ = record.window.update(cx, |_, _window, cx| {
@@ -447,14 +469,14 @@ pub(crate) fn show_cli_error(error: &crate::cli::CliError, cx: &mut App) {
     }
 }
 
-pub(crate) fn confirm_cli_write(
+pub(crate) async fn confirm_cli_write(
     request: crate::cli::CliRequest,
-    cx: &mut App,
+    cx: &mut AsyncApp,
 ) -> Result<(), crate::cli::CliError> {
-    let settings = cx.global::<WindowManager>().settings.clone();
+    let settings = cx.update(|cx| cx.global::<WindowManager>().settings.clone());
     let now = chrono::Local::now().naive_local();
     let (root, destination) = crate::cli::write_destination(&request.command, &settings, now)?;
-    let record = cli_vault_record(&root, cx)?;
+    let record = cli_vault_record(&root, cx).await?;
     let opened = record.window.update(cx, |_, window, cx| {
         record.workspace.update(cx, |workspace, cx| {
             workspace.confirm_cli_write(request, settings, now, destination, window, cx);
@@ -616,7 +638,10 @@ fn focus_cli_vault(records: &[WindowRecord], root: &Path, cx: &mut App) {
     }
 }
 
-fn cli_vault_record(root: &Path, cx: &mut App) -> Result<WindowRecord, crate::cli::CliError> {
+async fn cli_vault_record(
+    root: &Path,
+    cx: &mut AsyncApp,
+) -> Result<WindowRecord, crate::cli::CliError> {
     let find = |cx: &mut App| {
         let records = cx.global::<WindowManager>().records.clone();
         records
@@ -629,27 +654,29 @@ fn cli_vault_record(root: &Path, cx: &mut App) -> Result<WindowRecord, crate::cl
             })
             .cloned()
     };
-    restore_before_opening(cx);
-    if let Some(record) = find(cx) {
+    restore_before_opening(cx).await;
+    if let Some(record) = cx.update(find) {
         return Ok(record);
     }
     // A window with nothing in it yet takes the vault.
-    let active = cx.global::<WindowManager>().active();
-    let taken = active.is_some_and(|record| {
-        let opened = record.window.update(cx, |_, window, cx| {
-            record.workspace.update(cx, |workspace, cx| {
-                workspace.is_free_for(root, cx)
-                    && workspace
-                        .cli_open_path(root.to_path_buf(), window, cx)
-                        .is_ok()
-            })
-        });
-        matches!(opened, Ok(Ok(true)))
+    let taken = cx.update(|cx| {
+        let active = cx.global::<WindowManager>().active();
+        active.is_some_and(|record| {
+            let opened = record.window.update(cx, |_, window, cx| {
+                record.workspace.update(cx, |workspace, cx| {
+                    workspace.is_free_for(root, cx)
+                        && workspace
+                            .cli_open_path(root.to_path_buf(), window, cx)
+                            .is_ok()
+                })
+            });
+            matches!(opened, Ok(Ok(true)))
+        })
     });
     if !taken {
-        open_workspace(vec![root.to_path_buf()], false, cx);
+        open_workspace(vec![root.to_path_buf()], false, cx).await;
     }
-    find(cx).ok_or_else(cli_window_unavailable)
+    cx.update(find).ok_or_else(cli_window_unavailable)
 }
 
 fn refresh_cli_vaults(records: &[WindowRecord], root: &Path, cx: &mut App) {
@@ -675,33 +702,42 @@ fn prepare_explicit_startup(settings: &mut Settings) {
     settings.active_window_id = None;
 }
 
-pub(crate) fn open_workspace(initial_paths: Vec<PathBuf>, restore_session: bool, cx: &mut App) {
-    let session = if restore_session {
-        let manager = cx.global::<WindowManager>();
-        manager
-            .settings
-            .active_window_id
-            .and_then(|id| manager.session(id))
-    } else {
-        None
-    };
-    let (id, reserved) = if let Some(session) = &session {
-        (session.id, false)
-    } else {
-        (cx.global_mut::<WindowManager>().reserve_id(), true)
-    };
-    create_workspace(id, session, initial_paths, restore_session, reserved, cx);
+async fn open_workspace(initial_paths: Vec<PathBuf>, restore_session: bool, cx: &mut AsyncApp) {
+    let (id, session, reserved) = cx.update(|cx| {
+        let manager = cx.global_mut::<WindowManager>();
+        let session = restore_session
+            .then_some(manager.settings.active_window_id)
+            .flatten()
+            .and_then(|id| manager.session(id));
+        match session {
+            Some(session) => (session.id, Some(session), false),
+            None => (manager.reserve_id(), None, true),
+        }
+    });
+    create_workspace(id, session, initial_paths, restore_session, reserved, cx).await;
 }
 
-pub(crate) fn open_new_window(paths: Vec<PathBuf>, cx: &mut App) -> Option<WindowRecord> {
-    open_new_window_from_source(paths, None, cx)
+pub(crate) fn open_new_window(paths: Vec<PathBuf>, cx: &App) -> Task<Option<WindowRecord>> {
+    in_turn(cx, async move |cx| {
+        open_new_window_from_source(paths, None, cx).await
+    })
 }
 
-fn open_new_window_from_source(
+async fn open_new_window_from_source(
     paths: Vec<PathBuf>,
     source: Option<WindowRecord>,
-    cx: &mut App,
+    cx: &mut AsyncApp,
 ) -> Option<WindowRecord> {
+    let (id, session) = cx.update(|cx| session_for_new_window(&paths, source, cx))?;
+    create_workspace(id, session, paths, false, true, cx).await
+}
+
+/// Save the note that a new window will read, and reserve the window's id.
+fn session_for_new_window(
+    paths: &[PathBuf],
+    source: Option<WindowRecord>,
+    cx: &mut App,
+) -> Option<(u64, Option<WindowSession>)> {
     if let Some(path) = paths.first() {
         let path = path.canonicalize().unwrap_or_else(|_| path.clone());
         let records = cx.global::<WindowManager>().records.clone();
@@ -747,8 +783,8 @@ fn open_new_window_from_source(
             .ok()
     });
     let id = cx.global_mut::<WindowManager>().reserve_id();
-    let session = active_session.map(|session| prepare_new_window_session(session, &paths));
-    create_workspace(id, session, paths, false, true, cx)
+    let session = active_session.map(|session| prepare_new_window_session(session, paths));
+    Some((id, session))
 }
 
 fn prepare_new_window_session(mut session: WindowSession, paths: &[PathBuf]) -> WindowSession {
@@ -773,13 +809,25 @@ fn prepare_new_window_session(mut session: WindowSession, paths: &[PathBuf]) -> 
 
 /// The saved windows come back before the link or the note that starts Rísta
 /// is opened, so that it doesn't take their place.
-fn restore_before_opening(cx: &mut App) {
-    if cx.global::<WindowManager>().starting {
-        restore_startup(cx);
+async fn restore_before_opening(cx: &mut AsyncApp) {
+    if cx.update(|cx| cx.global::<WindowManager>().starting) {
+        restore_startup(cx).await;
     }
 }
 
-fn restore_startup(cx: &mut App) {
+async fn restore_startup(cx: &mut AsyncApp) {
+    let Some((sessions, saved_active_id)) = cx.update(begin_restore) else {
+        return;
+    };
+    for session in sessions {
+        create_workspace(session.id, Some(session), Vec::new(), true, false, cx).await;
+    }
+    cx.update(|cx| finish_restore(saved_active_id, cx));
+}
+
+/// The sessions to open windows for and the one that was in front. `None` when
+/// there are windows already.
+fn begin_restore(cx: &mut App) -> Option<(Vec<WindowSession>, Option<u64>)> {
     let active_window = {
         let manager = cx.global_mut::<WindowManager>();
         if manager.records.is_empty() {
@@ -794,11 +842,10 @@ fn restore_startup(cx: &mut App) {
     };
     if let Some(window) = active_window {
         let _ = window.update(cx, |_, window, _cx| window.activate_window());
-        return;
+        return None;
     }
     let (sessions, saved_active_id) = {
-        let manager = cx.global_mut::<WindowManager>();
-        manager.restoring = true;
+        let manager = cx.global::<WindowManager>();
         (
             manager.settings.window_sessions.clone(),
             manager.settings.active_window_id,
@@ -812,16 +859,10 @@ fn restore_startup(cx: &mut App) {
     } else {
         sessions.into_iter().take(MAX_RESTORED_WINDOWS).collect()
     };
-    for session in &sessions {
-        create_workspace(
-            session.id,
-            Some(session.clone()),
-            Vec::new(),
-            true,
-            false,
-            cx,
-        );
-    }
+    Some((sessions, saved_active_id))
+}
+
+fn finish_restore(saved_active_id: Option<u64>, cx: &mut App) {
     let records = cx.global::<WindowManager>().records.clone();
     let mut restored = records
         .iter()
@@ -836,7 +877,6 @@ fn restore_startup(cx: &mut App) {
         .collect::<Vec<_>>();
     let settings = {
         let manager = cx.global_mut::<WindowManager>();
-        manager.restoring = false;
         manager.starting &= manager.records.is_empty();
         for session in &mut restored {
             session.geometry = manager.session(session.id).and_then(|saved| saved.geometry);
@@ -857,7 +897,7 @@ fn restore_startup(cx: &mut App) {
     }
 }
 
-/// GPUI 0.3.8 puts a window with its own title bar half a resize frame above
+/// GPUI 0.3.0 puts a window with its own title bar half a resize frame above
 /// the place it is given on Windows. A window left at the top edge is saved
 /// this much below it.
 const HALF_FRAME: f32 = 4.;
@@ -1114,104 +1154,94 @@ fn window_options(bounds: WindowBounds, min_size: Size<Pixels>, cx: &App) -> Win
     }
 }
 
-fn create_workspace(
+async fn create_workspace(
     id: u64,
     session: Option<WindowSession>,
     initial_paths: Vec<PathBuf>,
     restore_session: bool,
     reserved: bool,
-    cx: &mut App,
+    cx: &mut AsyncApp,
 ) -> Option<WindowRecord> {
-    let initial_geometry = session
-        .as_ref()
-        .and_then(|session| session.geometry.clone());
-    let mut settings = cx
-        .global::<WindowManager>()
-        .settings
-        .clone()
-        .for_vault(None);
-    if let Some(session) = &session {
-        apply_session(&mut settings, session);
-    } else if !restore_session {
-        prepare_explicit_startup(&mut settings);
-    }
-    let geometry = session
-        .as_ref()
-        .and_then(|session| session.geometry.as_ref())
-        .filter(|geometry| valid_geometry(geometry));
-    let min_size = size(px(MIN_WIDTH), px(MIN_HEIGHT));
-    let (display_id, bounds) =
-        workspace_place(geometry, min_size, cx.displays(), cx.primary_display());
-    let window_bounds = if geometry.is_some_and(|geometry| geometry.maximized) {
-        WindowBounds::Maximized(bounds)
-    } else {
-        WindowBounds::Windowed(bounds)
-    };
-    let mut options = window_options(window_bounds, min_size, cx);
-    options.display_id = display_id;
-    let result = gpui_kit::open_window(options, cx, move |window, cx| {
-        // GPUI asks for this before the window is on screen, and X11 window
-        // managers do not hear it then.
-        // The request is a toggle, so first let the manager say what it did.
-        if cfg!(target_os = "linux") && matches!(window_bounds, WindowBounds::Maximized(_)) {
-            window.on_next_frame(|window, _| {
-                if !window.is_maximized() {
-                    window.zoom_window();
-                }
-            });
-        }
-        cx.new(|cx| {
-            Workspace::new(
-                window,
-                cx,
-                id,
-                settings.clone(),
-                initial_paths.clone(),
-                restore_session,
-            )
+    let opening = cx.update(|cx| {
+        let geometry = session
+            .as_ref()
+            .and_then(|session| session.geometry.as_ref())
+            .filter(|geometry| valid_geometry(geometry));
+        let min_size = size(px(MIN_WIDTH), px(MIN_HEIGHT));
+        let (display_id, bounds) =
+            workspace_place(geometry, min_size, cx.displays(), cx.primary_display());
+        let window_bounds = if geometry.is_some_and(|geometry| geometry.maximized) {
+            WindowBounds::Maximized(bounds)
+        } else {
+            WindowBounds::Windowed(bounds)
+        };
+        let mut options = window_options(window_bounds, min_size, cx);
+        options.display_id = display_id;
+        gpui_kit::open_window(options, cx, move |window, cx| {
+            // GPUI asks for this before the window is on screen, and X11 window
+            // managers do not hear it then.
+            // The request is a toggle, so first let the manager say what it did.
+            if cfg!(target_os = "linux") && matches!(window_bounds, WindowBounds::Maximized(_)) {
+                window.on_next_frame(|window, _| {
+                    if !window.is_maximized() {
+                        window.zoom_window();
+                    }
+                });
+            }
+            if restore_session {
+                // Until the first draw. What the workspace puts off comes
+                // after it, and can be saved.
+                cx.global_mut::<WindowManager>().restoring = true;
+                cx.defer(|cx| cx.global_mut::<WindowManager>().restoring = false);
+            }
+            let mut settings = cx
+                .global::<WindowManager>()
+                .settings
+                .clone()
+                .for_vault(None);
+            if let Some(session) = &session {
+                apply_session(&mut settings, session);
+            } else if !restore_session {
+                prepare_explicit_startup(&mut settings);
+            }
+            let workspace = cx
+                .new(|cx| Workspace::new(window, cx, id, settings, initial_paths, restore_session));
+            // The first draw, and what the workspace has put off until then,
+            // look the window up by its record.
+            let geometry = session.and_then(|session| session.geometry);
+            register_workspace(id, window.window_handle(), &workspace, geometry, cx);
+            workspace
         })
     });
-    let Ok((window, workspace)) = result.inspect_err(|error| {
+    let opened = opening.await.inspect_err(|error| {
         eprintln!("Rísta could not create a window: {error:#}");
-    }) else {
-        cx.update_global::<WindowManager, _>(|manager, _cx| {
-            manager.records.retain(|record| record.id != id);
-            if reserved {
-                manager
-                    .settings
-                    .window_sessions
-                    .retain(|session| session.id != id);
-                if manager.next_id == id.saturating_add(1) {
-                    manager.next_id = id;
-                }
-                if manager.settings.active_window_id == Some(id) {
-                    manager.settings.active_window_id =
-                        manager.records.last().map(|record| record.id);
-                }
-                if cfg!(target_os = "macos") || !manager.records.is_empty() {
-                    manager.settings.save();
-                }
-            }
-        });
-        if let Some(record) = cx
-            .try_global::<WindowManager>()
-            .and_then(|manager| manager.active().or_else(|| manager.records.last().cloned()))
-        {
-            let _ = record.workspace.update(cx, |workspace, cx| {
-                workspace.note_problem(
-                    workspace.tr(
-                        "Could not create a new window.",
-                        "Kunne ikke opprette et nytt vindu.",
-                    ),
-                    cx,
-                );
-            });
-        }
-        return None;
-    };
-    let initial_session = workspace.update(cx, |workspace, _cx| {
-        WindowSession::from_settings(id, workspace.settings())
     });
+    cx.update(|cx| {
+        let Ok((window, workspace)) = opened else {
+            forget_workspace(id, reserved, cx);
+            return None;
+        };
+        if !restore_session {
+            cx.global::<WindowManager>().settings.save();
+        }
+        cx.activate(true);
+        Some(WindowRecord {
+            id,
+            window,
+            workspace: workspace.downgrade(),
+            settings: None,
+        })
+    })
+}
+
+fn register_workspace(
+    id: u64,
+    window: AnyWindowHandle,
+    workspace: &Entity<Workspace>,
+    geometry: Option<crate::settings::WindowGeometry>,
+    cx: &mut App,
+) {
+    let mut session = WindowSession::from_settings(id, workspace.read(cx).settings());
     cx.update_global::<WindowManager, _>(|manager, _cx| {
         manager.next_id = next_available_id(
             manager.next_id,
@@ -1219,11 +1249,10 @@ fn create_workspace(
             &manager.records,
         );
         manager.register(id, window, workspace.downgrade());
-        let mut session = initial_session;
         session.geometry = manager
             .session(id)
             .and_then(|saved| saved.geometry)
-            .or(initial_geometry);
+            .or(geometry);
         update_session(&mut manager.settings, session);
         if !manager.restoring || manager.settings.active_window_id.is_none() {
             manager.settings.active_window_id = Some(id);
@@ -1231,17 +1260,40 @@ fn create_workspace(
         if manager.settings.active_window_id == Some(id) {
             sync_compatibility_facade(&mut manager.settings);
         }
-        if !manager.restoring {
-            manager.settings.save();
+    });
+}
+
+/// The window for `id` did not open.
+fn forget_workspace(id: u64, reserved: bool, cx: &mut App) {
+    cx.update_global::<WindowManager, _>(|manager, _cx| {
+        manager.records.retain(|record| record.id != id);
+        if reserved {
+            manager
+                .settings
+                .window_sessions
+                .retain(|session| session.id != id);
+            if manager.next_id == id.saturating_add(1) {
+                manager.next_id = id;
+            }
+            if manager.settings.active_window_id == Some(id) {
+                manager.settings.active_window_id = manager.records.last().map(|record| record.id);
+            }
+            if cfg!(target_os = "macos") || !manager.records.is_empty() {
+                manager.settings.save();
+            }
         }
     });
-    cx.activate(true);
-    Some(WindowRecord {
-        id,
-        window,
-        workspace: workspace.downgrade(),
-        settings: None,
-    })
+    if let Some(record) = front_record(cx) {
+        let _ = record.workspace.update(cx, |workspace, cx| {
+            workspace.note_problem(
+                workspace.tr(
+                    "Could not create a new window.",
+                    "Kunne ikke opprette et nytt vindu.",
+                ),
+                cx,
+            );
+        });
+    }
 }
 
 pub(crate) fn save_geometry(

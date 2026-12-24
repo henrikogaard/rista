@@ -1006,11 +1006,11 @@ pub fn schema_from_properties(pairs: impl IntoIterator<Item = (String, Value)>) 
 }
 
 /// `YYYY-MM-DD` or `YYYY/MM/DD`, the shapes date properties use.
-fn parse_iso_date(text: &str) -> Option<chrono::NaiveDate> {
+fn parse_iso_date(text: &str) -> Option<jiff::civil::Date> {
     let text = text.trim();
     ["%Y-%m-%d", "%Y/%m/%d"]
         .into_iter()
-        .find_map(|format| chrono::NaiveDate::parse_from_str(text, format).ok())
+        .find_map(|format| jiff::civil::Date::strptime(format, text).ok())
 }
 
 #[derive(Default)]
@@ -1337,7 +1337,7 @@ impl PropertiesPanel {
                 let value_input = value_input.clone();
                 move |_panel, _state, event: &DatePickerEvent, window, cx| {
                     if let DatePickerEvent::Change(DateTime::Single(Some(when))) = event {
-                        let iso = when.date().format("%Y-%m-%d").to_string();
+                        let iso = when.date().to_string();
                         value_input.update(cx, |input, cx| input.set_value(iso, window, cx));
                     }
                 }
@@ -1397,7 +1397,7 @@ impl PropertiesPanel {
             self._subscriptions.push(cx.subscribe_in(&state, window, {
                 move |_panel, _state, event: &DatePickerEvent, window, cx| {
                     if let DatePickerEvent::Change(DateTime::Single(Some(when))) = event {
-                        let iso = when.date().format("%Y-%m-%d").to_string();
+                        let iso = when.date().to_string();
                         value_input.update(cx, |input, cx| input.set_value(iso, window, cx));
                     }
                 }

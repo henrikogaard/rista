@@ -11,7 +11,7 @@ use crate::vault::VaultEvent;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
     point, px, size, AppContext as _, ClipboardItem, KeyBinding, MouseButton, MouseDownEvent,
-    ScrollDelta, ScrollWheelEvent, TestAppContext, VisualTestContext,
+    ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
 };
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -256,7 +256,7 @@ fn scroll_away(open: &Open, cx: &mut TestAppContext) {
     let mut drawn = VisualTestContext::from_window(open.record.window, cx);
     drawn.simulate_resize(size(px(1000.), px(600.)));
     for _ in 0..20 {
-        drawn.simulate_event(ScrollWheelEvent {
+        drawn.simulate_event(ScrollEvent {
             position: point(px(800.), px(400.)),
             delta: ScrollDelta::Pixels(point(px(0.), px(-200.))),
             ..Default::default()
@@ -713,6 +713,7 @@ fn what_someone_does_themselves_leaves_no_keyboard_behind(cx: &mut TestAppContex
         ("move the tab", |open, _, cx| {
             let id = open.record.id;
             cx.update(|cx| crate::windows::move_tab_to_new_window(id, None, cx));
+            cx.run_until_parked();
         }),
         ("save a copy", |open, root, cx| {
             open.update(cx, |ws, window, cx| {

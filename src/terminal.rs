@@ -132,7 +132,7 @@ impl Terminal {
 
     fn key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let key = &ev.keystroke;
-        if clipboard_shortcut(key) {
+        if clipboard_shortcut(key, cx) {
             match key.key.as_str() {
                 "v" => {
                     if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
@@ -156,9 +156,9 @@ impl Terminal {
     }
 }
 
-fn clipboard_shortcut(key: &Keystroke) -> bool {
+fn clipboard_shortcut(key: &Keystroke, cx: &App) -> bool {
     // Plain Ctrl+C belongs to the foreground process.
-    key.modifiers.secondary()
+    key.modifiers.secondary(cx)
         && (cfg!(target_os = "macos") || (key.modifiers.shift && !key.modifiers.alt))
         && matches!(key.key.as_str(), "c" | "v")
 }
@@ -340,21 +340,24 @@ fn terminal_color(color: vt100::Color, default: Hsla, palette: &[Hsla; 16]) -> H
 #[cfg(test)]
 mod tests {
     use super::key_bytes;
-    use gpui_kit::Keystroke;
-    #[test]
-    fn native_clipboard_shortcuts_leave_interrupt_to_the_terminal() {
-        let prefix = if cfg!(target_os = "macos") {
-            "cmd"
+    use gpui_kit::{Keystroke, TestAppContext};
+    #[gpui_kit::test]
+    fn native_clipboard_shortcuts_leave_interrupt_to_the_terminal(cx: &mut TestAppContext) {
+        let cx = &cx.app.borrow();
+        let keys = if cfg!(target_os = "macos") {
+            ["cmd-c", "cmd-v"]
         } else {
-            "ctrl-shift"
+            ["ctrl-shift-c", "ctrl-shift-v"]
         };
-        for key in ["c", "v"] {
+        for key in keys {
             assert!(super::clipboard_shortcut(
-                &Keystroke::parse(&format!("{prefix}-{key}")).unwrap()
+                &Keystroke::parse(key).unwrap(),
+                cx
             ));
         }
         assert!(!super::clipboard_shortcut(
-            &Keystroke::parse("ctrl-c").unwrap()
+            &Keystroke::parse("ctrl-c").unwrap(),
+            cx
         ));
     }
 
@@ -551,7 +554,7 @@ impl Render for Terminal {
                         MouseButton::Left,
                         cx.listener(|this, _, window, cx| this.focus.focus(window, cx)),
                     )
-                    .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, _, cx| {
+                    .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
                         let y = f32::from(ev.delta.pixel_delta(px(this.line_height)).y);
                         this.session.scroll((y / this.line_height).round() as i32);
                         cx.notify();

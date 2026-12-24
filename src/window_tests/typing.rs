@@ -1,10 +1,10 @@
 //! What a person types is what the note gets.
-use super::{draw, in_view, live, start, undo, vault, Board, Open};
+use super::{draw, frames, in_view, live, start, undo, vault, Board, Open, Workspace};
 use crate::completion_menu::{key, Key};
 use crate::settings::{Settings, ViewMode};
-use gpui_kit::component::input::EditorState;
+use gpui_kit::component::input::{EditorState, Redo};
 use gpui_kit::{
-    px, AppContext, Entity, EntityInputHandler, MouseDownEvent, MouseUpEvent, PlatformInput,
+    px, App, AppContext, Entity, EntityInputHandler, MouseDownEvent, MouseUpEvent, PlatformInput,
     TestAppContext,
 };
 
@@ -210,6 +210,22 @@ fn a_list_under_a_line_does_not_stop_the_preview(cx: &mut TestAppContext) {
     }
 }
 
+/// A line at the top begins no properties, and a footnote is shown where it is
+/// written, also one that nothing points to.
+#[gpui_kit::test]
+fn the_preview_leaves_nothing_of_a_note_out(cx: &mut TestAppContext) {
+    let note = "---\n\n- One\n- Two\n\nText[^a].\n\n[^a]: Used.\n\n[^b]: Unused.\n\nLast.\n";
+    let (_folder, root) = vault(note);
+    start(&in_view(ViewMode::Preview), cx);
+    let open = Open::new(&root, cx);
+    let mut drawn = draw(&open, cx);
+    let shown = (open.doc).read_with(cx, |doc, cx| doc.preview.read(cx).rendered_text());
+    let lines = shown.as_str().lines().filter(|line| !line.is_empty());
+    assert!(lines.eq(["One", "Two", "Text[^a].", "Last."]), "{shown:?}");
+    let [used, unused] = ["footnote-a", "footnote-b"].map(|note| drawn.debug_bounds(note).unwrap());
+    assert!(used.bottom() <= unused.top(), "{used:?}, {unused:?}");
+}
+
 /// The parser panics on this one. The note opens and can be changed.
 #[gpui_kit::test]
 fn a_note_the_parser_cannot_read_opens(cx: &mut TestAppContext) {
@@ -229,6 +245,9 @@ fn a_note_the_parser_cannot_read_opens(cx: &mut TestAppContext) {
             let text = open.text(cx);
             assert!(text.contains('Q'), "{text:?}");
             assert_eq!(text.replace('Q', ""), note);
+        } else {
+            let shown = (open.doc).read_with(cx, |doc, cx| doc.preview.read(cx).rendered_text());
+            assert_eq!(shown.as_str().trim_end(), note);
         }
     }
 }
@@ -509,6 +528,25 @@ fn a_list_has_its_keys_after_the_first_letters(cx: &mut TestAppContext) {
     }
 }
 
+/// In Vim's Normal mode nothing is written, and the kit has Control-H and
+/// Control-K delete on a Mac.
+#[cfg(target_os = "macos")]
+#[gpui_kit::test]
+fn control_with_a_letter_leaves_the_note_alone(cx: &mut TestAppContext) {
+    in_views(cx, |open, view, cx| {
+        let editor = put(open, "One two", cx);
+        cx.simulate_keystrokes(open.record.window, "right right escape");
+        let caret = |cx: &TestAppContext| editor.read_with(cx, |editor, _| editor.cursor());
+        let before = caret(cx);
+        cx.simulate_keystrokes(open.record.window, "ctrl-h ctrl-k ctrl-f ctrl-b ctrl-b");
+        assert_eq!(
+            (open.text(cx).as_str(), caret(cx)),
+            ("One two", before),
+            "{view}"
+        );
+    });
+}
+
 #[gpui_kit::test]
 fn undo_takes_a_run_of_letters_in_one_step(cx: &mut TestAppContext) {
     in_views(cx, |open, view, cx| {
@@ -518,6 +556,89 @@ fn undo_takes_a_run_of_letters_in_one_step(cx: &mut TestAppContext) {
         assert_eq!(open.text(cx), "One. Two words", "{view}");
         undo(open, cx);
         assert_eq!(open.text(cx), "One.", "{view}");
+    });
+}
+
+/// The field has nothing to undo, and the note beside it has.
+#[gpui_kit::test]
+fn undo_in_another_field_leaves_the_note_alone(cx: &mut TestAppContext) {
+    for view in [ViewMode::Live, ViewMode::Preview, ViewMode::Source] {
+        let (_folder, root) = vault("One.");
+        start(&in_view(view), cx);
+        let open = Open::new(&root, cx);
+        open.update(cx, |_, window, cx| {
+            open.doc.update(cx, |doc, cx| {
+                doc.restore_text("One. Two.".into(), window, cx)
+            })
+        });
+        open.update(cx, |ws, window, cx| {
+            ws.begin_tree_rename(root.join("Note.md"), window, cx)
+        });
+        draw(&open, cx);
+        let name = (open.workspace).read_with(cx, |ws, _| ws.tree_rename_input.clone());
+        let focused = open.update(cx, |_, window, cx| {
+            gpui_kit::Focusable::focus_handle(name.read(cx), cx).is_focused(window)
+        });
+        assert!(focused, "{view:?}");
+        undo(&open, cx);
+        assert_eq!(open.text(cx), "One. Two.", "{view:?}");
+        if view == ViewMode::Live {
+            let mut drawn = draw(&open, cx);
+            let title = drawn.debug_bounds("live-inline-title").unwrap();
+            drawn.simulate_click(title.center(), Default::default());
+            undo(&open, cx);
+            assert_eq!(open.text(cx), "One. Two.", "the title");
+        }
+    }
+}
+
+/// The note has nothing to undo. What is changed after that stays.
+#[gpui_kit::test]
+fn undo_with_nothing_left_does_not_wait_for_the_next_change(cx: &mut TestAppContext) {
+    for view in [ViewMode::Live, ViewMode::Preview] {
+        let (_folder, root) = vault("- [ ] One\n");
+        start(&in_view(view), cx);
+        let open = Open::new(&root, cx);
+        draw(&open, cx);
+        undo(&open, cx);
+        cx.dispatch_action(open.record.window, Redo);
+        frames(&open, cx);
+        let waiting = |ws: &Workspace, _: &App| ws.pending_preview_history.len();
+        assert_eq!(open.workspace.read_with(cx, waiting), 0, "{view:?}");
+        open.update(cx, |ws, window, cx| ws.toggle_task_pub(1, window, cx));
+        for _ in 0..4 {
+            draw(&open, cx);
+            frames(&open, cx);
+        }
+        assert_eq!(open.text(cx), "- [x] One\n", "{view:?}");
+        // And Undo still takes it back.
+        undo(&open, cx);
+        assert_eq!(open.text(cx), "- [ ] One\n", "{view:?}");
+    }
+}
+
+/// The line below is indented deeper. In Markdown that says what the line is,
+/// so Enter does not take it over.
+#[gpui_kit::test]
+fn enter_does_not_indent_the_text_behind_it(cx: &mut TestAppContext) {
+    in_views(cx, |open, view, cx| {
+        for (note, behind) in [
+            ("```\nfn a() {\n    b\n}\n```\n", "fn a"),
+            ("```\nfn a() {\n    b\n}\n```\n", "a()"),
+            ("---\ntags:\n  - a\n---\n", "tags"),
+        ] {
+            let editor = put(open, note, cx);
+            let caret = editor.read_with(cx, |editor, _| editor.value().find(behind));
+            let Some(caret) = caret else {
+                // Live has fields for the properties.
+                assert!(view.starts_with("Live"), "{view}");
+                continue;
+            };
+            editor.update(cx, |editor, cx| editor.set_selected_range(caret..caret, cx));
+            cx.simulate_keystrokes(open.record.window, "enter");
+            let after = note.replacen(behind, &format!("\n{behind}"), 1);
+            assert_eq!(open.text(cx), after, "{view}");
+        }
     });
 }
 
