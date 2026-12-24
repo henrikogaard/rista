@@ -3547,11 +3547,15 @@ impl Render for LiveView {
                 }
             })
             .on_action(cx.listener(|this, _: &input::Undo, window, cx| {
-                this.perform_undo(window, cx);
+                if !crate::app::in_text_field(window) {
+                    this.perform_undo(window, cx);
+                }
                 cx.stop_propagation();
             }))
             .on_action(cx.listener(|this, _: &input::Redo, window, cx| {
-                this.perform_redo(window, cx);
+                if !crate::app::in_text_field(window) {
+                    this.perform_redo(window, cx);
+                }
                 cx.stop_propagation();
             }))
             .when_some(style.colors.get("background").copied(), |el, bg| el.bg(bg))

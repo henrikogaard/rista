@@ -1,6 +1,6 @@
 # Architecture
 
-Rísta is a Rust 2021 desktop binary built with GPUI through `gpui-kit` 0.7.
+Rísta is a Rust 2021 desktop binary built with GPUI through `gpui-kit` 1.1.
 The macOS package also includes the optional [Desktop Capture](desktop-capture.md)
 helper and Share extension. The [release history](../CHANGELOG.md) records the introduction of Live in
 0.4.0. Earlier renderer designs live in the [archive](archive/pre-gpui/README.md).

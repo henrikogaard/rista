@@ -1,5 +1,5 @@
 //! One set of destinations for the settings window and command palette.
-use super::{hotkeys, CommandSpec, Kbd, Keystroke, Language, Settings};
+use super::{hotkeys, CommandSpec, Kbd, Language, Settings};
 use crate::scoped_preferences::FIELDS;
 
 // Keep each label, search terms and the precise fields Reset owns together.
@@ -322,7 +322,7 @@ pub(crate) fn key_label(shortcut: &str) -> String {
     shortcut
         .split_whitespace()
         .map(|key| {
-            Keystroke::parse(key)
+            hotkeys::parse_keystroke(key)
                 .map(|key| Kbd::format(&key))
                 .unwrap_or_else(|_| key.to_string())
         })

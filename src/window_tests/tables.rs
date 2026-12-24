@@ -4,7 +4,7 @@ use super::{close, in_view, message, save_outside, start, vault, Open};
 use crate::settings::{PropertiesVisibility, Settings, ViewMode};
 use gpui_kit::{
     point, px, size, AppContext as _, Bounds, ClipboardItem, Context, MouseButton, Pixels,
-    ScrollDelta, ScrollWheelEvent, TestAppContext, VisualTestContext, Window,
+    ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, Window,
 };
 
 const NOTE: &str = "Above.\n\n| A | B |\n| --- | --- |\n| one | two |\n| three | four |\n\n\
@@ -764,7 +764,7 @@ fn a_changed_cell_leaves_the_text_beside_it_in_place(cx: &mut TestAppContext) {
             .read_with(cx, |doc, cx| doc.editor.read(cx).scroll_offset())
     };
     let mut window = VisualTestContext::from_window(open.record.window, cx);
-    window.simulate_event(ScrollWheelEvent {
+    window.simulate_event(ScrollEvent {
         position: point(px(400.), px(400.)),
         delta: ScrollDelta::Pixels(point(px(0.), px(-300.))),
         ..Default::default()
@@ -826,7 +826,7 @@ fn reach(open: &Open, name: &'static str, cx: &mut TestAppContext) {
             return;
         }
         let mut window = VisualTestContext::from_window(open.record.window, cx);
-        window.simulate_event(ScrollWheelEvent {
+        window.simulate_event(ScrollEvent {
             position: point(px(700.), px(400.)),
             delta: ScrollDelta::Pixels(point(px(0.), px(-120.))),
             ..Default::default()

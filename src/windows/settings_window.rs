@@ -1,6 +1,6 @@
 //! The Settings window of a workspace. It hangs on the workspace's record:
 //! it is no session, never opens at launch and goes when its owner does.
-use super::{free_part, window_options, WindowManager};
+use super::{free_part, in_turn, window_options, WindowManager};
 use crate::app::Workspace;
 use crate::settings_panel::{SettingsView, Target};
 use gpui_kit::component::WindowExt as _;
@@ -22,22 +22,59 @@ pub(crate) struct SettingsWindow {
     pub(crate) hand_back: bool,
 }
 
-/// Show the Settings of a workspace, on `target` when there is one. A new
-/// window draws before this returns, and its pages read the workspace. Call
-/// it from `cx.defer`, where nothing is held.
+/// Show the Settings of a workspace, on `target` when there is one. Asked for
+/// twice in a row, they still open once.
 pub(crate) fn open_settings(id: u64, target: Option<Target>, cx: &mut App) {
-    let Some(record) = cx
+    in_turn(cx, async move |cx| {
+        let Some(opening) = cx.update(|cx| show_settings(id, target, cx)) else {
+            return;
+        };
+        let opened = opening.await;
+        cx.update(|cx| match opened {
+            Ok((window, _)) => {
+                // The workspace can have closed in the meantime.
+                let owned = cx.global::<WindowManager>().settings_window(id).is_some();
+                let _ = window.update(cx, |_, window, _| {
+                    if owned {
+                        window.activate_window();
+                    } else {
+                        window.remove_window();
+                    }
+                });
+            }
+            Err(error) => {
+                eprintln!("Rísta could not open the Settings window: {error:#}");
+                let records = &cx.global::<WindowManager>().records;
+                let Some(record) = records.iter().find(|record| record.id == id).cloned() else {
+                    return;
+                };
+                let _ = record.workspace.update(cx, |workspace, cx| {
+                    workspace.note_problem(
+                        workspace.tr(
+                            "Could not create a new window.",
+                            "Kunne ikke opprette et nytt vindu.",
+                        ),
+                        cx,
+                    );
+                });
+            }
+        });
+    })
+    .detach();
+}
+
+type Opening = Task<Result<(AnyWindowHandle, Entity<SettingsView>)>>;
+
+/// Bring the open Settings forward, or give the new window that is on its way.
+/// Its pages read the workspace as they draw.
+fn show_settings(id: u64, target: Option<Target>, cx: &mut App) -> Option<Opening> {
+    let record = cx
         .global::<WindowManager>()
         .records
         .iter()
         .find(|record| record.id == id)
-        .cloned()
-    else {
-        return;
-    };
-    let Some(workspace) = record.workspace.upgrade() else {
-        return;
-    };
+        .cloned()?;
+    let workspace = record.workspace.upgrade()?;
     if let Some(open) = record.settings {
         let _ = open.window.update(cx, |_, window, cx| {
             // A dialog keeps the page it belongs to. Whoever asks for another
@@ -49,13 +86,13 @@ pub(crate) fn open_settings(id: u64, target: Option<Target>, cx: &mut App) {
             }
             window.activate_window();
         });
-        return;
+        return None;
     }
 
-    let owner = record
+    let (owner, display) = record
         .window
-        .update(cx, |_, window, cx| (window.bounds(), window.display(cx)));
-    let Ok((owner, display)) = owner else { return };
+        .update(cx, |_, window, cx| (window.bounds(), window.display(cx)))
+        .ok()?;
     let display = display.or_else(|| cx.primary_display());
     // Bounds count from a corner of their own display on macOS, so they mean
     // nothing without it.
@@ -93,10 +130,9 @@ pub(crate) fn open_settings(id: u64, target: Option<Target>, cx: &mut App) {
     // then never hears where the keyboard is. The window gets it further down.
     options.focus = !cfg!(target_os = "macos");
 
-    let owner = workspace.clone();
-    let opened = gpui_kit::open_window(options, cx, move |window, cx| {
-        let settings = owner.read(cx).settings().clone();
-        let view = cx.new(|cx| SettingsView::new(owner.downgrade(), &settings, window, cx));
+    Some(gpui_kit::open_window(options, cx, move |window, cx| {
+        let settings = workspace.read(cx).settings().clone();
+        let view = cx.new(|cx| SettingsView::new(workspace.downgrade(), &settings, window, cx));
         // The first draw looks its palette up by this record.
         set_settings(
             id,
@@ -116,25 +152,7 @@ pub(crate) fn open_settings(id: u64, target: Option<Target>, cx: &mut App) {
             true
         });
         view
-    });
-    match opened {
-        Ok((window, _)) => {
-            let _ = window.update(cx, |_, window, _| window.activate_window());
-        }
-        Err(error) => {
-            eprintln!("Rísta could not open the Settings window: {error:#}");
-            set_settings(id, None, cx);
-            workspace.update(cx, |workspace, cx| {
-                workspace.note_problem(
-                    workspace.tr(
-                        "Could not create a new window.",
-                        "Kunne ikke opprette et nytt vindu.",
-                    ),
-                    cx,
-                );
-            });
-        }
-    }
+    }))
 }
 
 fn set_settings(id: u64, settings: Option<SettingsWindow>, cx: &mut App) {

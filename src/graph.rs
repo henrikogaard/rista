@@ -762,14 +762,8 @@ impl GraphView {
     /// leaves out: the choices that change the picture sit on the picture.
     fn render_options(&self, this: &Entity<Self>, cx: &App) -> AnyElement {
         let theme = cx.theme();
-        let ring = theme.ring;
         let tr = |en: &'static str, nb: &'static str| self.localized(cx, en, nb);
-        let choice = |label: String| {
-            Tab::new()
-                .label(label)
-                .tab_index(0)
-                .focus_visible(crate::accessibility::segment_ring(ring))
-        };
+        let choice = |label: String| Tab::new().label(label);
         let line = |label: String, control: AnyElement| {
             h_flex()
                 .w_full()
@@ -1867,9 +1861,9 @@ impl Render for GraphView {
                     }
                 }
             })
-            .on_scroll_wheel({
+            .on_scroll({
                 let this = this.clone();
-                move |ev: &gpui::ScrollWheelEvent, _window, cx| {
+                move |ev: &gpui::ScrollEvent, _window, cx| {
                     this.update(cx, |view, cx| {
                         // Zoom anchored at the cursor.
                         let delta = ev.delta.pixel_delta(px(20.));

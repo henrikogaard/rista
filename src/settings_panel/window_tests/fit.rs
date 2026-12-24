@@ -3,7 +3,7 @@ use super::keyboard::{focused, press};
 use super::*;
 use crate::settings::Language;
 use gpui_kit::component::ThemeMode;
-use gpui_kit::{point, Quad, ScaledPixels, ScrollDelta, ScrollWheelEvent, SharedString, TextRun};
+use gpui_kit::{point, Quad, ScaledPixels, ScrollDelta, ScrollEvent, SharedString, TextRun};
 
 const LANGUAGES: [Language; 2] = [Language::English, Language::Norwegian];
 const SMALLEST: (Pixels, Pixels) = (px(680.), px(440.));
@@ -53,6 +53,7 @@ fn open(
     start(&settings, cx);
     let shown = Open::new(&root, cx).settings(None, cx);
     cx.simulate_window_resize(shown.0.window, size(SMALLEST.0, SMALLEST.1));
+    VisualTestContext::from_window(shown.0.window, cx).simulate_accessibility_activation();
     (folder, shown)
 }
 
@@ -103,6 +104,40 @@ impl Shown {
         .unwrap()
     }
 
+    /// The choice that has the keyboard, in a segmented control. The kit draws
+    /// its ring inside it as a shadow, which a test cannot see. This says where
+    /// the ring belongs and that nothing cuts it, not that it is drawn.
+    fn choice(&self, cx: &mut TestAppContext) -> Option<Border> {
+        let mut window = VisualTestContext::from_window(self.0.window, cx);
+        let tree = window.update(|window, _| window.debug_a11y_tree_json())?;
+        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+        let node = &tree["nodes"][tree["gpui_focus"].as_str()?]["aria"];
+        if node["role"] != "Tab" {
+            return None;
+        }
+        let name = format!("choice:{}", node["label"].as_str()?);
+        let bounds = self.find(name.clone(), cx).expect(&name);
+        // What clips the control around it clips the choice. A quad is painted
+        // in parts.
+        let (scale, quads) = self.quads(cx);
+        let points = |bounds: Bounds<ScaledPixels>| bounds.map(|side| px(side.as_f32() / scale));
+        let around = quads
+            .iter()
+            .map(|quad| (points(quad.bounds), points(quad.content_mask.bounds)))
+            .filter(|(control, _)| bounds.is_contained_within(control));
+        let (_, clip) = around.reduce(|last, next| match next.0 == last.0 {
+            true => (last.0, last.1.union(&next.1)),
+            false if next.0.is_contained_within(&last.0) => next,
+            false => last,
+        })?;
+        Some(Border {
+            bounds,
+            visible: bounds.intersect(&clip),
+            sides: [px(2.); 4],
+            color: cx.read(|cx| cx.theme().ring),
+        })
+    }
+
     /// Every border that is drawn. A focus ring is one of them.
     fn borders(&self, cx: &mut TestAppContext) -> Vec<Border> {
         let (scale, quads) = self.quads(cx);
@@ -135,6 +170,7 @@ impl Shown {
         cx.simulate_keystrokes(self.0.window, "tab");
         let mut borders = self.borders(cx);
         borders.retain(|border| !before.contains(border));
+        borders.extend(self.choice(cx));
         borders
     }
 
@@ -148,6 +184,9 @@ impl Shown {
             let card = border.sides == [px(1.); 4] && border.bounds.size.height > px(90.);
             border.color == ring && !card || border.color.alpha(1.) == filled
         });
+        if borders.is_empty() {
+            borders.extend(self.choice(cx));
+        }
         assert_eq!(borders.len(), 1, "{title}: {borders:?}");
         assert!(borders[0].is_whole(), "{title}: {borders:?}");
         borders.remove(0)
@@ -373,22 +412,24 @@ fn preset_cards_are_whole_at_every_size(cx: &mut TestAppContext) {
 fn a_choice_stays_where_it_is_under_the_keyboard(cx: &mut TestAppContext) {
     let (_folder, shown) = open(Language::English, 13., cx);
     shown.page(Target::Category(Category::General), cx);
-    let choices =
-        ["This vault", "App defaults", "English", "Norsk"].map(|name| format!("choice:{name}"));
+    let vault = "This vault · Et hvelv med et ganske langt navn på veien ned til notatene";
+    let choices = [vault, "App defaults", "English", "Norsk"].map(|name| format!("choice:{name}"));
     let place = |cx: &mut TestAppContext| choices.clone().map(|name| shown.find(name, cx).unwrap());
     let before = place(cx);
     let mut reached = Vec::new();
-    shown.tab(cx);
+    cx.simulate_keystrokes(shown.0.window, "tab");
     while !shown.searching(cx) {
-        let drawn = shown.tab(cx);
-        assert_eq!(place(cx), before);
-        for ring in drawn {
-            if let Some(choice) = before.iter().position(|&bounds| bounds == ring.bounds) {
-                assert_eq!(ring.sides, [px(2.); 4]);
-                assert!(ring.is_whole(), "{ring:?}");
-                reached.push(choice);
-            }
+        // Tab goes to the choice that is made, and an arrow to the next one.
+        for _ in 0..2 {
+            let Some(ring) = shown.choice(cx) else {
+                break;
+            };
+            assert_eq!(place(cx), before);
+            assert!(ring.is_whole(), "{ring:?}");
+            reached.extend(before.iter().position(|&bounds| bounds == ring.bounds));
+            cx.simulate_keystrokes(shown.0.window, "right");
         }
+        cx.simulate_keystrokes(shown.0.window, "tab");
     }
     assert_eq!(reached, [0, 1, 2, 3]);
 }
@@ -609,7 +650,7 @@ fn only_the_keyboard_scrolls_a_page(cx: &mut TestAppContext) {
         assert!(keys < 40, "the page stays at its top");
     }
     let wheel = |by: f32, cx: &mut TestAppContext| {
-        VisualTestContext::from_window(window, cx).simulate_event(ScrollWheelEvent {
+        VisualTestContext::from_window(window, cx).simulate_event(ScrollEvent {
             position: point(px(500.), px(300.)),
             delta: ScrollDelta::Pixels(point(px(0.), px(by))),
             ..Default::default()
@@ -859,15 +900,15 @@ fn the_theme_editor_shows_its_colours_and_its_hint(cx: &mut TestAppContext) {
                 let widest = fields.iter().map(|field| field.bounds.size.width).max();
                 assert!(widest >= Some(rem * (69. + 64.) / 16.), "{fields:?}");
 
-                // Eight fields and buttons, seven choices and 21 colours, each
-                // in sight when the keyboard is on it.
+                // Eight fields and buttons, three segmented controls and 21
+                // colours, each in sight when the keyboard is on it.
                 cx.simulate_keystrokes(window, "tab");
                 let first = focused(window, cx);
-                for stop in 1..=36 {
+                for stop in 1..=32 {
                     let ring = shown.ring("Theme editor", cx);
                     assert!(ring.bounds.bottom() <= edge, "{ring:?} at {height:?}");
                     cx.simulate_keystrokes(window, "tab");
-                    assert_eq!(focused(window, cx) == first, stop == 36, "{stop}");
+                    assert_eq!(focused(window, cx) == first, stop == 32, "{stop}");
                 }
             }
         }

@@ -1,5 +1,5 @@
 use super::*;
-use gpui_kit::{component::theme::ThemeConfigColors, Keystroke};
+use gpui_kit::component::theme::ThemeConfigColors;
 
 fn label(name: &str) -> bool {
     (1..=128).contains(&name.len())
@@ -199,7 +199,7 @@ fn shortcut(text: &str) -> bool {
         && !text.contains(char::is_whitespace)
         && !text.trim_end_matches('-').contains("--")
         && !text.contains("->")
-        && Keystroke::parse(text).is_ok_and(|k| {
+        && hotkeys::parse_keystroke(text).is_ok_and(|k| {
             let key = k.key.as_str();
             (k.modifiers.platform || k.modifiers.control || k.modifiers.alt)
                 && k.key_char.is_none()

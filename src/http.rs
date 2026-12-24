@@ -1,4 +1,4 @@
-//! HTTP transport for GPUI: the `gpui-pre` snapshot ships no real client —
+//! HTTP transport for GPUI: the `gpui` crate ships no real client —
 //! its app-wide `http_client` is a stub that fails every request. This bridges
 //! `ureq` (sync, blocking) onto `http_client::HttpClient` via `smol::unblock`
 //! so remote images (`![](https://…)`, `cover:`/`banner:` URLs) can load.

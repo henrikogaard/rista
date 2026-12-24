@@ -1,5 +1,6 @@
 //! Which signs get their end by themselves in a note, and where. The editor
-//! writes the end, steps over it and takes both with Backspace.
+//! writes the end, steps over it and takes both with Backspace. A new line does
+//! not get the indentation of the one below it.
 use gpui_kit::component::input::{
     language_config::LanguageConfig, set_language_config, AutoClosingPair, EditorState,
     RopeExt as _,
@@ -14,7 +15,10 @@ pub(crate) fn install(cx: &mut App) {
     // The editor in Live has no language.
     for language in ["markdown", ""] {
         let pairs = PAIRS.map(|(open, close)| AutoClosingPair::new(open, close));
-        let config = LanguageConfig::default().auto_closing_pairs(pairs);
+        let config = LanguageConfig::default()
+            .auto_closing_pairs(pairs)
+            // Indentation has a meaning in a note.
+            .follow_next_line_indent(false);
         set_language_config(language, config, cx);
     }
 }

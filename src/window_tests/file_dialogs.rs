@@ -81,6 +81,25 @@ fn a_form_that_cannot_ask_for_a_file_says_so_in_front(cx: &mut TestAppContext) {
     assert_eq!(shown(cx), (false, true));
 }
 
+/// The fields are away while the folder is read.
+#[gpui_kit::test]
+fn an_import_that_fails_leaves_the_keyboard_in_the_field(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Text.\n");
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    open.update(cx, |_, window, cx| {
+        crate::collection_import::open(Default::default(), Some(&root), window, cx)
+    });
+    draw(&open, cx);
+    let in_field =
+        |cx: &mut TestAppContext| open.update(cx, |_, window, _| crate::app::in_text_field(window));
+    assert!(in_field(cx));
+    cx.simulate_keystrokes(open.record.window, "x enter");
+    let mut drawn = draw(&open, cx);
+    assert!(drawn.debug_bounds("import-problem").is_some());
+    assert!(in_field(cx));
+}
+
 /// Save as, with `name` typed in the dialog. What went wrong, if anything.
 fn save_as(open: &Open, folder: &Path, name: &str, cx: &mut TestAppContext) -> Option<String> {
     cx.simulate_keystrokes(open.record.window, "secondary-shift-s");

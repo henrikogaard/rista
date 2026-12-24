@@ -19,7 +19,7 @@ fn a_run(
     cx: &mut TestAppContext,
 ) -> (Vec<String>, Saved) {
     start(&Settings::load(), cx);
-    cx.update(|cx| open_paths_checked(Vec::new(), cx)).unwrap();
+    in_turn(cx, async |cx| open_paths_checked(Vec::new(), cx).await).unwrap();
     cx.run_until_parked();
     let record = cx.read(records)[0].clone();
     let notes = notes(&record, cx);
@@ -59,8 +59,8 @@ fn untouched(cx: &mut TestAppContext) -> (Vec<String>, Saved) {
 /// As from the file manager.
 fn open(path: &Path) -> impl FnOnce(&WindowRecord, &mut TestAppContext) + '_ {
     move |_, cx| {
-        cx.update(|cx| open_paths_checked(vec![path.to_path_buf()], cx))
-            .unwrap()
+        let paths = vec![path.to_path_buf()];
+        in_turn(cx, async |cx| open_paths_checked(paths, cx).await).unwrap()
     }
 }
 
@@ -367,7 +367,7 @@ fn a_window_that_is_opened_again_is_no_start(cx: &mut TestAppContext) {
             if again == 0 {
                 moved(&far, &far.with_extension("gone"));
             }
-            cx.update(|cx| open_paths_checked(Vec::new(), cx)).unwrap();
+            in_turn(cx, async |cx| open_paths_checked(Vec::new(), cx).await).unwrap();
             cx.run_until_parked();
             let record = cx.read(records)[0].clone();
             window = record.window;
@@ -737,4 +737,70 @@ fn a_tab_that_waits_is_let_go_with_its_vault(cx: &mut TestAppContext) {
         let (_, saved) = a_run(act, cx);
         assert!(!panes(&saved).concat().contains(&"Third.md".to_string()));
     }
+}
+
+/// What a vault brings is offered once, also when a start brings the vault back.
+#[gpui_kit::test]
+fn a_start_remembers_what_it_has_offered(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Text.\n");
+    std::fs::create_dir(root.join(".obsidian")).unwrap();
+    std::fs::write(root.join(".obsidian/app.json"), "{\"tabSize\":7}").unwrap();
+    let settings = Settings {
+        last_vault: Some(root.clone()),
+        ..Default::default()
+    };
+    settings.save();
+    let mut offered = || {
+        let mut said = None;
+        a_run(|record, cx| said = card(record, cx), cx);
+        said
+    };
+    let said = offered().expect("the first start offers it");
+    assert!(said.starts_with("This vault"), "{said}");
+    let dismissed = Settings::load().vault_settings_import_dismissed;
+    assert_eq!(dismissed, [root.to_string_lossy()]);
+    assert_eq!(offered(), None);
+}
+
+/// A window opens a moment after it is asked for. What is asked for meanwhile
+/// waits until then.
+#[gpui_kit::test]
+fn two_requests_in_a_row_open_nothing_twice(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Text.\n");
+    let (_elsewhere, other) = vault("Other.\n");
+    let mut settings = Settings::default();
+    settings.window_sessions = [(1, &root), (2, &other)]
+        .map(|(id, vault)| {
+            let mut session = WindowSession::from_settings(id, &settings);
+            session.last_vault = Some(vault.clone());
+            session
+        })
+        .into();
+    start(&settings, cx);
+    cx.update(|cx| {
+        for _ in 0..2 {
+            let again = async |cx: &mut AsyncApp| open_paths_checked(Vec::new(), cx).await;
+            crate::windows::in_turn(cx, again).detach();
+        }
+        crate::windows::in_turn(cx, async |cx| cx.update(quit)).detach();
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.read(records).len(), 2);
+    let kept = Settings::load().window_sessions.into_iter();
+    let kept: Vec<_> = kept.filter_map(|session| session.last_vault).collect();
+    assert_eq!(kept, [root, other]);
+
+    let windows = cx.read(|cx| cx.windows().len());
+    cx.update(|cx| {
+        for _ in 0..2 {
+            crate::windows::open_settings(1, None, cx);
+        }
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| cx.windows().len()), windows + 1);
+    // Settings that come after their window has closed go with it.
+    cx.update(|cx| crate::windows::open_settings(2, None, cx));
+    let second = cx.read(records)[1].window;
+    close(second, cx);
+    assert_eq!(cx.read(|cx| cx.windows().len()), windows);
 }

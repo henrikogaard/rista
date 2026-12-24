@@ -66,8 +66,8 @@ mkdir -p out/ci
 cargo build --release --locked --bin rista
 python3 scripts/native.py smoke target/release/rista --record out/ci/smoke.json
 cargo test --release --locked --no-fail-fast \
-  --config profile.release.package.gpui-pre.debug-assertions=true \
-  --config profile.release.package.gpui-pre-macros.debug-assertions=true \
+  --config profile.release.package.gpui.debug-assertions=true \
+  --config profile.release.package.gpui-macros.debug-assertions=true \
   2>&1 | tee out/ci/tests.log
 python3 scripts/native.py report out/ci
 ```

@@ -3,6 +3,7 @@
 use super::*;
 use crate::actions::OpenCommandPalette;
 use crate::settings::{Language, ViewMode};
+use crate::workspace_design::Density;
 use crate::workspace_presets::{Kind, Preset};
 use gpui_kit::accesskit::Node;
 use gpui_kit::{
@@ -24,7 +25,7 @@ pub(super) fn focused(
 }
 
 /// Press and let go of a key, as a control under the keyboard needs.
-pub(super) fn press(window: AnyWindowHandle, key: &str, cx: &mut TestAppContext) {
+pub(super) fn press(window: AnyWindowHandle, key: &'static str, cx: &mut TestAppContext) {
     let keystroke = Keystroke::parse(key).unwrap();
     let mut cx = VisualTestContext::from_window(window, cx);
     cx.simulate_event(KeyDownEvent {
@@ -72,6 +73,7 @@ fn tab_goes_around_settings_and_stays_there(cx: &mut TestAppContext) {
         let search = focused(window, cx).unwrap();
         assert!(shown.searching(cx));
         let mut stops = Vec::new();
+        let mut languages = false;
         loop {
             cx.simulate_keystrokes(window, "tab");
             let stop = focused(window, cx).expect("Tab always lands somewhere");
@@ -80,13 +82,15 @@ fn tab_goes_around_settings_and_stays_there(cx: &mut TestAppContext) {
             }
             assert!(!stops.contains(&stop), "Tab comes back to the search first");
             stops.push(stop);
+            languages |= shown.update(cx, |view, window, cx| {
+                view.spell_choice_focus.contains_focused(window, cx)
+            });
         }
         // Every category and the controls of the page are on the way.
         let categories = shown.update(cx, |view, _, _| view.categories().len());
         assert!(stops.len() > categories);
-        if category == Category::Editor && crate::spellcheck::is_supported() {
-            let languages = shown.update(cx, |view, _, _| view.spell_system_focus.clone());
-            assert!(stops.contains(&languages));
+        if category == Category::Editor {
+            assert_eq!(languages, crate::spellcheck::is_supported());
         }
         for stop in stops.iter().rev() {
             cx.simulate_keystrokes(window, "shift-tab");
@@ -168,6 +172,58 @@ fn the_keyboard_is_never_lost_in_settings(cx: &mut TestAppContext) {
         cx.notify();
     });
     assert!(shown.searching(cx));
+}
+
+#[gpui_kit::test]
+fn an_arrow_and_space_make_a_choice(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Work");
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    let shown = open.settings(None, cx);
+    let window = shown.0.window;
+    let density = |cx: &TestAppContext| open.workspace.read_with(cx, |ws, _| ws.settings().density);
+    assert_eq!(density(cx), Density::Compact);
+    cx.simulate_input(window, "density");
+    cx.simulate_keystrokes(window, "enter");
+    frames(window, cx);
+    cx.simulate_keystrokes(window, "right");
+    press(window, "space", cx);
+    cx.run_until_parked();
+    assert_eq!(density(cx), Density::Comfortable);
+}
+
+/// The list goes away with the last chosen language, and the button that
+/// removed it too.
+#[cfg(target_os = "macos")]
+#[gpui_kit::test]
+fn the_keyboard_stays_at_the_languages_when_the_last_one_is_removed(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Work");
+    let settings = Settings {
+        spellcheck_languages: vec!["xx".into()],
+        ..Default::default()
+    };
+    start(&settings, cx);
+    let open = Open::new(&root, cx);
+    let shown = open.settings(Some(Target::Category(Category::Editor)), cx);
+    let window = shown.0.window;
+    shown.update(cx, |view, window, cx| {
+        (view.spell_language_search).update(cx, |input, cx| input.focus(window, cx));
+    });
+    frames(window, cx);
+    cx.simulate_keystrokes(window, "tab");
+    press(window, "space", cx);
+    frames(window, cx);
+    let (at_choice, left) = shown.update(cx, |view, window, _| {
+        let left = view.settings_cache.spellcheck_languages.clone();
+        (view.spell_choice_focus.is_focused(window), left)
+    });
+    assert!(at_choice && left.is_empty(), "{left:?}");
+    // Tab goes on from there, to the choice itself.
+    cx.simulate_keystrokes(window, "tab");
+    assert!(shown.update(cx, |view, window, cx| {
+        view.spell_choice_focus.contains_focused(window, cx)
+            && !view.spell_choice_focus.is_focused(window)
+    }));
 }
 
 #[gpui_kit::test]

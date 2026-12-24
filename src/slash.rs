@@ -311,7 +311,7 @@ fn typed(text: &str) -> Option<&str> {
 
 /// Order the rows and mark what the query matched.
 ///
-/// gpui-component 0.7.1 lists the rows as given, and paints the first
+/// gpui-component 1.1.0 lists the rows as given, and paints the first
 /// `filter_text.len()` bytes of each label as the match. Left unset it
 /// paints the length of everything typed since the trigger, `[[` included,
 /// so every row would start with two coloured letters before any query.

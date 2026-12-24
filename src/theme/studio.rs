@@ -2,7 +2,7 @@
 pub(super) mod pair;
 pub(super) mod sample;
 
-use crate::accessibility::{segment_ring, KeyboardScroll, KeyboardStopExt as _};
+use crate::accessibility::{KeyboardScroll, KeyboardStopExt as _};
 use crate::settings::{Appearance, Language, Settings};
 use crate::settings_panel::SettingsView;
 use crate::theme::{self, ThemeCatalog};
@@ -325,12 +325,10 @@ impl Render for Studio {
         // In a narrow window the hint has a line of its own.
         let hint = px(if compact { 14. } else { 0. });
         let height = (window.viewport_size().height - px(270.)).clamp(px(205.), px(416.)) - hint;
-        let ring = cx.theme().ring;
         let tab = |label: &'static str| {
             Tab::new()
+                .debug_selector(|| format!("choice:{label}"))
                 .label(label)
-                .tab_index(0)
-                .focus_visible(segment_ring(ring))
         };
         let panel = v_flex()
             .w(rems(if compact { 16.4 } else { 18.85 }))

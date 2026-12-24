@@ -263,11 +263,9 @@ mod tests {
     use super::{raster_scale, render, DiagramTheme};
 
     fn theme() -> DiagramTheme {
-        let theme = gpui_kit::component::theme::ThemeColor {
-            group_box: gpui_kit::rgb(0x1e1e20).into(),
-            foreground: gpui_kit::rgb(0xe5e5ea).into(),
-            ..Default::default()
-        };
+        let mut theme = gpui_kit::component::theme::ThemeColor::default();
+        theme.group_box = gpui_kit::rgb(0x1e1e20).into();
+        theme.foreground = gpui_kit::rgb(0xe5e5ea).into();
         DiagramTheme::from_theme(&theme, true)
     }
 

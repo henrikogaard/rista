@@ -12,8 +12,8 @@ use the top row for system controls, hold Fn when pressing F6.
 | Write and save | ⌘2 selects Source. Type Markdown and press ⌘S. ⌘1 switches to Live. |
 | Find a note | ⌘⇧F opens project search. Type a query, use the arrows and press Return to open a result. Escape dismisses the search and restores focus. |
 | Work in two panes | Press ⌘K and choose **Split pane right** or **Del felt til høyre**. Press ⌘⌥← or ⌘⌥→ to move between panes. |
-| Change appearance | Press ⌘, type `appearance` and press Return. Tab moves between Dark, Light and System. Space selects a choice. Escape closes the [Settings](settings.md) window and returns the keyboard to the note. |
-| Change workspace density | Press ⌘, type `density` and press Return. Tab moves between Compact, Comfortable and Spacious. Space applies the choice. |
+| Change appearance | Press ⌘, type `appearance` and press Return. ← and → move between Dark, Light and System. Space selects a choice. Escape closes the [Settings](settings.md) window and returns the keyboard to the note. |
+| Change workspace density | Press ⌘, type `density` and press Return. ← and → move between Compact, Comfortable and Spacious. Space applies the choice. |
 | Go between Settings and the note | Use the macOS shortcut for the next window, and Settings stays open. ⌘, brings it back with the search field ready. Tab goes around inside Settings and never leaves it. |
 | Restore developer tools | Press ⌘, type `toolbar` and press Return. Space toggles **Show developer tools**. Tab reaches Reset, the move buttons and each visibility switch. |
 

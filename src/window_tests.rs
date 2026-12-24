@@ -1,17 +1,17 @@
 //! A real workspace beside a second window that reads it as it draws.
 use super::{PaneMode, TableCell, ToggleSidebar, ToggleTheme, Workspace};
 use crate::document::{Document, DocumentEvent};
-use crate::headless::{close, open_note, open_reader, start};
+use crate::headless::{close, in_turn, open_note, open_reader, start};
 use crate::settings::{Settings, WindowSession};
 use crate::vault::VaultEvent;
 use crate::windows::WindowRecord;
 use gpui_kit::component::input::InputEvent;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _};
 use gpui_kit::{
-    div, point, px, size, AnyWindowHandle, App, AppContext, Bounds, Context, Entity, IntoElement,
-    KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, PlatformInput, Point, Render, Styled, TestAppContext, VisualTestContext,
-    Window,
+    div, point, px, size, AnyWindowHandle, App, AppContext, AsyncApp, Bounds, Context, Decorations,
+    Entity, IntoElement, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, PlatformInput, Point, Render, Styled, TestAppContext,
+    VisualTestContext, Window,
 };
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -266,7 +266,8 @@ fn norwegian_letters_on_linux_are_not_quotes_and_brackets(cx: &mut TestAppContex
 
 #[test]
 fn a_key_that_ends_a_dead_key_on_windows_is_left_to_the_system() {
-    let typed = |key: &str, windows| super::typed_sign(&Keystroke::parse(key).unwrap(), windows);
+    let typed =
+        |key: &'static str, windows| super::typed_sign(&Keystroke::parse(key).unwrap(), windows);
     // The key, what it types, and what is paired on Windows and elsewhere.
     for (key, windows, elsewhere) in [
         // Dead ~ and `, then space.
@@ -1570,21 +1571,45 @@ fn a_right_click_on_a_tab_does_not_reach_the_title_bar(cx: &mut TestAppContext) 
     let tabs = open.workspace.read_with(cx, |ws, _| {
         ws.tab_viewports[&ws.layout.focused()].scroll.clone()
     });
-    let mut goes_on = |position| {
-        cx.update_window(open.record.window, |_, window, cx| {
+    let mut drawn = VisualTestContext::from_window(open.record.window, cx);
+    // Whether the title bar hears of a right click, and the tab opens a menu.
+    let mut click = |decorations, on_tab| {
+        drawn.simulate_window_decorations_change(open.record.window, decorations);
+        drawn.update(|window, _| window.refresh());
+        let tab = tabs.bounds_for_item(0).unwrap().center();
+        let position = match on_tab {
+            true => tab,
+            false => point(tabs.bounds().right() + px(80.), tab.y),
+        };
+        let press = drawn.update(|window, cx| {
             let click = PlatformInput::MouseDown(MouseDownEvent {
                 button: MouseButton::Right,
                 position,
                 click_count: 1,
                 ..Default::default()
             });
-            window.dispatch_event(click, cx).propagate
-        })
-        .unwrap()
+            window.dispatch_event(click, cx)
+        });
+        drawn.run_until_parked();
+        let menu = drawn.update(|window, _| {
+            let contexts = window.context_stack();
+            contexts.iter().any(|context| context.contains("PopupMenu"))
+        });
+        drawn.simulate_keystrokes("escape");
+        drawn.run_until_parked();
+        (press.propagate, menu)
     };
-    let tab = tabs.bounds_for_item(0).unwrap().center();
-    assert!(!goes_on(tab));
-    assert!(goes_on(point(tabs.bounds().right() + px(80.), tab.y)));
+    assert_eq!(click(Decorations::Server, true), (false, true));
+    assert_eq!(click(Decorations::Server, false), (false, true));
+    // The title bar on Linux has a menu of its own, for the window.
+    let own = Decorations::Client {
+        tiling: Default::default(),
+    };
+    assert_eq!(click(own, true), (false, true));
+    // GPUI's test window cannot show that menu.
+    if !cfg!(target_os = "linux") {
+        assert_eq!(click(own, false), (true, false));
+    }
 }
 
 /// The Live view of the note in front.
@@ -2138,9 +2163,10 @@ fn a_question_or_a_list_from_a_link_comes_in_front(cx: &mut TestAppContext) {
             },
             origin: RequestOrigin::Url,
         };
-        cx.update(|cx| match question {
-            true => confirm_cli_write(request, cx),
-            false => show_cli_results(Some(&root), "Open tasks".into(), Vec::new(), cx),
+        let root = root.clone();
+        in_turn(cx, async move |cx| match question {
+            true => confirm_cli_write(request, cx).await,
+            false => show_cli_results(Some(&root), "Open tasks".into(), Vec::new(), cx).await,
         })
         .unwrap();
         cx.run_until_parked();
@@ -2539,6 +2565,7 @@ fn an_open_cell_is_saved_with_the_notes(cx: &mut TestAppContext) {
         ("move the tab", |open, _, cx| {
             let id = open.record.id;
             cx.update(|cx| crate::windows::move_tab_to_new_window(id, None, cx));
+            cx.run_until_parked();
             assert!(open.workspace.read_with(cx, |ws, _| ws.docs.is_empty()));
         }),
         ("open in a new window", |_, _, cx| {
@@ -2856,7 +2883,8 @@ fn a_link_leaves_a_window_to_the_vault_it_waits_for(cx: &mut TestAppContext) {
     };
     start(&settings, cx);
     let mut saved_after = |vault: &Path| {
-        cx.update(|cx| open_cli_vault(vault, None, cx)).unwrap();
+        let vault = vault.to_path_buf();
+        in_turn(cx, async move |cx| open_cli_vault(&vault, None, cx).await).unwrap();
         cx.run_until_parked();
         let first = cx.read(|cx| cx.global::<WindowManager>().records[0].window);
         cx.update_window(first, |_, window, _| window.activate_window())
@@ -2892,7 +2920,7 @@ fn notes(record: &WindowRecord, cx: &mut TestAppContext) -> Vec<String> {
 /// window with the one in front last.
 fn started_by(
     saved: bool,
-    open: impl FnOnce(&mut App) -> Result<(), crate::cli::CliError>,
+    open: impl AsyncFnOnce(&mut AsyncApp) -> Result<(), crate::cli::CliError> + 'static,
     root: &Path,
     cx: &mut TestAppContext,
 ) -> (bool, Vec<Vec<String>>) {
@@ -2915,7 +2943,7 @@ fn started_by(
         settings.window_sessions = vec![session];
     }
     start(&settings, cx);
-    cx.update(open).unwrap();
+    in_turn(cx, open).unwrap();
     cx.run_until_parked();
     let manager = |cx: &App| cx.global::<crate::windows::WindowManager>().records.clone();
     let records = cx.read(manager);
@@ -2938,7 +2966,8 @@ fn a_start_from_a_note_or_a_link_keeps_the_saved_tabs(cx: &mut TestAppContext) {
     }
     std::fs::write(other.join("Far.md"), "Text.\n").unwrap();
     let mut from_file = |saved, path: PathBuf| {
-        started_by(saved, |cx| open_paths_checked(vec![path], cx), &root, cx)
+        let open = async |cx: &mut AsyncApp| open_paths_checked(vec![path], cx).await;
+        started_by(saved, open, &root, cx)
     };
     let tabs = |notes: &[&str]| notes.iter().map(|note| note.to_string()).collect();
     let all = tabs(&["Note.md", "Second.md", "Third.md"]);
@@ -2956,8 +2985,9 @@ fn a_start_from_a_note_or_a_link_keeps_the_saved_tabs(cx: &mut TestAppContext) {
     assert_eq!(from_file(true, other.clone()), (false, vec![tabs(&[])]));
 
     let mut from_link = |saved, vault: &Path, note: &str| {
-        let note = Some(Path::new(note));
-        started_by(saved, |cx| open_cli_vault(vault, note, cx), &root, cx)
+        let (vault, note) = (vault.to_path_buf(), PathBuf::from(note));
+        let open = async move |cx: &mut AsyncApp| open_cli_vault(&vault, Some(&note), cx).await;
+        started_by(saved, open, &root, cx)
     };
     let all = tabs(&["Note.md", "Second.md", "Third.md"]);
     assert_eq!(from_link(true, &root, "Third.md"), (true, vec![all]));
@@ -2976,8 +3006,8 @@ fn a_start_from_a_note_or_a_link_keeps_the_saved_tabs(cx: &mut TestAppContext) {
             },
             origin: crate::cli::RequestOrigin::Terminal,
         };
-        let open = |cx: &mut App| {
-            let response = crate::dispatch_cli_requests(vec![request], cx);
+        let open = async |cx: &mut AsyncApp| {
+            let response = crate::dispatch_cli_requests(vec![request], cx).await;
             response.result.map(drop)
         };
         started_by(true, open, &root, cx)
@@ -2997,9 +3027,10 @@ fn a_closed_window_stays_closed_when_a_link_or_a_note_opens(cx: &mut TestAppCont
     for link in [true, false] {
         let closed = Open::new(&root, cx);
         close(closed.record.window, cx);
-        cx.update(|cx| match link {
-            true => open_cli_vault(&other, None, cx),
-            false => open_paths_checked(vec![other.join("Note.md")], cx),
+        let to = other.clone();
+        in_turn(cx, async move |cx| match link {
+            true => open_cli_vault(&to, None, cx).await,
+            false => open_paths_checked(vec![to.join("Note.md")], cx).await,
         })
         .unwrap();
         cx.run_until_parked();
