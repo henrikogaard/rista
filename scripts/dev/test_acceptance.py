@@ -9,6 +9,7 @@ import sys
 from tempfile import TemporaryDirectory
 import unicodedata
 import unittest
+from unittest import mock
 
 sys.dont_write_bytecode = True
 import acceptance as kit  # noqa: E402
@@ -59,6 +60,32 @@ class Frames(unittest.TestCase):
         self.assertEqual(kit.judge(kit.summarize(half, 100, 115)), "too little data")
         still = [second(at, 0) for at in range(100, 115)]
         self.assertEqual(kit.judge(kit.summarize(still, 100, 115)), "too little data")
+
+    def test_the_hand_moves_for_three_seconds_before_a_gesture_counts(self):
+        now, said, asked = [100.0], {}, []
+
+        def wait(seconds):
+            now[0] += seconds
+
+        def ask(text):
+            asked.append(text)
+            return "no"
+
+        with mock.patch.multiple(
+                kit, ask=ask, time=Namespace(time=lambda: now[0], sleep=wait),
+                subprocess=Namespace(run=lambda command: said.setdefault(command[-1], now[0]))):
+            one = kit.gesture("Whole board, pan", "Pan in circles.", 15, [])
+        go, start, end = said["Go"], one["start"], one["end"]
+        self.assertEqual((start - go, end - start, said["Stop"]), (3, 15, end))
+        for text in asked:
+            self.assertIn("first 3 seconds", text)
+
+        def rule(*still):
+            return kit.judge(kit.summarize(
+                [second(go + at, 0 if at in still else 60) for at in range(19)], start, end))
+        # A hand that starts a second late, and the 2 seconds the tool misses.
+        self.assertEqual(rule(0, 1, 2, 3), "pass")
+        self.assertEqual(rule(0, 1, 2, 3, 4, 5), "repeated gaps over 50 ms")
 
     def test_a_second_window_does_not_disturb_the_one_that_moves(self):
         other = [second(at, 2, 900, layer=2) for at in range(100, 115)]
@@ -116,6 +143,7 @@ class Board(unittest.TestCase):
             "drags": {name: {"only_one_card_moved": True, "changed": ["n1"]} for name, _ in kit.DRAGS}}
         self.assertEqual(kit.canvas_problems(record), [])
         self.assertIn("**Result:** pass", kit.canvas_markdown(record))
+        self.assertIn("The first 3 seconds of each gesture are not measured", kit.canvas_markdown(record))
         # An empty first run is settled by a full second one. A failed run is not.
         first = {"name": "Readable, pan", "rule": "too little data", "seen": "no"}
         self.assertEqual(kit.canvas_problems({**record, "gestures": [first, *record["gestures"]]}), [])

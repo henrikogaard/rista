@@ -111,6 +111,9 @@ def install(version, total, directory):
 BOARD_SHA = "712d208004579f64f94f7f414c886dca80f16af75b5ca48e39011d3dd5fb9a5c"
 MIN_FPS = 59
 LONG_GAP_MS = 50
+# After a rest metalperftrace counts no frame for a little over 2 seconds,
+# although the board is drawn. The hand moves this long before a gesture counts.
+UNMEASURED = 3
 
 
 def board():
@@ -237,6 +240,24 @@ DRAGS = [
 ]
 
 
+def gesture(name, text, seconds, voice):
+    """One try at a gesture, led by a voice."""
+    ask(f"{name}. {text}\nThe first {UNMEASURED} seconds after Go are not measured. Watch them closely: "
+        "only you can see a stop or a jump there.\n"
+        "Press Return here, click the board and wait for the voice.")
+    subprocess.run(["say", *voice, text])
+    time.sleep(3)
+    subprocess.run(["say", *voice, "Go"])
+    time.sleep(UNMEASURED)
+    start = time.time()
+    time.sleep(seconds)
+    end = time.time()
+    subprocess.run(["say", *voice, "Stop"])
+    seen = ask(f"Did it stop or jump, also in the first {UNMEASURED} seconds? Write no, or what you saw. "
+               "Write again if you paused or slipped.") or "no answer"
+    return {"name": name, "start": start, "end": end, "seen": seen}
+
+
 def canvas(args):
     if args.seconds < 10:
         sys.exit("Use at least 10 seconds for each gesture.")
@@ -288,22 +309,6 @@ def canvas(args):
             except subprocess.TimeoutExpired:
                 print("Rísta is still open.")
 
-    def gesture(name, text):
-        while True:
-            ask(f"{name}. {text}\nPress Return here, click the board and wait for the voice.")
-            subprocess.run(["say", *voice, text])
-            time.sleep(3)
-            subprocess.run(["say", *voice, "Go"])
-            start = time.time()
-            time.sleep(args.seconds)
-            end = time.time()
-            subprocess.run(["say", *voice, "Stop"])
-            seen = ask("Did it stop or jump? Write no, or what you saw. "
-                       "Write again if you paused or slipped.") or "no answer"
-            record["gestures"].append({"name": name, "start": start, "end": end, "seen": seen})
-            if seen.lower() != "again":
-                return
-
     try:
         process = launch()
         record["trackpad"] = ask("The board is open. Turn the sound on and leave the window as it is. "
@@ -313,7 +318,11 @@ def canvas(args):
         while todo:
             first = len(record["gestures"])
             for name, text in todo:
-                gesture(name, text)
+                while True:
+                    one = gesture(name, text, args.seconds, voice)
+                    record["gestures"].append(one)
+                    if one["seen"].lower() != "again":
+                        break
             fresh = record["gestures"][first:]
             print("Reading the frame statistics. This takes up to a minute.")
             rows = frames(fresh[0]["start"], fresh[-1]["end"], process.pid, run)
@@ -407,7 +416,10 @@ def canvas_markdown(record):
         f"{'yes' if record['installed_app_and_settings_unchanged'] else 'no'}", "",
         f"The rule is a median of at least {MIN_FPS} FPS in every gesture and at most one second with a "
         f"gap over {LONG_GAP_MS} ms. The numbers come from `metalperftrace`, which macOS records for every "
-        "Metal layer, one row per second. No profiler was attached. A row cannot tell a stall from a "
+        "Metal layer, one row per second. No profiler was attached. The first "
+        f"{UNMEASURED} seconds of each gesture are not measured, because the tool counts no frames right after "
+        "a rest. The first and the last second after that are left out as well. A stall there shows only "
+        "under Seen, so these seconds must be watched. A row cannot tell a stall from a "
         "lifted finger, and it gives the longest gap of a second, not how many there were. Whole board "
         "is ⌘0. Readable means the card text was visible, which starts at zoom 0.35. "
         "The app shows no exact zoom."]
@@ -1113,7 +1125,7 @@ def main():
         guided.add_argument("--version", help="a published version, the current one by default")
         guided.set_defaults(run=function)
         if name == "canvas":
-            guided.add_argument("--seconds", type=int, default=15, help="length of each gesture")
+            guided.add_argument("--seconds", type=int, default=15, help="measured length of each gesture")
     steps = commands.add_parser("sync").add_subparsers(dest="step", required=True)
 
     def step(name, call=None, file=False, text=False, timeout=None):
