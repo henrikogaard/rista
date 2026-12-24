@@ -13,7 +13,7 @@ dates attached.
 | [5 · Mobile and cross-platform](https://github.com/henrikogaard/rista/milestone/5) | Use the same files across devices and recover concurrent edits. The [sync review](optional-sync.md) recommends deferring a managed service. |
 | [6 · Ecosystem and publishing](https://github.com/henrikogaard/rista/milestone/6) | Extend the app, share reusable configurations and choose which writing to publish. |
 
-## Available in 0.7.0
+## Available in 0.8.0
 
 [Live is the default](../README.md#start-writing). Source, Split and Preview
 remain available, along with pane groups and multiple windows. The native
@@ -26,8 +26,10 @@ You can [capture a draft from another Mac app](desktop-capture.md),
 Export a [single document](document-export.md) or preview a
 [local static site](static-site.md) before writing it to disk.
 Settings, dialogs, databases and pages share one quieter design since 0.6.0.
-In 0.7.0 you change database cells, note tables and file names where they
+Since 0.7.0 you change database cells, note tables and file names where they
 stand, and tasks written for Obsidian's Tasks plugin are read as they are.
+In 0.8.0 Settings opens in its own window beside the note, and what you type
+stays in its place when another program changes the open file.
 
 The [changelog](../CHANGELOG.md) records earlier releases. The
 [architecture guide](ARCHITECTURE.md) describes the native runtime.
@@ -39,9 +41,10 @@ notes from the previous renderer.
 - The [rendered walkthrough](rendered-checks.md) covers a small synthetic
   vault. Large-vault measurements and assistive-technology checks need
   separate evidence for each tested build.
-- Desktop checks for 0.7.0 used development builds on Apple Silicon with macOS 26 and 27.
-  macOS 13 is the declared minimum. [Linux and Windows](native-desktop.md)
-  still need current package, graphical launch and keyboard checks.
+- Desktop checks for 0.8.0 used development builds on Apple Silicon with macOS 27.
+  macOS 13 is the declared minimum. The [Linux and Windows](native-desktop.md)
+  packages have not been tried with a graphics card or a screen reader, nor on
+  Linux with the latest fixes.
 - Check signing, installation and updates against the actual release
   artifacts under [#330](https://github.com/henrikogaard/rista/issues/330).
   Use the [release checklist](RELEASE-CHECKLIST.md) to record those results.

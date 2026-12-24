@@ -1,11 +1,11 @@
 # Changelog
 
-## Unreleased
+## v0.8.0 — 2026-12-24
 
 ### Your text is safe
 
-- Fixed: in Live, typing could overwrite other text in the note after a sync service or another program had changed the open file. Rísta wrote the paragraph back where it used to be. This was also in 0.6.0 and 0.7.0. If a note lost text this way, open **Page history** and restore the version before it.
-- Fixed: Rísta stopped when a note had code without a closing fence in a list item right above another kind of list, for example while you wrote it. Writing a list or a quote right under a `---`, and opening a note with a link definition right above one, could do the same. This was also in 0.6.0 and 0.7.0. If the Markdown parser stops at some other text, the note opens and can be edited, and Preview says that it can't show it.
+- Fixed: in Live, typing could overwrite other text in the note after a sync service or another program had changed the open file. Rísta wrote the paragraph back where it used to be. This was in every version since 0.4.0. If a note lost text this way, open **Page history** before you write more in it, and restore the version before the loss. It keeps the last 30 saves of each note.
+- Fixed: Rísta stopped when a note had code without a closing fence in a list item right above another kind of list, for example while you wrote it. Writing a list or a quote right under a `---`, and opening a note with a link definition right above one, could do the same. This was in every earlier version. If the Markdown parser stops at some other text, the note opens and can be edited, and Preview says that it can't show it.
 - The insertion point and the selection follow their text when the open note is reloaded, and the page no longer jumps to the top. The text in view can still move when lines were added above it.
 - They also follow their text when you rename a tag, a note or a folder, replace text in the vault or tick a task elsewhere. Before, what you typed after renaming a tag could end up in the note's hidden properties, and after undoing a ticked task it went into the task's box.
 - Fixed: `=`, `%`, `$` and `~` typed after a space in Source and Split left one more of the same sign at the end of the line, so `50 % av x = 1` was saved with `=%` after it. Only brackets, `"` and `` ` `` get their end by themselves now, and never in front of a word. Quotes and code in brackets, as in `print(f"{x}")`, leave nothing after them either. This is the same in Live, in Vim mode and on board cards. In Source and Split, every one of these signs still goes around selected text.
@@ -57,8 +57,8 @@
 
 - Linux: `æ`, `ø`, `å` and other letters outside ASCII type themselves in Source and Split. With a Norwegian layout they came out as quotes and brackets.
 - Linux: the close button is whole when the window does not fill the screen. A right-click on a tab opens only the tab's menu, and lines from a file with Windows line endings no longer end in a small box.
-- Windows: `rista://` links open the note they name. Before, every such link was refused without a word.
-- Windows: Rísta needs no separate Visual C++ runtime, and starting it from the Start menu does not leave a console window open. Opening a note from Explorer while Rísta already runs says why it cannot.
+- Windows: `rista://` links open the note they name when Rísta is not already running. Before, every such link was refused without a word.
+- Windows: Rísta needs no separate Visual C++ runtime, and starting it from the Start menu does not leave a console window open. Opening a note from Explorer or a `rista://` link while Rísta already runs says why it cannot.
 - Windows: a note, board or plugin in a vault can no longer make Rísta connect to a server with your login by naming a file there, such as `//server/share/tide.mp3`. The file is shown as not found, and a link to it is not opened. An SVG picture is an exception for now: text inside it can still name such a file.
 - Windows: search, the file filter, the agenda filter, the quick switcher and `rista query` find a note by its folder when you type `/`. A folder typed with `\` in Settings, a template or a rename is understood, and attachments in folders can be renamed.
 - Windows: paths on a drive are shown without `\\?\`, and your own folder as `~`. **Show in folder** works after a site export, and so does **Open extensions folder** with a vault open.
@@ -69,27 +69,32 @@
 - Linux: when the system can't show a file dialog, Rísta says so and names what is missing. Before, **Open folder**, **Save as** and most other choices of a file or folder did nothing. The package now recommends a file chooser.
 - Linux: every window has Rísta's icon, for desktops that take it from the window.
 - The Linux package says how much space it needs, and removing Rísta on Windows leaves no empty registry keys.
+
+### On Mac, Linux and Windows
+
 - Mac: `à`, `è` and other letters that start with a dead key can be typed in Source and Split. The key wrote a pair of backticks. On Windows and Linux, a dead key such as `~` or `¨` followed by space writes its sign once.
 - Mac: the Window menu lists every window by the name of its vault. On Linux and Windows the window's title is that name and the app's, such as “Work – Rísta”.
-- Fixed on every system: a tab whose file is missing at start is kept in its pane, as when a disk isn't connected or a sync service hasn't brought the file yet. It comes back at the next start with the file there, or when you open a vault that was missing or empty. Rísta says so the first time, and lets the tab go after ten starts, or when you open another vault. Before, one start without the file was enough to lose the tab.
+- Fixed: a tab whose file is missing at start is kept in its pane, as when a disk isn't connected or a sync service hasn't brought the file yet. It comes back at the next start with the file there, or when you open a vault that was missing or empty. Rísta says so the first time, and lets the tab go after ten starts, or when you open another vault. Before, one start without the file was enough to lose the tab.
 - Fixed on Mac, Windows and Linux with X11: a window that is too large for its display, for example after you chose a larger scale, opens at a size that fits. One from a display that is gone, or with its title bar behind the Dock, opens where you can reach it.
-- Fixed on every system: **Save as** with a name without an ending gives the file the ending the note has. Before, the copy was not listed as a note. If a file already has that name, it is not replaced and a message says so.
-- Fixed on every system: a wide picture fits the text column in Live, and at once when you switch to Preview, and links in the paragraph you are writing take the colours of a theme you switch to.
-- Fixed on every system: text files other than notes open in the fixed-width font. A link to a note on a board card opens the note, and a tag in a folder's introduction searches for it.
-- Fixed on every system: dragging a card on a board by a link in it only moves the card. Drawing an edge, resizing or panning over a web link no longer opens it.
-- Fixed on every system: the foot of g, p and y was cut off in an open table cell. In Split and Preview, Tab in the last cell adds a row you can write in at once.
-- Fixed on every system: in Live, a click in the search field of a database puts the keyboard there. It opened the text of the database, and so did a drag that began in the field, or in an open cell, and ended outside it. In a card on a board, Backspace or an arrow key in that field no longer deletes or moves the card. An open board shows at once what another program changed in it.
-- Fixed on every system: the ring around a property that has the keyboard no longer moves its text or the rows below.
-- A picture that is missing or can't be read says so with its name. Before, there was an empty space. In the text of a note in Preview, a picture on the web that can't be fetched says so too. A picture with a size, as in `![[tide.png\|60]]`, shows in a table. A property with several lines is shown on one line above the note and in **Edit properties**.
+- Fixed: **Save as** with a name without an ending gives the file the ending the note has. Before, the copy was not listed as a note. If a file already has that name, it is not replaced and a message says so.
+- Fixed: a wide picture fits the text column in Live, and at once when you switch to Preview, and links in the paragraph you are writing take the colours of a theme you switch to.
+- Fixed: text files other than notes open in the fixed-width font. A link to a note on a board card opens the note, and a tag in a folder's introduction searches for it.
+- Fixed: dragging a card on a board by a link in it only moves the card. Drawing an edge, resizing or panning over a web link no longer opens it.
+- Fixed: the foot of g, p and y was cut off in an open table cell. In Split and Preview, Tab in the last cell adds a row you can write in at once.
+- Fixed: in Live, a click in the search field of a database puts the keyboard there. It opened the text of the database, and so did a drag that began in the field, or in an open cell, and ended outside it. In a card on a board, Backspace or an arrow key in that field no longer deletes or moves the card. An open board shows at once what another program changed in it.
+- Fixed: the ring around a property that has the keyboard no longer moves its text or the rows below.
+- A picture that can't be read, or a missing one written as `![](tide.png)`, says so with its name. Before, there was an empty space. A missing `![[tide.png]]` is still a link that says so when you click it. In the text of a note in Preview, a picture on the web that can't be fetched says so too. A picture with a size, as in `![[tide.png\|60]]`, shows in a table. A property with several lines is shown on one line above the note and in **Edit properties**.
 - The preview of a link goes away when you open the link, the tooltip of a property no longer covers its window, and a long vault name is cut off in the sidebar so its arrow and search stay in view. In a narrow pane or with large text, the search field of a database moves to its own line and no longer covers **+ View**. Settings shows only problems you have not seen yet. **Close all tabs** and **Close other tabs** count only the tabs that closed.
 
 ### For development
 
 - Pull requests and main build and test Rísta on Ubuntu 24.04 and Windows as well as macOS, and the Android app on Android 8.0 and 16.
-- Linux and Windows packages are built, installed, updated and removed on a runner before anyone can publish them. They are experimental and unsigned, and publishing them takes a separate approval.
+- Linux and Windows packages are built, installed, installed again over themselves and removed on a runner before anyone can publish them. They are experimental and unsigned, and publishing them takes a separate approval.
 - Local scripts check, sign and send an exact commit on `main` to TestFlight and to internal testing on Google Play, with separate approval for upload and distribution. No build has been sent yet.
 - `scripts/dev/acceptance.py` guides the checks that need a trackpad, a temporary macOS account or two Macs with a sync provider. See [physical checks](docs/physical-checks.md).
 - `design/tokens.css` starts with the default palette. A web page that sets `data-rista-theme` on its root element now gets the palette it names. Before, Graphite replaced every palette written before it in the file, and only Mono came after.
+
+The downloadable ZIP and DMG are for Apple Silicon Macs. Linux and Windows packages are experimental and unsigned, and the release notes name them if they are there. The [platform guides](docs/README.md) cover them and the separate mobile projects.
 
 ## v0.7.0 — 2026-12-19
 

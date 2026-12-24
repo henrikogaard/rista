@@ -301,7 +301,7 @@ sharing a note.
 
 [Download the latest release](https://github.com/henrikogaard/rista/releases/latest)
 for **Apple Silicon Macs**. The bundle declares macOS 13 as its minimum.
-Development builds for 0.7.0 were tested on macOS 26 and 27.
+Development builds for 0.8.0 were tested on macOS 27.
 Linux and Windows packages are experimental and unsigned. A release names
 them in its notes only after their installed checks pass. See the
 [Linux and Windows guide](docs/native-desktop.md) to verify, install or build one.
@@ -339,7 +339,7 @@ default-app opening. macOS also offers Quick Look for supported formats such
 as PDF. See [other-file previews](docs/folder-pages.md#other-files).
 Use Home, breadcrumbs, or Back/Forward to navigate.
 An optional `<folder>/<folder>.md` introduction (or `README.md` fallback) supports
-Markdown and local images, including frontmatter covers. **Customize page**
+Markdown and local images, including frontmatter covers. **Edit shared introduction**
 opens the ordinary Markdown file; no separate dashboard format is created.
 
 Use **Arrange panels** in the command palette (⌘K), or **Settings → Panels**, to hide the sidebar calendar,
@@ -427,7 +427,7 @@ Shift-Return to move between matches, **Aa** to match case, and Escape
 to return to the note. In an editable view, Tab from the search field to
 the replacement field and press Return to replace the current match.
 **Replace all** changes just this note in one undo step. In Preview,
-choose **Edit in Source** to make changes. Use `⌘⇧F` for vault search.
+choose **Replace in Source** to make changes. Use `⌘⇧F` for vault search.
 
 ## Keyboard essentials
 
