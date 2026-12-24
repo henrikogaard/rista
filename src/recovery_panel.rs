@@ -14,6 +14,39 @@ impl Workspace {
         true
     }
 
+    /// Say once that a save was cut off and left a newer text than the note at
+    /// `path` has.
+    pub(super) fn offer_draft(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let root = self.vault.read(cx).root.clone();
+        let saved = || {
+            let versions = root.map(|root| crate::history::snapshots(&root, &path));
+            let versions = versions.unwrap_or_default().into_iter();
+            versions.map(|(_, version)| version).collect()
+        };
+        if !external_file::cut_off(&path, saved) {
+            return;
+        }
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let message = self.settings.language.pick(
+            format!("A newer draft of {name} was kept."),
+            format!("Et nyere utkast av {name} er tatt vare på."),
+        );
+        let label = self.tr("Page history", "Sidehistorikk");
+        let note = path.clone();
+        self.note_offer(
+            Some(path),
+            message,
+            label,
+            move |this, window, cx| {
+                this.open_document(note.clone(), window, cx);
+                if this.active_document_path(cx).as_ref() == Some(&note) {
+                    this.show_history(window, cx);
+                }
+            },
+            cx,
+        );
+    }
+
     pub(super) fn with_recovery(
         &self,
         doc: &Entity<Document>,

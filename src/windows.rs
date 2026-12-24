@@ -487,13 +487,18 @@ fn execute_cli_write_with_settings(
     let records = cx.global::<WindowManager>().records.clone();
     let mut open = false;
     for record in &records {
-        let guarded = record.workspace.update(cx, |workspace, cx| {
-            workspace.cli_guard_destination(&destination, cx)
+        let guarded = record.window.update(cx, |_, window, cx| {
+            record.workspace.update(cx, |workspace, cx| {
+                // A note is read again as its window is drawn, and one that is
+                // minimised or covered is not.
+                workspace.cli_refresh_open_document(&destination, window, cx);
+                workspace.cli_guard_destination(&destination, cx)
+            })
         });
         match guarded {
-            Ok(Ok(found)) => open |= found,
-            Ok(Err(error)) => return Err(error),
-            Err(_) => return Err(cli_window_unavailable()),
+            Ok(Ok(Ok(found))) => open |= found,
+            Ok(Ok(Err(error))) => return Err(error),
+            _ => return Err(cli_window_unavailable()),
         }
     }
 

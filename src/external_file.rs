@@ -158,7 +158,12 @@ fn bucket(profile: &Path, path: &Path) -> io::Result<PathBuf> {
     Ok(profile.join("recovery").join(format!("{key:08x}")))
 }
 
-fn checkpoint_in(profile: &Path, path: &Path, text: &str) -> io::Result<PathBuf> {
+/// Ends the name of a draft while the save it was staged for is under way. After
+/// that the draft is removed, or kept under its ordinary name. One that still
+/// has it belongs to a save that was cut off.
+const STAGED: &str = "_saving";
+
+fn checkpoint_in(profile: &Path, path: &Path, text: &str, mark: &str) -> io::Result<PathBuf> {
     let dir = bucket(profile, path)?;
     fs::create_dir_all(profile)?;
     #[cfg_attr(not(unix), allow(unused_mut))]
@@ -191,7 +196,7 @@ fn checkpoint_in(profile: &Path, path: &Path, text: &str) -> io::Result<PathBuf>
         .as_nanos();
     let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("md");
     for i in 0..16 {
-        let draft = dir.join(format!("{now}-{i}.{ext}"));
+        let draft = dir.join(format!("{now}-{i}.{ext}{mark}"));
         match crate::cli::write_new_file(&draft, text.as_bytes()) {
             Ok(()) => return Ok(draft),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -209,14 +214,68 @@ pub(crate) fn publish(
     text: &str,
     write: impl FnOnce() -> io::Result<()>,
 ) -> Result<(), (io::Error, Option<PathBuf>)> {
-    let draft = checkpoint_in(profile, path, text).ok();
+    let draft = checkpoint_in(profile, path, text, STAGED).ok();
     if let Err(err) = write() {
-        return Err((err, draft));
+        return Err((err, draft.map(|draft| settle(&draft).unwrap_or(draft))));
     }
     if let Some(draft) = draft {
         let _ = fs::remove_file(draft);
     }
     Ok(())
+}
+
+/// The ordinary name of a draft that was staged for a save.
+fn unstaged(draft: &Path) -> Option<PathBuf> {
+    let name = draft.file_name()?.to_str()?.strip_suffix(STAGED)?;
+    Some(draft.with_file_name(name))
+}
+
+fn settle(draft: &Path) -> io::Result<PathBuf> {
+    let kept = unstaged(draft).ok_or(io::ErrorKind::InvalidInput)?;
+    fs::rename(draft, &kept)?;
+    Ok(kept)
+}
+
+/// Whether a save of the note at `path` was cut off with a newer text than the
+/// note has, one that is not in it or in any of its `saved` versions. A draft
+/// counts once, the first time it is asked about.
+fn cut_off_in(profile: &Path, path: &Path, saved: impl FnOnce() -> Vec<PathBuf>) -> bool {
+    let mut staged = drafts_in(profile, path);
+    staged.retain(|(_, draft)| unstaged(draft).is_some());
+    if staged.is_empty() {
+        return false;
+    }
+    let modified = fs::metadata(path).and_then(|meta| meta.modified()).ok();
+    let mut versions = saved();
+    versions.push(path.to_owned());
+    let mut found = false;
+    for (_, draft) in staged {
+        let newer = drafted_at(&draft) > modified;
+        let missing = read(&draft).is_ok_and(|text| {
+            !versions.iter().any(|version| {
+                // Most have another length and are not read.
+                fs::metadata(version).is_ok_and(|meta| meta.len() == text.len() as u64)
+                    && read(version).as_ref() == Ok(&text)
+            })
+        });
+        found |= settle(&draft).is_ok() && newer && missing;
+    }
+    found
+}
+
+pub(crate) fn cut_off(path: &Path, saved: impl FnOnce() -> Vec<PathBuf>) -> bool {
+    cut_off_in(&crate::settings::config_dir(), path, saved)
+}
+
+fn drafted_at(draft: &Path) -> Option<std::time::SystemTime> {
+    let nanos = draft
+        .file_name()?
+        .to_str()?
+        .split_once('-')?
+        .0
+        .parse()
+        .ok()?;
+    std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_nanos(nanos))
 }
 
 fn drafts_in(profile: &Path, path: &Path) -> Vec<(u64, PathBuf)> {
@@ -253,7 +312,7 @@ pub(crate) fn drafts(path: &Path) -> Vec<(u64, PathBuf)> {
 }
 
 pub(crate) fn checkpoint(path: &Path, text: &str) -> io::Result<PathBuf> {
-    checkpoint_in(&crate::settings::config_dir(), path, text)
+    checkpoint_in(&crate::settings::config_dir(), path, text, "")
 }
 
 #[cfg(test)]
@@ -332,7 +391,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::Interrupted);
         let checkpoint = checkpoint.unwrap();
-        let other = checkpoint_in(&drafts, &path, "other window").unwrap();
+        let other = checkpoint_in(&drafts, &path, "other window", "").unwrap();
         assert_ne!(checkpoint, other);
         // An interruption after staging leaves the original and a recoverable draft.
         assert_eq!(fs::read_to_string(&path).unwrap(), "base");
@@ -356,6 +415,67 @@ mod tests {
         assert_eq!(
             fs::read_to_string(dir.0.join("Plan (local).md")).unwrap(),
             "existing"
+        );
+    }
+
+    #[test]
+    fn a_draft_of_a_save_that_was_cut_off_counts_once() {
+        let dir = Folder::new();
+        let path = dir.0.join("Plan.md");
+        let version = dir.0.join("version.md");
+        let profile = dir.0.join("profile");
+        fs::write(&path, "old").unwrap();
+        fs::write(&version, "saved").unwrap();
+        let cut_off = || cut_off_in(&profile, &path, || vec![version.clone()]);
+        // What the app ends in the middle of `publish` leaves behind.
+        let staged = |text: &str| {
+            let mut draft = None;
+            publish(&profile, &path, text, || {
+                draft = drafts_in(&profile, &path).into_iter().next();
+                Ok(())
+            })
+            .unwrap();
+            fs::write(draft.unwrap().1, text).unwrap();
+        };
+        let age = |days: i64| {
+            let day = std::time::Duration::from_secs(24 * 60 * 60);
+            let now = std::time::SystemTime::now();
+            let at = if days < 0 { now + day } else { now - day };
+            let note = fs::File::options().write(true).open(&path).unwrap();
+            note.set_modified(at).unwrap();
+        };
+        age(1);
+        assert!(!cut_off());
+
+        // Kept on purpose: a blocked edit, and a save that was refused.
+        checkpoint_in(&profile, &path, "blocked", "").unwrap();
+        publish(&profile, &path, "refused", || {
+            Err(io::ErrorKind::Other.into())
+        })
+        .unwrap_err();
+        assert!(!cut_off());
+
+        staged("newer");
+        assert!(cut_off());
+        assert!(!cut_off());
+        // The text is in the note or in a saved version already.
+        for text in ["old", "saved"] {
+            staged(text);
+            assert!(!cut_off(), "{text}");
+        }
+        // The note was saved after it, and what is said once stays said.
+        staged("older");
+        age(-1);
+        assert!(!cut_off());
+        age(1);
+        assert!(!cut_off());
+        let texts = drafts_in(&profile, &path)
+            .iter()
+            .map(|(_, draft)| fs::read_to_string(draft).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            texts,
+            ["older", "saved", "old", "newer", "refused", "blocked"]
         );
     }
 

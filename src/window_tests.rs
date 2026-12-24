@@ -56,7 +56,10 @@ impl Open {
     }
 
     fn with(root: &Path, note: &str, cx: &mut TestAppContext) -> Self {
-        let record = open_note(root, note, cx);
+        Self::of(open_note(root, note, cx), cx)
+    }
+
+    fn of(record: WindowRecord, cx: &mut TestAppContext) -> Self {
         let workspace = record.workspace.upgrade().unwrap();
         let doc = workspace.read_with(cx, |ws, _| ws.active_doc().unwrap().clone());
         Self {
@@ -2465,6 +2468,196 @@ fn a_link_says_what_it_saved_in_the_open_note(cx: &mut TestAppContext) {
             .map(|toast| toast.message().to_string())
     });
     assert_eq!(message.as_deref(), Some("Saved Note.md"));
+}
+
+/// Give the running app what is typed after `rista`. Its window is not drawn in
+/// between, as when it is minimised.
+fn rista(
+    command: &str,
+    root: &Path,
+    args: &[&str],
+    cx: &mut TestAppContext,
+) -> Result<(), crate::cli::CliError> {
+    let mut typed = vec![command.into(), root.as_os_str().to_owned()];
+    typed.extend(args.iter().map(std::ffi::OsString::from));
+    let crate::cli::Startup::Headless(request) = crate::cli::parse_argv(typed).unwrap() else {
+        panic!("{command} opens a window");
+    };
+    cx.update(|cx| crate::windows::execute_cli_write(request, cx))
+        .map(|_| ())
+}
+
+#[gpui_kit::test]
+fn a_command_line_append_reads_what_another_program_wrote_first(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("One line.\n");
+    let note = root.join("Note.md");
+    let saved = || std::fs::read_to_string(&note).unwrap();
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    std::fs::write(&note, "Theirs.\n").unwrap();
+    rista("append", &root, &["Note.md", "Mine.\n"], cx).unwrap();
+    assert_eq!(saved(), "Theirs.\nMine.\n");
+    assert_eq!(open.text(cx), saved());
+
+    // Also when the file has the same size and time as before.
+    let before = std::fs::metadata(&note).unwrap();
+    let same = saved().replace("Theirs", "Others");
+    std::fs::write(&note, &same).unwrap();
+    let file = std::fs::File::options().write(true).open(&note).unwrap();
+    file.set_modified(before.modified().unwrap()).unwrap();
+    let after = std::fs::metadata(&note).unwrap();
+    assert_eq!(
+        (after.len(), after.modified().unwrap()),
+        (before.len(), before.modified().unwrap())
+    );
+    rista("append", &root, &["Note.md", "Yes.\n"], cx).unwrap();
+    assert_eq!(saved(), same + "Yes.\n");
+
+    // A link does the same.
+    std::fs::write(&note, "Theirs again.\n").unwrap();
+    ask_to_append(&open, &note, "More.\n", cx);
+    let mut drawn = VisualTestContext::from_window(open.record.window, cx);
+    let confirm = drawn.debug_bounds("confirm-cli-write").unwrap();
+    drawn.simulate_click(confirm.center(), Default::default());
+    drawn.run_until_parked();
+    assert_eq!(saved(), "Theirs again.\nMore.\n");
+
+    // So does a command that changes the file itself.
+    std::fs::write(&note, "- [ ] Water the roses\n").unwrap();
+    let tasks = crate::cli::Command::Tasks {
+        vault: root.clone(),
+        filter: String::new(),
+    };
+    let listed = crate::cli::run_read_only(&tasks, false).unwrap();
+    let revision = listed[0].rsplit_once('[').unwrap().1.trim_end_matches(']');
+    let done = ["Note.md", "1", "complete", "--expect", revision];
+    rista("task", &root, &done, cx).unwrap();
+    assert!(saved().starts_with("- [x] Water the roses"), "{}", saved());
+    assert_eq!(open.text(cx), saved());
+}
+
+#[gpui_kit::test]
+fn a_command_line_append_says_why_it_cannot(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("One line.\n");
+    let note = root.join("Note.md");
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    open.type_text("Mine. ", cx);
+    let mine = open.text(cx);
+    let mut refused = |reason: &str| {
+        let error = rista("append", &root, &["Note.md", "More.\n"], cx).unwrap_err();
+        assert!(error.english.contains(reason), "{}", error.english);
+    };
+    refused("unsaved");
+    std::fs::write(&note, "Theirs.\n").unwrap();
+    refused("changed on disk");
+    refused("changed on disk");
+    // Neither text is lost, and the note asks which one to keep.
+    assert_eq!(std::fs::read_to_string(&note).unwrap(), "Theirs.\n");
+    assert_eq!(open.text(cx), mine);
+    open.doc.read_with(cx, |doc, _| {
+        assert_eq!(doc.file_state, Some(crate::external_file::State::Conflict))
+    });
+}
+
+/// The draft that is left when the app is stopped while it saves `text`.
+fn cut_off_save(note: &Path, text: &str) {
+    let mut staged = None;
+    let profile = crate::settings::config_dir();
+    crate::external_file::publish(&profile, note, text, || {
+        staged = crate::external_file::drafts(note).into_iter().next();
+        Ok(())
+    })
+    .unwrap();
+    std::fs::write(staged.expect("a draft is staged").1, text).unwrap();
+}
+
+#[gpui_kit::test]
+fn a_draft_from_a_save_that_was_cut_off_is_offered_once(cx: &mut TestAppContext) {
+    use crate::settings::Language;
+    for (language, said) in [
+        (Language::English, "A newer draft of Note.md was kept."),
+        (
+            Language::Norwegian,
+            "Et nyere utkast av Note.md er tatt vare på.",
+        ),
+    ] {
+        let (_folder, root) = vault("Old.\n");
+        let settings = Settings {
+            language,
+            ..Default::default()
+        };
+        start(&settings, cx);
+        cut_off_save(&root.join("Note.md"), "Newer.\n");
+        let open = Open::new(&root, cx);
+        assert_eq!(open.text(cx), "Old.\n");
+        assert_eq!(message(&open, cx).as_deref(), Some(said));
+        // It waits while the person writes, and leads to the draft.
+        open.type_text("More. ", cx);
+        assert_eq!(message(&open, cx).as_deref(), Some(said));
+        let mut drawn = VisualTestContext::from_window(open.record.window, cx);
+        let action = drawn.debug_bounds("status-action").unwrap();
+        drawn.simulate_click(action.center(), Default::default());
+        drawn.run_until_parked();
+        let dialog = open.update(cx, |_, window, cx| window.has_active_dialog(cx));
+        assert!(dialog, "{said}");
+        assert_eq!(message(&open, cx), None);
+        close(open.record.window, cx);
+
+        let again = Open::new(&root, cx);
+        assert_eq!(message(&again, cx), None);
+        close(again.record.window, cx);
+    }
+}
+
+/// At the start one saved note is missing, and another file will not open.
+#[gpui_kit::test]
+fn a_problem_does_not_take_the_offer_of_a_draft_away(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Old.\n");
+    let path = |name: &str| root.join(name).to_string_lossy().into_owned();
+    std::fs::write(root.join("Second.md"), "Text.\n").unwrap();
+    let mut settings = Settings::default();
+    let mut session = WindowSession::from_settings(3, &settings);
+    session.last_vault = Some(root.clone());
+    session.open_tabs = vec![path("Note.md"), path("Third.md"), path("Second.md")];
+    session.active_tab = Some(path("Second.md"));
+    settings.active_window_id = Some(3);
+    settings.window_sessions = vec![session];
+    start(&settings, cx);
+    cut_off_save(&root.join("Note.md"), "Newer.\n");
+    let second = vec![root.join("Second.md")];
+    cx.update(|cx| crate::windows::open_paths_checked(second, cx))
+        .unwrap();
+    cx.run_until_parked();
+    let open = Open::of(
+        cx.read(|cx| {
+            let manager = cx.global::<crate::windows::WindowManager>();
+            manager.records[0].clone()
+        }),
+        cx,
+    );
+    let said = |cx: &mut TestAppContext| message(&open, cx).unwrap_or_default();
+    assert!(said(cx).contains("its file is missing"), "{}", said(cx));
+    open.update(cx, |ws, _, _| ws.put_note_away());
+    let offer = "A newer draft of Note.md was kept.";
+    assert_eq!(said(cx), offer);
+    open.update(cx, |ws, _, cx| ws.note_problem("Could not open", cx));
+    assert_eq!(said(cx), "Could not open");
+    open.update(cx, |ws, _, _| ws.put_note_away());
+    assert_eq!(said(cx), offer);
+    open.update(cx, |ws, _, _| ws.put_note_away());
+    assert_eq!(message(&open, cx), None);
+}
+
+#[gpui_kit::test]
+fn opening_page_history_answers_the_offer_of_a_draft(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Old.\n");
+    start(&Settings::default(), cx);
+    cut_off_save(&root.join("Note.md"), "Newer.\n");
+    let open = Open::new(&root, cx);
+    assert!(message(&open, cx).is_some());
+    open.update(cx, |ws, window, cx| ws.show_history(window, cx));
+    assert_eq!(message(&open, cx), None);
 }
 
 /// What a window says in its card.

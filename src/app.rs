@@ -2753,6 +2753,7 @@ impl Workspace {
                 result.dirty,
                 result.conflict,
                 result.editor.read(cx).value().as_bytes(),
+                result.composer_disk_baseline().as_deref(),
                 &disk,
             )?;
         }
@@ -2955,8 +2956,10 @@ impl Workspace {
         for tab in &self.docs {
             if same_canonical_path(&tab.entity.read(cx).path, destination) {
                 // The note finds the caret's place in the new text itself.
-                tab.entity
-                    .update(cx, |document, cx| document.check_external(window, cx));
+                tab.entity.update(cx, |document, cx| {
+                    document.invalidate_disk_stamp();
+                    document.check_external(window, cx);
+                });
             }
         }
     }
@@ -3838,6 +3841,7 @@ impl Workspace {
         self.recent.truncate(12);
         self.record_nav(&path);
         self.attach_document(initial, preview, window, cx);
+        self.offer_draft(path, cx);
     }
 
     fn attach_document(
@@ -9762,6 +9766,7 @@ impl Workspace {
             ),
         };
         self.note_offer(
+            None,
             message,
             label,
             |this, window, cx| this.open_care(Some(vault_care::Part::Compatibility), window, cx),
@@ -11095,6 +11100,7 @@ impl Workspace {
             return;
         }
         let path = doc.read(cx).path.clone();
+        self.offer_answered(Some(&path));
         let root = doc.read(cx).vault_root.clone();
         let language = self.settings.language;
         let view = cx.new(|_| history_view::HistoryView::new(doc, root, path, language));

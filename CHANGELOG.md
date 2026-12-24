@@ -8,6 +8,11 @@
 - **Compare changes**, **Page history** and the agent's changes show only the lines that differ. Before, every line between two changes was shown as removed and added. With more than about 2,800 removed and added lines, everything from the first change to the last is still shown.
 - Fixed: **⌘+** and **⌘−** on a board moved the cards you were looking at out of view. The middle of the board's pane now stays where it is. A pinch still zooms around the pointer.
 - Fixed: on a board that was zoomed out, the labels of the edges covered the borders and the first letters of the cards. A label with no room between its two cards is left out until you zoom in. At 400%, the closest zoom, every label shows. The label of a selected edge stays.
+- Fixed: when two computers shared a vault with its hidden `.rista` folder and both deleted files while apart, some were missing from **Deleted files**. Every file in the trash is listed and can be restored. One whose folder is not known goes to the top of the vault.
+- Fixed: **Page history** left out a version when two computers had saved the note in the same second.
+- Fixed: `rista append` and `rista:` links could not write to an open note that another program had changed while Rísta was minimised or covered, and said that it had unsaved edits. The note is read again first. If it does have unsaved edits, the message says that it also changed on disk.
+- When Rísta was stopped in the middle of a save, the note has its older text at the next start. A message now says that a newer draft was kept, and opens **Page history**, where it is.
+- A save that was cut off left a hidden file beside the note. When you open a vault, Rísta removes such files that are more than a day old.
 
 ## v0.8.0 — 2026-12-24
 

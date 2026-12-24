@@ -222,7 +222,7 @@ impl Vault {
         self.explorer_query.clear();
         self.explorer_filter = Default::default();
         self.root = Some(root);
-        self.refresh_tree(cx);
+        crate::note_composer::remove_leftovers(&self.refresh_tree(cx));
         self.start_watcher(cx);
         cx.emit(VaultEvent::Files { changed: None });
         cx.notify();
@@ -251,9 +251,10 @@ impl Vault {
         cx.notify();
     }
 
-    fn refresh_tree(&mut self, cx: &mut Context<Self>) {
+    /// Gives the temporary files of saves it came past.
+    fn refresh_tree(&mut self, cx: &mut Context<Self>) -> Vec<PathBuf> {
         let Some(root) = self.root.clone() else {
-            return;
+            return Vec::new();
         };
         self.all_items = build_items(
             &root,
@@ -277,6 +278,7 @@ impl Vault {
             attachments,
             identities,
             pending,
+            leftovers,
             ..
         } = collect_files(&root, &self.ignore_filters);
         self.identities = identities;
@@ -347,6 +349,7 @@ impl Vault {
         *self.images.borrow_mut() = images;
         *self.attachments.borrow_mut() = attachments;
         cx.notify();
+        leftovers
     }
 
     /// Public refresh — called after our own writes so the index stays warm.
@@ -1622,6 +1625,81 @@ mod content_index_tests {
         (SystemTime::UNIX_EPOCH, 0)
     }
 
+    #[gpui_kit::test]
+    fn an_opened_vault_loses_what_old_saves_left(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::AppContext as _;
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("Trips")).unwrap();
+        std::fs::create_dir_all(root.join(".rista/composer/7-1")).unwrap();
+        let write = |name: &str, hours: u64| {
+            let file = std::fs::File::create(root.join(name)).unwrap();
+            let age = std::time::Duration::from_secs(hours * 60 * 60);
+            file.set_modified(SystemTime::now() - age).unwrap();
+        };
+        let left = [
+            ".Note.md.rista-compose-36667-1798119098123456789-0.tmp",
+            "Trips/.Å (2).canvas.rista-compose-1-2-15.tmp",
+        ];
+        let kept = [
+            // Another device can be writing this one.
+            (
+                "Trips/.Note.md.rista-compose-36667-1798119098123456789-0.tmp",
+                23,
+            ),
+            // None of these is a name that a save gives.
+            ("Note.md.rista-compose-1-2-3.tmp", 48),
+            (".Note.md.rista-compose-1-2.tmp", 48),
+            (".Note.md.rista-compose-1-2-3-4.tmp", 48),
+            (".Note.md.rista-compose-1-2-x.tmp", 48),
+            (".Note.md.rista-compose-1-2-3.md", 48),
+            (".rista-compose-1-2-3.tmp", 48),
+            // What is in here takes back an operation that was cut off.
+            (".rista/composer/7-1/.a.rista-compose-1-2-3.tmp", 48),
+        ];
+        left.iter().for_each(|name| write(name, 25));
+        kept.iter().for_each(|(name, hours)| write(name, *hours));
+        let folder = ".Folder.rista-compose-1-2-3.tmp";
+        std::fs::create_dir(root.join(folder)).unwrap();
+        #[cfg(unix)]
+        let elsewhere = {
+            let elsewhere = tempfile::tempdir().unwrap();
+            let name = elsewhere.path().join(left[0]);
+            let file = std::fs::File::create(&name).unwrap();
+            file.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+            std::os::unix::fs::symlink(elsewhere.path(), root.join("Linked")).unwrap();
+            let link = root.join(".L.rista-compose-1-2-3.tmp");
+            std::os::unix::fs::symlink(&name, &link).unwrap();
+            // As old as the file it leads to.
+            let link = std::ffi::CString::new(link.to_str().unwrap()).unwrap();
+            let long_ago = [libc::timeval {
+                tv_sec: 0,
+                tv_usec: 0,
+            }; 2];
+            // SAFETY: the terminated path and both times live through this call.
+            assert_eq!(
+                unsafe { libc::lutimes(link.as_ptr(), long_ago.as_ptr()) },
+                0
+            );
+            (elsewhere, name)
+        };
+
+        let vault = cx.new(Vault::new);
+        vault.update(cx, |vault, cx| vault.open(root.clone(), Vec::new(), cx));
+        for name in left {
+            assert!(!root.join(name).exists(), "{name}");
+        }
+        for (name, _) in kept {
+            assert!(root.join(name).exists(), "{name}");
+        }
+        assert!(root.join(folder).is_dir());
+        #[cfg(unix)]
+        {
+            assert!(elsewhere.1.exists());
+            assert!(root.join(".L.rista-compose-1-2-3.tmp").is_symlink());
+        }
+    }
+
     /// The files a test writes must not reach the app at a time of their own.
     #[gpui_kit::test]
     fn a_vault_in_a_test_watches_no_files(cx: &mut gpui_kit::TestAppContext) {
@@ -2436,6 +2514,8 @@ struct FileIndex {
     images: std::collections::HashMap<String, PathBuf>,
     attachments: std::collections::HashMap<String, PathBuf>,
     attachment_paths: Vec<PathBuf>,
+    /// The temporary files of saves, which are hidden.
+    leftovers: Vec<PathBuf>,
     incomplete: bool,
 }
 
@@ -2467,6 +2547,15 @@ fn collect_files(root: &Path, ignore_filters: &IgnoreFilters) -> FileIndex {
                     files.incomplete = true;
                     files.pending.push(logical);
                 }
+                continue;
+            }
+            if kind.is_file()
+                && path
+                    .file_name()
+                    .and_then(std::ffi::OsStr::to_str)
+                    .is_some_and(crate::note_composer::is_temporary)
+            {
+                files.leftovers.push(path);
                 continue;
             }
             if kind.is_symlink() || should_skip(&entry) || ignore_filters.matches(root, &path) {

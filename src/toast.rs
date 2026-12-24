@@ -8,6 +8,7 @@
 //! answered or closed.
 
 use std::mem::take;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -55,6 +56,8 @@ pub(crate) struct Toast {
     action: Option<(SharedString, Run)>,
     /// The notes that wait to be saved. The card leaves once they all are.
     paused: Vec<EntityId>,
+    /// The note an offer is about. One without is about the vault.
+    about: Option<PathBuf>,
     /// Shown in the workspace with its window in front.
     seen: bool,
 }
@@ -71,6 +74,7 @@ impl Toast {
             weight: Weight::Plain,
             action: None,
             paused: Vec::new(),
+            about: None,
             seen: false,
         }
     }
@@ -78,6 +82,10 @@ impl Toast {
     #[cfg(test)]
     pub(super) fn message(&self) -> &str {
         &self.message
+    }
+
+    fn offers(&self, about: Option<&Path>) -> bool {
+        self.tone == Tone::Offer && self.about.as_deref() == about
     }
 
     /// Whether the card waits to be put away instead of leaving by itself.
@@ -116,11 +124,12 @@ impl Toast {
 
 /// The cards to bring back when the `new` one leaves, the latest last. A note
 /// or an offer that covers an open problem keeps it. A new problem takes the
-/// place of the older ones, except those that say more.
+/// place of the older ones, except those that say more. An offer is made once,
+/// so it waits under a problem too.
 fn held(before: Option<Toast>, mut held: Vec<Toast>, new: &Toast) -> Vec<Toast> {
     held.extend(before.filter(Toast::stays));
     if new.tone == Tone::Problem {
-        held.retain(|toast| toast.outlasts(new));
+        held.retain(|toast| toast.tone == Tone::Offer || toast.outlasts(new));
     }
     held
 }
@@ -140,8 +149,12 @@ fn without(
     (shown, held)
 }
 
-fn without_offer(shown: Option<Toast>, held: Vec<Toast>) -> (Option<Toast>, Vec<Toast>) {
-    without(shown, held, |toast| toast.tone == Tone::Offer)
+fn without_offer(
+    shown: Option<Toast>,
+    held: Vec<Toast>,
+    about: Option<&Path>,
+) -> (Option<Toast>, Vec<Toast>) {
+    without(shown, held, |toast| toast.offers(about))
 }
 
 impl Workspace {
@@ -227,16 +240,19 @@ impl Workspace {
         self.show_toast(toast, cx);
     }
 
-    /// Offer something the app found by itself. The card waits to be answered
-    /// or closed, also while the person writes.
+    /// Offer something the app found by itself, in the note `about` or in the
+    /// vault. The card waits to be answered or closed, also while the person
+    /// writes.
     pub(crate) fn note_offer(
         &mut self,
+        about: Option<PathBuf>,
         message: impl Into<SharedString>,
         label: impl Into<SharedString>,
         run: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
         let mut toast = Toast::new(message, Tone::Offer);
+        toast.about = about;
         toast.action = Some((label.into(), Rc::new(run)));
         self.show_toast(toast, cx);
     }
@@ -285,18 +301,18 @@ impl Workspace {
 
     /// What an offer pointed to has been opened another way, so the offer is
     /// answered: it leaves, also from under a note that covers it.
-    pub(super) fn offer_answered(&mut self) {
+    pub(super) fn offer_answered(&mut self, about: Option<&Path>) {
         // The card that returns must not meet an older timer. A note that
         // covers the offer keeps its own.
         if self
             .status_note
             .as_ref()
-            .is_some_and(|toast| toast.tone == Tone::Offer)
+            .is_some_and(|toast| toast.offers(about))
         {
             self.status_epoch += 1;
         }
         (self.status_note, self.status_held) =
-            without_offer(self.status_note.take(), take(&mut self.status_held));
+            without_offer(self.status_note.take(), take(&mut self.status_held), about);
     }
 
     /// Nothing said so far concerns what is open now.
@@ -397,6 +413,7 @@ impl Workspace {
                             Button::new("status-action")
                                 .ghost()
                                 .small()
+                                .debug_selector(|| "status-action".into())
                                 .label(label)
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
@@ -424,6 +441,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::{held, without_offer, Toast, Tone, Weight, ACTION_TIME};
+    use std::path::Path;
     use std::rc::Rc;
 
     fn texts(held: &[Toast]) -> Vec<&str> {
@@ -486,6 +504,9 @@ mod tests {
         assert_eq!(texts(&kept), ["Could not save"]);
         let kept = held(Some(offer), kept, &Toast::new("Copied", Tone::Note));
         assert_eq!(texts(&kept), ["Could not save", "Settings found"]);
+        // A new problem takes the place of the old one, and not of the offer.
+        let kept = held(None, kept, &Toast::new("Could not open", Tone::Problem));
+        assert_eq!(texts(&kept), ["Settings found"]);
     }
 
     #[test]
@@ -495,17 +516,25 @@ mod tests {
         let problem = || Some(Toast::new("Could not save", Tone::Problem));
         let said = |toast: &Option<Toast>| toast.as_ref().map(|toast| toast.message.to_string());
         // On top of a problem: the problem comes back.
-        let (shown, held) = without_offer(offer(), problem().into_iter().collect());
+        let (shown, held) = without_offer(offer(), problem().into_iter().collect(), None);
         assert_eq!(said(&shown).as_deref(), Some("Could not save"));
         assert!(held.is_empty());
         // Under a note: the note stays, and nothing returns after it.
-        let (shown, held) = without_offer(note(), offer().into_iter().collect());
+        let (shown, held) = without_offer(note(), offer().into_iter().collect(), None);
         assert_eq!(said(&shown).as_deref(), Some("Saved"));
         assert!(held.is_empty());
         // With no offer, both cards are as they were.
-        let (shown, held) = without_offer(note(), problem().into_iter().collect());
+        let (shown, held) = without_offer(note(), problem().into_iter().collect(), None);
         assert_eq!(said(&shown).as_deref(), Some("Saved"));
         assert_eq!(texts(&held), ["Could not save"]);
+        // One about a note waits when the one about the vault is answered.
+        let mut draft = Toast::new("Draft kept", Tone::Offer);
+        draft.about = Some("Note.md".into());
+        let (shown, held) = without_offer(offer(), vec![draft], None);
+        assert_eq!(said(&shown).as_deref(), Some("Draft kept"));
+        assert!(without_offer(shown, held, Some(Path::new("Note.md")))
+            .0
+            .is_none());
     }
 
     #[test]
