@@ -150,7 +150,7 @@ templates or daily folder rules. Share accepts one link or one text selection.
 ## Privacy and compliance answers
 
 The account owner makes the declarations. These answers come from the source at
-version 0.7.0. The static checks look for the listed APIs by name and fail when
+version 0.8.0. The static checks look for the listed APIs by name and fail when
 one appears. They don't replace reading the code before a release.
 
 | Question | Answer |

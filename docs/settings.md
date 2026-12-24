@@ -166,8 +166,8 @@ back on. Your pins and custom shortcuts are preserved.
 ## Find a keyboard shortcut
 
 Search for the command name, its identifier or its current shortcut.
-For example, if you assigned `cmd-alt-9` to **Search project**, try that
-key combination as text, `open_project_search` or `Søk i prosjektet`.
+For example, if you assigned `cmd-alt-9` to **Search vault contents**, try that
+key combination as text, `open_project_search` or `Søk i hvelvets innhold`.
 In the palette, choose the **Keyboard shortcuts** result to edit the
 binding. Choosing the command itself runs it.
 
