@@ -3,10 +3,12 @@
 The download for Apple Silicon Macs is the packaged baseline. Linux and
 Windows packages are **experimental and unsigned**, without automatic
 updates. Use a disposable desktop account, a local filesystem with hard
-links, and a copy of your vault. No release up to v0.7.0 includes them. A
-release that does names each package in its notes.
+links, and a copy of your vault.
+[v0.8.0](https://github.com/henrikogaard/rista/releases/tag/v0.8.0) is the
+first release with them. A release that has them names each package in its
+notes.
 
-- [Automated checks](#automated-checks), the [desktop check](#desktop-check-on-22-december-2026) and the [earlier records](#native-check-on-13-december-2026)
+- [Automated checks](#automated-checks), the [check of 0.8.0](#check-of-the-080-packages-on-24-december-2026) and the [earlier records](#desktop-check-on-22-december-2026)
 - [Stage a package](#stage-a-package), then [install, update or remove it](#install-update-or-remove)
 - [Build on the target machine](#build-on-the-target-machine)
 - [Check the installed app](#check-the-installed-app) and [platform differences](#platform-differences)
@@ -15,10 +17,10 @@ release that does names each package in its notes.
 | Configuration | Evidence | Still to verify |
 | --- | --- | --- |
 | Apple Silicon macOS | The bundle declares macOS 13 as its minimum. [Earlier rendered checks](rendered-checks.md#screenshot-record) used macOS 27.0 and development revision `c9c762a`. | Other OS versions and regression checks for this change |
-| Ubuntu 24.04.5 x86_64, XFCE X11, software rendering | [Check of the package from main](#check-of-the-packages-from-main) at `e564dcc`: install, use, Norwegian input, conflicts, links, 125% and 150% scale, installing over itself and removal. | A package with the fixes from that check, a graphics card, Orca |
+| Ubuntu 24.04.5 x86_64, XFCE X11, software rendering | [Check of 0.8.0](#check-of-the-080-packages-on-24-december-2026) at `c5fc3c9`: install, update from 0.7.0, use, Norwegian input, conflicts, links, 125% scale and removal. 150% scale was looked at in [the package before it](#check-of-the-packages-from-main). | A graphics card, Orca |
 | Ubuntu 24.04.5 x86_64, GNOME X11, Mesa lavapipe | [Earlier Linux report at `20c3b02`](https://github.com/henrikogaard/rista/issues/329#issuecomment-6203148076) covers launch, desktop entry, Ctrl shortcuts, notes, boards and preview. | The current package |
 | Debian 12 x86_64 and ARM64 | The same report records builds, clippy and 356 tests. | Current package and interactive checks on each architecture |
-| Windows 11 LTSC x64, build 26100, software rendering | [Check of the package from main](#check-of-the-packages-from-main) at `e564dcc`: install, use, Norwegian input, conflicts, links, file handlers, 125% scale, installing over itself and removal. [Check after the fixes](#windows-after-the-fixes) at `c3c9388`. | A graphics card, 150% scale, Narrator, the unknown publisher warning |
+| Windows 11 LTSC x64, build 26100, software rendering | [Check of 0.8.0](#check-of-the-080-packages-on-24-december-2026) at `c5fc3c9`: install, update from 0.7.0, use, Norwegian input, conflicts, links, file handlers, 125% scale, the unknown publisher warning and removal. The check was shorter than on Ubuntu. The fixes from the check before it were seen [at `c3c9388`](#windows-after-the-fixes). | A graphics card, 150% scale, Narrator |
 
 Wayland, high DPI, Windows on ARM, network shares and other distributions
 remain unqualified. A headless CI result alone cannot verify a desktop.
@@ -77,6 +79,103 @@ On Windows use Git Bash, `python` and `target/release/rista.exe`, and add
 `python scripts/native.py runtime target/release/rista.exe`. Clone with
 `git clone -c core.autocrlf=false`, because tests compare fixtures byte for
 byte.
+
+## Check of the 0.8.0 packages on 24 December 2026
+
+The packages from [release run 51554665471](https://github.com/henrikogaard/rista/actions/runs/51554665471),
+built from [`c5fc3c9`](https://github.com/henrikogaard/rista/commit/c5fc3c9bd51f5dd8c4ca7417e284a223c99bb5b3),
+were installed, used and removed on the two desktops of the
+[earlier checks](#desktop-check-on-22-december-2026). They are the files in the
+[v0.8.0 release](https://github.com/henrikogaard/rista/releases/tag/v0.8.0),
+with the same SHA-256.
+
+| Desktop | SHA-256 of the package | SHA-256 of the installed executable |
+| --- | --- | --- |
+| Ubuntu 24.04.5, XFCE, X11, Mesa software rendering | `08f8f75c7dbd1415ff840221078a83800084f7c927a761840925e9023e46391c` | `85216b49a442310fefc4e39a978a5846ed90de78af951559ddbf7067403b8a94` |
+| Windows 11 LTSC, build 26100, Direct3D 11 in software | `a9a47c9f83bf896f1ae5c24ba11da5a7702ad03ea5e3193d524c069781abf747` | `2a5dd4749a99f3cd5ecad0b0da9d509c3e16c4fb7d1fbbee0f17e3e4ca5b5257` |
+
+**Passed on both:**
+
+- Updating from 0.7.0, the package [from main](#check-of-the-packages-from-main).
+  The tabs, the window's size and the settings came back. 161 files of settings,
+  history and notes were unchanged by SHA-256. Installing 0.8.0 over itself
+  changed none either. Removing it left 465 files on Ubuntu and 203 on Windows
+  unchanged.
+- Typing with a Norwegian layout, table and database cells, and quitting right
+  after typing.
+- Notes, table rows and database cells that another program changed. Its text
+  was never written over, and quitting at once was refused. What you typed in a
+  table cell can still be lost, as described [below](#text-in-a-table-cell).
+- Notes opened from the file manager, and `rista:` links with Rísta closed and
+  from a browser.
+- 125% scale. What was opened was sharp and whole.
+
+**Passed on Ubuntu**, which had not seen them: the fixes in the list from the
+[check before it](#check-of-the-packages-from-main), apart from the toolbar of a
+database, which was not looked at in a narrow pane. Windows saw them
+[at `c3c9388`](#windows-after-the-fixes), and most of them were not tried again
+there in 0.8.0.
+
+**Failed, and fixed after this check.** The 0.8.0 packages don't have these
+fixes:
+
+- With **Interface size** 16 in a low Settings window on Ubuntu, the buttons at
+  the bottom of the theme editor were cut off. In the smallest window they were
+  out of sight, and at the normal size they were cut in half there. Tab doesn't
+  bring them into view, so scroll down with the wheel to reach them.
+- The message that a note couldn't be saved before quitting didn't name the
+  note, and stayed after the conflict was solved.
+- Starting while the vault's folder was missing gave a message about the file
+  of one tab, and none about the folder.
+- **Compare changes** showed every line between two changes as removed and
+  added.
+
+**Seen, and left as they are:**
+
+- What you type in a table cell [can be lost](#text-in-a-table-cell).
+- On Ubuntu the background of inline code covers only the lower part of the
+  letters, in Preview and in table cells in Live.
+- On X11 the dimming behind a dialog also covers a strip outside the window. In
+  XFCE's panel, two windows in one button are called `no.ogard.rista`. On a
+  screen 800 pixels high the buttons of the system's file dialogs are below the
+  edge.
+- In Source and Split, the Markdown signs on the lines you are not in are faint.
+  In Live, an opened callout has a darker patch behind its text, and an opened
+  title moves about 10 pixels.
+- A message about a cell that wasn't saved stays over other notes until you
+  close it.
+- On Windows the uninstaller leaves a folder of 4.4 MB in `%TEMP%`, Inno Setup's
+  copy of itself. The next uninstaller took the old one away.
+
+### Text in a table cell
+
+If another program changes the row of a table cell you are writing in, the cell
+closes and what you typed is not saved. It is only in a message, so copy it from
+there before you close the message, switch vault or quit. Rísta doesn't ask
+before the tab closes, because the note itself is saved. The other program's
+text is intact. 0.7.0 does the same.
+
+### What Windows says about the publisher
+
+The installer was opened from Explorer with the mark of a file from the
+internet. Windows showed this, word for word:
+
+> **Windows protected your PC**
+>
+> Microsoft Defender SmartScreen prevented an unrecognized app from starting.
+> Running this app might put your PC at risk.
+
+Below it were the link **More info** and the button **Don’t run**. **More info**
+added “App: rista-0.8.0-windows-x64.exe”, “Publisher: Unknown publisher” and the
+button **Run anyway**. Neither button was pressed. Rísta was installed from a
+file without the mark.
+
+### Not checked on either desktop
+
+GNOME, Wayland, a graphics card, Orca, Narrator, the toolbar of a database in a
+narrow pane, and Windows at 150% or more, which it doesn't offer on a screen of
+1280 × 800. On Ubuntu, **Choose…** in the import dialog was not tried again once
+a file chooser was installed.
 
 ## Desktop check on 22 December 2026
 
@@ -220,14 +319,10 @@ itself and removing it left 366 files unchanged by SHA-256.
 **Not checked:** the toolbar of a database in a narrow pane, and pasting LF
 lines at several insertion points in a CRLF note.
 
-**Ubuntu has not seen the fixes yet.** The host of the test desktop stopped
-answering before that part began.
-
-### Not checked on either desktop
-
-GNOME, Wayland, a graphics card, Orca, Narrator, Windows at 150% or more, the
-warning for an unknown publisher, links from a browser, and an update between
-two different versions.
+Ubuntu was not part of this check, because the host of that desktop stopped
+answering. The fixes were seen there in
+[0.8.0](#check-of-the-080-packages-on-24-december-2026), apart from the toolbar
+of a database.
 
 ## Native check on 13 December 2026
 
@@ -312,6 +407,9 @@ settings are separate from the app, and installing or removing leaves them.
 Settings are in `~/.config/rista` on Linux and
 `%APPDATA%\ogard\rista\config` on Windows.
 
+If a sync service or another program can change your notes while you write, know
+that [text in a table cell](#text-in-a-table-cell) can be lost.
+
 A checksum shows that a file is the one that was checked. It doesn't show
 who made it, and these packages have no signature that does. For a package
 from a release, compare it with the checksum file beside it. The names below
@@ -336,9 +434,9 @@ if ((Get-FileHash rista-X.Y.Z-windows-x64.exe).Hash -ne $expected) { throw 'Inst
 ./rista-X.Y.Z-windows-x64.exe
 ```
 
-Windows may warn about an unknown publisher, because the installer is
-unsigned. It installs for your user only and needs no separate Visual C++
-runtime. Run a newer installer to update. Remove Rísta under **Installed
+Windows may [warn about an unknown publisher](#what-windows-says-about-the-publisher),
+because the installer is unsigned. It installs for your user only and needs no
+separate Visual C++ runtime. Run a newer installer to update. Remove Rísta under **Installed
 apps**.
 
 The installer offers to open `rista:` links if no app does so already. The

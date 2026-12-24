@@ -41,10 +41,10 @@ notes from the previous renderer.
 - The [rendered walkthrough](rendered-checks.md) covers a small synthetic
   vault. Large-vault measurements and assistive-technology checks need
   separate evidence for each tested build.
-- Desktop checks for 0.8.0 used development builds on Apple Silicon with macOS 27.
-  macOS 13 is the declared minimum. The [Linux and Windows](native-desktop.md)
-  packages have not been tried with a graphics card or a screen reader, nor on
-  Linux with the latest fixes.
+- On macOS, the desktop checks for 0.8.0 used development builds on Apple Silicon
+  with macOS 27. macOS 13 is the declared minimum. The Linux and Windows packages
+  were used on one desktop each. See
+  [what was not checked](native-desktop.md#not-checked-on-either-desktop) there.
 - Check signing, installation and updates against the actual release
   artifacts under [#330](https://github.com/henrikogaard/rista/issues/330).
   Use the [release checklist](RELEASE-CHECKLIST.md) to record those results.

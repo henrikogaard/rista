@@ -269,5 +269,5 @@ The bundle declares macOS 13 as its minimum. The [rendered checks](rendered-chec
 exercise development builds on Apple Silicon with macOS 27.
 Signed packages and updates have a separate
 [release checklist](RELEASE-CHECKLIST.md). The [Linux and Windows checks](native-desktop.md)
-cover native builds and CLI operations. Current package installation,
-graphical launch and keyboard mappings still need desktop verification.
+cover native builds, CLI operations and the packages on one Ubuntu and one
+Windows desktop, both without a graphics card.

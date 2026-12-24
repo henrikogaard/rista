@@ -186,7 +186,7 @@ with the workspace at 810 and at 1280 points wide.
 
 - [ ] Repeat representative editor, preview, vault, and `.base` cases in both dark and light themes.
 - [ ] Check keyboard focus, common editing input, and assistive-technology labels on macOS.
-- [ ] Verify platform-specific keyboard mappings separately on any Linux or Windows build; those mappings are not currently verified.
+- [ ] Verify platform-specific keyboard mappings separately on any Linux or Windows build. [Linux and Windows](native-desktop.md) says what has been checked so far.
 
 ## Cleanup
 

@@ -31,7 +31,8 @@ hidden files. Without exclusions, recovery data in the vault can travel too.
   cannot establish intent. Retry, or use **Save copy…** with a fresh name
   in a writable folder. Check the unsaved indicator and save after recovery.
 - **Changed on disk** pauses saving. **Compare changes…** shows disk lines
-  with a minus and local lines with a plus. **Keep both** leaves the disk
+  with a minus and local lines with a plus, and `…` where the lines between
+  them are the same. **Keep both** leaves the disk
   version at its original path and switches this tab to a new sibling such
   as `Report (local).md`. Relative attachment paths still work. **Use disk
   version** keeps the draft locally. **Overwrite disk** first preserves the
