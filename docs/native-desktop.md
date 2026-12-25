@@ -511,7 +511,7 @@ for Ubuntu 24.04 with the Mesa Vulkan driver follow. Use the appropriate
 driver for your GPU.
 
 ```sh
-sudo apt install build-essential git python3 cmake clang libclang-dev pkg-config \
+sudo apt install build-essential git python3 cmake pkg-config \
   libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev \
   libssl-dev libzstd-dev libvulkan1 mesa-vulkan-drivers vulkan-tools \
   dpkg-dev desktop-file-utils xdg-utils
