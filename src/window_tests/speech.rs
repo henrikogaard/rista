@@ -686,7 +686,10 @@ fn every_page_tells_which_one_it_is(cx: &mut TestAppContext) {
     let told = |name: &str, cx: &mut TestAppContext| {
         frames(&open, cx);
         let page = reader.focus(cx);
-        assert_eq!((&*page.role, &*page.name), ("Group", name));
+        // The text of a note itself, and the group around anything else.
+        let text = name.starts_with("Forhåndsvisning");
+        let role = if text { "Document" } else { "Group" };
+        assert_eq!((&*page.role, &*page.name), (role, name));
     };
     let show = |file: &str, cx: &mut TestAppContext| {
         open.update(cx, |ws, window, cx| {
@@ -698,7 +701,7 @@ fn every_page_tells_which_one_it_is(cx: &mut TestAppContext) {
         ("Sea.png", "Redigeringsfelt · Sea.png"),
         ("Board.canvas", "Board.canvas"),
         ("Broken.base", "Table"),
-        ("Note.md", "Redigeringsfelt · Note.md"),
+        ("Note.md", "Forhåndsvisning · Note.md"),
     ] {
         show(file, cx);
         told(name, cx);
@@ -713,7 +716,7 @@ fn every_page_tells_which_one_it_is(cx: &mut TestAppContext) {
 
     for (id, name) in [
         ("open_local_graph", "Lokal graf"),
-        ("open_graph", "Redigeringsfelt · Note.md"),
+        ("open_graph", "Forhåndsvisning · Note.md"),
         ("open_graph", "Graf"),
         ("task_agenda", "Oppgaver"),
         ("open_link_health", "Vedlikehold"),

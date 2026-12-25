@@ -184,6 +184,8 @@ pub(crate) fn key(key: Key, window: &mut Window, cx: &mut App) -> bool {
 
 pub(crate) struct CompletionMenu {
     editor: Entity<EditorState>,
+    /// The id of an element around both the editor and this menu.
+    around: &'static str,
     window: AnyWindowHandle,
     rows: Vec<Row>,
     /// How many rows the provider found, shown or not.
@@ -200,7 +202,12 @@ pub(crate) struct CompletionMenu {
 }
 
 impl CompletionMenu {
-    pub(crate) fn new(editor: Entity<EditorState>, window: &Window, cx: &mut App) -> Entity<Self> {
+    pub(crate) fn new(
+        editor: Entity<EditorState>,
+        around: &'static str,
+        window: &Window,
+        cx: &mut App,
+    ) -> Entity<Self> {
         let window = window.window_handle();
         cx.new(|cx| {
             let subscriptions = vec![
@@ -217,6 +224,7 @@ impl CompletionMenu {
             ];
             Self {
                 editor,
+                around,
                 window,
                 rows: Vec::new(),
                 total: 0,
@@ -285,6 +293,9 @@ impl CompletionMenu {
             self.open = false;
             self.rows.clear();
             self.preview = None;
+            // The row the arrows came to goes with them.
+            self.editor
+                .update(cx, |editor, cx| editor.clear_active_row(cx));
             cx.notify();
         }
     }
@@ -302,19 +313,34 @@ impl CompletionMenu {
         match key {
             Key::Up => self.select(
                 self.selected.checked_sub(1).unwrap_or(self.rows.len() - 1),
+                window,
                 cx,
             ),
-            Key::Down => self.select((self.selected + 1) % self.rows.len(), cx),
+            Key::Down => self.select((self.selected + 1) % self.rows.len(), window, cx),
             Key::Confirm => self.confirm(self.selected, window, cx),
             Key::Dismiss => self.close(cx),
         }
         true
     }
 
-    fn select(&mut self, ix: usize, cx: &mut Context<Self>) {
+    /// An arrow chose a row. The editor keeps the keyboard, so a screen reader
+    /// is told of the row only if the editor names it.
+    fn select(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.selected = ix;
         self.scroll.scroll_to_item(ix);
         self.refresh_preview();
+        let row = [
+            ElementId::View(cx.entity_id()),
+            "completion-menu".into(),
+            "completion-rows".into(),
+            ("completion-row", ix).into(),
+        ];
+        self.editor.update(cx, |editor, cx| {
+            // The rows are drawn only at a caret that has a place.
+            if editor.cursor_layout().is_some() {
+                editor.set_active_row(self.around, row, window, cx);
+            }
+        });
         cx.notify();
     }
 

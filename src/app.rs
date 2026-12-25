@@ -504,6 +504,8 @@ pub struct Workspace {
     focus_handle: FocusHandle,
     /// Whether that one has the keyboard, as in Preview and at a picture.
     on_page: bool,
+    /// Whether it is at the text of the note in front, see [`Self::at_text`].
+    on_text: bool,
     /// Has the keyboard after [`Self::rest_keyboard`].
     resting: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -2335,6 +2337,7 @@ impl Workspace {
             measured_tab_inset: None,
             focus_handle,
             on_page: false,
+            on_text: false,
             resting: cx.focus_handle(),
             window_theme: theme::Snapshot::capture(&settings, cx),
             settings_baseline: settings.clone(),
@@ -6658,8 +6661,25 @@ impl Workspace {
     /// has it, and Tab goes on from there.
     fn name_page(&self, page: Stateful<Div>, cx: &App) -> Stateful<Div> {
         page.role(Role::Group)
-            .aria_label(self.page_name(cx))
+            .when(!self.on_text, |page| page.aria_label(self.page_name(cx)))
             .track_focus(&self.focus_handle)
+    }
+
+    /// Whether the rendered text of the note in front has the keyboard, and not
+    /// a link or a field in it. It is told as the place of the keyboard then,
+    /// with the name that is on the group around it otherwise: from a group, a
+    /// screen reader has no way into the text.
+    fn at_text(&self, window: &Window, cx: &App) -> bool {
+        let Some(doc) = self.active_doc().filter(|_| self.folder.is_none()) else {
+            return false;
+        };
+        let doc = doc.read(cx);
+        let preview = self.settings.view_mode == ViewMode::Preview
+            && !(doc.is_canvas || doc.is_read_only())
+            && self.page_focus(cx).is_none();
+        self.on_page && preview
+            || doc.preview_focus.is_focused(window)
+            || doc.preview.read(cx).focus_handle().is_focused(window)
     }
 
     fn page_name(&self, cx: &App) -> String {
@@ -14634,14 +14654,16 @@ impl Workspace {
         let preview_group = self.layout.focused();
         let add_property = !has_frontmatter
             && self.settings.properties_visibility != crate::settings::PropertiesVisibility::Hidden;
+        let name = format!(
+            "{} · {}",
+            self.tr("Preview", "Forhåndsvisning"),
+            doc.read(cx).file_name()
+        );
+        let on_text = self.on_text && self.active_doc() == Some(doc);
         v_flex()
             .id("note-preview")
             .role(Role::Group)
-            .aria_label(format!(
-                "{} · {}",
-                self.tr("Preview", "Forhåndsvisning"),
-                doc.read(cx).file_name()
-            ))
+            .when(!on_text, |page| page.aria_label(name.clone()))
             .track_focus(&doc.read(cx).preview_focus)
             .key_context("RistaPreview")
             .on_mouse_down(
@@ -14712,6 +14734,7 @@ impl Workspace {
                             .markdown_extensions(preview::extensions(&folds, Some(&base_ctx), true))
                             .selectable(true)
                             .scrollable(true)
+                            .when(on_text, |text| text.accessible_page(name))
                             .on_link_click({
                                 let view = view.clone();
                                 move |link, _event, window, cx| {
@@ -15833,12 +15856,13 @@ impl Workspace {
     /// capture-phase action listener sees `Paste` before the editor's own
     /// handler (⌘V arrives as the action, not a raw key event — the menu's
     /// key equivalent intercepts it on macOS).
-    fn editor_container(&self, doc: &Entity<Document>, cx: &mut Context<Self>) -> Div {
+    fn editor_container(&self, doc: &Entity<Document>, cx: &mut Context<Self>) -> Stateful<Div> {
         let context_doc = doc.clone();
         let note_style = doc.read(cx).resolved_style.clone();
         let undo_doc = doc.clone();
         let redo_doc = doc.clone();
         div()
+            .id("source-editor")
             .size_full()
             .px_3()
             .py_4()
@@ -16598,6 +16622,7 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.viewport = content_bounds(window).size;
         self.on_page = self.focus_handle.is_focused(window);
+        self.on_text = self.at_text(window, cx);
         self.by_hand = self.by_hand.saturating_sub(1);
         // Also from the menu bar, which no key or click in the window tells of.
         let panes = self.panes();

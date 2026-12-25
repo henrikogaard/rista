@@ -97,7 +97,7 @@ fn in_views(cx: &mut TestAppContext, test: impl Fn(&Open, &str, &mut TestAppCont
 }
 
 /// The note holds `text`, with the caret in front of it and ready to type.
-fn put(open: &Open, text: &str, cx: &mut TestAppContext) -> Entity<EditorState> {
+pub(super) fn put(open: &Open, text: &str, cx: &mut TestAppContext) -> Entity<EditorState> {
     let (view, vim) = open
         .workspace
         .read_with(cx, |ws, _| (ws.settings.view_mode, ws.settings.vim_mode));

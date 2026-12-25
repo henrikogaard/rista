@@ -464,8 +464,12 @@ impl Document {
             state.set_value(content.clone(), window, cx);
             state
         });
-        let completion_menu =
-            crate::completion_menu::CompletionMenu::new(editor.clone(), window, cx);
+        let completion_menu = crate::completion_menu::CompletionMenu::new(
+            editor.clone(),
+            "source-editor",
+            window,
+            cx,
+        );
         *menu_slot.borrow_mut() = Some(completion_menu.downgrade());
         if !is_canvas {
             crate::pairs::follow(&editor, window, cx);

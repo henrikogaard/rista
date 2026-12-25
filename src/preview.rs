@@ -6463,6 +6463,12 @@ fn list_item_body(src: &str, column: usize, task: bool) -> Option<String> {
     Some(body)
 }
 
+/// What a task is called that does not say anything itself.
+pub(crate) fn task_on_line(line: usize, language: crate::settings::Language) -> String {
+    let task = language.text("Task on line", "Oppgave på linje");
+    format!("{task} {line}")
+}
+
 struct TaskListPlugin {
     ctx: Option<PreviewCtx>,
     folds: CalloutFolds,
@@ -6572,7 +6578,17 @@ impl MarkdownPlugin for TaskListPlugin {
                     .when(window.is_a11y_active(), |cb| {
                         // What is under the task is not a part of its name.
                         let text = item.text.read(&item.body, &extensions, cx);
-                        cb.aria_label(text.lines().next().unwrap_or_default().to_owned())
+                        let text = text.lines().next().unwrap_or_default();
+                        let language = self
+                            .ctx
+                            .as_ref()
+                            .map_or_else(Default::default, |ctx| ctx.language);
+                        cb.aria_label(match &ctx {
+                            _ if !text.trim().is_empty() => text.to_owned(),
+                            Some(ctx) => task_on_line(line + ctx.line_offset, language),
+                            // The line in the note is not known here.
+                            None => language.text("Task", "Oppgave").to_owned(),
+                        })
                     });
                     if let Some(ctx) = ctx {
                         let actual_line = line + ctx.line_offset;

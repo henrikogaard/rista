@@ -3,7 +3,7 @@
 //! AccessKit's own text ranges, and so do these tests.
 use super::{draw, in_view, start, type_in_a_table, vault, Board, Open, TABLE};
 use crate::headless::{close, ScreenReader};
-use crate::settings::ViewMode;
+use crate::settings::{Language, Settings, ViewMode};
 use accesskit_consumer::{Node, TextPosition, Tree};
 use gpui_kit::{point, px, Role, TestAppContext};
 use unicode_segmentation::UnicodeSegmentation as _;
@@ -116,16 +116,22 @@ fn all(tree: &Tree) -> Vec<Node<'_>> {
 /// The whole of each text that is not a field.
 fn documents(tree: &Tree) -> Vec<String> {
     let texts = all(tree).into_iter();
-    let texts = texts.filter(|node| node.role() == Role::Document);
+    let texts = texts.filter(|node| node.role() == Role::Document && node.supports_text_ranges());
     texts.map(|node| node.document_range().text()).collect()
 }
 
 /// What the note is heard as, a line at a time, from the group with its name.
+/// While the text has the keyboard, the name is on that and not on the group.
 fn heard(tree: &Tree, name: &str) -> Vec<String> {
-    let pages = all(tree).into_iter();
-    let mut pages =
-        pages.filter(|node| node.role() == Role::Group && node.label().as_deref() == Some(name));
-    let page = pages.next().unwrap_or_else(|| panic!("no page {name}"));
+    let page = all(tree).into_iter().find_map(|node| {
+        let node = Some(node).filter(|node| node.label().as_deref() == Some(name))?;
+        match node.role() {
+            Role::Group => Some(node),
+            Role::Document => node.parent(),
+            _ => None,
+        }
+    });
+    let page = page.unwrap_or_else(|| panic!("no page {name}"));
     let mut inside = vec![];
     nodes(page, &mut inside);
     let mut lines = vec![];
@@ -358,6 +364,136 @@ fn a_task_in_preview_is_called_what_it_says(cx: &mut TestAppContext) {
         boxes.map(|node| node.name).collect::<Vec<_>>()
     });
     assert_eq!(names, ["Buy boat Vega", "done"]);
+}
+
+/// One with nothing in it is called the same in Live, also under properties.
+#[gpui_kit::test]
+fn a_task_that_says_nothing_is_called_after_its_line(cx: &mut TestAppContext) {
+    let note = "---\nstatus: draft\n---\n\n- [ ] <!-- later -->\n- [x] <br>\n\n\
+                > [!note]\n> - [ ] <br>\n";
+    for (language, names) in [
+        (
+            Language::English,
+            ["Task on line 5", "Task on line 6", "Task"],
+        ),
+        (
+            Language::Norwegian,
+            ["Oppgave på linje 5", "Oppgave på linje 6", "Oppgave"],
+        ),
+    ] {
+        for view in [ViewMode::Preview, ViewMode::Live] {
+            let (_folder, root) = folder(note);
+            let settings = Settings {
+                language,
+                ..in_view(view)
+            };
+            start(&settings, cx);
+            let open = Open::new(&root, cx);
+            let reader = ScreenReader::start(open.record.window, cx);
+            let _ = draw(&open, cx);
+            assert_eq!(reader.names(Role::CheckBox, cx), names, "{view:?}");
+            close(open.record.window, cx);
+        }
+    }
+}
+
+/// A screen reader starts at the place of the keyboard, and gets text only of
+/// the text itself. The keyboard stays with the page around it.
+#[gpui_kit::test]
+fn a_note_in_preview_has_the_keyboard_at_its_text(cx: &mut TestAppContext) {
+    let note = "# One\n\nText of it.\n\n- [ ] task\n\n[web](https://a.no)\n\n![[Boats.base]]\n";
+    let (_folder, root) = folder(note);
+    std::fs::write(root.join("Empty.md"), "").unwrap();
+    start(&in_view(ViewMode::Preview), cx);
+    let open = Open::new(&root, cx);
+    let window = open.record.window;
+    let reader = ScreenReader::start(window, cx);
+    // The role and name of the place, and the names of what is around it.
+    let place = |cx: &mut TestAppContext| {
+        let _ = draw(&open, cx);
+        let here = reader.focus(cx);
+        let tree = read(&reader, cx);
+        let nodes = all(&tree).into_iter();
+        let mut nodes = nodes.filter(|node| node.role() == Role::Document);
+        let text = nodes.next().expect("one text");
+        assert!(nodes.next().is_none(), "one text");
+        let around = std::iter::successors(text.parent(), |node| node.parent());
+        // Not the window, which is called after the folder.
+        let around = around.filter(|node| !node.is_root());
+        let around = around.filter_map(|node| node.label());
+        (here.role, here.name, around.collect::<Vec<_>>())
+    };
+    let is = |role: &str, name: &str, around: &[&str]| {
+        let around = around.iter().map(|name| name.to_string());
+        (role.to_owned(), name.to_owned(), around.collect::<Vec<_>>())
+    };
+    let on_text = is("Document", "Preview · Note.md", &["Editor pane"]);
+    let in_page = |role, name| is(role, name, &["Preview · Note.md", "Editor pane"]);
+    assert_eq!(place(cx), on_text);
+    open.update(cx, |ws, window, _| {
+        assert!(ws.focus_handle.is_focused(window))
+    });
+    let tree = read(&reader, cx);
+    let text = tree.state().focus_in_tree().document_range().text();
+    assert_eq!(text, "One\nText of it.\n☐ task\nweb\nDatabase: Boats.base");
+
+    // Tab goes to what is in the text.
+    let steps = ["Add property", "task", "web"].map(|name| {
+        for _ in 0..40 {
+            if place(cx).1 == name {
+                break;
+            }
+            cx.simulate_keystrokes(window, "tab");
+        }
+        place(cx)
+    });
+    let expected = [
+        in_page("Button", "Add property"),
+        in_page("CheckBox", "task"),
+        in_page("Link", "web"),
+    ];
+    assert_eq!(steps, expected);
+    cx.simulate_keystrokes(window, "tab");
+    assert_eq!(place(cx), in_page("TextInput", "Search or prop=value"));
+    open.update(cx, |ws, window, cx| ws.refocus(window, cx));
+    assert_eq!(place(cx), on_text);
+
+    // A click in the text gives it the keyboard itself.
+    let text = open.update(cx, |ws, _, cx| ws.docs[0].entity.read(cx).preview.clone());
+    let at = text.read_with(cx, |text, _| text.bounds().origin);
+    let mut drawn = draw(&open, cx);
+    drawn.simulate_click(at + point(px(20.), px(60.)), Default::default());
+    assert_eq!(place(cx), on_text);
+    open.update(cx, |_, window, cx| {
+        assert!(text.read(cx).focus_handle().is_focused(window))
+    });
+    cx.simulate_keystrokes(window, "secondary-a secondary-c");
+    let copied = cx.read_from_clipboard().and_then(|copied| copied.text());
+    assert!(copied.is_some_and(|text| text.contains("Text of it.")));
+    cx.simulate_keystrokes(window, "tab");
+    assert_eq!(place(cx), in_page("CheckBox", "task"));
+
+    // The way back from the search in a note.
+    open.update(cx, |ws, window, cx| {
+        let page = ws.docs[0].entity.read(cx).preview_focus.clone();
+        page.focus(window, cx);
+    });
+    assert_eq!(place(cx), on_text);
+
+    open.update(cx, |ws, window, cx| {
+        ws.open_document(root.join("Empty.md"), window, cx);
+    });
+    let empty = is("Document", "Preview · Empty.md", &["Editor pane"]);
+    assert_eq!(place(cx), empty);
+
+    // Beside its source, the field has the keyboard until the text is clicked.
+    open.update(cx, |ws, window, cx| {
+        ws.open_document(root.join("Note.md"), window, cx);
+        ws.set_view_mode(ViewMode::Split, window, cx);
+    });
+    let (role, _, around) = place(cx);
+    assert_eq!(role, "MultilineTextInput");
+    assert_eq!(around, ["Preview · Note.md", "Editor pane"]);
 }
 
 /// A reader is also on for programs that only look for a window or a field, so

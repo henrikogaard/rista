@@ -1093,8 +1093,12 @@ impl LiveView {
         // The block has "\n". Writing it to the note adds the note's own.
         let clean = ends.own().map(|_| "\n");
         block_editor.update(cx, |block, _| block.set_line_break(clean));
-        let completion_menu =
-            crate::completion_menu::CompletionMenu::new(block_editor.clone(), window, cx);
+        let completion_menu = crate::completion_menu::CompletionMenu::new(
+            block_editor.clone(),
+            "live-editor",
+            window,
+            cx,
+        );
         *menu_slot.borrow_mut() = Some(completion_menu.downgrade());
 
         let title_input = cx.new(|cx| {
@@ -2495,10 +2499,7 @@ impl LiveView {
                     .map(|ws| ws.read(cx).language())
                     .unwrap_or_default();
                 let task = match actual_line {
-                    Some(line) => format!(
-                        "{} {line}",
-                        language.text("Task on line", "Oppgave på linje")
-                    ),
+                    Some(line) => preview::task_on_line(line, language),
                     None => language
                         .text("Current task", "Gjeldende oppgave")
                         .to_owned(),

@@ -6,6 +6,7 @@
 //! one column on, Escape leaves the note as it was.
 
 use super::*;
+use crate::accessibility::{arrows_came_to, back_to_field};
 use crate::date_field::{DateField, DayPicked};
 use crate::properties::{PropertyControl, Written};
 use crate::workspace_design::Metrics;
@@ -956,7 +957,7 @@ impl BaseView {
 
     /// Moves along the offered values. `false` when there are none, so the
     /// key does what it does in a field.
-    fn move_choice(&mut self, down: bool, cx: &mut Context<Self>) -> bool {
+    fn move_choice(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let count = self.offered(cx).len();
         let Some(edit) = &mut self.cell_edit else {
             return false;
@@ -972,6 +973,13 @@ impl BaseView {
             // Past either end the field has the keys again.
             _ => None,
         };
+        match edit.chosen {
+            Some(ix) => {
+                let row = ["base-cell-popup".into(), ("base-cell-choice", ix).into()];
+                arrows_came_to("base-cell-field", row, window, cx);
+            }
+            None => back_to_field(window, cx),
+        }
         cx.notify();
         true
     }
@@ -1066,13 +1074,13 @@ impl BaseView {
                 cx.stop_propagation();
                 this.cancel_cell(window, cx);
             }))
-            .capture_action::<input::MoveUp>(cx.listener(|this, _, _, cx| {
-                if this.move_choice(false, cx) {
+            .capture_action::<input::MoveUp>(cx.listener(|this, _, window, cx| {
+                if this.move_choice(false, window, cx) {
                     cx.stop_propagation();
                 }
             }))
-            .capture_action::<input::MoveDown>(cx.listener(|this, _, _, cx| {
-                if this.move_choice(true, cx) {
+            .capture_action::<input::MoveDown>(cx.listener(|this, _, window, cx| {
+                if this.move_choice(true, window, cx) {
                     cx.stop_propagation();
                 }
             }))

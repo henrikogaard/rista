@@ -1,7 +1,7 @@
 //! Where a screen reader finds the keyboard while the arrows choose in a list
 //! or a menu. How Orca, Narrator or VoiceOver says it is not tested here.
 use super::*;
-use crate::headless::{press, Node};
+use crate::headless::{close, press, Node};
 use crate::settings::ViewMode;
 use gpui_kit::{ScrollDelta, ScrollEvent};
 
@@ -286,6 +286,198 @@ fn the_arrows_are_followed_in_the_search_of_a_vault(cx: &mut TestAppContext) {
     drawn.run_until_parked();
     assert_ne!(chosen_row(&reader, cx).unwrap(), at);
     at_field(&reader, cx);
+    cx.simulate_input(window, "nothing has this");
+    press(window, "down up", cx);
+    at_field(&reader, cx);
+}
+
+/// The lists for a link, a tag, a block and an emoji come up while someone
+/// writes, and what is written is what is told until an arrow is pressed.
+#[gpui_kit::test]
+fn the_arrows_are_followed_in_the_lists_of_a_note(cx: &mut TestAppContext) {
+    // What makes the note the place again, with the list gone or not.
+    let others: [Other; 6] = [
+        ("a letter", |window, cx| cx.simulate_input(window, "o")),
+        ("backspace", |window, cx| press(window, "backspace", cx)),
+        ("left", |window, cx| press(window, "left", cx)),
+        ("escape", |window, cx| press(window, "escape", cx)),
+        ("enter", |window, cx| press(window, "enter", cx)),
+        ("the wheel", |window, cx| {
+            let mut drawn = VisualTestContext::from_window(window, cx);
+            drawn.simulate_event(ScrollEvent {
+                position: point(px(500.), px(500.)),
+                delta: ScrollDelta::Pixels(point(px(0.), px(-10.))),
+                ..Default::default()
+            });
+        }),
+    ];
+    for view in [ViewMode::Source, ViewMode::Split, ViewMode::Live] {
+        let (_folder, root) = notes(60);
+        std::fs::write(root.join("Tags.md"), "#boat #bow #berth\n").unwrap();
+        start(&in_view(view), cx);
+        let open = Open::new(&root, cx);
+        let window = open.record.window;
+        let reader = ScreenReader::start(window, cx);
+        let at_note = |what: &str, cx: &mut TestAppContext| {
+            let _ = draw(&open, cx);
+            let note = reader.focus(cx);
+            let what = format!("{what}, {view:?}: {note:?}");
+            assert!(note.is(Role::MultilineTextInput), "{what}");
+        };
+        for typed in ["[[n", "#b", "/h", ":sm"] {
+            let list = |cx: &mut TestAppContext| {
+                typing::put(&open, "", cx);
+                cx.simulate_input(window, typed);
+                at_note(typed, cx);
+                let row = chosen_row(&reader, cx);
+                row.unwrap_or_else(|| panic!("no list for {typed} in {view:?}"))
+                    .name
+            };
+            let first = list(cx);
+            press(window, "down", cx);
+            let next = at_chosen_row(&reader, cx).name;
+            assert_ne!(first, next);
+            press(window, "up", cx);
+            assert_eq!(at_chosen_row(&reader, cx).name, first);
+            // Around to the last, which is further down than there is room for.
+            press(window, "up", cx);
+            assert_ne!(at_chosen_row(&reader, cx).name, first);
+            press(window, "down", cx);
+            assert_eq!(at_chosen_row(&reader, cx).name, first);
+            for (what, act) in &others {
+                list(cx);
+                press(window, "down", cx);
+                assert_eq!(at_chosen_row(&reader, cx).name, next);
+                act(window, cx);
+                at_note(&format!("{typed}, {what}"), cx);
+            }
+        }
+        close(window, cx);
+    }
+}
+
+/// The values a column has are offered under the cell that is being written in.
+#[gpui_kit::test]
+fn the_arrows_are_followed_in_a_cell_of_a_database(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Text.\n");
+    for (name, properties) in [
+        ("Ark", "status: done\ntags: [sea]"),
+        ("Bow", "status: active\ntags: [sail, oar]"),
+        ("Cog", "status: late\ntags: []"),
+    ] {
+        let text = format!("---\n{properties}\n---\nText.\n");
+        std::fs::write(root.join(format!("{name}.md")), text).unwrap();
+    }
+    let fleet = "filters: file.name != \"Note.md\"\nviews:\n  - type: table\n    name: All\n    \
+                 order: [file.name, status, tags]\n";
+    std::fs::write(root.join("Fleet.base"), fleet).unwrap();
+    start(&in_view(ViewMode::Live), cx);
+    let open = Open::with(&root, "Fleet.base", cx);
+    let window = open.record.window;
+    let reader = ScreenReader::start(window, cx);
+    let keys = |keys: &'static str, cx: &mut TestAppContext| {
+        for key in keys.split(' ') {
+            press(window, key, cx);
+            frames(&open, cx);
+        }
+    };
+    let field = |cx: &mut TestAppContext| at_field(&reader, cx).name;
+    frames(&open, cx);
+    keys("right enter", cx);
+    assert_eq!(field(cx), "Edit status");
+    let row = |cx: &mut TestAppContext| at_chosen_row(&reader, cx).name;
+    // Past either end of the list the field has the arrows again.
+    keys("down", cx);
+    let first = row(cx);
+    keys("down", cx);
+    let second = row(cx);
+    assert_ne!(first, second);
+    keys("up", cx);
+    assert_eq!(row(cx), first);
+    keys("up", cx);
+    assert_eq!(field(cx), "Edit status");
+    keys("up down", cx);
+    assert_eq!(field(cx), "Edit status");
+    for (what, act) in &OTHERS[..5] {
+        keys("down", cx);
+        row(cx);
+        act(window, cx);
+        assert_eq!(field(cx), "Edit status", "{what}");
+        // As it was, with all of its values again.
+        keys("escape enter", cx);
+    }
+    // A value of a list is taken, and the field goes on.
+    keys("escape right enter down", cx);
+    let taken = row(cx);
+    keys("enter", cx);
+    assert_eq!(field(cx), "Edit tags");
+    keys("enter escape", cx);
+    let boat = std::fs::read_to_string(root.join("Ark.md")).unwrap();
+    assert!(boat.contains(&taken), "{taken} in {boat}");
+}
+
+#[gpui_kit::test]
+fn the_arrows_are_followed_among_the_attachments(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("[[Sea 07.pdf]]\n");
+    for ix in 0..40 {
+        std::fs::write(root.join(format!("Sea {ix:02}.pdf")), "PDF").unwrap();
+    }
+    start(&in_view(ViewMode::Live), cx);
+    let open = Open::new(&root, cx);
+    let window = open.record.window;
+    let reader = ScreenReader::start(window, cx);
+    open.update(cx, |ws, window, cx| {
+        ws.run_palette_hotkey("browse_attachments", window, cx)
+    });
+    // The files are read on another thread.
+    let listed = |rows: std::ops::Range<usize>, cx: &mut TestAppContext| {
+        for _ in 0..200 {
+            let _ = draw(&open, cx);
+            if rows.contains(&reader.names(Role::ListBoxOption, cx).len()) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("no list of {rows:?}");
+    };
+    listed(9..40, cx);
+    let field = at_field(&reader, cx);
+    assert_eq!(field.name, "Filter attachments");
+    let mut names = Vec::new();
+    for _ in 0..45 {
+        press(window, "down", cx);
+        names.push(at_chosen_row(&reader, cx).name);
+    }
+    names.dedup();
+    assert_eq!(names.len(), 39, "it stops at the last of 40");
+    assert_eq!(names[6], "Sea 07.pdf, 3 B, Used");
+    assert_eq!(names[38], "Sea 39.pdf, 3 B, Unused");
+    for (what, act) in &OTHERS[..5] {
+        cx.simulate_keystrokes(window, "secondary-a");
+        cx.simulate_input(window, "sea");
+        press(window, "down", cx);
+        at_chosen_row(&reader, cx);
+        act(window, cx);
+        assert_eq!(at_field(&reader, cx).name, field.name, "{what}");
+    }
+    // The row goes with its file.
+    cx.simulate_keystrokes(window, "secondary-a");
+    cx.simulate_input(window, "sea");
+    for _ in 0..45 {
+        press(window, "down", cx);
+    }
+    assert_eq!(at_chosen_row(&reader, cx).name, names[38]);
+    for ix in 8..40 {
+        std::fs::remove_file(root.join(format!("Sea {ix:02}.pdf"))).unwrap();
+    }
+    open.update(cx, |ws, _, cx| {
+        ws.vault_entity()
+            .update(cx, |_, cx| cx.emit(VaultEvent::Files { changed: None }))
+    });
+    listed(8..9, cx);
+    at_field(&reader, cx);
+    press(window, "down", cx);
+    at_chosen_row(&reader, cx);
     cx.simulate_input(window, "nothing has this");
     press(window, "down up", cx);
     at_field(&reader, cx);

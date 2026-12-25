@@ -248,6 +248,7 @@ impl ScreenReader {
             }
         }
         let root = id(tree["root"].as_str().unwrap());
+        let focus = tree["active_descendant_focus"].as_str();
         TreeUpdate {
             nodes: read
                 .into_iter()
@@ -255,7 +256,7 @@ impl ScreenReader {
                 .collect(),
             tree: Some(Tree::new(root)),
             tree_id: TreeId::ROOT,
-            focus: tree["gpui_focus"].as_str().map_or(root, id),
+            focus: focus.or(tree["gpui_focus"].as_str()).map_or(root, id),
         }
     }
 
@@ -339,6 +340,7 @@ impl ScreenReader {
             VisualTestContext::from_window(self.window, cx).update(|window, cx| {
                 match window.focused_input(cx)? {
                     AnyInputState::Input(field) => field.read(cx).active_row(),
+                    AnyInputState::Editor(note) => note.read(cx).active_row(),
                     _ => None,
                 }
             });

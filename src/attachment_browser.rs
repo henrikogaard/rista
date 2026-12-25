@@ -1,6 +1,7 @@
 //! On-demand attachment inventory, reference navigation and reviewed moves.
 //! It is a part of the Maintenance page.
 use super::*;
+use crate::accessibility::arrows_came_to;
 use crate::attachments::{self, Attachment, Inventory, Usage};
 use crate::note_composer::ComposeError;
 use crate::vault_move::MovePlan;
@@ -211,6 +212,9 @@ impl Browser {
             .unwrap_or(0);
         self.scroll
             .scroll_to_item(self.selected, ScrollStrategy::Top);
+        // The row the arrows came to may be another file now, or gone.
+        self.search
+            .update(cx, |search, cx| search.clear_active_row(cx));
         cx.notify();
     }
 
@@ -412,9 +416,13 @@ impl Browser {
             .stamp
             .map(|(_, bytes)| attachments::human_size(bytes))
             .unwrap_or_else(|| "—".into());
+        let path = file.path.strip_prefix(&self.root).unwrap();
+        let path = path.display().to_string();
+        let usage = usage_label(Some(file.usage()), self.language);
         h_flex()
             .id(("attachment", i))
             .role(Role::ListBoxOption)
+            .aria_label(format!("{path}, {size}, {usage}"))
             .aria_selected(i == self.selected)
             .h(Metrics::get(cx).row)
             .w_full()
@@ -427,15 +435,7 @@ impl Browser {
                 r.bg(cx.theme().primary.opacity(crate::workspace_design::TINT))
                     .font_medium()
             })
-            .child(
-                div().flex_1().min_w_0().truncate().child(
-                    file.path
-                        .strip_prefix(&self.root)
-                        .unwrap()
-                        .display()
-                        .to_string(),
-                ),
-            )
+            .child(div().flex_1().min_w_0().truncate().child(path))
             .child(
                 div()
                     .text_label()
@@ -447,7 +447,7 @@ impl Browser {
                     .w(px(72.))
                     .text_label()
                     .text_color(cx.theme().muted_foreground)
-                    .child(usage_label(Some(file.usage()), self.language)),
+                    .child(usage),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.selected = i;
@@ -519,7 +519,7 @@ impl Render for Browser {
         let mut panel = v_flex()
             .w_full()
             .gap(ui.gap)
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let last = this.matches.len().saturating_sub(1);
                 match event.keystroke.key.as_str() {
                     "down" => this.selected = (this.selected + 1).min(last),
@@ -528,6 +528,14 @@ impl Render for Browser {
                 }
                 this.scroll
                     .scroll_to_item(this.selected, ScrollStrategy::Top);
+                if !this.matches.is_empty() {
+                    let row = [
+                        "attachment-list".into(),
+                        "attachments".into(),
+                        ("attachment", this.selected).into(),
+                    ];
+                    arrows_came_to(ElementId::View(cx.entity_id()), row, window, cx);
+                }
                 cx.stop_propagation();
                 cx.notify();
             }))
