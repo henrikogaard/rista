@@ -1437,7 +1437,7 @@ pub(crate) fn observe_window_closed(cx: &mut App) {
 pub(crate) fn save_at_exit(cx: &mut App) {
     cx.on_app_quit(|cx| {
         let records = cx.global::<WindowManager>().records.clone();
-        for record in records {
+        for record in &records {
             let _ = record.window.update(cx, |_, window, cx| {
                 record.workspace.update(cx, |workspace, cx| {
                     workspace.commit_settings_text(window, cx);
@@ -1446,9 +1446,25 @@ pub(crate) fn save_at_exit(cx: &mut App) {
                 })
             });
         }
+        give_typed_names(&records, cx);
         async {}
     })
     .detach();
+}
+
+/// Gives the names that are still typed in a window, once the notes of all of
+/// them are saved. `None`, or the window where one is refused.
+fn give_typed_names(records: &[WindowRecord], cx: &mut App) -> Option<AnyWindowHandle> {
+    let mut refused = None;
+    for record in records {
+        let given = record.window.update(cx, |_, window, cx| {
+            (record.workspace).update(cx, |workspace, cx| workspace.give_typed_names(window, cx))
+        });
+        if matches!(given, Ok(Ok(false))) {
+            refused = Some(record.window);
+        }
+    }
+    refused
 }
 
 pub(crate) fn quit(cx: &mut App) {
@@ -1501,6 +1517,12 @@ pub(crate) fn quit(cx: &mut App) {
             return;
         }
     }
+    // A star and a pinned tab follow the new name, and are saved with it.
+    cx.global_mut::<WindowManager>().restoring = false;
+    if let Some(window) = give_typed_names(&records, cx) {
+        let _ = window.update(cx, |_, window, _| window.activate_window());
+        return;
+    }
 
     let mut aggregate = Settings::default();
     for record in &records {
@@ -1545,7 +1567,6 @@ pub(crate) fn quit(cx: &mut App) {
     }
     sync_compatibility_facade(&mut manager.settings);
     manager.quitting = true;
-    manager.restoring = false;
     manager.settings.save();
     for record in &records {
         let _ = record.workspace.update(cx, |workspace, cx| {

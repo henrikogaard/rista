@@ -2444,16 +2444,20 @@ impl Workspace {
         this
     }
 
-    /// Save every document, persist tabs and geometry, and stop the agent
-    /// before the window goes away. False (with a status note) keeps the
-    /// window open when a save fails. Shared by the window manager's close
-    /// and the Linux title bar's own close button, which bypasses it.
+    /// Save every document, give the names that are typed, persist tabs and
+    /// geometry, and stop the agent before the window goes away. False (with a
+    /// status note) keeps the window open when a save fails or a name is
+    /// refused. Shared by the window manager's close and the Linux title bar's
+    /// own close button, which bypasses it.
     fn prepare_to_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.write_open_cells(window, cx) {
             return false;
         }
         match self.save_all(cx) {
             Ok(()) => {
+                if !self.give_typed_names(window, cx) {
+                    return false;
+                }
                 self.commit_settings_text(window, cx);
                 self.persist_tabs(cx);
                 let bounds = window.window_bounds().get_bounds();
@@ -3030,6 +3034,25 @@ impl Workspace {
         cx: &App,
     ) -> bool {
         !field.read(cx).focus_handle(cx).is_focused(window) || self.settings_in_front(cx)
+    }
+
+    /// Gives the names that are typed in an open field, in the file list and as
+    /// titles, before the window is put away. A note with changes is not
+    /// renamed, so they are saved first. `false` when one is refused, which is
+    /// said, and the keyboard is in its field to correct it.
+    pub(crate) fn give_typed_names(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let left = self.name_left(&self.tree_rename_input, window, cx);
+        self.commit_tree_rename(!left, window, cx);
+        let mut given = self.tree_rename.is_none();
+        let titles = self.docs.iter().filter_map(|doc| doc.live.clone());
+        for title in titles.collect::<Vec<_>>() {
+            let title = title.read(cx);
+            if let Some((path, name)) = title.typed_name(cx) {
+                let left = self.name_left(title.title_input(), window, cx);
+                given &= self.rename_note_inline(path, name, window, cx) || left;
+            }
+        }
+        given
     }
 
     /// Whether the keyboard was in a text field that nobody closed, and that

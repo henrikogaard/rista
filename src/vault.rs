@@ -618,7 +618,7 @@ impl Vault {
     /// Route one debounced watcher batch: content-only changes refresh
     /// the touched notes, anything structural (create/remove/rename,
     /// folders, new files) rebuilds the tree and indexes.
-    fn apply_watcher_batch(&mut self, batch: &[notify::Event], cx: &mut Context<Self>) {
+    pub(crate) fn apply_watcher_batch(&mut self, batch: &[notify::Event], cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else {
             return;
         };

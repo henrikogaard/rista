@@ -137,7 +137,7 @@ fn dialog(open: &Open, cx: &mut TestAppContext) -> bool {
     open.update(cx, |_, window, cx| window.has_active_dialog(cx))
 }
 
-fn files(root: &Path) -> Vec<String> {
+pub(super) fn files(root: &Path) -> Vec<String> {
     let mut names = std::fs::read_dir(root)
         .unwrap()
         .map(|file| file.unwrap().file_name().to_string_lossy().into_owned())
@@ -800,10 +800,6 @@ fn what_is_typed_after_a_field_went_away_goes_nowhere(cx: &mut TestAppContext) {
                 // Settings can be open all the while, behind the other windows.
                 let ways = HEARD.map(|heard| (heard, false));
                 for (heard, settings) in ways.into_iter().chain([(Heard::Behind, true)]) {
-                    // A name is given when its window is left.
-                    if theirs.1.is_none() && heard == Heard::Behind {
-                        continue;
-                    }
                     let (_folder, root) = vault(FLEET);
                     std::fs::write(root.join("Boat.md"), BOAT).unwrap();
                     start(&in_view(*view_mode), cx);

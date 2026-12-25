@@ -14,6 +14,7 @@
 - Fixed: in lists such as **Recent vaults**, **Insert template** and **Page history**, Return on a row closed the list without choosing it.
 - Fixed: a title or a file name that can't be used, such as one that is taken, was dropped. After Return the field stays open, so you can correct it.
 - Fixed: a title or a file name you had not finished was used as soon as you went to another app.
+- Fixed: a title or a file name you were still writing was lost when you quit or closed the window. The file gets the new name first. If the name can't be used, the window stays open and a message says why.
 - Fixed: after you changed a shortcut in Settings, the keyboard went to the search field. It stays at that shortcut.
 - Fixed: the command palette opened where it was last scrolled. It starts at the top.
 - Fixed: in Live, the keyboard left the button that folds a heading or a list item, and the number that shows it again.

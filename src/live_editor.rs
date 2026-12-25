@@ -1010,7 +1010,8 @@ pub struct LiveView {
     // moving edge when extending a backwards range across editors.
     reverse_selection: Option<Range<usize>>,
     title_input: Entity<InputState>,
-    editing_title: bool,
+    /// The title its open field began with.
+    editing_title: Option<String>,
     find_reveal: Option<live_find::FindReveal>,
     folded_headings: BTreeSet<usize>,
     section: sections::Position,
@@ -1037,7 +1038,6 @@ impl LiveView {
         &self.block_editor
     }
 
-    #[cfg(test)]
     pub(crate) fn title_input(&self) -> &Entity<InputState> {
         &self.title_input
     }
@@ -1121,13 +1121,10 @@ impl LiveView {
             &title_input,
             window,
             |this, _input, event: &InputEvent, window, cx| match event {
+                // A name that is refused can be corrected in its field.
                 InputEvent::PressEnter { .. } => {
                     if this.commit_inline_title(window, cx) {
                         this.activate_block_index(0, true, window, cx);
-                    } else {
-                        // The field is still open, with the name to correct.
-                        this.editing_title = true;
-                        this.notify_selection(cx);
                     }
                 }
                 InputEvent::Blur => this.title_left(window, cx),
@@ -1173,6 +1170,9 @@ impl LiveView {
                 this.follow_document(*from_top, window, cx);
             }
         });
+        let name_sub = cx.observe_in(&doc, window, |this, _, window, cx| {
+            this.follow_name(window, cx);
+        });
 
         let images = crate::image_resize::ImagePreview::new(doc.downgrade(), "", 0, Vec::new());
         Self {
@@ -1199,7 +1199,7 @@ impl LiveView {
             hovered_wiki: None,
             reverse_selection: None,
             title_input,
-            editing_title: false,
+            editing_title: None,
             find_reveal: None,
             folded_headings: BTreeSet::new(),
             section: Default::default(),
@@ -1211,6 +1211,7 @@ impl LiveView {
                 title_sub,
                 doc_sub,
                 reload_sub,
+                name_sub,
                 selection_sub,
                 search_sub,
             ],
@@ -1224,7 +1225,7 @@ impl LiveView {
     }
 
     pub(crate) fn selection_stats(&self, cx: &App) -> Option<(usize, usize)> {
-        if self.editing_title {
+        if self.editing_title.is_some() {
             return None;
         }
         let range = self.document_selection(cx)?;
@@ -2215,7 +2216,7 @@ impl LiveView {
 
     fn begin_inline_title_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let stem = self.doc.read(cx).title();
-        self.editing_title = true;
+        self.editing_title = Some(stem.clone());
         self.notify_selection(cx);
         self.title_input.update(cx, |input, cx| {
             input.set_value(stem, window, cx);
@@ -2224,39 +2225,65 @@ impl LiveView {
         cx.notify();
     }
 
+    fn close_title(&mut self, cx: &mut Context<Self>) {
+        self.editing_title = None;
+        self.notify_selection(cx);
+        cx.notify();
+    }
+
     /// Escape: the note keeps its title, and its file its name.
     fn cancel_inline_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.editing_title = false;
-        self.notify_selection(cx);
+        self.close_title(cx);
         self.focus_active_or_first(window, cx);
-        cx.notify();
+    }
+
+    /// The note can get another name while its title is open behind another
+    /// window. A title nobody changed follows it.
+    fn follow_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(was) = &self.editing_title else {
+            return;
+        };
+        let name = self.doc.read(cx).title();
+        let shown = self.title_input.read(cx).value();
+        // The name can also be the one that was typed.
+        if *was != name && (shown == was.as_str() || shown == name.as_str()) {
+            self.title_input
+                .update(cx, |input, cx| input.set_value(name.clone(), window, cx));
+            self.editing_title = Some(name);
+        }
     }
 
     /// Focus that went elsewhere keeps the title.
     pub(crate) fn title_left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let left = (self.workspace.upgrade())
             .is_none_or(|ws| ws.read(cx).name_left(&self.title_input, window, cx));
-        if self.editing_title && left {
-            self.commit_inline_title(window, cx);
+        if self.editing_title.is_some() && left && !self.commit_inline_title(window, cx) {
+            self.close_title(cx);
         }
     }
 
-    /// False when the title is refused. The workspace has said why.
+    /// The note and the new name typed in its title, which is still open.
+    pub(crate) fn typed_name(&self, cx: &App) -> Option<(PathBuf, String)> {
+        let was = self.editing_title.as_ref()?;
+        let doc = self.doc.read(cx);
+        let typed = self.title_input.read(cx).value().trim().to_string();
+        let new = !typed.is_empty() && typed != *was && typed != doc.title();
+        new.then(|| (doc.path.clone(), typed))
+    }
+
+    /// False when the title is refused, and still open. The workspace has said
+    /// why.
     fn commit_inline_title(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.editing_title = false;
-        self.notify_selection(cx);
-        let next_name = self.title_input.read(cx).value().trim().to_string();
-        let current_stem = self.doc.read(cx).title();
-        cx.notify();
-        if next_name.is_empty() || next_name == current_stem {
-            return true;
+        if let Some((path, name)) = self.typed_name(cx) {
+            let given = self
+                .workspace
+                .update(cx, |ws, cx| ws.rename_note_inline(path, name, window, cx));
+            if !given.unwrap_or(true) {
+                return false;
+            }
         }
-        let path = self.doc.read(cx).path.clone();
-        self.workspace
-            .update(cx, |ws, cx| {
-                ws.rename_note_inline(path, next_name, window, cx)
-            })
-            .unwrap_or(true)
+        self.close_title(cx);
+        true
     }
 
     /// Where the toolbar sits next to the selected text, from the block's
@@ -2789,12 +2816,13 @@ impl LiveView {
     }
 }
 
-/// The keyboard on the button that folds this line.
-fn fold_focus(line: usize, window: &mut Window, cx: &mut App) -> FocusHandle {
-    let button = window.use_keyed_state(("live-fold-focus", line), cx, |_, cx| {
+/// The keyboard on a button of this line: `live-fold` folds what starts there,
+/// and `live-folded` shows it again.
+fn fold_focus(button: &'static str, line: usize, window: &mut Window, cx: &mut App) -> FocusHandle {
+    let focus = window.use_keyed_state((button, line), cx, |_, cx| {
         cx.focus_handle().tab_stop(true).tab_index(0)
     });
-    button.read(cx).clone()
+    focus.read(cx).clone()
 }
 
 impl Render for LiveView {
@@ -2956,7 +2984,7 @@ impl Render for LiveView {
                 .font_family(title.family)
                 .font_weight(title.weight)
                 .line_height(relative(title.leading));
-            if self.editing_title {
+            if self.editing_title.is_some() {
                 column = column.child(
                     div()
                         .id("live-title-edit-wrap")
@@ -3357,7 +3385,7 @@ impl Render for LiveView {
                     }
                 }
                 row = row.on_prepaint(self.measure_section(Some(heading_line), false));
-                let button = fold_focus(heading_line, window, cx);
+                let button = fold_focus("live-fold", heading_line, window, cx);
                 row = row.child(
                     div()
                         .id(("live-heading-fold", heading_line))
@@ -3404,7 +3432,7 @@ impl Render for LiveView {
             if folds_items {
                 let group = SharedString::from(format!("live-blk-{block_ix}"));
                 let top = layout::ROW_PAD + (body_font_size * metrics.line_height - 24.) / 2.;
-                let button = fold_focus(heading_line, window, cx);
+                let button = fold_focus("live-fold", heading_line, window, cx);
                 row = row.child(
                     div()
                         .id(("live-item-fold", heading_line))
@@ -3468,10 +3496,12 @@ impl Render for LiveView {
             );
 
             if is_folded && collapsed_count > 0 {
-                let button = fold_focus(heading_line, window, cx);
+                let button = fold_focus("live-fold", heading_line, window, cx);
+                let number = fold_focus("live-folded", heading_line, window, cx);
                 row = row.child(
                     div()
                         .id(("live-fold-badge", heading_line))
+                        .track_focus(&number)
                         .debug_selector(|| format!("folded-{heading_line}"))
                         .named_action(
                             settings_language
@@ -3495,7 +3525,9 @@ impl Render for LiveView {
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             // This one goes away with the fold.
-                            button.focus(window, cx);
+                            if number.is_focused(window) {
+                                button.focus(window, cx);
+                            }
                             this.folded_headings.remove(&heading_line);
                             cx.notify();
                         })),

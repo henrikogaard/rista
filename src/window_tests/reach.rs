@@ -998,23 +998,33 @@ fn the_keyboard_stays_on_what_folds(cx: &mut TestAppContext) {
             }
         }
         // The number beside what is folded shows it again, and goes away.
-        for clicks in [false, true] {
+        for (on_number, clicks) in [(true, false), (true, true), (false, true)] {
             press(window, "space", cx);
             let number = draw(&open, cx).debug_bounds(folded);
+            if on_number {
+                keys(&open, "tab", cx);
+                assert_eq!(reader.focus(cx).name, "Show folded blocks");
+                assert_eq!(draw(&open, cx).debug_bounds(folded), number);
+            }
             match clicks {
                 true => click(folded, cx),
-                false => {
-                    keys(&open, "tab", cx);
-                    assert_eq!(reader.focus(cx).name, "Show folded blocks");
-                    assert_eq!(draw(&open, cx).debug_bounds(folded), number);
-                    press(window, "space", cx);
-                }
+                false => press(window, "space", cx),
             }
             assert!(draw(&open, cx).debug_bounds(inside).is_some());
             let focus = reader.focus(cx).name;
-            assert!(focus.starts_with(name), "{clicks}: {focus}");
+            assert!(focus.starts_with(name), "{on_number} {clicks}: {focus}");
         }
     }
+    // A click on the number leaves someone who writes in the text.
+    for (_, button, folded, inside) in folds {
+        click(button, cx);
+        click("live-block-4", cx);
+        keys(&open, "end a", cx);
+        click(folded, cx);
+        assert!(draw(&open, cx).debug_bounds(inside).is_some());
+        keys(&open, "b", cx);
+    }
+    assert_eq!(open.text(cx), format!("{}abab\n", note.trim_end()));
     // An open block closes, and the page has the keyboard.
     click("live-block-1", cx);
     assert!(!reader.focus(cx).is(Role::Group));

@@ -15,7 +15,7 @@ use the top row for system controls, hold Fn when pressing F6.
 | Use a table, a board, cards or a list | A `.base` file has the keyboard when it opens, and the arrows go on from what you click in it. In a note, press Tab until it is there. ↑ ↓ ← → go between headings, groups, cells, cards and **New**, and Home, End, Page Up and Page Down go further. Return opens a note, edits a cell, sorts by a heading and folds a group. Escape in a cell goes back to the arrows. |
 | Change the view of a `.base` file | Tab to the tabs of the views, go along them with ← and →, and press Return. |
 | Answer a question | Return does what the question asks about. Escape closes it and does nothing. Tab goes to its buttons. |
-| Correct a name that is refused | The title in Live, the name in the file list and **Rename or move** stay open with what you wrote, also when you have been in another app. Change it and press Return. A click elsewhere in Rísta drops a title or a name in the list that can't be used. |
+| Correct a name that is refused | The title in Live, the name in the file list and **Rename or move** stay open with what you wrote, also when you have been in another app. Change it and press Return. Escape gives the new name up, and a click elsewhere in Rísta drops a title or a name in the list that can't be used. While one is open, ⌘Q and the close button say why again, and the window stays. |
 | Close a message about a problem | Escape, when nothing else is open. A message that holds text that was not saved stays. |
 | Find a note | ⌘⇧F opens project search. Type a query, use the arrows and press Return to open a result. Escape dismisses the search and restores focus. |
 | Work in two panes | Press ⌘K and choose **Split pane right** or **Del felt til høyre**. Press ⌘⌥← or ⌘⌥→ to move between panes. |
@@ -117,7 +117,7 @@ What is told:
   macOS and Linux that is a part of the name, since only Windows is told it as a
   state of its own. The keyboard stays on the button when you fold or unfold a
   heading or a list item with it. The number beside what is folded shows it
-  again and gives the keyboard to that button.
+  again. If the number had the keyboard, that button gets it.
 - **Settings, files and menus.** A choice says which setting it belongs to, and
   the tab of the open page is the selected one. The file list has a name, and a
   folder in it says **Expand** or **Collapse**. On Windows it says only its
