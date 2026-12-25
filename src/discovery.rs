@@ -208,11 +208,14 @@ pub(super) fn picker_dialog(
     dialog.w(px(600.)).close_button(false).p_0().border_0()
 }
 
-/// How tall the list of a picker is at most. In a low window the field above
-/// it, the foot below it and the margins of the dialog come first.
-pub(super) fn list_height(most: Pixels, window: &Window) -> Pixels {
-    let others = window.rem_size() * 4.25 + px(38.);
-    most.min(window.viewport_size().height - others).max(px(0.))
+/// The list of a picker is `most` high at most. In a low window it gets what
+/// the field above it, the foot below it and the margins of the dialog leave.
+/// The foot takes the lines it needs: `Ctrl+Shift+F` is longer than `⇧⌘F`.
+pub(super) fn fit(command: Command, most: Pixels, window: &Window) -> Command {
+    let room = crate::workspace_design::content_bounds(window).size.height - px(32.);
+    let mut command = command.max_h(most);
+    command.style().max_size.height = Some(room.max(px(0.)).into());
+    command
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

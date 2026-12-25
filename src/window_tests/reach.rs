@@ -10,12 +10,27 @@ fn the_foot_of_a_list_to_choose_from_shows_in_a_low_window(cx: &mut TestAppConte
     for name in 0..40 {
         std::fs::write(root.join(format!("Note {name}.md")), "").unwrap();
     }
-    for ui_font_size in [13., 16., 20.] {
-        let settings = Settings {
+    // The foot takes two lines in larger text where a shortcut is written out,
+    // as in `Ctrl+Shift+F`, and in any text when somebody chose a long one.
+    let long = "ctrl-alt-shift-f8 ctrl-alt-shift-f9 ctrl-alt-shift-f10 ctrl-alt-shift-f11";
+    let mut lines = Vec::new();
+    for (ui_font_size, search) in [
+        (13., None),
+        (16., None),
+        (20., None),
+        (13., Some(long)),
+        (20., Some(long)),
+    ] {
+        let mut settings = Settings {
             ui_font_size,
             language: Language::Norwegian,
             ..Default::default()
         };
+        if let Some(keys) = search {
+            let own = settings.vault_preferences.entry(root.clone()).or_default();
+            own.bindings
+                .insert("open_project_search".into(), Some(keys.into()));
+        }
         start(&settings, cx);
         let open = Open::new(&root, cx);
         for (what, keys) in [("notes", "secondary-p"), ("commands", "secondary-k")] {
@@ -34,6 +49,7 @@ fn the_foot_of_a_list_to_choose_from_shows_in_a_low_window(cx: &mut TestAppConte
                     foot.bottom() <= dialog.bottom(),
                     "{at}: {foot:?} {dialog:?}"
                 );
+                lines.push(foot.size.height > px(ui_font_size * 3.));
                 // The list gets the room that is left.
                 if height <= 480. {
                     let room = px(height - 32.) - dialog.size.height;
@@ -44,6 +60,8 @@ fn the_foot_of_a_list_to_choose_from_shows_in_a_low_window(cx: &mut TestAppConte
         }
         close(open.record.window, cx);
     }
+    // Both were seen.
+    assert!(!lines[0] && lines.ends_with(&[true]), "{lines:?}");
 }
 
 #[gpui_kit::test]

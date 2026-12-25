@@ -522,7 +522,7 @@ fn form(id: &str, note: &str, cx: &mut TestAppContext) -> (tempfile::TempDir, Op
 
 #[gpui_kit::test]
 fn a_form_refuses_as_often_as_it_is_asked(cx: &mut TestAppContext) {
-    for (id, note, typed, refusal) in [
+    let forms = [
         (
             "edit_task_date",
             "- [ ] Paint\n",
@@ -535,7 +535,10 @@ fn a_form_refuses_as_often_as_it_is_asked(cx: &mut TestAppContext) {
             "2",
             "Enter a margin between 5 and 50 mm.",
         ),
-    ] {
+    ];
+    // Only a Mac makes PDF files.
+    let here = if cfg!(target_os = "macos") { 2 } else { 1 };
+    for (id, note, typed, refusal) in forms.into_iter().take(here) {
         let (_folder, open, mut reader) = form(id, note, cx);
         let window = open.record.window;
         if id == "export_pdf" {

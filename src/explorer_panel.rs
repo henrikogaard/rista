@@ -700,7 +700,6 @@ impl Workspace {
             let command = Command::new(&state)
                 .placeholder(title)
                 .group(CommandGroup::new().items(items.clone()))
-                .max_h(discovery::list_height(px(420.), window))
                 .empty(move |_, _, cx| {
                     div()
                         .w_full()
@@ -713,6 +712,7 @@ impl Workspace {
                             "Ingen treff. Prøv et kortere navn eller en del av stien.",
                         ))
                 });
+            let command = discovery::fit(command, px(420.), window);
             let command = command.on_confirm(move |index, window, cx| {
                 let Some(path) = paths.get(index.row).cloned() else {
                     return;

@@ -9258,8 +9258,8 @@ impl Workspace {
                             "No matches. Try another keyword or search the vault.",
                             "Ingen treff. Prøv et annet søkeord eller søk i hvelvet.",
                         ))
-                })
-                .max_h(discovery::list_height(px(460.), window));
+                });
+            let palette = discovery::fit(palette, px(460.), window);
             discovery::picker_dialog(dialog)
                 .overlay_closable(true)
                 .child(

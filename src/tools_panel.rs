@@ -218,7 +218,6 @@ impl Workspace {
                         .into_any_element()
                     }
                 })
-                .max_h(discovery::list_height(px(420.), window))
                 .on_confirm({
                     let view = view.clone();
                     move |index, window, cx| {
@@ -238,6 +237,7 @@ impl Workspace {
                         });
                     }
                 });
+            let picker = discovery::fit(picker, px(420.), window);
             discovery::picker_dialog(dialog)
                 .overlay_closable(true)
                 .child(div().w_full().child(picker))
