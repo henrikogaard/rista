@@ -124,13 +124,14 @@ impl AlertExt for AlertDialog {
                 text: Some(text.clone()),
                 language: None,
             })
-            // The heading reads the text out with the title. This is the same
-            // text for someone who looks around in the dialog.
+            // The heading says the text with the title. This is the same
+            // text for someone who looks around in the dialog. Orca reads out
+            // the labels of a dialog when it opens, and would say it as well.
             .description(
                 div()
                     .id("question-text")
-                    .role(Role::Label)
-                    .aria_value(text.clone())
+                    .role(Role::Paragraph)
+                    .aria_label(text.clone())
                     .child(text),
             )
             .show_cancel(true)
@@ -190,6 +191,11 @@ impl RenderOnce for DialogHeading {
             Some(_) => Role::AlertDialog,
             None => Role::Dialog,
         };
+        // Narrator does not say the description of a dialog, only its name.
+        let name = match self.text {
+            Some(text) => format!("{} {text}", self.title).into(),
+            None => self.title.clone(),
+        };
         let ui = Metrics::get(cx);
         h_flex()
             .w_full()
@@ -205,11 +211,10 @@ impl RenderOnce for DialogHeading {
                     // is a field, the title is said when it turns up instead,
                     // so it is not in the tree before that is known.
                     .when(first.is_some(), |heading| heading.role(role))
-                    .aria_label(self.title.clone())
-                    .when_some(self.text, |heading, text| heading.aria_description(text))
+                    .aria_label(name.clone())
                     .when(first == Some(false), |heading| {
                         heading
-                            .aria_value(self.title.clone())
+                            .aria_value(name)
                             .a11y_synthetic_children(|node| say(node.parent_node()))
                     })
                     .flex_1()

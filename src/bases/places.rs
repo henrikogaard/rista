@@ -32,6 +32,8 @@ pub(super) struct Places {
     pub focus: FocusHandle,
     /// How far the rows or the cards are scrolled.
     pub scroll: ScrollHandle,
+    /// A table with its headings, which only scroll sideways.
+    table: ScrollHandle,
     /// The database itself, when it stands in a note.
     note: Option<(WeakEntity<Workspace>, EntityId)>,
     /// What the pointer was pressed on, for the page around it.
@@ -49,10 +51,15 @@ pub(super) struct Places {
 }
 
 impl Places {
-    pub(super) fn new(note: Option<(WeakEntity<Workspace>, EntityId)>, cx: &App) -> Self {
+    pub(super) fn new(
+        note: Option<(WeakEntity<Workspace>, EntityId)>,
+        table: ScrollHandle,
+        cx: &App,
+    ) -> Self {
         Self {
             focus: cx.focus_handle().tab_index(0),
             scroll: ScrollHandle::new(),
+            table,
             note,
             pressed: Rc::default(),
             view: 0,
@@ -160,8 +167,6 @@ impl Places {
             .aria_label(name)
             .ring_inside(cx.theme().ring);
         let at = self.is_at(&place);
-        // Headings stay put as the rows under them go.
-        let rows = !matches!(place, Place::Heading(_));
         if self.note.is_none() {
             let pressed = self.pressed.clone();
             thing = thing.on_mouse_down(MouseButton::Left, move |_, _, _| {
@@ -176,7 +181,7 @@ impl Places {
         }
         thing
             .track_focus(&self.focus.clone().tab_stop(true))
-            .on_prepaint(self.follow(sideways, rows))
+            .on_prepaint(self.follow(sideways))
     }
 
     /// A press on a database with a page to itself brings the keyboard, and the
@@ -196,16 +201,32 @@ impl Places {
         self.at.as_ref() == Some(place)
     }
 
-    /// Scrolls what the arrows are at into sight as a key leads there. After
-    /// that it can be scrolled away by hand.
+    /// Whether only names are above what the arrows are at, of columns and of
+    /// groups.
+    fn is_first(&self) -> bool {
+        let Some((line, ix)) = self.at.as_ref().and_then(|at| find(&self.lines, at)) else {
+            return false;
+        };
+        let name = |place: &Place| matches!(place, Place::Heading(_) | Place::Band(..));
+        match self.upright {
+            true => ix == 0,
+            false => self.lines[..line].iter().flatten().all(name),
+        }
+    }
+
+    /// Scrolls what the arrows are at into sight as a key leads there, with
+    /// the names above it when it is the first. After that it can be scrolled
+    /// away by hand.
     pub(super) fn follow(
         &self,
         sideways: Option<&ScrollHandle>,
-        rows: bool,
     ) -> impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) + 'static {
         let (focus, drawn, at) = (self.focus.clone(), self.drawn.clone(), self.at.clone());
-        let note = self.note.clone();
-        let rows = rows.then(|| self.scroll.clone());
+        let (note, rows, first) = (self.note.clone(), self.scroll.clone(), self.is_first());
+        let heading = |place: Option<&Place>| matches!(place, Some(Place::Heading(_)));
+        let table = heading(self.lines.first().and_then(|line| line.first()));
+        let table = table.then(|| self.table.clone());
+        let heading = heading(at.as_ref());
         let sideways = sideways.cloned();
         move |bounds, window, cx| {
             let here = focus.is_focused(window) && window.last_input_was_keyboard();
@@ -215,24 +236,37 @@ impl Places {
             }
             // With its border, and some of the room around it.
             let (bounds, mut by) = (bounds.dilate(px(4.)), Point::default());
-            if let Some(rows) = rows {
-                let page = rows.bounds();
-                by.y = nearest(page.top() - bounds.top(), page.bottom() - bounds.bottom());
-                rows.set_offset(rows.offset() + point(px(0.), by.y));
-            }
+            let (page, was) = (rows.bounds(), rows.offset());
+            let above = |of: Pixels| if first { of } else { px(0.) };
+            let down = match heading {
+                // It stays put as the rows go back to the first one.
+                true => -was.y,
+                false => {
+                    by.y = nearest(
+                        page.top() - bounds.top(),
+                        page.bottom() - bounds.bottom(),
+                        above(bounds.top() - page.top() - was.y),
+                    );
+                    by.y
+                }
+            };
+            rows.set_offset(was + point(px(0.), down));
             if let Some(sideways) = sideways {
                 let page = sideways.bounds();
-                by.x = nearest(page.left() - bounds.left(), page.right() - bounds.right());
+                let (left, right) = (page.left() - bounds.left(), page.right() - bounds.right());
+                by.x = nearest(left, right, px(0.));
                 sideways.set_offset(sideways.offset() + point(by.x, px(0.)));
             }
-            if by != Point::default() {
+            if down != px(0.) || by.x != px(0.) {
                 window.defer(cx, |window, _| window.refresh());
             }
             // The database can reach past the edge of the note's page.
             if let Some((workspace, database)) = note {
+                let top = table.map_or(page, |table| table.bounds()).top();
+                let (at, above) = (bounds + by, above(bounds.top() + by.y - top));
                 window.defer(cx, move |window, cx| {
                     let _ = workspace.update(cx, |ws, cx| {
-                        ws.scroll_note_to(database, bounds + by, window, cx)
+                        ws.scroll_note_to(database, at, above, window, cx)
                     });
                 });
             }
@@ -296,9 +330,11 @@ fn find(lines: &[Vec<Place>], place: &Place) -> Option<(usize, usize)> {
 }
 
 /// The least to scroll by, from how far each end is from its edge: nothing
-/// when it is all in sight or fills the page.
-pub(crate) fn nearest(start: Pixels, end: Pixels) -> Pixels {
-    px(0.).clamp(start.min(end), start.max(end))
+/// when it is all in sight or fills the page. As much of what is `above` it
+/// comes along as there is room for.
+pub(crate) fn nearest(start: Pixels, end: Pixels, above: Pixels) -> Pixels {
+    let least = px(0.).clamp(start.min(end), start.max(end));
+    least.max(end.min(start + above))
 }
 
 impl Focusable for BaseView {

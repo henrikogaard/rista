@@ -153,6 +153,16 @@ pub(crate) fn fold_name(name: &str, open: bool, cx: &App) -> SharedString {
     format!("{name} · {state}").into()
 }
 
+/// GPUI gives the keyboard to a view inside the one AccessKit answers for, so
+/// a window that is asked where the keyboard is names itself. To be called
+/// once, before the first window opens.
+#[cfg(target_os = "macos")]
+pub(crate) fn forward_focus() {
+    // SAFETY: AccessKit is a part of the program, and GPUI registers this
+    // subclass of `NSWindow` for its windows before `main`.
+    unsafe { accesskit_macos::add_focus_forwarder_to_window_class("GPUIWindow") }
+}
+
 fn name_with_value(name: &str, value: Option<&String>) -> SharedString {
     match value {
         Some(value) => format!("{name} · {value}").into(),
@@ -170,6 +180,13 @@ impl IconButtonExt for Button {
     fn named_icon(self, name: impl Into<SharedString>) -> Self {
         self.tooltip(name).min_w(px(24.)).min_h(px(24.))
     }
+}
+
+/// The style of [`ActionExt::ring_inside`], for what changes more than that
+/// with the focus.
+pub(crate) fn inner_ring(style: StyleRefinement, ring: Hsla) -> StyleRefinement {
+    let line = BoxShadow::new(px(0.), px(0.), ring).spread_radius(px(2.));
+    style.border_color(ring).shadow(vec![line.inset()])
 }
 
 /// Keep custom click targets on the same Enter/Space and AXPress path as
@@ -192,10 +209,13 @@ pub trait ActionExt: StatefulInteractiveElement + Styled + Sized {
     /// The ring of [`Self::named_action`] where it must not move anything. A
     /// border takes its width from what is inside it and the rows below.
     fn ring_inside(self, ring: Hsla) -> Self {
-        self.focus_visible(move |s| {
-            let line = BoxShadow::new(px(0.), px(0.), ring).spread_radius(px(2.));
-            s.border_color(ring).shadow(vec![line.inset()])
-        })
+        self.focus_visible(move |s| inner_ring(s, ring))
+    }
+
+    /// Room between that ring and a text that begins at the edge. The text
+    /// stays where it is.
+    fn ring_room(self, beside: Pixels) -> Self {
+        self.px(beside).mx(-beside)
     }
 }
 
@@ -363,5 +383,19 @@ mod tests {
         let value = "Fjord".to_owned();
         assert_eq!(name_with_value("Palette", Some(&value)), "Palette · Fjord");
         assert_eq!(name_with_value("Palette", None), "Palette");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_window_asks_accesskit_where_the_keyboard_is() {
+        use objc2::{runtime::AnyClass, sel};
+        let answer = || {
+            let class = AnyClass::get(c"GPUIWindow").unwrap();
+            let method = class.instance_method(sel!(accessibilityFocusedUIElement));
+            method.unwrap().implementation() as usize
+        };
+        let of_appkit = answer();
+        super::forward_focus();
+        assert_ne!(answer(), of_appkit);
     }
 }

@@ -474,6 +474,8 @@ fn main() {
     let ipc_thread = std::thread::spawn(move || {
         cli_ipc::serve(ipc_listener, ipc_tx, ipc_server_running);
     });
+    #[cfg(target_os = "macos")]
+    accessibility::forward_focus();
     let app = typography::spacing::application()
         // AllAssets embeds the full lucide set — the default `Assets` bundle
         // only covers ~100 icons, which silently blanked several IconName

@@ -1,8 +1,11 @@
 //! What the keyboard reaches, what a screen reader hears there, and what has
 //! room in a low window or in larger text.
 use super::*;
+use crate::app::explorer_panel::PathPicker;
 use crate::headless::press;
 use crate::settings::{Language, ViewMode};
+use chrono::Datelike as _;
+use gpui_kit::Focusable as _;
 
 #[gpui_kit::test]
 fn the_foot_of_a_list_to_choose_from_shows_in_a_low_window(cx: &mut TestAppContext) {
@@ -62,6 +65,103 @@ fn the_foot_of_a_list_to_choose_from_shows_in_a_low_window(cx: &mut TestAppConte
     }
     // Both were seen.
     assert!(!lines[0] && lines.ends_with(&[true]), "{lines:?}");
+}
+
+#[gpui_kit::test]
+fn the_commands_open_at_the_top_each_time(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("# Plan\n");
+    start(&in_view(ViewMode::Live), cx);
+    let open = Open::new(&root, cx);
+    let window = open.record.window;
+    let reader = ScreenReader::start(window, cx);
+    let shown = |cx: &mut TestAppContext| {
+        frames(&open, cx);
+        let mut rows = reader.nodes(cx);
+        rows.retain(|row| row.is(Role::ListBoxOption));
+        let chosen = rows.iter().find(|row| row.selected == Some(true));
+        let chosen = chosen.unwrap().name.clone();
+        let mut rows: Vec<_> = rows.into_iter().map(|row| row.name).collect();
+        rows.sort();
+        (chosen, rows)
+    };
+    keys(&open, "secondary-k", cx);
+    let first = shown(cx);
+    for _ in 0..30 {
+        keys(&open, "down", cx);
+    }
+    assert_ne!(shown(cx), first);
+    keys(&open, "escape", cx);
+    keys(&open, "secondary-k", cx);
+    assert_eq!(shown(cx), first);
+    // What was written goes along from the other list.
+    keys(&open, "escape", cx);
+    keys(&open, "secondary-p", cx);
+    cx.simulate_input(window, "typewriter");
+    keys(&open, "secondary-k", cx);
+    let (chosen, rows) = shown(cx);
+    assert!(rows.len() < first.1.len(), "{chosen}: {rows:?}");
+    assert!(rows.iter().any(|row| row == "Toggle typewriter mode"));
+}
+
+#[gpui_kit::test]
+fn a_list_to_choose_from_has_a_name(cx: &mut TestAppContext) {
+    let opens: [(
+        fn(&mut Workspace, &mut Window, &mut Context<Workspace>),
+        _,
+        _,
+    ); 5] = [
+        (
+            |ws, window, cx| ws.open_quick_for(String::new(), window, cx),
+            "Files and folders",
+            "Filer og mapper",
+        ),
+        (
+            |ws, window, cx| ws.open_palette(window, cx),
+            "Command palette",
+            "Kommandopalett",
+        ),
+        (
+            |ws, window, cx| ws.open_tools_for(None, window, cx),
+            "Tools",
+            "Verktøy",
+        ),
+        (
+            |ws, window, cx| {
+                let folder = ws.vault.read(cx).root.clone().unwrap();
+                ws.open_siblings(folder, window, cx)
+            },
+            "Folder contents",
+            "Innhold i mappen",
+        ),
+        (
+            |ws, window, cx| {
+                let root = ws.vault.read(cx).root.clone().unwrap();
+                let to = PathPicker::InboxDestination(root.join("Note.md"));
+                ws.open_path_switcher(vec![root.clone()], root, to, window, cx)
+            },
+            "Move from Inbox",
+            "Flytt fra innboksen",
+        ),
+    ];
+    for language in [Language::English, Language::Norwegian] {
+        let (_folder, root) = vault("# Plan\n");
+        let settings = Settings {
+            language,
+            ..Default::default()
+        };
+        start(&settings, cx);
+        let open = Open::new(&root, cx);
+        let window = open.record.window;
+        for (choose, english, norwegian) in opens {
+            open.update(cx, choose);
+            frames(&open, cx);
+            let reader = ScreenReader::start(window, cx);
+            reader.one(Role::Dialog, language.text(english, norwegian), cx);
+            assert!(reader.focus(cx).is(Role::TextInput));
+            keys(&open, "escape", cx);
+        }
+        close(window, cx);
+    }
 }
 
 #[gpui_kit::test]
@@ -709,6 +809,217 @@ fn the_keyboard_is_back_on_what_asked_once_it_is_answered(cx: &mut TestAppContex
         assert_eq!(open.text(cx), written, "{mode:?}");
         close(window, cx);
     }
+}
+
+#[gpui_kit::test]
+fn the_list_of_files_has_the_keyboard_at_the_open_note(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Text.\n");
+    std::fs::create_dir(root.join("Trips")).unwrap();
+    for name in (0..80).map(|ix| format!("Boat {ix:02}.md")) {
+        std::fs::write(root.join(name), "").unwrap();
+    }
+    for name in ["Trips/North.md", "Trips/South.md"] {
+        std::fs::write(root.join(name), "").unwrap();
+    }
+    start(&in_view(ViewMode::Live), cx);
+    let open = Open::with(&root, "Boat 70.md", cx);
+    let window = open.record.window;
+    let tree = (open.workspace).read_with(cx, |ws, cx| ws.vault.read(cx).tree.clone());
+    let at = |cx: &mut TestAppContext| {
+        cx.simulate_keystrokes(window, "f6");
+        frames(&open, cx);
+        cx.update_window(window, |_, window, cx| {
+            assert!(tree.focus_handle(cx).is_focused(window));
+        })
+        .unwrap();
+        tree.read_with(cx, |tree, _| {
+            tree.selected_item().unwrap().label.to_string()
+        })
+    };
+    let shown = |cx: &mut TestAppContext| {
+        let shown = |ws: &mut Workspace, cx: &mut Context<Workspace>| {
+            (ws.docs.len(), ws.active_document_path(cx).unwrap())
+        };
+        open.update(cx, |ws, _, cx| shown(ws, cx))
+    };
+    let before = shown(cx);
+    assert_eq!(at(cx), "Boat 70.md");
+    let mut drawn = draw(&open, cx);
+    let row = drawn.debug_bounds("tree-Boat 70").expect("it is in sight");
+    assert!(row.bottom() < drawn.update(|window, _| window.viewport_size().height));
+    // Another F6 stays at the row the arrows went to.
+    cx.simulate_keystrokes(window, "down");
+    assert_eq!(at(cx), "Boat 71.md");
+    // Back from the note, it is at that one again.
+    cx.simulate_keystrokes(window, "escape");
+    assert_eq!(at(cx), "Boat 70.md");
+    assert_eq!(shown(cx), before);
+    // A folder that is folded stays that way.
+    open.update(cx, |ws, window, cx| {
+        ws.open_document(root.join("Trips/South.md"), window, cx)
+    });
+    cx.simulate_keystrokes(window, "escape");
+    assert_eq!(at(cx), "South.md");
+    cx.simulate_keystrokes(window, "up up left escape");
+    assert_eq!(at(cx), "Trips");
+    assert!(draw(&open, cx).debug_bounds("tree-South").is_none());
+}
+
+#[gpui_kit::test]
+fn a_date_of_a_note_has_the_keyboard_and_a_week_from_monday(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("---\ndue: 2026-12-24\n---\nText.\n");
+    start(&in_view(ViewMode::Live), cx);
+    let open = Open::new(&root, cx);
+    let window = open.record.window;
+    let mut reader = ScreenReader::start(window, cx);
+    open.update(cx, |ws, window, cx| {
+        window.activate_window();
+        ws.edit_active_property("due".into(), "2026-12-24".into(), window, cx)
+    });
+    draw(&open, cx);
+    let field = reader.focus(cx);
+    assert!(field.is(Role::ComboBox), "{field:?}");
+    assert_eq!(field.name, "due");
+    // The title is said, as the field has the keyboard.
+    assert_eq!(reader.said(cx), ["Edit due"]);
+    press(window, "enter", cx);
+    let mut drawn = draw(&open, cx);
+    // A day in the first column of the calendar under it.
+    let field = drawn.debug_bounds("date-field").unwrap();
+    let day = field.bottom_left() + point(px(44.), px(150.));
+    drawn.simulate_click(day, Default::default());
+    let text = open.text(cx);
+    let due = text.lines().nth(1).unwrap().trim_start_matches("due: ");
+    let due: chrono::NaiveDate = due.trim_matches('"').parse().expect(&text);
+    assert_eq!(due.weekday(), chrono::Weekday::Mon, "{due}");
+}
+
+#[gpui_kit::test]
+fn nothing_moves_when_the_keyboard_or_a_click_reaches_the_title(cx: &mut TestAppContext) {
+    let title = ("Edit title", "live-inline-title", "live-title-text");
+    let notes = [
+        (
+            "First.\n\nLast.\n",
+            "live-block-0",
+            ("Add property", "add-property", "add-property-text"),
+        ),
+        (
+            "\n",
+            "live-starter-text",
+            ("Start writing", "live-empty-starter", "live-starter-text"),
+        ),
+    ];
+    for (margin, (note, first, row)) in [None, Some(0.), Some(60.)]
+        .map(|margin| notes.map(|note| (margin, note)))
+        .concat()
+    {
+        let (_folder, root) = vault(note);
+        let mut settings = in_view(ViewMode::Live);
+        settings.typography.page_margin = margin;
+        start(&settings, cx);
+        let open = Open::new(&root, cx);
+        let window = open.record.window;
+        open.update(cx, |_, window, _| window.activate_window());
+        // The page is no wider than its column.
+        cx.simulate_window_resize(window, size(px(800.), px(700.)));
+        let below = |cx: &mut TestAppContext| draw(&open, cx).debug_bounds(first).unwrap();
+        let first = below(cx);
+        for (name, ring, text) in [row, title] {
+            let before = draw(&open, cx).debug_bounds(text).unwrap();
+            for _ in 0..90 {
+                if ScreenReader::start(window, cx).focus(cx).name == name {
+                    break;
+                }
+                keys(&open, "tab", cx);
+            }
+            assert_eq!(ScreenReader::start(window, cx).focus(cx).name, name);
+            assert_eq!(below(cx), first, "{margin:?} {name}");
+            let mut drawn = draw(&open, cx);
+            let text = drawn.debug_bounds(text).unwrap();
+            assert_eq!(text, before, "{margin:?} {name}");
+            // The ring is whole, and beside the text when the page has room.
+            let ring = drawn.debug_bounds(ring).unwrap();
+            let page = live(&open, cx).read_with(cx, |live, _| live.scroll_handle().bounds());
+            let whole = ring.is_contained_within(&page.dilate(px(0.5)));
+            assert!(whole, "{ring:?} in {page:?}");
+            let room = if margin == Some(0.) { 0. } else { 4. };
+            assert!(text.left() - ring.left() >= px(room), "{margin:?} {name}");
+            assert!(ring.right() - text.right() >= px(room), "{margin:?} {name}");
+        }
+        let mut drawn = draw(&open, cx);
+        let title = drawn.debug_bounds("live-title-text").unwrap();
+        drawn.simulate_click(title.center(), Default::default());
+        assert_eq!(below(cx), first, "{margin:?} a click");
+        let live = live(&open, cx);
+        let field = live.read_with(cx, |live, _| live.title_input().clone());
+        assert!(open.update(cx, |_, window, cx| field
+            .focus_handle(cx)
+            .is_focused(window)));
+        let typed = field.read_with(cx, |field, _| field.range_to_bounds(&(0..1)).unwrap());
+        assert_eq!(typed.left(), title.left(), "{margin:?}");
+        assert_eq!(typed.center().y, title.center().y, "{margin:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn the_keyboard_stays_on_what_folds(cx: &mut TestAppContext) {
+    let note = "# One\n\nText.\n\n- Item\n  - Inner\n\n# Two\n";
+    let (_folder, open) = at_rest(note, cx);
+    let window = open.record.window;
+    let reader = ScreenReader::start(window, cx);
+    let click = |place: &'static str, cx: &mut TestAppContext| {
+        let mut drawn = draw(&open, cx);
+        let at = drawn.debug_bounds(place).unwrap().center();
+        drawn.simulate_click(at, Default::default());
+        draw(&open, cx);
+    };
+    let folds = [
+        ("Heading on line 1", "fold-1", "folded-1", "live-block-1"),
+        ("List item on line 5", "fold-5", "folded-5", "live-block-3"),
+    ];
+    for (name, button, folded, inside) in folds {
+        for _ in 0..90 {
+            if reader.focus(cx).name.starts_with(name) {
+                break;
+            }
+            keys(&open, "tab", cx);
+        }
+        // With a key, and the click a screen reader sends to the button.
+        for clicks in [false, true] {
+            for shows in [false, true] {
+                match clicks {
+                    true => click(button, cx),
+                    false => press(window, "space", cx),
+                }
+                let block = draw(&open, cx).debug_bounds(inside);
+                assert_eq!(block.is_some(), shows, "{name} {clicks}");
+                let focus = reader.focus(cx).name;
+                assert!(focus.starts_with(name), "{shows} {clicks}: {focus}");
+            }
+        }
+        // The number beside what is folded shows it again, and goes away.
+        for clicks in [false, true] {
+            press(window, "space", cx);
+            let number = draw(&open, cx).debug_bounds(folded);
+            match clicks {
+                true => click(folded, cx),
+                false => {
+                    keys(&open, "tab", cx);
+                    assert_eq!(reader.focus(cx).name, "Show folded blocks");
+                    assert_eq!(draw(&open, cx).debug_bounds(folded), number);
+                    press(window, "space", cx);
+                }
+            }
+            assert!(draw(&open, cx).debug_bounds(inside).is_some());
+            let focus = reader.focus(cx).name;
+            assert!(focus.starts_with(name), "{clicks}: {focus}");
+        }
+    }
+    // An open block closes, and the page has the keyboard.
+    click("live-block-1", cx);
+    assert!(!reader.focus(cx).is(Role::Document));
+    click("fold-1", cx);
+    assert!(reader.focus(cx).is(Role::Document));
 }
 
 #[gpui_kit::test]

@@ -4664,6 +4664,7 @@ impl BaseView {
         let (filter_value, filter_sub) = Self::filter_parts(window, cx);
         let own_page = matches!(spec_src, SpecSrc::Doc(_));
         let note = (!own_page).then(|| (workspace.clone(), cx.entity_id()));
+        let table_scroll = ScrollHandle::new();
         Self {
             spec_src,
             workspace,
@@ -4677,7 +4678,7 @@ impl BaseView {
             rename_input: cx.new(|cx| InputState::new(window, cx)),
             formula_input: cx.new(|cx| InputState::new(window, cx)),
             menu_revision: None,
-            table_scroll: ScrollHandle::new(),
+            table_scroll: table_scroll.clone(),
             col_resize: None,
             cell_edit: None,
             cell_input,
@@ -4686,7 +4687,7 @@ impl BaseView {
             strip_width: 0.,
             tab_at: None,
             tab_focus: cx.focus_handle().tab_index(0).tab_stop(true),
-            places: places::Places::new(note, cx),
+            places: places::Places::new(note, table_scroll, cx),
             filter_open: false,
             filter_prop: None,
             filter_op: 0,
@@ -6282,7 +6283,7 @@ impl Render for BaseView {
                     }
                     let at = self.places.is_at(&Place::New(gcol));
                     let new = lang.text("New", "Ny");
-                    let follow = self.places.follow(Some(&self.places.scroll), true);
+                    let follow = self.places.follow(Some(&self.places.scroll));
                     col = col.child(
                         div().w_full().when(at, |d| d.on_prepaint(follow)).child(
                             Button::new(("kanban-new", gcol))
@@ -6542,7 +6543,9 @@ impl Render for BaseView {
                 let path = row.path.clone();
                 let workspace = self.workspace.clone();
                 let line = self.places.stand(
-                    h_flex().id(("base-list", ix)),
+                    h_flex()
+                        .id(("base-list", ix))
+                        .debug_selector(|| format!("line-{}", stem_of(&path.to_string_lossy()))),
                     Place::Note(row.path.clone()),
                     card_name(&computed, row, group, &details, lang),
                     None,

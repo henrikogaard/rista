@@ -464,10 +464,20 @@ impl Workspace {
         if self.sidebar_hidden() {
             self.on_toggle_sidebar(&ToggleSidebar, window, cx);
         }
+        let shown = match &self.folder {
+            Some(page) => Some(page.path.clone()),
+            None => self.active_document_path(cx),
+        };
         let tree = self.vault.read(cx).tree.clone();
         tree.update(cx, |tree, cx| {
-            if tree.selected_item().is_none() && tree.entry(0).is_some() {
-                tree.set_selected_index(Some(0), cx);
+            // The row of what is open, or of the folded folder it is in.
+            let row = |path: &Path| tree.index_of(&path.to_string_lossy().into_owned().into());
+            let open = (shown.as_deref()).and_then(|path| path.ancestors().find_map(row));
+            let first = || tree.selected_index().or(tree.entry(0).map(|_| 0));
+            if !tree.focus_handle(cx).is_focused(window) {
+                if let Some(ix) = open.or_else(first) {
+                    tree.set_selected_index(Some(ix), cx);
+                }
             }
             if let Some(ix) = tree
                 .selected_item()
@@ -680,6 +690,11 @@ impl Workspace {
             PathPicker::Browse => self.tr("Browse this folder…", "Bla i denne mappen…"),
             PathPicker::InboxDestination(_) => self.tr("Move to folder…", "Flytt til mappe…"),
         };
+        let name = match &picker {
+            PathPicker::Quick(_) => self.tr("Files and folders", "Filer og mapper"),
+            PathPicker::Browse => self.tr("Folder contents", "Innhold i mappen"),
+            PathPicker::InboxDestination(_) => self.tr("Move from Inbox", "Flytt fra innboksen"),
+        };
         let items: Vec<_> = paths
             .iter()
             .map(|path| discovery::path_item(path, Some(&root)))
@@ -729,12 +744,11 @@ impl Workspace {
                     });
                 });
             });
-            let dialog = discovery::picker_dialog(dialog);
-            if quick {
-                dialog.child(discovery::Picker::Files.render(&picker_view, &state, command))
-            } else {
-                dialog.child(command)
-            }
+            let picker = match quick {
+                true => discovery::Picker::Files.render(&picker_view, &state, command),
+                false => div().child(command),
+            };
+            discovery::picker_dialog(dialog, name, picker)
         });
         window.defer(cx, move |window, cx| {
             focus.update(cx, |state, cx| {

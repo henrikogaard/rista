@@ -158,7 +158,8 @@ impl Workspace {
         };
         let placeholder =
             language.text("Run a command-line tool…", "Kjør et kommandolinjeverktøy…");
-        let state = self.palette_state.clone();
+        let state = cx.new(|cx| CommandState::new(window, cx));
+        let focus = state.clone();
         let view = cx.entity();
         window.open_dialog(cx, move |dialog, window, _| {
             let picker = Command::new(&state)
@@ -238,16 +239,10 @@ impl Workspace {
                     }
                 });
             let picker = discovery::fit(picker, px(420.), window);
-            discovery::picker_dialog(dialog)
-                .overlay_closable(true)
-                .child(div().w_full().child(picker))
+            discovery::picker_dialog(dialog, tools_label.clone(), picker).overlay_closable(true)
         });
-        let state = self.palette_state.clone();
         window.defer(cx, move |window, cx| {
-            state.update(cx, |state, cx| {
-                state.set_query(SharedString::default(), window, cx);
-                state.focus(window, cx);
-            });
+            focus.update(cx, |state, cx| state.focus(window, cx));
         });
     }
 

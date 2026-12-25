@@ -37,7 +37,7 @@ use gpui_kit::base::Selectable;
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
-use gpui_kit::component::date_picker::{DatePicker, DatePickerEvent, DatePickerState, DateTime};
+use gpui_kit::component::date_picker::{DatePicker, DatePickerEvent, DateTime};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{self, Editor, Input, InputState};
 use gpui_kit::component::kbd::Kbd;
@@ -368,7 +368,6 @@ pub struct Workspace {
     settings_baseline: Settings,
     pub(crate) window_theme: theme::Snapshot,
     zen: bool,
-    palette_state: Entity<CommandState>,
     palette_sections: Vec<Vec<PaletteEntry>>,
     plugin_listing: Option<plugin_panel::Listing>,
     rename_input: Entity<InputState>,
@@ -2148,7 +2147,6 @@ impl Workspace {
             }
         });
         let vault = cx.new(Vault::new);
-        let palette_state = cx.new(|cx| CommandState::new(window, cx));
         let rename_input = cx.new(|cx| InputState::new(window, cx).placeholder("Name"));
         let cell_input = cx.new(|cx| InputState::new(window, cx).placeholder("Value"));
         let tag_input = cx.new(|cx| InputState::new(window, cx).placeholder("new-name"));
@@ -2256,7 +2254,6 @@ impl Workspace {
             next_terminal_id: 0,
             terminal_visible: false,
             zen: false,
-            palette_state,
             palette_sections: Vec::new(),
             plugin_listing: None,
             rename_input,
@@ -8787,11 +8784,12 @@ impl Workspace {
     }
 
     /// Scrolls the note a database stands in, so that what the arrows went to
-    /// in it is on the page.
+    /// in it is on the page, with what is `above` it.
     pub(crate) fn scroll_note_to(
         &self,
         database: EntityId,
         at: Bounds<Pixels>,
+        above: Pixels,
         window: &mut Window,
         cx: &App,
     ) {
@@ -8803,7 +8801,8 @@ impl Workspace {
             return;
         }
         let by = |page: Bounds<Pixels>| {
-            bases::places::nearest(page.top() - at.top(), page.bottom() - at.bottom())
+            let (start, end) = (page.top() - at.top(), page.bottom() - at.bottom());
+            bases::places::nearest(start, end, above)
         };
         let live = (open.live.as_ref())
             .filter(|_| self.pane_mode(&open.entity) == Some(PaneMode::Live))
@@ -9199,7 +9198,9 @@ impl Workspace {
             "Notater, #overskrifter, kommandoer og innstillinger…",
         );
 
-        let state = self.palette_state.clone();
+        // A list that was scrolled before would open there again.
+        let state = cx.new(|cx| CommandState::new(window, cx));
+        let focus = state.clone();
         let view = cx.entity();
 
         window.open_dialog(cx, move |dialog, window, _cx| {
@@ -9259,40 +9260,33 @@ impl Workspace {
                             "Ingen treff. Prøv et annet søkeord eller søk i hvelvet.",
                         ))
                 });
-            let palette = discovery::fit(palette, px(460.), window);
-            discovery::picker_dialog(dialog)
-                .overlay_closable(true)
-                .child(
-                    discovery::Picker::Commands.render(
-                        &view,
-                        &state,
-                        palette
-                            .on_confirm({
-                                let view = view.clone();
-                                move |index, window, cx| {
-                                    window.close_dialog(cx);
-                                    view.update(cx, |this, cx| {
-                                        this.refocus(window, cx);
-                                        this.on_palette_pick(index, window, cx);
-                                    });
-                                }
-                            })
-                            .on_cancel({
-                                let view = view.clone();
-                                move |window, cx| {
-                                    view.update(cx, |this, cx| {
-                                        this.palette_sections.clear();
-                                        this.refocus(window, cx);
-                                    });
-                                }
-                            }),
-                    ),
-                )
+            let palette = discovery::fit(palette, px(460.), window)
+                .on_confirm({
+                    let view = view.clone();
+                    move |index, window, cx| {
+                        window.close_dialog(cx);
+                        view.update(cx, |this, cx| {
+                            this.refocus(window, cx);
+                            this.on_palette_pick(index, window, cx);
+                        });
+                    }
+                })
+                .on_cancel({
+                    let view = view.clone();
+                    move |window, cx| {
+                        view.update(cx, |this, cx| {
+                            this.palette_sections.clear();
+                            this.refocus(window, cx);
+                        });
+                    }
+                });
+            let picker = discovery::Picker::Commands.render(&view, &state, palette);
+            let name = language.text("Command palette", "Kommandopalett");
+            discovery::picker_dialog(dialog, name, picker).overlay_closable(true)
         });
 
-        let state = self.palette_state.clone();
         window.defer(cx, move |window, cx| {
-            state.update(cx, |state, cx| {
+            focus.update(cx, |state, cx| {
                 state.set_query(query, window, cx);
                 state.focus(window, cx);
             });
@@ -10763,7 +10757,8 @@ impl Workspace {
         let Some(date) = is_iso_date(&current) else {
             return;
         };
-        let date_state = cx.new(|cx| DatePickerState::new(window, cx));
+        let date_state = properties::date_state(window, cx);
+        let field = date_state.focus_handle(cx);
         date_state.update(cx, |s, cx| s.set_date(date, window, cx));
         let before = self.note_property(&path, &prop, cx);
         self.date_sub = Some(subscribe_here(&date_state, window, cx, {
@@ -10797,8 +10792,14 @@ impl Workspace {
             let picker = DatePicker::new(&date_state).accessibility_label(prop.clone());
             dialog
                 .named_dialog(title.clone(), DialogSize::Small, language, cx)
-                .child(div().w_full().child(picker))
+                .child(
+                    div()
+                        .debug_selector(|| "date-field".into())
+                        .w_full()
+                        .child(picker),
+                )
         });
+        window.defer(cx, move |window, cx| field.focus(window, cx));
     }
 
     /// Edit one frontmatter property of `path` — opened from a base
@@ -14636,6 +14637,7 @@ impl Workspace {
                     page.column(div()).w_full().child(
                         crate::properties::add_property_row(
                             "properties-empty",
+                            page,
                             self.settings.language,
                             cx,
                         )

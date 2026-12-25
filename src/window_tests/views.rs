@@ -11,7 +11,9 @@ fn database(notes: &[(String, &str)], views: &str) -> (tempfile::TempDir, PathBu
         let text = format!("---\n{properties}\n---\nText.\n");
         std::fs::write(root.join(format!("{name}.md")), text).unwrap();
     }
-    let fleet = format!("filters:\n  and:\n    - file.name != \"Note.md\"\nviews:\n{views}");
+    // In a note the database would show its own file too.
+    let filters = "    - file.name != \"Note.md\"\n    - file.ext == \"md\"";
+    let fleet = format!("filters:\n  and:\n{filters}\nviews:\n{views}");
     std::fs::write(root.join("Fleet.base"), fleet).unwrap();
     (folder, root)
 }
@@ -570,6 +572,87 @@ fn what_the_arrows_are_at_in_a_note_is_in_sight(cx: &mut TestAppContext) {
         assert!(at.ends_with("Boat 000"), "{at}");
         assert_eq!(open.text(cx), note);
         close(open.record.window, cx);
+    }
+}
+
+/// The names of the columns and of the group are above the first one, and only
+/// that brings them back.
+#[gpui_kit::test]
+fn the_names_above_the_first_one_come_back_with_it(cx: &mut TestAppContext) {
+    let of = |kind: &str, group: &str| {
+        format!("  - type: {kind}\n    name: All\n    order: [file.name, status]\n{group}")
+    };
+    let grouped = "    groupBy: status\n";
+    let up = ["up"; 45].join(" ").leak();
+    let page_up = "pageup pageup pageup pageup";
+    // From the row it got to, back to the one under the name of its group.
+    let to_row = ["up"; 30].join(" ").leak();
+    for (view, first, back) in [
+        (BOARD, "card-Boat 000", &["end home", page_up, up][..]),
+        (&of("cards", grouped), "card-Boat 000", &[page_up, up]),
+        (
+            &of("list", grouped),
+            "line-Boat 000",
+            &["home", page_up, up],
+        ),
+        // The first line of a table is that of its headings.
+        (&of("table", ""), "base-cell-0-1", &[page_up, up]),
+        (
+            &of("table", grouped),
+            "base-cell-0-1",
+            &[page_up, up, to_row],
+        ),
+    ] {
+        let (_folder, root) = database(&many(40), view);
+        let above = "Above.\n\n".repeat(3);
+        let note = format!("{above}![[Fleet.base]]\n\n{}", "Below.\n\n".repeat(30));
+        std::fs::write(root.join("Note.md"), note).unwrap();
+        for file in ["Fleet.base", "Note.md"] {
+            start(&in_view(ViewMode::Live), cx);
+            let open = Open::with(&root, file, cx);
+            draw(&open, cx).simulate_resize(size(px(900.), px(300.)));
+            frames(&open, cx);
+            if file == "Note.md" {
+                let embeds = open.doc.read_with(cx, |doc, _| doc.base_embeds.clone());
+                let fleet = embeds.lock().unwrap().values().next().unwrap().clone();
+                open.update(cx, |_, window, cx| {
+                    let arrows = fleet.read(cx).focus_handle(cx);
+                    arrows.focus(window, cx);
+                });
+            }
+            // How far down the first one is from the top of the rows.
+            let at = |cx: &mut TestAppContext| {
+                let mut drawn = draw(&open, cx);
+                let rows = drawn.debug_bounds("base-rows").unwrap();
+                (
+                    drawn.debug_bounds(first).unwrap().top() - rows.top(),
+                    rows.top(),
+                )
+            };
+            let (rest, _) = at(cx);
+            for back in back {
+                button(&open, "down pagedown pagedown pagedown", cx);
+                assert!(at(cx).0 < px(0.), "{view}, {file}: it was not scrolled");
+                button(&open, back, cx);
+                let (now, rows) = at(cx);
+                assert_eq!(now, rest, "{view}, {file}, {back}");
+                if file == "Note.md" {
+                    let page =
+                        live(&open, cx).read_with(cx, |live, _| live.scroll_handle().bounds());
+                    // The headings of a table stand over its rows.
+                    let head = if view.contains("table") {
+                        px(28.)
+                    } else {
+                        px(0.)
+                    };
+                    assert!(
+                        rows - head >= page.top(),
+                        "{view}, {back}: {rows} in {page:?}"
+                    );
+                }
+            }
+            close(open.record.window, cx);
+        }
     }
 }
 

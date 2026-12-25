@@ -26,17 +26,21 @@ pub(crate) struct SettingsWindow {
 /// twice in a row, they still open once.
 pub(crate) fn open_settings(id: u64, target: Option<Target>, cx: &mut App) {
     in_turn(cx, async move |cx| {
-        let Some(opening) = cx.update(|cx| show_settings(id, target, cx)) else {
+        let by_key = cx.update(|cx| by_key(id, cx));
+        let Some(opening) = cx.update(|cx| show_settings(id, target, by_key, cx)) else {
             return;
         };
         let opened = opening.await;
         cx.update(|cx| match opened {
-            Ok((window, _)) => {
+            Ok((window, view)) => {
                 // The workspace can have closed in the meantime.
                 let owned = cx.global::<WindowManager>().settings_window(id).is_some();
-                let _ = window.update(cx, |_, window, _| {
+                let _ = window.update(cx, |_, window, cx| {
                     if owned {
                         window.activate_window();
+                        if by_key {
+                            shown_by_key(&view.downgrade(), window, cx);
+                        }
                     } else {
                         window.remove_window();
                     }
@@ -63,11 +67,42 @@ pub(crate) fn open_settings(id: u64, target: Option<Target>, cx: &mut App) {
     .detach();
 }
 
+/// Whether a key asked for the Settings of a workspace.
+fn by_key(id: u64, cx: &mut App) -> bool {
+    let records = &cx.global::<WindowManager>().records;
+    let window = records.iter().find(|record| record.id == id);
+    window.map(|record| record.window).is_some_and(|window| {
+        let keyboard = window.update(cx, |_, window, _| window.last_input_was_keyboard());
+        keyboard.unwrap_or_default()
+    })
+}
+
+fn shown_by_key(view: &WeakEntity<SettingsView>, window: &mut Window, cx: &mut App) {
+    show_ring(window, cx);
+    let _ = view.update(cx, |view, cx| {
+        view.by_key = true;
+        cx.notify();
+    });
+}
+
+/// A window goes by its own last input for whether to show the ring, and a new
+/// one starts as if that was the pointer. A key that is none makes up for it.
+pub(crate) fn show_ring(window: &mut Window, cx: &mut App) {
+    if !window.last_input_was_keyboard() {
+        let none = KeyDownEvent {
+            keystroke: Keystroke::default(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        window.dispatch_event(PlatformInput::KeyDown(none), cx);
+    }
+}
+
 type Opening = Task<Result<(AnyWindowHandle, Entity<SettingsView>)>>;
 
 /// Bring the open Settings forward, or give the new window that is on its way.
 /// Its pages read the workspace as they draw.
-fn show_settings(id: u64, target: Option<Target>, cx: &mut App) -> Option<Opening> {
+fn show_settings(id: u64, target: Option<Target>, by_key: bool, cx: &mut App) -> Option<Opening> {
     let record = cx
         .global::<WindowManager>()
         .records
@@ -83,6 +118,9 @@ fn show_settings(id: u64, target: Option<Target>, cx: &mut App) -> Option<Openin
                 let _ = open
                     .view
                     .update(cx, |view, cx| view.reopen(target, window, cx));
+                if by_key {
+                    shown_by_key(&open.view, window, cx);
+                }
             }
             window.activate_window();
         });
@@ -126,9 +164,6 @@ fn show_settings(id: u64, target: Option<Target>, cx: &mut App) -> Option<Openin
     };
     let mut options = window_options(WindowBounds::Windowed(bounds), MIN_SIZE, cx);
     options.display_id = display.map(|display| display.id());
-    // macOS gives a new window the keyboard before it can tell VoiceOver, which
-    // then never hears where the keyboard is. The window gets it further down.
-    options.focus = !cfg!(target_os = "macos");
 
     Some(gpui_kit::open_window(options, cx, move |window, cx| {
         let settings = workspace.read(cx).settings().clone();

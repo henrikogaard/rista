@@ -1,7 +1,7 @@
 mod settings_window;
 
 pub(crate) use settings_window::{
-    in_workspace, leave_settings, open_settings, workspace_window, SettingsWindow,
+    in_workspace, leave_settings, open_settings, show_ring, workspace_window, SettingsWindow,
 };
 
 use crate::app::Workspace;
@@ -1135,6 +1135,10 @@ fn window_options(bounds: WindowBounds, min_size: Size<Pixels>, cx: &App) -> Win
     WindowOptions {
         window_bounds: Some(bounds),
         window_min_size: Some(min_size),
+        // macOS gives a new window the keyboard before it can tell VoiceOver,
+        // which then never hears where the keyboard is. Whoever opens the
+        // window gives it the keyboard afterwards.
+        focus: !cfg!(target_os = "macos"),
         kind: WindowKind::Normal,
         // Linux window managers group windows by app id (WM_CLASS / xdg
         // app_id); macOS takes it from the bundle.
@@ -1225,6 +1229,9 @@ async fn create_workspace(
             cx.global::<WindowManager>().settings.save();
         }
         cx.activate(true);
+        if cfg!(target_os = "macos") {
+            let _ = window.update(cx, |_, window, _| window.activate_window());
+        }
         Some(WindowRecord {
             id,
             window,
@@ -2338,6 +2345,21 @@ mod tests {
         let options = cx.update(|cx| super::window_options(bounds, size(px(1.), px(1.)), cx));
         let title = options.titlebar.unwrap().title;
         assert_eq!(title.as_deref(), Some("Rísta"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui_kit::test]
+    fn a_window_gets_the_keyboard_when_it_can_tell_where_it_is(cx: &mut gpui_kit::TestAppContext) {
+        let bounds = gpui_kit::WindowBounds::Windowed(area(0., 0., 900., 640.));
+        let options = cx.update(|cx| super::window_options(bounds, size(px(1.), px(1.)), cx));
+        assert!(!options.focus);
+        crate::headless::start(&Settings::default(), cx);
+        for _ in 0..2 {
+            let window = crate::headless::open_window(Vec::new(), cx).window;
+            cx.run_until_parked();
+            let active = |window: &mut gpui_kit::Window| window.is_window_active();
+            assert!(cx.update(|cx| window.update(cx, |_, window, _| active(window)).unwrap()));
+        }
     }
 
     #[test]

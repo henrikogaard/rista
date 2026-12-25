@@ -175,6 +175,70 @@ fn the_keyboard_is_never_lost_in_settings(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_key_that_opens_settings_shows_where_the_keyboard_is(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Work");
+    start(&Settings::default(), cx);
+    let open = Open::new(&root, cx);
+    let ring = |shown: &Shown, cx: &mut TestAppContext| {
+        assert!(!shown.searching(cx), "the page has the keyboard");
+        shown.update(cx, |_, window, _| window.last_input_was_keyboard())
+    };
+    let click = |window, cx: &mut TestAppContext| {
+        let at = gpui_kit::point(px(1.), px(1.));
+        VisualTestContext::from_window(window, cx).simulate_click(at, Default::default());
+    };
+    let by_key = |cx: &mut TestAppContext| {
+        cx.simulate_keystrokes(open.window, "secondary-k");
+        cx.simulate_input(open.window, "Writing typography");
+        frames(open.window, cx);
+        cx.simulate_keystrokes(open.window, "enter");
+        frames(open.window, cx);
+        let shown = open.shown(cx).expect("Settings have a window");
+        frames(shown.0.window, cx);
+        shown
+    };
+    let point_at = |x: f32, cx: &mut TestAppContext| {
+        let at = gpui_kit::point(px(x), px(300.));
+        let window = open.shown(cx).unwrap().0.window;
+        VisualTestContext::from_window(window, cx).simulate_mouse_move(
+            at,
+            None,
+            Default::default(),
+        );
+    };
+    let shown = by_key(cx);
+    assert!(ring(&shown, cx));
+    // The window is told where the pointer rests, and then it moves.
+    point_at(300., cx);
+    assert!(ring(&shown, cx));
+    point_at(301., cx);
+    assert!(!ring(&shown, cx));
+    // The same page again, after the pointer was used in Settings.
+    click(shown.0.window, cx);
+    assert!(!ring(&shown, cx));
+    assert!(ring(&by_key(cx), cx));
+    point_at(302., cx);
+    assert!(ring(&shown, cx));
+    // After a key or a click in it, the first move counts.
+    by_key(cx);
+    press(shown.0.window, "shift-f20", cx);
+    point_at(303., cx);
+    assert!(!ring(&shown, cx));
+    by_key(cx);
+    click(shown.0.window, cx);
+    point_at(304., cx);
+    assert!(!ring(&shown, cx));
+    close(shown.0.window, cx);
+    // A button in the workspace.
+    click(open.window, cx);
+    let shown = open.settings(Some(Target::Category(Category::Editor)), cx);
+    frames(shown.0.window, cx);
+    assert!(!ring(&shown, cx));
+    point_at(305., cx);
+    assert!(!ring(&shown, cx));
+}
+
+#[gpui_kit::test]
 fn an_arrow_and_space_make_a_choice(cx: &mut TestAppContext) {
     let (_folder, root) = vault("Work");
     start(&Settings::default(), cx);

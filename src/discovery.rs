@@ -201,11 +201,20 @@ pub(super) fn one_line(id: &'static str, said: String, line: Div) -> Stateful<Di
         .child(line.absolute().inset_0().items_center().gap_2())
 }
 
-/// A picker draws its own frame, so the dialog around it adds none.
+/// A picker draws its own frame, so the dialog around it adds none. The kit
+/// names a dialog only after a title it draws, and a picker shows none.
 pub(super) fn picker_dialog(
     dialog: gpui_kit::component::dialog::Dialog,
+    name: impl Into<SharedString>,
+    picker: impl IntoElement,
 ) -> gpui_kit::component::dialog::Dialog {
-    dialog.w(px(600.)).close_button(false).p_0().border_0()
+    let picker = div()
+        .id("picker")
+        .role(Role::Dialog)
+        .aria_label(name)
+        .w_full()
+        .child(picker);
+    (dialog.w(px(600.)).close_button(false).p_0().border_0()).child(picker)
 }
 
 /// The list of a picker is `most` high at most. In a low window it gets what

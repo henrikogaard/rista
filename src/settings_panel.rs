@@ -64,6 +64,8 @@ pub struct SettingsView {
     spell_scroll: KeyboardScroll,
     /// The language and text size of the last draw.
     words: Option<(Language, Pixels)>,
+    /// A key has shown the window, and no key or button was used in it since.
+    pub(crate) by_key: bool,
     installed_spell_languages: Vec<String>,
     capture_focus: FocusHandle,
     recording: Option<String>,
@@ -363,6 +365,7 @@ impl SettingsView {
             spell_choice_focus: cx.focus_handle(),
             spell_scroll: Default::default(),
             words: None,
+            by_key: false,
             installed_spell_languages,
             capture_focus,
             recording: None,

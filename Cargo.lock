@@ -6935,6 +6935,7 @@ dependencies = [
 name = "rista"
 version = "0.8.0"
 dependencies = [
+ "accesskit_macos 0.26.3",
  "anyhow",
  "base64 0.22.1",
  "block2 0.6.2",

@@ -3,7 +3,7 @@
 use super::*;
 use crate::accessibility::{ActionExt, KeyboardScroll, KeyboardStopExt as _, Settled};
 use crate::actions::{CloseTab, OpenSettings};
-use crate::windows::leave_settings;
+use crate::windows::{leave_settings, show_ring};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::actions::Cancel;
 use gpui_kit::component::input::{Enter, MoveDown, MoveUp};
@@ -981,6 +981,17 @@ impl Render for SettingsView {
             .bg(cx.theme().background)
             .track_focus(&self.focus)
             .key_context("RistaSettings")
+            .when(self.by_key, |root| {
+                // Windows and Wayland tell a window where the pointer rests as
+                // if it had moved there, and the ring would go.
+                root.capture_key_down(cx.listener(|this, _, _, _| this.by_key = false))
+                    .capture_any_mouse_down(cx.listener(|this, _, _, _| this.by_key = false))
+                    .on_mouse_move(cx.listener(|this, _, window, cx| {
+                        if std::mem::take(&mut this.by_key) {
+                            window.defer(cx, show_ring);
+                        }
+                    }))
+            })
             // A shortcut being recorded may be one of these.
             .when(self.recording.is_none(), |root| {
                 root.on_action(cx.listener(Self::cancel))

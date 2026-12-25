@@ -1037,6 +1037,11 @@ impl LiveView {
         &self.block_editor
     }
 
+    #[cfg(test)]
+    pub(crate) fn title_input(&self) -> &Entity<InputState> {
+        &self.title_input
+    }
+
     pub fn new(
         workspace: WeakEntity<Workspace>,
         vault: Option<Entity<crate::vault::Vault>>,
@@ -1572,6 +1577,28 @@ impl LiveView {
         self.notify_selection(cx);
         self.focus_handle.focus(window, cx);
         cx.notify();
+    }
+
+    /// Folds what starts on this line, or shows it again, and says whether it
+    /// is folded now. The open block closes, but `button` keeps the keyboard.
+    fn toggle_fold(
+        &mut self,
+        line: usize,
+        button: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        cx.notify();
+        if self.folded_headings.remove(&line) {
+            return false;
+        }
+        self.folded_headings.insert(line);
+        let on_button = button.is_focused(window);
+        self.deactivate_block(window, cx);
+        if on_button {
+            button.focus(window, cx);
+        }
+        true
     }
 
     fn on_block_editor_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2736,6 +2763,14 @@ impl LiveView {
     }
 }
 
+/// The keyboard on the button that folds this line.
+fn fold_focus(line: usize, window: &mut Window, cx: &mut App) -> FocusHandle {
+    let button = window.use_keyed_state(("live-fold-focus", line), cx, |_, cx| {
+        cx.focus_handle().tab_stop(true).tab_index(0)
+    });
+    button.read(cx).clone()
+}
+
 impl Render for LiveView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(workspace) = self.workspace.upgrade() else {
@@ -2867,14 +2902,15 @@ impl Render for LiveView {
             && properties_visibility != crate::settings::PropertiesVisibility::Hidden
         {
             let ws = self.workspace.clone();
-            column = column.child(
-                crate::properties::add_property_row("live-properties-empty", settings_language, cx)
-                    .mb(px(-layout::ROW_PAD))
-                    .on_click(move |_, window, cx| {
+            let id = "live-properties-empty";
+            column = column.child(div().w_full().mb(px(-layout::ROW_PAD)).child(
+                crate::properties::add_property_row(id, page, settings_language, cx).on_click(
+                    move |_, window, cx| {
                         cx.stop_propagation();
                         let _ = ws.update(cx, |ws, cx| ws.show_add_property_dialog(window, cx));
-                    }),
-            );
+                    },
+                ),
+            ));
         } else {
             column = column.pt_4();
         }
@@ -2910,30 +2946,36 @@ impl Render for LiveView {
                                 .aria_label(settings_language.text("Note title", "Notattittel"))
                                 .appearance(false)
                                 .bordered(false)
-                                .refine_style(&title_style),
+                                .refine_style(&title_style.p_0().h_auto()),
                         ),
                 );
             } else {
+                let text = div().debug_selector(|| "live-title-text".into());
                 column = column.child(
-                    div()
-                        .id("live-inline-title")
-                        .debug_selector(|| "live-inline-title".into())
-                        .named_action(
-                            settings_language.text("Edit title", "Rediger tittel"),
-                            theme.ring,
-                        )
-                        .aria_value(doc_title.clone())
-                        .w_full()
-                        .cursor_text()
-                        .rounded(px(6.))
-                        .hover(|s| s.bg(theme.muted.opacity(0.25)))
-                        .refine_style(&title_style)
-                        .text_color(theme.foreground)
-                        .child(doc_title.clone())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.begin_inline_title_edit(window, cx);
-                        })),
+                    v_flex().w_full().child(
+                        div()
+                            .id("live-inline-title")
+                            .debug_selector(|| "live-inline-title".into())
+                            .named_action(
+                                settings_language.text("Edit title", "Rediger tittel"),
+                                theme.ring,
+                            )
+                            .ring_inside(theme.ring)
+                            .ring_room(page.ring_room())
+                            .py_1()
+                            .my_neg_1()
+                            .aria_value(doc_title.clone())
+                            .cursor_text()
+                            .rounded(px(6.))
+                            .hover(|s| s.bg(theme.muted.opacity(0.25)))
+                            .refine_style(&title_style)
+                            .text_color(theme.foreground)
+                            .child(text.child(doc_title.clone()))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.begin_inline_title_edit(window, cx);
+                            })),
+                    ),
                 );
             }
         }
@@ -2966,26 +3008,31 @@ impl Render for LiveView {
 
         // ── Empty Note Starter ──
         if parsed.blocks.is_empty() && self.active_range.is_none() {
+            let text = div().debug_selector(|| "live-starter-text".into());
             column = column.child(
-                div()
-                    .id("live-empty-starter")
-                    .named_action(
-                        settings_language.text("Start writing", "Begynn å skrive"),
-                        theme.ring,
-                    )
-                    .w_full()
-                    .py_3()
-                    .cursor_text()
-                    .text_size(px(body_font_size))
-                    .text_color(theme.muted_foreground)
-                    .child(settings_language.text(
-                        "Start writing, or type / for commands…",
-                        "Begynn å skrive, eller skriv / for kommandoer…",
-                    ))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.append_and_focus_block(window, cx);
-                    })),
+                v_flex().w_full().child(
+                    div()
+                        .id("live-empty-starter")
+                        .debug_selector(|| "live-empty-starter".into())
+                        .named_action(
+                            settings_language.text("Start writing", "Begynn å skrive"),
+                            theme.ring,
+                        )
+                        .ring_inside(theme.ring)
+                        .ring_room(page.ring_room())
+                        .py_3()
+                        .cursor_text()
+                        .text_size(px(body_font_size))
+                        .text_color(theme.muted_foreground)
+                        .child(text.child(settings_language.text(
+                            "Start writing, or type / for commands…",
+                            "Begynn å skrive, eller skriv / for kommandoer…",
+                        )))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.append_and_focus_block(window, cx);
+                        })),
+                ),
             );
         }
 
@@ -3283,9 +3330,12 @@ impl Render for LiveView {
                     }
                 }
                 row = row.on_prepaint(self.measure_section(Some(heading_line), false));
+                let button = fold_focus(heading_line, window, cx);
                 row = row.child(
                     div()
                         .id(("live-heading-fold", heading_line))
+                        .track_focus(&button)
+                        .debug_selector(|| format!("fold-{heading_line}"))
                         .named_fold(
                             &format!(
                                 "{} {heading_line}",
@@ -3316,13 +3366,10 @@ impl Render for LiveView {
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
-                            if !this.folded_headings.remove(&heading_line) {
-                                this.folded_headings.insert(heading_line);
-                                this.deactivate_block(window, cx);
+                            if this.toggle_fold(heading_line, &button, window, cx) {
                                 this.section.line = heading_line;
                                 App::notify(cx, this.workspace.entity_id());
                             }
-                            cx.notify();
                         })),
                 );
             }
@@ -3330,9 +3377,12 @@ impl Render for LiveView {
             if folds_items {
                 let group = SharedString::from(format!("live-blk-{block_ix}"));
                 let top = layout::ROW_PAD + (body_font_size * metrics.line_height - 24.) / 2.;
+                let button = fold_focus(heading_line, window, cx);
                 row = row.child(
                     div()
                         .id(("live-item-fold", heading_line))
+                        .track_focus(&button)
+                        .debug_selector(|| format!("fold-{heading_line}"))
                         .named_fold(
                             &format!(
                                 "{} {heading_line}",
@@ -3377,11 +3427,7 @@ impl Render for LiveView {
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
-                            if !this.folded_headings.remove(&heading_line) {
-                                this.folded_headings.insert(heading_line);
-                                this.deactivate_block(window, cx);
-                            }
-                            cx.notify();
+                            this.toggle_fold(heading_line, &button, window, cx);
                         })),
                 );
             }
@@ -3395,14 +3441,17 @@ impl Render for LiveView {
             );
 
             if is_folded && collapsed_count > 0 {
+                let button = fold_focus(heading_line, window, cx);
                 row = row.child(
                     div()
                         .id(("live-fold-badge", heading_line))
+                        .debug_selector(|| format!("folded-{heading_line}"))
                         .named_action(
                             settings_language
                                 .text("Show folded blocks", "Vis sammenfoldede blokker"),
                             theme.ring,
                         )
+                        .ring_inside(theme.ring)
                         .aria_value(collapsed_count.to_string())
                         .ml_2()
                         .mt_2()
@@ -3416,8 +3465,10 @@ impl Render for LiveView {
                         .cursor_pointer()
                         .child(format!("+{collapsed_count}"))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
+                            // This one goes away with the fold.
+                            button.focus(window, cx);
                             this.folded_headings.remove(&heading_line);
                             cx.notify();
                         })),

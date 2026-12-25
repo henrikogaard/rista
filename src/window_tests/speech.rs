@@ -61,11 +61,11 @@ fn a_question_has_the_keyboard_with_its_name_and_text(cx: &mut TestAppContext) {
     ask(cx);
     let question = reader.focus(cx);
     assert!(question.is(Role::AlertDialog), "{question:?}");
-    assert_eq!(question.name, "Slette notatet?");
     let text = "Du kan hente det tilbake.";
-    assert_eq!(question.description.as_deref(), Some(text));
+    assert_eq!(question.name, format!("Slette notatet? {text}"));
+    assert_eq!(question.description, None);
     // The text is there to look around in as well, and nothing says it twice.
-    reader.one(Role::Label, text, cx);
+    reader.one(Role::Paragraph, text, cx);
     assert_eq!(reader.said(cx), Vec::<String>::new());
 
     cx.simulate_keystrokes(window, "tab");
