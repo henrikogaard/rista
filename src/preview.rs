@@ -927,6 +927,12 @@ mod navigation_tests {
         ] {
             assert_eq!(rendered(cell), rendered(elsewhere), "{cell}");
         }
+        let row = r"| [[Plan\|The plan]] | [[Plan#Next\|then]] |";
+        let marks = Default::default();
+        assert_eq!(
+            super::preprocess(row, Path::new("/v/n.md"), None, &|_| None, &marks),
+            "| [The plan](wiki:Plan) | [then](wiki:Plan#Next) |"
+        );
         // The bar stays in the address of a note, where the table reads it.
         assert_eq!(rendered(r"Plan\|200"), r"![](<transclude:Plan\|200>)");
     }
@@ -1473,7 +1479,8 @@ fn rewrite_line(
             if let Some(end) = line[i..].find("]]") {
                 let inner = line[i + 2..i + end].trim();
                 let (target, label) = match inner.split_once('|') {
-                    Some((t, l)) => (t.trim(), l.trim()),
+                    // In a table the bar is written `\|`.
+                    Some((t, l)) => (t.strip_suffix('\\').unwrap_or(t).trim(), l.trim()),
                     None => (inner, inner),
                 };
                 // `#anchor` stays on the target so the click can jump to
@@ -5226,14 +5233,22 @@ struct Transclude {
     read: std::sync::Mutex<Option<ReadEmbed>>,
 }
 
-/// What a screen reader has read of an embedded note, kept until its file is
-/// another.
+/// What a screen reader has read of an embed, kept until its file is another.
 struct ReadEmbed {
-    path: PathBuf,
-    size: u64,
-    changed: Option<std::time::SystemTime>,
-    content: Option<String>,
-    text: NestedMarkdown,
+    /// The index of the vault when the file was last looked at.
+    epoch: u64,
+    file: Option<(PathBuf, crate::vault::ContentStamp)>,
+    text: EmbedText,
+}
+
+enum EmbedText {
+    Name(SharedString),
+    Note {
+        content: String,
+        text: NestedMarkdown,
+        /// Made once for a note, and not for each frame.
+        extensions: Box<MarkdownExtensions>,
+    },
 }
 
 impl Transclude {
@@ -5305,30 +5320,28 @@ impl TranscludePlugin {
         }
     }
 
-    /// The text of the note at `path`, if it is shown.
-    fn note_text(&self, embed: &Transclude, path: &Path, cx: &App) -> Option<SharedString> {
-        if self.ctx.depth >= TRANSCLUDE_MAX_DEPTH {
-            return None;
+    /// The text of an embed whose file is at `path`.
+    fn read(&self, embed: &Transclude, path: Option<&Path>) -> EmbedText {
+        let note = match path {
+            Some(path) if crate::app::is_base(path) => {
+                let name = format!("Database: {}", crate::native_path::name(path));
+                return EmbedText::Name(name.into());
+            }
+            Some(path) if self.ctx.depth < TRANSCLUDE_MAX_DEPTH => {
+                std::fs::read_to_string(path).ok()
+            }
+            _ => None,
+        };
+        // Else the link is shown.
+        let Some(content) = note.and_then(|note| embed.content(&note)) else {
+            return EmbedText::Name(embed.target.clone().into());
+        };
+        let inside = self.inside(path.map(Path::to_owned));
+        EmbedText::Note {
+            content,
+            text: NestedMarkdown::default(),
+            extensions: Box::new(extensions(&self.folds, Some(&inside), false)),
         }
-        let file = std::fs::metadata(path).ok()?;
-        let (size, changed) = (file.len(), file.modified().ok());
-        let mut kept = embed.read.lock().ok()?;
-        let read = kept
-            .take()
-            .filter(|kept| kept.path == path && kept.size == size && kept.changed == changed)
-            .unwrap_or_else(|| ReadEmbed {
-                path: path.to_owned(),
-                size,
-                changed,
-                content: std::fs::read_to_string(path)
-                    .ok()
-                    .and_then(|note| embed.content(&note)),
-                text: NestedMarkdown::default(),
-            });
-        let read = kept.insert(read);
-        let extensions = extensions(&self.folds, Some(&self.inside(Some(path.into()))), false);
-        let content = read.content.as_ref()?;
-        Some(read.text.read(content, &extensions, cx))
     }
 
     fn names_a_lost_picture(&self, target: &str, cx: &App) -> bool {
@@ -5368,15 +5381,28 @@ impl MarkdownPlugin for TranscludePlugin {
         cx: &App,
     ) -> Option<SharedString> {
         let embed = node.data::<Transclude>()?;
-        let text = match self.resolve(&embed.target, cx) {
-            Some(path) if crate::app::is_base(&path) => {
-                Some(format!("Database: {}", crate::native_path::name(&path)).into())
-            }
-            Some(path) => self.note_text(embed, &path, cx),
-            None => None,
-        };
-        // Else the link is shown.
-        Some(text.unwrap_or_else(|| embed.target.clone().into()))
+        let epoch = self.ctx.vault.read(cx).index_epoch();
+        let mut kept = embed.read.lock().ok()?;
+        // Also an embed out of sight is read for each frame. Its file is only
+        // looked for again when the vault has heard of a change.
+        if kept.as_ref().is_none_or(|kept| kept.epoch != epoch) {
+            let file = self
+                .resolve(&embed.target, cx)
+                .and_then(|path| crate::vault::content_stamp(&path).map(|stamp| (path, stamp)));
+            let text = match kept.take() {
+                Some(kept) if kept.file == file => kept.text,
+                _ => self.read(embed, file.as_ref().map(|(path, _)| path.as_path())),
+            };
+            *kept = Some(ReadEmbed { epoch, file, text });
+        }
+        match &kept.as_ref()?.text {
+            EmbedText::Name(name) => Some(name.clone()),
+            EmbedText::Note {
+                content,
+                text,
+                extensions,
+            } => Some(text.read(content, extensions, cx)),
+        }
     }
 
     fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -6518,7 +6544,7 @@ impl MarkdownPlugin for TaskListPlugin {
         Some(text.into())
     }
 
-    fn render(&self, node: &MarkdownNode, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let list = node.data::<TaskList>().expect("task-list node data");
         let theme = cx.theme();
         let typography = self
@@ -6532,6 +6558,7 @@ impl MarkdownPlugin for TaskListPlugin {
             .w_full()
             .gap(px(typography.item_gap(metrics.size)));
         for (ix, item) in list.items.iter().enumerate() {
+            let extensions = extensions(&self.folds, self.ctx.as_ref(), false);
             let marker_el = match item.checked {
                 Some(checked) => {
                     let ctx = self.doc_anchored.then(|| self.ctx.clone()).flatten();
@@ -6542,7 +6569,11 @@ impl MarkdownPlugin for TaskListPlugin {
                         ctx.is_some(),
                         cx,
                     )
-                    .aria_label(item.body.clone());
+                    .when(window.is_a11y_active(), |cb| {
+                        // What is under the task is not a part of its name.
+                        let text = item.text.read(&item.body, &extensions, cx);
+                        cb.aria_label(text.lines().next().unwrap_or_default().to_owned())
+                    });
                     if let Some(ctx) = ctx {
                         let actual_line = line + ctx.line_offset;
                         cb = cb.on_click(move |_, window, cx| {
@@ -6558,35 +6589,34 @@ impl MarkdownPlugin for TaskListPlugin {
                     Typography::item_marker(metrics.size, list.marker(ix), theme.muted_foreground)
                 }
             };
-            rows =
-                rows.child(
-                    h_flex().w_full().items_start().child(marker_el).child(
-                        div().flex_1().min_w_0().child(
-                            styled_text_view(
-                                ("task-item", ix),
-                                item.body.clone(),
-                                self.ctx.as_ref(),
-                                cx,
-                            )
-                            .when_some(self.ctx.as_ref(), |view, ctx| {
-                                let mut style = if item.checked == Some(true) {
-                                    done_style(ctx, cx)
-                                } else {
-                                    text_style(ctx, cx)
-                                };
-                                // A nested list follows its parent like any other
-                                // item, unless blank lines set paragraphs apart.
-                                if !item.body.contains("\n\n") {
-                                    let gap = typography.item_gap(metrics.size);
-                                    style = style
-                                        .with_paragraph_gap(rems(gap / f32::from(theme.font_size)));
-                                }
-                                view.style(style)
-                            })
-                            .markdown_extensions(extensions(&self.folds, self.ctx.as_ref(), false)),
-                        ),
+            rows = rows.child(
+                h_flex().w_full().items_start().child(marker_el).child(
+                    div().flex_1().min_w_0().child(
+                        styled_text_view(
+                            ("task-item", ix),
+                            item.body.clone(),
+                            self.ctx.as_ref(),
+                            cx,
+                        )
+                        .when_some(self.ctx.as_ref(), |view, ctx| {
+                            let mut style = if item.checked == Some(true) {
+                                done_style(ctx, cx)
+                            } else {
+                                text_style(ctx, cx)
+                            };
+                            // A nested list follows its parent like any other
+                            // item, unless blank lines set paragraphs apart.
+                            if !item.body.contains("\n\n") {
+                                let gap = typography.item_gap(metrics.size);
+                                style = style
+                                    .with_paragraph_gap(rems(gap / f32::from(theme.font_size)));
+                            }
+                            view.style(style)
+                        })
+                        .markdown_extensions(extensions),
                     ),
-                );
+                ),
+            );
         }
         rows
     }

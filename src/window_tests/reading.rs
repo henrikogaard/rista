@@ -5,7 +5,7 @@ use super::{draw, in_view, start, type_in_a_table, vault, Board, Open, TABLE};
 use crate::headless::{close, ScreenReader};
 use crate::settings::ViewMode;
 use accesskit_consumer::{Node, TextPosition, Tree};
-use gpui_kit::{Role, TestAppContext};
+use gpui_kit::{point, px, Role, TestAppContext};
 use unicode_segmentation::UnicodeSegmentation as _;
 
 /// A block of every kind that is drawn.
@@ -37,11 +37,19 @@ The *tide* turns at [[Embedded]].[^1]
   - under
 
 7. seven
+
+   More of it.
 8. eight
+
+   ```
+   Mind the step.
+   ```
+9. a ![[Vega.png|30]]
+10. <b>ten</b>
 
 | Boat | Berth |
 | --- | --- |
-| Vega | |
+| [[Embedded\\|Vega]] | |
 | Lyra | **4** |
 
 > Quoted.
@@ -238,7 +246,11 @@ fn preview_and_live_are_read_from_the_top_down(cx: &mut TestAppContext) {
             "☐ open",
             "• under",
             "7. seven",
+            "More of it.",
             "8. eight",
+            "Mind the step.",
+            "9. a Vega",
+            "10. ten",
             "Boat",
             "Berth",
             "Vega",
@@ -261,17 +273,20 @@ fn preview_and_live_are_read_from_the_top_down(cx: &mut TestAppContext) {
         ]
     );
 
-    // Live counts the lists as they are nested, has a checkbox beside a task,
-    // and shows these signs as they are written.
-    let in_live = lines.iter().map(|line| match line.as_str() {
-        "The tide turns at Embedded.[1]" => "The tide turns at Embedded.[^1]",
-        "• deeper" => "◦ deeper",
-        "A. deepest" => "a. deepest",
-        "☑ done" => "done",
-        "☐ open" => "open",
-        "x²" => "$$\nx^2\n$$",
-        "Then y² is all." => "Then $y^2$ is all.",
-        line => line,
+    // Live counts the lists as they are nested, has the mark or the checkbox
+    // of an item beside it, and shows these signs as they are written.
+    let in_live = lines.iter().flat_map(|line| match line.as_str() {
+        "The tide turns at Embedded.[1]" => vec!["The tide turns at Embedded.[^1]"],
+        "• deeper" => vec!["◦", "deeper"],
+        "A. deepest" => vec!["a.", "deepest"],
+        "☑ done" => vec!["done"],
+        "☐ open" => vec!["open"],
+        "x²" => vec!["$$\nx^2\n$$"],
+        "Then y² is all." => vec!["Then $y^2$ is all."],
+        line => match line.split_once(' ') {
+            Some((mark @ ("•" | "7." | "8." | "9." | "10."), text)) => vec![mark, text],
+            _ => vec![line],
+        },
     });
     let lines = opened(PAGE, ViewMode::Live, cx, |_, reader, cx| {
         heard(&read(reader, cx), "Note")
@@ -323,7 +338,49 @@ fn what_is_read_follows_what_is_drawn(cx: &mut TestAppContext) {
     drawn.simulate_click(header.center(), Default::default());
     assert_eq!(text(cx), format!("note — Tide\nLow.\n{embedded}"));
     std::fs::write(root.join("Embedded.md"), "Changed since.\n").unwrap();
+    // A page looks for its embedded notes again once the vault has heard of a
+    // change, and not for every frame.
+    assert_eq!(text(cx), format!("note — Tide\nLow.\n{embedded}"));
+    open.update(cx, |ws, _, cx| {
+        ws.vault.update(cx, |vault, cx| vault.refresh(cx))
+    });
     assert_eq!(text(cx), "note — Tide\nLow.\nChanged since.");
+}
+
+/// The checkbox of a task comes after the page, and is called what the task
+/// says and not how it is written.
+#[gpui_kit::test]
+fn a_task_in_preview_is_called_what_it_says(cx: &mut TestAppContext) {
+    let note = "- [ ] Buy [[Embedded|boat]] ![[Vega.png]]\n  - under\n- [x] **done**\n- plain\n";
+    let names = opened(note, ViewMode::Preview, cx, |_, reader, cx| {
+        let nodes = reader.nodes(cx).into_iter();
+        let boxes = nodes.filter(|node| node.is(Role::CheckBox));
+        boxes.map(|node| node.name).collect::<Vec<_>>()
+    });
+    assert_eq!(names, ["Buy boat Vega", "done"]);
+}
+
+/// A reader is also on for programs that only look for a window or a field, so
+/// the pointer has to work as without one.
+#[gpui_kit::test]
+fn a_link_in_a_list_has_the_hand_with_a_reader_on(cx: &mut TestAppContext) {
+    let (_folder, root) = folder("- [[Embedded]]\n");
+    start(&in_view(ViewMode::Live), cx);
+    let open = Open::new(&root, cx);
+    let hand = |cx: &mut TestAppContext| {
+        let mut drawn = draw(&open, cx);
+        let row = drawn.debug_bounds("live-block-0").unwrap();
+        (0..200).step_by(10).any(|x| {
+            let at = point(row.left() + px(x as f32), row.center().y);
+            drawn.simulate_mouse_move(at, None, Default::default());
+            drawn.update(|window, _| window.refresh());
+            drawn.run_until_parked();
+            drawn.read(|cx| cx.debug_state())["windows"][0]["cursor_style"] == "PointingHand"
+        })
+    };
+    assert!(hand(cx));
+    let _reader = ScreenReader::start(open.record.window, cx);
+    assert!(hand(cx), "not with a reader on");
 }
 
 #[gpui_kit::test]
