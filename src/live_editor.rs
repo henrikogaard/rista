@@ -35,6 +35,7 @@ use std::rc::Rc;
 use unicode_segmentation::UnicodeSegmentation;
 
 mod caret;
+mod keys;
 mod prose;
 mod sections;
 pub(crate) use sections::ReadingPosition;
@@ -998,6 +999,11 @@ pub struct LiveView {
     /// The caret stood in a table when a cell of it was opened. Live has none
     /// then until it is put somewhere, and the source editor keeps its own.
     caret_given_up: bool,
+    /// The keyboard was in a cell last, and the caret has not been put anywhere
+    /// since.
+    cell_left: bool,
+    arrival: Option<keys::Arrival>,
+    column: Option<keys::Column>,
     drag: Option<prose::Drag>,
     hovered_wiki: Option<(usize, PathBuf)>,
     // GPUI's public set_selected_range normalizes its endpoints. Retain the
@@ -1174,6 +1180,9 @@ impl LiveView {
             last_block_text: String::new(),
             caret_placed: false,
             caret_given_up: false,
+            cell_left: false,
+            arrival: None,
+            column: None,
             drag: None,
             hovered_wiki: None,
             reverse_selection: None,
@@ -1314,6 +1323,7 @@ impl LiveView {
         let caret = caret.min(body.len());
         self.caret_placed = true;
         self.caret_given_up = false;
+        self.cell_left = false;
         self.last_block_text = body.clone();
         self.block_editor.update(cx, |ed, cx| {
             ed.set_value(body, window, cx);
@@ -1392,6 +1402,7 @@ impl LiveView {
     /// quote it is in, is text while the caret is in it, so a caret there is
     /// given up. The note has none then, as before the first click in it.
     pub(crate) fn give_up_caret_in_table(&mut self, line: usize, cx: &mut Context<Self>) {
+        self.cell_left = true;
         let note = self.note(cx);
         let heading: usize = note.split_inclusive('\n').take(line).map(str::len).sum();
         let open = selection::project(&note, self.note_selection(cx));
@@ -1410,6 +1421,7 @@ impl LiveView {
     /// The caret goes to another place, as with a link to a heading.
     pub(crate) fn place_caret(&mut self) {
         self.caret_given_up = false;
+        self.cell_left = false;
     }
 
     /// Whether the caret can be in a table still, also one in a quote.
@@ -2034,65 +2046,6 @@ impl LiveView {
         true
     }
 
-    fn handle_arrow_boundary(
-        &mut self,
-        up: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(active_range) = self.active_range.clone() else {
-            return false;
-        };
-        let (pos, line_count) = {
-            let ed = self.block_editor.read(cx);
-            let val = ed.value();
-            let lines = val.as_ref().split('\n').count().max(1);
-            (ed.cursor_position(), lines)
-        };
-        if up && pos.line > 0 {
-            return false;
-        }
-        if !up && (pos.line as usize + 1) < line_count {
-            return false;
-        }
-        let raw = self.note(cx);
-        let parsed = parse_live_document(&raw);
-        let slots = build_render_slots(
-            &raw,
-            &parsed,
-            Some(&active_range),
-            self.active_kind.as_ref(),
-            &self.folded_headings,
-        );
-        let Some(slot_ix) = slots
-            .iter()
-            .position(|s| matches!(s, RenderSlot::Active { .. }))
-        else {
-            return false;
-        };
-        let target_ix = if up {
-            slot_ix.checked_sub(1)
-        } else if slot_ix + 1 < slots.len() {
-            Some(slot_ix + 1)
-        } else {
-            None
-        };
-        let Some(target) = target_ix.and_then(|i| slots.get(i)) else {
-            return false;
-        };
-        match target {
-            RenderSlot::Block { index, .. } => {
-                self.activate_block_index(*index, !up, window, cx);
-                true
-            }
-            RenderSlot::EmptyLine { offset } => {
-                self.activate_empty_line(*offset, window, cx);
-                true
-            }
-            RenderSlot::Active { .. } => false,
-        }
-    }
-
     fn handle_indent(
         &mut self,
         outdent: bool,
@@ -2663,24 +2616,21 @@ impl LiveView {
                     cx.stop_propagation();
                 }
             }))
+            // The field moves inside the block, and keeps the key at its ends.
+            .capture_action::<input::MoveUp>(cx.listener(|this, _, window, cx| {
+                if this.handle_arrow_boundary(true, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action::<input::MoveDown>(cx.listener(|this, _, window, cx| {
+                if this.handle_arrow_boundary(false, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                match ev.keystroke.key.as_str() {
-                    "escape" => {
-                        this.deactivate_block(window, cx);
-                        cx.stop_propagation();
-                    }
-                    "up" if !ev.keystroke.modifiers.shift
-                        && this.handle_arrow_boundary(true, window, cx) =>
-                    {
-                        cx.stop_propagation();
-                    }
-                    "down"
-                        if !ev.keystroke.modifiers.shift
-                            && this.handle_arrow_boundary(false, window, cx) =>
-                    {
-                        cx.stop_propagation();
-                    }
-                    _ => {}
+                if ev.keystroke.key == "escape" {
+                    this.deactivate_block(window, cx);
+                    cx.stop_propagation();
                 }
             }))
             .on_drop::<PathBuf>(cx.listener(|this, path: &PathBuf, window, cx| {
@@ -3150,6 +3100,7 @@ impl Render for LiveView {
                     },
                     &block_ctx,
                     body_font_size,
+                    window.is_a11y_active(),
                     cx,
                 )
                 .unwrap_or_else(|| {
@@ -3294,7 +3245,11 @@ impl Render for LiveView {
                             "{} {heading_line}",
                             settings_language.text("Edit line", "Rediger linje")
                         ))
-                        .aria_value(block.source.clone())
+                        // Narrator reads the text in the row as well, and said
+                        // it twice. VoiceOver may stop at the row.
+                        .when(cfg!(target_os = "macos"), |row| {
+                            row.aria_value(block.source.clone())
+                        })
                 })
                 .group(SharedString::from(format!("live-blk-{block_ix}")))
                 .relative()
@@ -3327,14 +3282,14 @@ impl Render for LiveView {
                 row = row.child(
                     div()
                         .id(("live-heading-fold", heading_line))
-                        .named_action(
-                            format!(
+                        .named_fold(
+                            &format!(
                                 "{} {heading_line}",
                                 settings_language.text("Heading on line", "Overskrift på linje")
                             ),
-                            theme.ring,
+                            !is_folded,
+                            cx,
                         )
-                        .aria_expanded(!is_folded)
                         .absolute()
                         .left(px(-24.))
                         .top(fold_top)
@@ -3374,14 +3329,14 @@ impl Render for LiveView {
                 row = row.child(
                     div()
                         .id(("live-item-fold", heading_line))
-                        .named_action(
-                            format!(
+                        .named_fold(
+                            &format!(
                                 "{} {heading_line}",
                                 settings_language.text("List item on line", "Listepunkt på linje")
                             ),
-                            theme.ring,
+                            !is_folded,
+                            cx,
                         )
-                        .aria_expanded(!is_folded)
                         .absolute()
                         // Beside the marker, where the level above has no text.
                         .left(px(nesting.offset(body_font_size) - 24.))
@@ -3531,6 +3486,7 @@ impl Render for LiveView {
             .aria_label(doc_title)
             .track_focus(&self.focus_handle)
             .key_context("RistaLivePreview")
+            .on_key_down(cx.listener(Self::key_at_rest))
             .when_some(self.find_reveal.as_ref(), |view, reveal| {
                 if let live_find::FindReveal::Source(hint) = reveal {
                     view.child(
@@ -3628,6 +3584,7 @@ impl Render for LiveView {
                     cx,
                 ))
             })
+            .child(self.hear_the_keyboard(cx))
             .into_any_element()
     }
 }

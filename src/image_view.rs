@@ -341,6 +341,10 @@ impl Workspace {
         };
         let no_size = shown.size.is_none();
         let no_stop = |larger: bool| scale.is_none_or(|scale| next_stop(scale, larger).is_none());
+        let size: SharedString = match (shown.zoom, scale) {
+            (_, Some(scale)) => percent(scale).into(),
+            _ => self.tr("Fit", "Tilpasset").into(),
+        };
         let controls = h_flex()
             .w_full()
             .px_2()
@@ -398,13 +402,11 @@ impl Workspace {
                     .child(
                         div()
                             .id("picture-scale")
-                            .role(Role::Status)
+                            .role(Role::Label)
+                            .aria_value(size.clone())
                             .min_w(px(44.))
                             .text_center()
-                            .child(match (shown.zoom, scale) {
-                                (_, Some(scale)) => percent(scale),
-                                _ => self.tr("Fit", "Tilpasset").into(),
-                            }),
+                            .child(size),
                     )
                     .child(zoom(
                         "picture-larger",

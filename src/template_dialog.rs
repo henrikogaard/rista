@@ -1,7 +1,8 @@
 //! Two steps: edit a proposed workflow, then review a frozen expansion.
 //! Creating once never changes preferences. Saving a rule never creates a file.
 use super::*;
-use crate::dialogs::{facts, problem};
+use crate::accessibility::select_name;
+use crate::dialogs::{facts, problem, refusal};
 use crate::native_path::portable;
 use crate::templater::{self, Diagnostic, Expanded};
 use gpui_kit::component::input::{Textarea, TextareaState};
@@ -265,7 +266,7 @@ impl Form {
         let mut job = match prepare() {
             Ok(job) => job,
             Err(err) => {
-                self.error = Some(err.message(self.settings.language));
+                self.error = crate::dialogs::refused(err.message(self.settings.language), cx);
                 cx.notify();
                 return;
             }
@@ -296,7 +297,10 @@ impl Form {
                                 markdown.update(cx, |input, cx| input.focus(window, cx))
                             });
                         }
-                        Err(err) => form.error = Some(err.message(form.settings.language)),
+                        Err(err) => {
+                            form.error =
+                                crate::dialogs::refused(err.message(form.settings.language), cx)
+                        }
                     }
                     cx.notify();
                 });
@@ -350,7 +354,7 @@ impl Form {
             Ok(())
         });
         if let Ok(Err(err)) = result {
-            self.error = Some(err.message(self.settings.language));
+            self.error = crate::dialogs::refused(err.message(self.settings.language), cx);
             cx.notify();
         }
     }
@@ -476,14 +480,14 @@ impl Render for Form {
             content = content
                 .child(field(
                     kind,
-                    Select::new(&self.scope).accessibility_label(kind).w_full(),
+                    Select::new(&self.scope).accessibility_label(select_name(kind, &self.scope, cx)).w_full(),
                     cx,
                 ))
                 .child(
                     field(
                         template,
                         Select::new(&self.source)
-                            .accessibility_label(template)
+                            .accessibility_label(select_name(template, &self.source, cx))
                             .w_full(),
                         cx,
                     )
@@ -567,7 +571,7 @@ impl Render for Form {
         }
         content
             .when_some(self.error.clone(), |col, error| {
-                col.child(problem("template-problem", error, cx))
+                col.child(refusal("template-problem", error, cx))
             })
             .child(actions)
     }

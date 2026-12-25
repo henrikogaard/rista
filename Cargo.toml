@@ -127,7 +127,7 @@ opt-level = 2
 # footnote where a plugin draws it, and reads properties only between two `---`
 # lines.
 [patch.crates-io]
-gpui-base = { git = "https://github.com/henrikogaard/gpui-kit", rev = "5c60a83557f09e8696ab7c7b3416d17dd3443152" }
+gpui-base = { git = "https://github.com/henrikogaard/gpui-kit", rev = "01c75f3de4a1352786adf10d9cf5fb279d0e6b09" }
 # `markdown` 1.0.0 with wooorm/markdown-rs#267. Without it the parser panics on
 # a list item with unclosed code above another kind of list.
 markdown = { git = "https://github.com/wooorm/markdown-rs", rev = "ccc6ed01ea1ca7b21a610cd6b6c92e3135ded15e" }

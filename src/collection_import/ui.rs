@@ -96,7 +96,7 @@ impl ImportView {
                     Ok(plan) => this.stage = Stage::Review(Arc::new(plan)),
                     Err(message) => {
                         this.stage = Stage::Choose;
-                        this.message = Some(message);
+                        this.message = crate::dialogs::refused(message, cx);
                         if let Some(field) = field {
                             field.update(cx, |field, cx| field.focus(window, cx));
                         }
@@ -125,7 +125,7 @@ impl ImportView {
                     Ok(_) => this.stage = Stage::Done(plan),
                     Err(message) => {
                         this.stage = Stage::Choose;
-                        this.message = Some(message);
+                        this.message = crate::dialogs::refused(message, cx);
                     }
                 }
                 cx.notify();
@@ -431,14 +431,12 @@ impl Render for ImportView {
         };
         v_flex()
             .id("collection-import")
-            .role(Role::Dialog)
-            .aria_label(l.text("Import notes", "Importer notater"))
             .w_full()
             .gap_3()
             .text_base()
             .child(body)
             .when_some(self.message.clone(), |v, message| {
-                v.child(crate::dialogs::problem("import-problem", message, cx))
+                v.child(crate::dialogs::refusal("import-problem", message, cx))
             })
             .child(actions)
     }

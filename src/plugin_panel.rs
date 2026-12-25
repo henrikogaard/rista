@@ -4,6 +4,7 @@ use super::*;
 use crate::accessibility::KeyboardStopExt as _;
 use crate::extensions::v2::{self, Access, Action, Capability, Choices, Installed};
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::live_region::LiveRegion;
 
 pub(super) fn describe_command(command: &v2::Command, lang: Language) -> String {
     let (open, close) = lang.pick(("“", "”"), ("«", "»"));
@@ -99,7 +100,7 @@ impl Workspace {
                                 div()
                                     .id("plugin-command")
                                     .role(Role::Label)
-                                    .aria_label(label.clone())
+                                    .aria_value(label.clone())
                                     .flex_1()
                                     .truncate()
                                     .child(label.clone())
@@ -271,13 +272,14 @@ impl Workspace {
                 .keyboard_stop(),
         );
         if listing.targets.is_empty() {
+            let none = lang.text(
+                "No plugins in this vault",
+                "Ingen utvidelser i dette hvelvet",
+            );
             list = list.child(
                 crate::dialogs::empty_panel(
                     assets::IconName::Blocks,
-                    lang.text(
-                        "No plugins in this vault",
-                        "Ingen utvidelser i dette hvelvet",
-                    ),
+                    none,
                     lang.text(
                         "Install one from a catalog on the Directory tab, or put its JSON file in .rista/plugins and choose Reload.",
                         "Installer en fra en katalog på fanen Katalog, eller legg JSON-filen i .rista/plugins og velg Last på nytt.",
@@ -285,18 +287,16 @@ impl Workspace {
                     cx,
                 )
                 .id("plugins-empty")
-                .role(Role::Status),
+                .role(Role::Status)
+                .aria_label(none),
             );
         }
         for (i, error) in listing.errors.iter().enumerate() {
             let text = error.text(lang);
             list = list.child(
-                div()
-                    .id(("plugin-error", i))
-                    .role(Role::Alert)
-                    .aria_label(text.clone())
-                    .text_color(cx.theme().danger)
-                    .child(text),
+                LiveRegion::new(("plugin-error", i), text)
+                    .assertive()
+                    .text_color(cx.theme().danger),
             );
         }
         let Some(access) = &listing.access else {
@@ -305,12 +305,9 @@ impl Workspace {
                 "Kunne ikke lese plugin-access.json. Utvidelsene er deaktivert.",
             );
             return list.child(
-                div()
-                    .id("access-error")
-                    .role(Role::Alert)
-                    .aria_label(error)
-                    .text_color(cx.theme().danger)
-                    .child(error),
+                LiveRegion::new("access-error", error)
+                    .assertive()
+                    .text_color(cx.theme().danger),
             );
         };
         let workspace = cx.weak_entity();
@@ -421,10 +418,13 @@ impl PluginForm {
             return;
         };
         if !self.target.current(workspace.read(cx), cx) {
-            self.error = Some(lang.text(
-                "Plugin or vault changed. Reload plugins.",
-                "Utvidelsen eller hvelvet er endret. Last inn utvidelsene på nytt.",
-            ));
+            self.error = crate::dialogs::refused(
+                lang.text(
+                    "Plugin or vault changed. Reload plugins.",
+                    "Utvidelsen eller hvelvet er endret. Last inn utvidelsene på nytt.",
+                ),
+                cx,
+            );
             cx.notify();
             return;
         }
@@ -439,10 +439,13 @@ impl PluginForm {
             )
         };
         if result.is_err() {
-            self.error = Some(lang.text(
-                "Could not apply changes. Reload and check file access.",
-                "Kunne ikke lagre endringene. Last inn på nytt og sjekk filtilgangen.",
-            ));
+            self.error = crate::dialogs::refused(
+                lang.text(
+                    "Could not apply changes. Reload and check file access.",
+                    "Kunne ikke lagre endringene. Last inn på nytt og sjekk filtilgangen.",
+                ),
+                cx,
+            );
             cx.notify();
             return;
         }
@@ -601,15 +604,7 @@ impl Render for PluginForm {
                     .overflow_y_scrollbar(),
             )
             .when_some(self.error, |el, message| {
-                el.child(
-                    div()
-                        .id("plugin-save-error")
-                        .role(Role::Alert)
-                        .aria_label(message)
-                        .text_label()
-                        .text_color(cx.theme().danger)
-                        .child(message),
-                )
+                el.child(crate::dialogs::refusal("plugin-save-error", message, cx))
             })
             .child(actions)
     }

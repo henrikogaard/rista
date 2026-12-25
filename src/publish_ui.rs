@@ -1,6 +1,7 @@
 //! A fresh, immutable review for each invocation. No background publication or saved destination.
 use super::*;
 use crate::{
+    dialogs::{problem, refusal},
     export::{ExportError, Style},
     publish::{
         self,
@@ -8,6 +9,7 @@ use crate::{
         AssetKind,
     },
 };
+use gpui_kit::component::live_region::LiveRegion;
 use std::sync::Arc;
 
 impl Workspace {
@@ -163,7 +165,7 @@ impl Publication {
                     Ok(None) => {}
                     Err(error) => {
                         this.destination = None;
-                        this.notice = Some(Err(error.message(this.lang)));
+                        this.notice = crate::dialogs::refused(Err(error.message(this.lang)), cx);
                     }
                 }
                 cx.notify();
@@ -183,7 +185,7 @@ impl Publication {
                     "Kontroller siden i nettleseren før du bekrefter.",
                 )));
             }
-            Err(error) => self.notice = Some(Err(error.message(self.lang))),
+            Err(error) => self.notice = crate::dialogs::refused(Err(error.message(self.lang)), cx),
         }
         cx.notify();
     }
@@ -221,7 +223,7 @@ impl Publication {
                             this.lang.text("Published locally. Choose this folder again to update or remove the page.", "Publisert lokalt. Velg denne mappen igjen for å oppdatere eller fjerne siden.")
                         }));
                     }
-                    Err(error) => this.notice = Some(Err(error.message(this.lang))),
+                    Err(error) => this.notice = crate::dialogs::refused(Err(error.message(this.lang)), cx),
                 }
                 cx.notify();
             });
@@ -295,7 +297,7 @@ impl Publication {
                 div()
                     .id(("publish-item", i))
                     .role(Role::Label)
-                    .aria_label(text.clone())
+                    .aria_value(text.clone())
                     .text_caption()
                     .child(text),
             );
@@ -357,7 +359,7 @@ impl Render for Publication {
         if !self.confirming_removal {
             match &self.snapshot {
                 Ok(snapshot) => body = body.child(self.manifest(snapshot, cx)),
-                Err(error) => body = body.child(alert("publish-render-error", error, cx)),
+                Err(error) => body = body.child(problem("publish-render-error", *error, cx)),
             }
         }
         if let Some(dest) = &self.destination {
@@ -391,7 +393,7 @@ impl Render for Publication {
                     div()
                         .id("publish-link")
                         .role(Role::Label)
-                        .aria_label(url.clone())
+                        .aria_value(url.clone())
                         .text_caption()
                         .child(url.replace('/', "/\u{200b}")),
                 );
@@ -525,27 +527,10 @@ impl Render for Publication {
         };
         if let Some(message) = notice {
             content = match message {
-                Ok(text) => content.child(
-                    div()
-                        .id("publish-status")
-                        .role(Role::Status)
-                        .aria_label(text)
-                        .text_caption()
-                        .child(text),
-                ),
-                Err(text) => content.child(alert("publish-error", text, cx)),
+                Ok(text) => content.child(LiveRegion::new("publish-status", text).text_caption()),
+                Err(text) => content.child(refusal("publish-error", text, cx)),
             };
         }
         content.child(actions)
     }
-}
-
-fn alert(id: &'static str, text: &'static str, cx: &App) -> impl IntoElement {
-    div()
-        .id(id)
-        .role(Role::Alert)
-        .aria_label(text)
-        .text_label()
-        .text_color(cx.theme().danger)
-        .child(text)
 }

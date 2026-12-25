@@ -300,14 +300,30 @@ fn crowded_tabs(width: Pixels, count: usize, ui: Metrics) -> Option<(Pixels, Pix
     if count < 2 || width <= px(0.) || width + px(2.) >= stride * count {
         return None;
     }
-    let digits = count.ilog10() as usize + 1;
-    let picker = ui.icon + ui.label * digits + px(12.);
+    // The padding, the gap and the arrow grow with the text, like the digits.
+    let digits = count.ilog10() as f32 + 1.;
+    let picker = (ui.label + px(1.)) * (2.25 + 0.7 * digits);
     // Whole slots keep both neighbours legible on selection and resize.
     // The gap before the picker is the last slot's trailing gap.
     let available = width - picker;
     let slots = (available / stride).floor().max(1.);
     let tab = (available * slots.recip() - px(2.)).max(px(88.));
     Some((tab, picker))
+}
+
+/// The tab a key goes to from the tab at `at`, as in other lists of tabs.
+/// Return or Space shows what is there.
+pub(crate) fn tab_step(key: &gpui::Keystroke, at: usize, count: usize) -> Option<usize> {
+    if key.modifiers.modified() {
+        return None;
+    }
+    Some(match key.key.as_str() {
+        "left" => at.checked_sub(1).unwrap_or(count - 1),
+        "right" => (at + 1) % count,
+        "home" => 0,
+        "end" => count - 1,
+        _ => return None,
+    })
 }
 
 #[derive(Clone, Default)]
@@ -480,6 +496,8 @@ pub struct Workspace {
     titlebar_left_x: Rc<std::cell::Cell<Option<f32>>>,
     measured_tab_inset: Option<f32>,
     focus_handle: FocusHandle,
+    /// Whether that one has the keyboard, as in Preview and at a picture.
+    on_page: bool,
     /// Has the keyboard after [`Self::rest_keyboard`].
     resting: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -511,9 +529,13 @@ struct OpenDoc {
     preview: bool,
     /// Present when the file is a `.base` — a live view over the vault.
     base: Option<Entity<bases::BaseView>>,
+    /// The keyboard there. The view itself asks for it as it changes.
+    base_focus: Option<FocusHandle>,
     /// Present for Markdown documents — block-level Live Preview (WYSIWYG) view.
     live: Option<Entity<crate::live_editor::LiveView>>,
     sections: sections::Sections,
+    /// Its tab in the bar of open notes.
+    tab: FocusHandle,
     _sub: Subscription,
     _focus_sub: Subscription,
 }
@@ -2307,6 +2329,7 @@ impl Workspace {
             titlebar_left_x: Rc::new(std::cell::Cell::new(None)),
             measured_tab_inset: None,
             focus_handle,
+            on_page: false,
             resting: cx.focus_handle(),
             window_theme: theme::Snapshot::capture(&settings, cx),
             settings_baseline: settings.clone(),
@@ -2832,8 +2855,14 @@ impl Workspace {
             let view = view.clone();
             let destination = destination.clone();
             dialog
-                .question(title, action, ButtonVariant::Primary, language, cx)
-                .description(description.clone())
+                .question(
+                    title,
+                    description.clone(),
+                    action,
+                    ButtonVariant::Primary,
+                    language,
+                    cx,
+                )
                 .when_some(added.as_deref(), |dialog, text| {
                     dialog.child(crate::dialogs::outside_text(
                         "cli-write-text",
@@ -3024,6 +3053,28 @@ impl Workspace {
         self.focus_active_pane_after_mount(window, cx);
     }
 
+    /// A canvas and a database on show take the keyboard themselves, for the
+    /// arrows. There is no text in them to write in.
+    fn page_focus(&self, cx: &App) -> Option<FocusHandle> {
+        let open = self.docs.get(self.active?)?;
+        if let Some(canvas) = &open.entity.read(cx).canvas_view {
+            return Some(canvas.read(cx).focus_handle(cx));
+        }
+        let shown = matches!(self.settings.view_mode, ViewMode::Live | ViewMode::Preview);
+        open.base_focus.clone().filter(|_| shown)
+    }
+
+    /// Whether what is in front has a place for the keys that are not for a
+    /// cell. A note just opened in Live has no caret, and Preview never has.
+    pub(crate) fn has_caret(&self, cx: &App) -> bool {
+        let live = self.active.and_then(|ix| self.docs.get(ix)?.live.as_ref());
+        match self.settings.view_mode {
+            _ if self.page_focus(cx).is_some() => true,
+            ViewMode::Live => !live.is_some_and(|live| live.read(cx).is_untouched(cx)),
+            mode => mode != ViewMode::Preview,
+        }
+    }
+
     /// Put keyboard focus back where it belongs after a dialog or sheet
     /// closes: the active editor when a note is open, else the workspace.
     pub(crate) fn refocus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3043,12 +3094,10 @@ impl Workspace {
             }
             return;
         }
-        if let Some(doc) = self.active_doc() {
-            if let Some(canvas) = doc.read(cx).canvas_view.clone() {
-                canvas.read(cx).focus_handle(cx).focus(window, cx);
-                cx.notify();
-                return;
-            }
+        if let Some(page) = self.page_focus(cx) {
+            page.focus(window, cx);
+            cx.notify();
+            return;
         }
         // In Preview (and on image docs) no editor is mounted — its
         // focus handle is dead weight and ⌘ bindings go nowhere, so
@@ -3089,13 +3138,11 @@ impl Workspace {
             return;
         }
         self.focus_handle.focus(window, cx);
-        if let Some(doc) = self.active_doc() {
-            if let Some(canvas) = doc.read(cx).canvas_view.clone() {
-                canvas.read(cx).focus_handle(cx).focus(window, cx);
-                self.pending_editor_focus = None;
-                cx.notify();
-                return;
-            }
+        if let Some(page) = self.page_focus(cx) {
+            page.focus(window, cx);
+            self.pending_editor_focus = None;
+            cx.notify();
+            return;
         }
         self.pending_editor_focus = self.active_doc().and_then(|doc| {
             (self.graph.is_none()
@@ -4107,8 +4154,10 @@ impl Workspace {
             sections,
             entity: doc.clone(),
             preview,
+            base_focus: base.as_ref().map(|base| base.read(cx).focus_handle(cx)),
             base,
             live,
+            tab: cx.focus_handle().tab_index(0).tab_stop(true),
             _sub: sub,
             _focus_sub: focus_sub,
         };
@@ -4137,8 +4186,8 @@ impl Workspace {
         self.focus_handle.focus(window, cx);
         cx.notify();
 
-        if let Some(canvas) = doc.read(cx).canvas_view.clone() {
-            canvas.read(cx).focus_handle(cx).focus(window, cx);
+        if let Some(page) = self.page_focus(cx) {
+            page.focus(window, cx);
             self.pending_editor_focus = None;
         } else {
             self.pending_editor_focus = Some((doc, None));
@@ -4752,12 +4801,12 @@ impl Workspace {
                 dialog
                     .question(
                         heading.clone(),
+                        description.clone(),
                         discard,
                         crate::theme::destructive_action(cx),
                         language,
                         cx,
                     )
-                    .description(description.clone())
                     .on_ok(move |_, window, cx| {
                         let target_id = target.entity_id();
                         view.update(cx, |this, cx| {
@@ -5729,6 +5778,7 @@ impl Workspace {
             let body = body.clone();
             move |_, window, cx| {
                 let Some(date) = body.read(cx).resolve(cx) else {
+                    body.update(cx, |body, cx| body.refuse(cx));
                     return false;
                 };
                 let view = view.clone();
@@ -6162,6 +6212,7 @@ impl Workspace {
             let body = body.clone();
             move |_, window, cx| {
                 let Some(choice) = body.read(cx).typed(cx) else {
+                    body.update(cx, |body, cx| body.refuse(cx));
                     return false;
                 };
                 pick(choice, window, cx);
@@ -6555,13 +6606,36 @@ impl Workspace {
     }
 
     /// Where the keyboard rests. Nothing here takes text.
-    fn render_resting(&self, cx: &mut Context<Self>) -> Div {
+    fn render_resting(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let resting = div()
+            .id("resting")
+            .when(self.resting.is_focused(window), |resting| {
+                resting.role(Role::Group).aria_label(self.page_name(cx))
+            })
             .absolute()
             .size_0()
             .key_context("RistaResting")
             .track_focus(&self.resting);
         away_from_caret(resting, &cx.weak_entity())
+    }
+
+    /// Tells a screen reader which page has the keyboard when the window itself
+    /// has it, and Tab goes on from there.
+    fn name_page(&self, page: Stateful<Div>, cx: &App) -> Stateful<Div> {
+        page.role(Role::Group)
+            .aria_label(self.page_name(cx))
+            .track_focus(&self.focus_handle)
+    }
+
+    fn page_name(&self, cx: &App) -> String {
+        if let Some(page) = &self.folder {
+            return page.metadata.title.clone();
+        }
+        let pane = self.tr("Editor pane", "Redigeringsfelt");
+        match self.active_doc() {
+            Some(doc) => format!("{pane} · {}", doc.read(cx).file_name()),
+            None => pane.to_string(),
+        }
     }
 
     /// Hears the mouse button anywhere in the window, before what it is on.
@@ -6901,12 +6975,12 @@ impl Workspace {
                         dialog
                             .question(
                                 title.clone(),
+                                description,
                                 language.text("Merge", "Slå sammen"),
                                 ButtonVariant::Primary,
                                 language,
                                 cx,
                             )
-                            .description(description)
                             .on_ok(move |_, window, cx| {
                                 // Animated dismissal would later restore focus to
                                 // the source editor that this merge closes.
@@ -8659,14 +8733,53 @@ impl Workspace {
         }
     }
 
+    /// How the pane the note is open in shows it.
+    fn pane_mode(&self, doc: &Entity<Document>) -> Option<PaneMode> {
+        let tab = self.docs.iter().position(|tab| tab.entity == *doc)?;
+        let group = self.layout.group_for(*self.doc_tokens.get(tab)?)?;
+        let mut specs = self.layout.group_specs().into_iter();
+        let pane = specs.find(|(id, _, _, _)| *id == group);
+        pane.map(|(_, _, _, mode)| mode)
+    }
+
     /// Whether the pane the note is open in shows its source, and the caret.
     pub(crate) fn shows_source(&self, doc: &Entity<Document>) -> bool {
-        let tab = self.docs.iter().position(|tab| tab.entity == *doc);
-        let group = tab.and_then(|ix| self.layout.group_for(*self.doc_tokens.get(ix)?));
-        let mut specs = self.layout.group_specs().into_iter();
-        specs.any(|(id, _, _, mode)| {
-            Some(id) == group && matches!(mode, PaneMode::Source | PaneMode::Split)
-        })
+        matches!(
+            self.pane_mode(doc),
+            Some(PaneMode::Source | PaneMode::Split)
+        )
+    }
+
+    /// Scrolls the note a database stands in, so that what the arrows went to
+    /// in it is on the page.
+    pub(crate) fn scroll_note_to(
+        &self,
+        database: EntityId,
+        at: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &App,
+    ) {
+        let Some(open) = self.docs.iter().find(|open| open.shows(database, cx)) else {
+            return;
+        };
+        let doc = open.entity.read(cx);
+        if !crate::folder::home::is_note(&doc.path) {
+            return;
+        }
+        let by = |page: Bounds<Pixels>| {
+            bases::places::nearest(page.top() - at.top(), page.bottom() - at.bottom())
+        };
+        let live = (open.live.as_ref())
+            .filter(|_| self.pane_mode(&open.entity) == Some(PaneMode::Live))
+            .map(|live| live.read(cx).scroll_handle());
+        match live {
+            Some(page) => page.set_offset(page.offset() + point(px(0.), by(page.bounds()))),
+            None => {
+                let page = doc.preview.read(cx).list_state();
+                page.scroll_by(-by(page.viewport_bounds()));
+            }
+        }
+        window.refresh();
     }
 
     fn set_pane_view_mode(
@@ -8749,15 +8862,15 @@ impl Workspace {
                         "Install the command-line tool?",
                         "Installere kommandolinjeverktøyet?",
                     ),
+                    language.text(
+                        "This adds /usr/local/bin/rista for the current packaged app. Existing commands are never replaced.",
+                        "Dette legger til /usr/local/bin/rista for den pakkede appen. Eksisterende kommandoer erstattes aldri.",
+                    ),
                     language.text("Install", "Installer"),
                     ButtonVariant::Primary,
                     language,
                     cx,
                 )
-                .description(language.text(
-                    "This adds /usr/local/bin/rista for the current packaged app. Existing commands are never replaced.",
-                    "Dette legger til /usr/local/bin/rista for den pakkede appen. Eksisterende kommandoer erstattes aldri.",
-                ))
                 .on_ok(move |_, _window, cx| {
                     let result = crate::cli_install::install_current();
                     view.update(cx, |workspace, cx| match result {
@@ -9055,7 +9168,7 @@ impl Workspace {
         let state = self.palette_state.clone();
         let view = cx.entity();
 
-        window.open_dialog(cx, move |dialog, _window, _cx| {
+        window.open_dialog(cx, move |dialog, window, _cx| {
             let mut palette = Command::new(&state).placeholder(placeholder).group(
                 CommandGroup::new()
                     .label(commands_label)
@@ -9112,7 +9225,7 @@ impl Workspace {
                             "Ingen treff. Prøv et annet søkeord eller søk i hvelvet.",
                         ))
                 })
-                .max_h(px(460.));
+                .max_h(discovery::list_height(px(460.), window));
             discovery::picker_dialog(dialog)
                 .overlay_closable(true)
                 .child(
@@ -10632,9 +10745,10 @@ impl Workspace {
         let title = format!("{} {prop}", self.tr("Edit", "Rediger"));
         let language = self.language();
         window.open_dialog(cx, move |dialog, _window, cx| {
+            let picker = DatePicker::new(&date_state).accessibility_label(prop.clone());
             dialog
                 .named_dialog(title.clone(), DialogSize::Small, language, cx)
-                .child(div().w_full().child(DatePicker::new(&date_state)))
+                .child(div().w_full().child(picker))
         });
     }
 
@@ -10969,7 +11083,13 @@ impl Workspace {
             ("Time", "Tid", "time", assets::IconName::Clock),
         ];
         // The tick goes on the right, so every type keeps its own mark.
-        let menu = menu.check_side(gpui_kit::component::Side::Right);
+        let name = format!(
+            "{} {key}",
+            language.text("Change type for", "Endre type for")
+        );
+        let menu = menu
+            .accessibility_label(name)
+            .check_side(gpui_kit::component::Side::Right);
         types.into_iter().fold(menu, |menu, (en, nb, kind, icon)| {
             let (workspace, key) = (workspace.clone(), key.to_string());
             menu.item(
@@ -11009,15 +11129,15 @@ impl Workspace {
                         Language::English => format!("Move “{title}” to trash?"),
                         Language::Norwegian => format!("Flytte «{title}» til papirkurven?"),
                     },
+                    language.text(
+                        "You can get it back with “Restore deleted files” in the command palette.",
+                        "Du kan hente det tilbake med «Gjenopprett slettede filer» i kommandopaletten.",
+                    ),
                     language.text("Move to trash", "Flytt til papirkurven"),
                     crate::theme::destructive_action(cx),
                     language,
                     cx,
                 )
-                .description(language.text(
-                    "You can get it back with “Restore deleted files” in the command palette.",
-                    "Du kan hente det tilbake med «Gjenopprett slettede filer» i kommandopaletten.",
-                ))
                 .on_ok({
                     let view = view.clone();
                     let path = path.clone();
@@ -13152,9 +13272,12 @@ impl Workspace {
                     .child(
                         div()
                             .id("cal-toggle")
-                            .named_action(self.tr("Calendar", "Kalender"), theme.ring)
+                            .named_fold(
+                                self.tr("Calendar", "Kalender"),
+                                self.cal_open && !compact,
+                                cx,
+                            )
                             .aria_value(month_name.clone())
-                            .aria_expanded(self.cal_open && !compact)
                             .px_1()
                             .py_0p5()
                             .rounded(px(4.))
@@ -13631,7 +13754,7 @@ impl Workspace {
                                 let rename_tag =
                                     self.tr("Rename tag…", "Gi emneknaggen nytt navn…");
                                 move |menu, _window, _cx| {
-                                    menu.item(
+                                    menu.accessibility_label(tag.clone()).item(
                                         PopupMenuItem::new(rename_tag)
                                             .icon(assets::IconName::SquarePen)
                                             .on_click({
@@ -13937,7 +14060,11 @@ impl Workspace {
             })
             // ── Scrollable File Tree ──
             .child(
+                // The kit's tree has no name of its own.
                 div()
+                    .id("file-list")
+                    .role(Role::Group)
+                    .aria_label(self.tr("Files", "Filer"))
                     .relative()
                     .flex_1()
                     .min_h(px(120.))
@@ -14037,6 +14164,8 @@ impl Workspace {
                                                         window.dispatch_action(Box::new(gpui_kit::base::actions::Confirm { secondary: false }), cx);
                                                     })
                                             })
+                                            // Counted from zero, as each platform adds its own one.
+                                            .aria_level(depth)
                                             .when(entry_state.is_selected(), |row| row
                                                 .aria_active_descendant().font_semibold())
                                             .w_full()
@@ -14523,6 +14652,8 @@ impl Workspace {
         if let Some(page) = &self.folder {
             let page = self.render_folder_page(page, cx);
             return v_flex()
+                .id("folder-page")
+                .when(self.on_page, |page| self.name_page(page, cx))
                 .size_full()
                 .when(!self.zen && !self.single_editor_group(), |this| {
                     this.child(self.render_tab_bar(cx))
@@ -14610,9 +14741,11 @@ impl Workspace {
     ) -> impl IntoElement {
         let ui = Metrics::get(cx);
         let count = entries.len();
-        let name = format!("{} ({count})", self.tr("Open notes", "Åpne notater"));
+        let notes = self.tr("Open notes", "Åpne notater");
+        let name = format!("{notes} ({count})");
         let view = cx.entity();
         Button::new(("pane-tab-picker", group.value()))
+            .debug_selector(|| "open-notes".into())
             .ghost()
             .small()
             .named_icon(name)
@@ -14620,11 +14753,12 @@ impl Workspace {
             .h(ui.target)
             .w(width)
             .text_color(cx.theme().muted_foreground)
-            .label(count.to_string())
+            .child(count.to_string())
             .dropdown_caret(true)
             .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, move |menu, _, cx| {
                 let selected = view.read(cx).layout.selected(group);
                 let menu = menu
+                    .accessibility_label(notes)
                     .scrollable(true)
                     .check_side(gpui_kit::component::Side::Right);
                 entries.iter().fold(menu, |menu, (token, label)| {
@@ -14693,6 +14827,11 @@ impl Workspace {
             px(208.)
         };
         let crowded = crowded_tabs(viewport.width, tabs.len(), ui);
+        let handles: Vec<FocusHandle> = tabs
+            .iter()
+            .map(|(_, index)| self.docs[*index].tab.clone())
+            .collect();
+        let tab_scroll = viewport.scroll.clone();
         let mut entries = Vec::new();
         let tab_items = tabs.into_iter().enumerate().map(|(index, (token, ix))| {
             let tab_title = &titles[ix];
@@ -14737,6 +14876,7 @@ impl Workspace {
                 .id(("pane-tab", token.value()))
                 .group("note-tab")
                 .named_action(label, theme.ring)
+                .track_focus(&self.docs[ix].tab)
                 .role(Role::Tab)
                 .aria_selected(is_selected)
                 .h(ui.target + px(2.))
@@ -14941,6 +15081,17 @@ impl Workspace {
             .items_center()
             .overflow_x_scroll()
             .track_scroll(&viewport.scroll)
+            .on_key_down(move |event, window, cx| {
+                let at = handles
+                    .iter()
+                    .position(|tab| tab.contains_focused(window, cx));
+                let next = at.and_then(|at| tab_step(&event.keystroke, at, handles.len()));
+                if let Some(next) = next {
+                    handles[next].focus(window, cx);
+                    tab_scroll.scroll_to_item(next);
+                    cx.stop_propagation();
+                }
+            })
             .children(tab_items);
         let menu = {
             let view = view.clone();
@@ -15052,11 +15203,13 @@ impl Workspace {
             .unwrap_or_else(|| self.render_empty_editor(cx).into_any_element());
         let view = cx.entity();
         let group_view = cx.entity();
+        let focused = group == self.layout.focused();
         v_flex()
             .id(("editor-group", group.value()))
             .role(Role::Group)
             .aria_label(self.tr("Editor pane", "Redigeringsfelt"))
-            .aria_selected(group == self.layout.focused())
+            .aria_selected(focused)
+            .when(focused && self.on_page, |pane| self.name_page(pane, cx))
             .overflow_hidden()
             .capture_any_mouse_down({
                 let group_view = group_view.clone();
@@ -16244,7 +16397,7 @@ impl Workspace {
         )
     }
 
-    fn render_graph_dock_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_graph_dock_panel(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .size_full()
             .bg(cx.theme().group_box)
@@ -16257,7 +16410,11 @@ impl Workspace {
                     // Cached: workspace redraws (agent streaming, typing)
                     // reuse the graph's last frame unless it notifies.
                     .when_some(self.graph_dock.clone(), |this, graph| {
-                        this.child(graph.cached(StyleRefinement::default().size_full()))
+                        this.child(gpui_kit::base::cached_unless_a11y(
+                            graph.into(),
+                            StyleRefinement::default().size_full(),
+                            window,
+                        ))
                     }),
             )
     }
@@ -16312,6 +16469,7 @@ pub(crate) fn away_from_caret<E: InteractiveElement>(
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.viewport = content_bounds(window).size;
+        self.on_page = self.focus_handle.is_focused(window);
         self.by_hand = self.by_hand.saturating_sub(1);
         // Also from the menu bar, which no key or click in the window tells of.
         let panes = self.panes();
@@ -16526,7 +16684,7 @@ impl Render for Workspace {
             .bg(background)
             .key_context("Rista")
             .track_focus(&self.focus_handle)
-            .child(self.render_resting(cx))
+            .child(self.render_resting(window, cx))
             .child(Self::hear_the_button(cx))
             // An open suggestion menu takes these keys before a list
             // continues, a block splits or the caret moves.
@@ -16804,12 +16962,13 @@ impl Render for Workspace {
                                                 })
                                                 .child(div().flex_1().min_h_0().child({
                                                     if let Some(graph) = self.graph.clone() {
-                                                        let graph = graph
-                                                            .cached(
+                                                        let graph =
+                                                            gpui_kit::base::cached_unless_a11y(
+                                                                graph.into(),
                                                                 StyleRefinement::default()
                                                                     .size_full(),
-                                                            )
-                                                            .into_any_element();
+                                                                window,
+                                                            );
                                                         if self.zen || self.single_editor_group() {
                                                             graph
                                                         } else {
@@ -16960,9 +17119,17 @@ impl Render for Workspace {
         div()
             .relative()
             .size_full()
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                let key = &event.keystroke;
+                if key.key == "escape" && !key.modifiers.modified() && this.escape_problem() {
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .child(workspace)
+            .children(self.said_file_states(cx))
             .when_some(self.status_note.clone(), |root, message| {
-                root.child(self.render_message(message, cx))
+                root.child(self.message_card(message, cx))
             })
     }
 }
@@ -17937,6 +18104,16 @@ mod preview_tab_tests {
         let (single, larger_picker) = crowded_tabs(px(182.), 12, ui).unwrap();
         assert!(larger_picker > picker);
         assert_eq!(single + px(2.) + larger_picker, px(182.));
+        // The button has half an em at both ends, a gap and an arrow, and
+        // digits that are wide in some fonts.
+        for text in [13., 16., 20.] {
+            for (count, digits) in [(6, 1.), (12, 2.), (120, 3.)] {
+                let ui = Density::Compact.metrics(text);
+                let (_, picker) = crowded_tabs(width, count, ui).unwrap();
+                let needs = text * (1. + 0.25 + 0.875 + 0.875 * 0.65 * digits);
+                assert!(picker >= px(needs), "{count} at {text}: {picker}");
+            }
+        }
     }
 
     #[test]

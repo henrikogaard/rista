@@ -126,8 +126,10 @@ impl Workspace {
         let ui = Metrics::get(cx);
         let row = div()
             .id(("bookmark-row", id))
-            .named_action(title.clone(), theme.ring)
-            .when(is_group, |row| row.aria_expanded(!collapsed))
+            .map(|row| match is_group {
+                true => row.named_fold(&title, !collapsed, cx),
+                false => row.named_action(title.clone(), theme.ring),
+            })
             .mx_2()
             .min_h(ui.row)
             .px_2()
@@ -337,8 +339,7 @@ impl Workspace {
                     .child(
                         div()
                             .id("bookmark-toggle")
-                            .named_action(self.tr("Pinned", "Festet"), cx.theme().ring)
-                            .aria_expanded(self.starred_open)
+                            .named_fold(self.tr("Pinned", "Festet"), self.starred_open, cx)
                             .flex_grow(1.)
                             .flex()
                             .items_center()
@@ -431,37 +432,39 @@ impl Workspace {
             let row = |icon, en, nb, run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
                 menu_row(&view, icon, language.text(en, nb), run)
             };
-            menu.item(row(
-                IconName::Bookmark,
-                "Bookmark this page",
-                "Bokmerk denne siden",
-                Self::bookmark_current_view,
-            ))
-            .item(row(
-                IconName::Heading,
-                "Bookmark this heading",
-                "Bokmerk denne overskriften",
-                Self::bookmark_current_heading,
-            ))
-            .item(row(
-                IconName::TextCursorInput,
-                "Bookmark this block",
-                "Bokmerk denne blokken",
-                Self::bookmark_current_block,
-            ))
-            .separator()
-            .item(row(
-                IconName::FolderPlus,
-                "New group…",
-                "Ny gruppe…",
-                |this, window, cx| this.show_new_group_dialog(None, window, cx),
-            ))
-            .item(row(
-                IconName::FolderInput,
-                "Import vault bookmarks…",
-                "Importer hvelvbokmerker…",
-                Self::import_vault_bookmarks,
-            ))
+            let name = language.text("Bookmark actions", "Bokmerkehandlinger");
+            menu.accessibility_label(name)
+                .item(row(
+                    IconName::Bookmark,
+                    "Bookmark this page",
+                    "Bokmerk denne siden",
+                    Self::bookmark_current_view,
+                ))
+                .item(row(
+                    IconName::Heading,
+                    "Bookmark this heading",
+                    "Bokmerk denne overskriften",
+                    Self::bookmark_current_heading,
+                ))
+                .item(row(
+                    IconName::TextCursorInput,
+                    "Bookmark this block",
+                    "Bokmerk denne blokken",
+                    Self::bookmark_current_block,
+                ))
+                .separator()
+                .item(row(
+                    IconName::FolderPlus,
+                    "New group…",
+                    "Ny gruppe…",
+                    |this, window, cx| this.show_new_group_dialog(None, window, cx),
+                ))
+                .item(row(
+                    IconName::FolderInput,
+                    "Import vault bookmarks…",
+                    "Importer hvelvbokmerker…",
+                    Self::import_vault_bookmarks,
+                ))
         });
         self.present_workspace_menu(menu, window.mouse_position(), window, cx);
     }
@@ -481,27 +484,29 @@ impl Workspace {
             Some(BookmarkKind::Group { .. })
         );
         let menu = PopupMenu::build(window, cx, move |menu, _, _| {
-            menu.item(menu_row(
-                &view,
-                IconName::SquarePen,
-                language.text("Rename…", "Gi nytt navn…"),
-                move |this, window, cx| this.show_bookmark_rename_dialog(id, window, cx),
-            ))
-            .when(is_group, |menu| {
-                menu.item(menu_row(
+            let name = language.text("Bookmark", "Bokmerke");
+            menu.accessibility_label(name)
+                .item(menu_row(
                     &view,
-                    IconName::FolderPlus,
-                    language.text("New subgroup…", "Ny undergruppe…"),
-                    move |this, window, cx| this.show_new_group_dialog(Some(id), window, cx),
+                    IconName::SquarePen,
+                    language.text("Rename…", "Gi nytt navn…"),
+                    move |this, window, cx| this.show_bookmark_rename_dialog(id, window, cx),
                 ))
-            })
-            .separator()
-            .item(menu_row(
-                &view,
-                IconName::BookmarkMinus,
-                language.text("Remove bookmark", "Fjern bokmerke"),
-                move |this, window, cx| this.remove_bookmark(id, window, cx),
-            ))
+                .when(is_group, |menu| {
+                    menu.item(menu_row(
+                        &view,
+                        IconName::FolderPlus,
+                        language.text("New subgroup…", "Ny undergruppe…"),
+                        move |this, window, cx| this.show_new_group_dialog(Some(id), window, cx),
+                    ))
+                })
+                .separator()
+                .item(menu_row(
+                    &view,
+                    IconName::BookmarkMinus,
+                    language.text("Remove bookmark", "Fjern bokmerke"),
+                    move |this, window, cx| this.remove_bookmark(id, window, cx),
+                ))
         });
         self.present_workspace_menu(menu, position, window, cx);
     }
@@ -959,12 +964,12 @@ impl Workspace {
             dialog
                 .question(
                     title,
+                    description,
                     language.text("Remove group", "Fjern gruppen"),
                     crate::theme::destructive_action(cx),
                     language,
                     cx,
                 )
-                .description(description)
                 .on_ok({
                     let dialog_view = dialog_view.clone();
                     move |_, _window, cx| {

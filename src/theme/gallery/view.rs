@@ -3,7 +3,7 @@
 //! save cannot accidentally persist the preview.
 use super::store::{Failure, Gallery};
 use super::{browse, change, pair, theme, Change, Item, Language, Style, BASES, MODES};
-use crate::accessibility::{ActionExt, KeyboardScroll, KeyboardStopExt as _};
+use crate::accessibility::{ActionExt, KeyboardScroll, KeyboardStopExt as _, Settled};
 use crate::app::Workspace;
 use crate::settings::{config_dir, Appearance};
 use crate::workspace_design::Metrics;
@@ -11,6 +11,7 @@ use crate::workspace_design::TypeScale as _;
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Sizable, Theme};
 use gpui_kit::prelude::FluentBuilder;
@@ -32,7 +33,8 @@ struct Browser {
     /// has set its colours since.
     preview: bool,
     confirm_remove: bool,
-    status: Option<&'static str>,
+    /// How the last change went.
+    status: Option<Result<&'static str, &'static str>>,
 }
 
 impl Focusable for Browser {
@@ -191,10 +193,10 @@ impl Browser {
         let root = config_dir();
         let catalog = theme::load_catalog(&root.join("themes"));
         if !browse(&root).items.contains(item) || catalog.sources.get(&name) != Some(variant) {
-            self.status = Some(self.lang.text(
+            self.status = Some(Err(self.lang.text(
                 "Palette changed or name in use. Reopen the gallery.",
                 "Paletten er endret eller navnet er i bruk. Åpne galleriet på nytt.",
-            ));
+            )));
             cx.notify();
             return;
         }
@@ -211,10 +213,10 @@ impl Browser {
             }
             ws.apply_preference_settings(settings, window, cx);
         });
-        self.status = Some(self.lang.text(
+        self.status = Some(Ok(self.lang.text(
             "In use. Appearance lists it with your other palettes.",
             "I bruk. Utseende viser den sammen med de andre palettene.",
-        ));
+        )));
         cx.notify();
     }
 
@@ -237,17 +239,19 @@ impl Browser {
         self.status = Some(match result {
             Ok(()) => {
                 theme::install_themes(cx);
-                match action {
+                Ok(match action {
                     Change::Install => l.text("Installed. Choose a variant to use it.", "Installert. Velg en variant for å ta den i bruk."),
                     Change::Update => l.text("Updated. You can revert to the previous version.", "Oppdatert. Du kan gå tilbake til forrige versjon."),
                     Change::Remove => l.text("Removed. Missing palettes fall back to Graphite.", "Fjernet. Graphite erstatter manglende paletter."),
                     Change::Revert => l.text("Previous version restored.", "Forrige versjon er gjenopprettet."),
                     Change::Restore => l.text("Original restored. Any edits are in a .backup file.", "Originalen er gjenopprettet. Eventuelle endringer ligger i en .backup-fil."),
-                }
+                })
             }
-            Err(Failure::Collision) => l.text("Name or file already in use. Keep the original and rename the new palette.", "Navnet eller filen er i bruk. Behold originalen og gi den nye paletten et annet navn."),
-            Err(Failure::Changed) => l.text("Files changed. Review the refreshed gallery.", "Filene er endret. Se gjennom det oppdaterte galleriet."),
-            Err(Failure::Write) => l.text("Could not save. Check the gallery folder and file permissions.", "Kunne ikke lagre. Sjekk gallerimappen og filrettighetene."),
+            Err(failure) => Err(match failure {
+                Failure::Collision => l.text("Name or file already in use. Keep the original and rename the new palette.", "Navnet eller filen er i bruk. Behold originalen og gi den nye paletten et annet navn."),
+                Failure::Changed => l.text("Files changed. Review the refreshed gallery.", "Filene er endret. Se gjennom det oppdaterte galleriet."),
+                Failure::Write => l.text("Could not save. Check the gallery folder and file permissions.", "Kunne ikke lagre. Sjekk gallerimappen og filrettighetene."),
+            }),
         });
         cx.notify();
     }
@@ -439,8 +443,21 @@ impl Browser {
             .keyboard_stop()
     }
 
-    fn actions(&self, item: &Item, status: &'static str, cx: &Context<Self>) -> impl IntoElement {
+    fn actions(&self, item: &Item, hint: &'static str, cx: &Context<Self>) -> impl IntoElement {
         let l = self.lang;
+        // A hint about what is shown is there to read. News is said as well.
+        let status = match self.status {
+            None => div()
+                .id("gallery-hint")
+                .role(Role::Label)
+                .aria_value(hint)
+                .child(hint)
+                .into_any_element(),
+            Some(Ok(text)) => LiveRegion::new("gallery-status", text).into_any_element(),
+            Some(Err(text)) => LiveRegion::new("gallery-status", text)
+                .assertive()
+                .into_any_element(),
+        };
         let button = |id: &'static str, label: &'static str, action| {
             Button::new(id)
                 .small()
@@ -497,9 +514,6 @@ impl Browser {
             )
             .child(
                 div()
-                    .id("gallery-status")
-                    .role(Role::Status)
-                    .aria_label(status)
                     .flex_1()
                     .min_w(px(120.))
                     .text_caption()
@@ -598,36 +612,54 @@ impl Render for Browser {
                 .keyboard_stop(),
         );
         if self.gallery.skipped > 0 {
+            let warning = format!(
+                "{} · {}",
+                self.gallery.skipped,
+                l.text(
+                    "Skipped invalid, incompatible or duplicate files",
+                    "Ugyldige, inkompatible eller dupliserte filer er hoppet over"
+                )
+            );
             panel = panel.child(
                 div()
                     .id("gallery-warning")
-                    .role(Role::Status)
+                    .role(Role::Label)
+                    .aria_value(warning.clone())
                     .text_color(cx.theme().warning)
-                    .child(format!(
-                        "{} · {}",
-                        self.gallery.skipped,
-                        l.text(
-                            "Skipped invalid, incompatible or duplicate files",
-                            "Ugyldige, inkompatible eller dupliserte filer er hoppet over"
-                        )
-                    )),
+                    .child(warning),
             );
         }
         let Some(item) = self.current() else {
-            return panel.child(div().id("gallery-empty").role(Role::Status).py_4().child(
-                self.status.unwrap_or(l.text(
-                    "No matches. Clear the search or try another filter.",
-                    "Ingen treff. Tøm søket eller prøv et annet filter.",
-                )),
-            ));
+            let (none, problem) = match self.status {
+                Some(status) => (status.unwrap_or_else(|text| text), status.is_err()),
+                None => (
+                    l.text(
+                        "No matches. Clear the search or try another filter.",
+                        "Ingen treff. Tøm søket eller prøv et annet filter.",
+                    ),
+                    false,
+                ),
+            };
+            return panel.child(
+                div()
+                    .py_4()
+                    .child(none)
+                    .child(Settled::new("gallery-empty", none).problem(problem)),
+            );
         };
         let variant = item.entry.variant(MODES[self.side]).unwrap();
         let entry = &item.entry;
-        let status = self.status.unwrap_or_else(|| if item.modified() {
-            l.text("Local changes protected. Back them up before updating or removing.", "Lokale endringer er beskyttet. Ta sikkerhetskopi før oppdatering eller fjerning.")
+        let hint = if item.modified() {
+            l.text(
+                "Local changes protected. Back them up before updating or removing.",
+                "Lokale endringer er beskyttet. Ta sikkerhetskopi før oppdatering eller fjerning.",
+            )
         } else {
-            l.text("Local files only · ↑ ↓ to browse · Enter to preview", "Kun lokale filer · ↑ ↓ for å bla · Enter for å forhåndsvise")
-        });
+            l.text(
+                "Local files only · ↑ ↓ to browse · Enter to preview",
+                "Kun lokale filer · ↑ ↓ for å bla · Enter for å forhåndsvise",
+            )
+        };
         let details = format!(
             "{} · {} · {} v1",
             entry.creator,
@@ -705,7 +737,7 @@ impl Render for Browser {
                     .pt_2()
                     .border_t_1()
                     .border_color(cx.theme().border)
-                    .child(self.actions(item, status, cx).keyboard_stop()),
+                    .child(self.actions(item, hint, cx).keyboard_stop()),
             )
     }
 }

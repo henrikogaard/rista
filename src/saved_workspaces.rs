@@ -249,13 +249,15 @@ impl Workspace {
                 .keyboard_stop(),
         );
         if names.is_empty() {
+            let none = self.tr("No saved layouts yet", "Ingen lagrede oppsett ennå");
             return page.child(
                 div()
                     .id("no-saved-layouts")
-                    .role(Role::Status)
+                    .role(Role::Label)
+                    .aria_value(none)
                     .text_caption()
                     .text_color(muted)
-                    .child(self.tr("No saved layouts yet", "Ingen lagrede oppsett ennå")),
+                    .child(none),
             );
         }
         for (ix, name) in names.into_iter().enumerate() {
@@ -354,15 +356,15 @@ impl Workspace {
             dialog
                 .question(
                     title.clone(),
+                    language.text(
+                        "Only the saved layout is removed. Your notes and open windows are unchanged.",
+                        "Bare det lagrede oppsettet fjernes. Notater og åpne vinduer beholdes.",
+                    ),
                     language.text("Delete layout", "Slett oppsettet"),
                     crate::theme::destructive_action(cx),
                     language,
                     cx,
                 )
-                .description(language.text(
-                    "Only the saved layout is removed. Your notes and open windows are unchanged.",
-                    "Bare det lagrede oppsettet fjernes. Notater og åpne vinduer beholdes.",
-                ))
                 .on_ok({
                     let view = view.clone();
                     let name = name.clone();

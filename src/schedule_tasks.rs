@@ -144,6 +144,10 @@ impl ScheduleView {
     pub fn typed(&self, cx: &App) -> Option<Choice> {
         typed_choice(&self.date.read(cx).text(cx), self.today)
     }
+
+    pub(crate) fn refuse(&self, cx: &mut App) {
+        self.date.update(cx, |date, cx| date.refuse(cx));
+    }
 }
 
 impl Render for ScheduleView {

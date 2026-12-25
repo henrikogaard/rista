@@ -10,6 +10,7 @@ use gpui_kit::component::{
     dialog::{AlertDialog, Dialog, DialogClose, DialogFooter},
     h_flex,
     input::{Input, InputState},
+    live_region::LiveRegion,
     scroll::{ScrollableElement as _, Scrollbar, ScrollbarMode},
     switch::Switch,
     v_flex, ActiveTheme, Disableable, Icon, Sizable, WindowExt as _,
@@ -73,6 +74,7 @@ impl DialogExt for Dialog {
             .close_button(false)
             .title(DialogHeading {
                 title: title.into(),
+                text: None,
                 language: Some(language),
             })
     }
@@ -83,17 +85,20 @@ impl DialogExt for Dialog {
             .close_button(false)
             .title(DialogHeading {
                 title: title.into(),
+                text: None,
                 language: None,
             })
     }
 }
 
 pub(crate) trait AlertExt {
-    /// A question with Cancel and one action. Name the action after what it
-    /// does, and pass `destructive_action` when it can't be taken back.
+    /// A question with Cancel and one action, and `text` for what the action
+    /// means. Name the action after what it does, and pass `destructive_action`
+    /// when it can't be taken back.
     fn question(
         self,
         title: impl Into<SharedString>,
+        text: impl Into<SharedString>,
         action: impl Into<SharedString>,
         variant: ButtonVariant,
         language: Language,
@@ -105,17 +110,29 @@ impl AlertExt for AlertDialog {
     fn question(
         self,
         title: impl Into<SharedString>,
+        text: impl Into<SharedString>,
         action: impl Into<SharedString>,
         variant: ButtonVariant,
         language: Language,
         cx: &App,
     ) -> Self {
+        let text = text.into();
         frame(self, cx)
             .width(DialogSize::Small.width())
             .title(DialogHeading {
                 title: title.into(),
+                text: Some(text.clone()),
                 language: None,
             })
+            // The heading reads the text out with the title. This is the same
+            // text for someone who looks around in the dialog.
+            .description(
+                div()
+                    .id("question-text")
+                    .role(Role::Label)
+                    .aria_value(text.clone())
+                    .child(text),
+            )
             .show_cancel(true)
             .cancel_text(language.text("Cancel", "Avbryt"))
             .ok_text(action)
@@ -123,30 +140,56 @@ impl AlertExt for AlertDialog {
     }
 }
 
+/// The heading of a dialog, and the dialog's name for a screen reader. The kit
+/// names its own frame only from plain text, which it draws in another size and
+/// without room for a close button.
+///
 /// A question is answered with its buttons, so only dialogs with a
 /// language carry a close button.
 #[derive(IntoElement)]
 struct DialogHeading {
     title: SharedString,
+    /// What a question asks about. A form has none.
+    text: Option<SharedString>,
     language: Option<Language>,
+}
+
+struct HeadingFocus {
+    handle: FocusHandle,
+    /// Whether the dialog opened with the keyboard here. Unknown until the kit
+    /// and the dialog itself have moved it.
+    first: Option<bool>,
 }
 
 impl RenderOnce for DialogHeading {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         // The kit puts the keyboard on the first control, where Return would
         // cancel a question and close a form. From the heading it answers the
-        // dialog, and Tab goes on to that control.
-        let focus = window.use_keyed_state("dialog-heading-focus", cx, |window, cx| {
-            let (focus, opened) = (cx.focus_handle(), window.focused(cx));
-            let heading = focus.clone();
-            window.defer(cx, move |window, cx| {
-                if window.focused(cx) != opened {
-                    heading.focus(window, cx);
+        // dialog, and Tab goes on to that control. A dialog without a control
+        // would keep it on the frame, which has no name.
+        let state = window.use_keyed_state("dialog-heading-focus", cx, |window, cx| {
+            let opened = window.focused(cx);
+            cx.defer_in(window, move |this: &mut HeadingFocus, window, cx| {
+                let first = window.focused(cx) != opened || this.handle.within_focused(window, cx);
+                if first {
+                    this.handle.focus(window, cx);
                 }
+                this.first = Some(first);
+                cx.notify();
             });
-            focus
+            HeadingFocus {
+                handle: cx.focus_handle(),
+                first: None,
+            }
         });
-        let focus = focus.read(cx).clone();
+        let (focus, first) = {
+            let state = state.read(cx);
+            (state.handle.clone(), state.first)
+        };
+        let role = match self.text {
+            Some(_) => Role::AlertDialog,
+            None => Role::Dialog,
+        };
         let ui = Metrics::get(cx);
         h_flex()
             .w_full()
@@ -158,8 +201,17 @@ impl RenderOnce for DialogHeading {
                 div()
                     .id("dialog-heading")
                     .track_focus(&focus)
-                    .role(Role::Heading)
+                    // A screen reader names what gets the keyboard. Where that
+                    // is a field, the title is said when it turns up instead,
+                    // so it is not in the tree before that is known.
+                    .when(first.is_some(), |heading| heading.role(role))
                     .aria_label(self.title.clone())
+                    .when_some(self.text, |heading, text| heading.aria_description(text))
+                    .when(first == Some(false), |heading| {
+                        heading
+                            .aria_value(self.title.clone())
+                            .a11y_synthetic_children(|node| say(node.parent_node()))
+                    })
                     .flex_1()
                     .min_w_0()
                     .text_size(ui.label + px(2.))
@@ -296,14 +348,15 @@ impl Prompt {
             action,
             language,
         } = self;
-        let problem: Rc<RefCell<Option<SharedString>>> = Rc::default();
+        let refusal: Rc<RefCell<Option<SharedString>>> = Rc::default();
         let focus = fields.first().map(|(_, input)| input.clone());
         let confirm: DialogConfirm = Rc::new({
-            let problem = problem.clone();
+            let refusal = refusal.clone();
             move |_, window, cx| {
-                let refused = confirm(window, cx).err();
-                let done = refused.is_none();
-                *problem.borrow_mut() = refused;
+                let why = confirm(window, cx).err();
+                let why = why.and_then(|why| refused(why, cx));
+                let done = why.is_none();
+                *refusal.borrow_mut() = why;
                 window.refresh();
                 done
             }
@@ -312,8 +365,8 @@ impl Prompt {
             let ui = Metrics::get(cx);
             let theme = cx.theme();
             let single = fields.len() == 1;
-            let problem = problem.borrow().clone();
-            let note = problem.clone().or(hint.map(SharedString::from));
+            let why = refusal.borrow().clone();
+            let hint = hint.filter(|_| why.is_none());
             dialog
                 .named_dialog(title.clone(), DialogSize::Small, language, cx)
                 .child(
@@ -334,19 +387,16 @@ impl Prompt {
                                 })
                                 .child(Input::new(input).aria_label(*label).appearance(true))
                         }))
-                        .when_some(note, |body, note| {
+                        .when_some(hint, |body, text| {
                             body.child(
-                                div()
-                                    .id("prompt-note")
-                                    .role(Role::Status)
-                                    .text_size(ui.label)
-                                    .text_color(if problem.is_some() {
-                                        theme.danger
-                                    } else {
-                                        theme.muted_foreground
-                                    })
-                                    .child(note),
+                                self::hint(text, cx)
+                                    .id("prompt-hint")
+                                    .role(Role::Label)
+                                    .aria_value(text),
                             )
+                        })
+                        .when_some(why, |body, text| {
+                            body.child(self::refusal("prompt-problem", text, cx))
                         }),
                 )
                 .footer(footer_then(
@@ -521,17 +571,49 @@ pub(crate) fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
         .child(text.into())
 }
 
+/// Has the title of a dialog said as it turns up.
+fn say(title: &mut accesskit::Node) {
+    title.set_live(accesskit::Live::Polite);
+}
+
+/// Has a problem said at once, over what is being read.
+fn alarm(id: &'static str, text: impl Into<SharedString>) -> LiveRegion {
+    LiveRegion::new(id, text).assertive()
+}
+
 /// Why something was refused, read out as well as shown.
-pub(crate) fn problem(id: &'static str, text: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
-    let text = text.into();
-    div()
-        .id(id)
-        .role(Role::Alert)
-        .aria_label(text.clone())
-        .debug_selector(|| id.into())
-        .text_size(Metrics::get(cx).label)
-        .text_color(cx.theme().danger)
-        .child(text)
+pub(crate) fn problem(id: &'static str, text: impl Into<SharedString>, cx: &App) -> Div {
+    div().debug_selector(|| id.into()).child(
+        alarm(id, text)
+            .text_size(Metrics::get(cx).label)
+            .text_color(cx.theme().danger),
+    )
+}
+
+/// How many times something was refused, so that each time has its number.
+#[derive(Default)]
+struct Refusals(usize);
+
+impl Global for Refusals {}
+
+pub(crate) fn count_refusal(cx: &mut App) {
+    cx.default_global::<Refusals>().0 += 1;
+}
+
+pub(crate) fn refusals(cx: &App) -> usize {
+    cx.try_global::<Refusals>().map_or(0, |all| all.0)
+}
+
+/// Why a try was refused, for [`refusal`] to show.
+pub(crate) fn refused<T>(why: T, cx: &mut App) -> Option<T> {
+    count_refusal(cx);
+    Some(why)
+}
+
+/// The [`problem`] with what someone tried. A new try is answered again, also
+/// in the same words.
+pub(crate) fn refusal(id: &'static str, text: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
+    div().id((id, refusals(cx))).child(problem(id, text, cx))
 }
 
 /// Something that is on or off: what it does on the left, a switch on the
@@ -628,14 +710,18 @@ pub(crate) fn facts<N: Into<SharedString>>(
         .p(ui.inset)
         .rounded(theme.radius)
         .bg(theme.muted)
-        .children(rows.into_iter().map(|(name, value)| {
+        .children(rows.into_iter().enumerate().map(|(ix, (name, value))| {
+            let name = name.into();
             v_flex()
+                .id(("fact", ix))
+                .role(Role::Label)
+                .aria_value(format!("{name}: {value}"))
                 .w_full()
                 .child(
                     div()
                         .text_size(ui.caption)
                         .text_color(theme.muted_foreground)
-                        .child(name.into()),
+                        .child(name),
                 )
                 .child(
                     div()
@@ -832,11 +918,25 @@ fn tilde(path: &std::path::Path, home: Option<&std::path::Path>) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        command_line, shortened, shown_path, tilde, whole_path, with_hidden_named, DialogSize,
+        alarm, command_line, say, shortened, shown_path, tilde, whole_path, with_hidden_named,
+        DialogSize,
     };
     #[cfg(windows)]
     use super::{from_home_path, home_path};
+    use gpui_kit::accesskit::{Live, Node};
+    use gpui_kit::{Element as _, Role};
     use std::path::Path;
+
+    /// The tree the other tests read does not tell this.
+    #[test]
+    fn a_title_waits_its_turn_and_a_problem_does_not() {
+        let mut title = Node::new(Role::Dialog);
+        say(&mut title);
+        assert_eq!(title.live(), Some(Live::Polite));
+        let mut problem = Node::new(Role::Status);
+        alarm("problem", "Text").write_a11y_info(&mut problem);
+        assert_eq!(problem.live(), Some(Live::Assertive));
+    }
 
     #[test]
     fn a_command_line_keeps_every_argument_apart() {

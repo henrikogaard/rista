@@ -362,10 +362,7 @@ struct PlanForm {
 impl PlanForm {
     fn validate(&mut self, cx: &mut Context<Self>) -> Option<Plan> {
         let Some(due) = self.due.read(cx).resolve(cx) else {
-            self.error = Some(self.language.text(
-                "Click a day, or write a date such as next friday.",
-                "Klikk på en dag, eller skriv en dato, for eksempel neste fredag.",
-            ));
+            self.error = crate::dialogs::refused(DateField::wanted(self.language), cx);
             cx.notify();
             return None;
         };
@@ -374,10 +371,13 @@ impl PlanForm {
             None
         } else {
             let Some(time) = task_plan::parse_time(time.trim()) else {
-                self.error = Some(self.language.text(
-                    "Use a 24-hour time (HH:MM).",
-                    "Bruk 24-timers format (TT:MM).",
-                ));
+                self.error = crate::dialogs::refused(
+                    self.language.text(
+                        "Use a 24-hour time (HH:MM).",
+                        "Bruk 24-timers format (TT:MM).",
+                    ),
+                    cx,
+                );
                 cx.notify();
                 return None;
             };
@@ -506,15 +506,7 @@ impl Render for PlanForm {
                     ),
             )
             .when_some(self.error, |form, error| {
-                form.child(
-                    div()
-                        .id("plan-error")
-                        .role(Role::Alert)
-                        .aria_label(error)
-                        .text_size(ui.label)
-                        .text_color(cx.theme().danger)
-                        .child(error),
-                )
+                form.child(crate::dialogs::refusal("plan-error", error, cx))
             })
     }
 }
@@ -935,6 +927,10 @@ impl Render for Agenda {
             .children(empty)
             .children(pages);
         v_flex()
+            .id("agenda")
+            // It has the keyboard until Tab, and tells where that is.
+            .role(Role::Group)
+            .aria_label(lang.text("Tasks", "Oppgaver"))
             .size_full()
             .tab_group()
             .track_focus(&self.focus)

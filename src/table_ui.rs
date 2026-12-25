@@ -595,81 +595,83 @@ impl Workspace {
             let (at, col, rows, cols) = (cell.row, cell.col, cell.rows(), cell.cols);
             // No headings: every row names what it changes, and a menu that
             // begins with a heading spends the first arrow key on it.
-            menu.when(at >= 1, |menu| {
-                menu.item(row(
-                    IconName::ArrowUpToLine,
-                    "Insert row above",
-                    "Sett inn rad over",
-                    TableChange::RowAbove(at),
+            let name = language.text("Row and column", "Rad og kolonne");
+            menu.accessibility_label(name)
+                .when(at >= 1, |menu| {
+                    menu.item(row(
+                        IconName::ArrowUpToLine,
+                        "Insert row above",
+                        "Sett inn rad over",
+                        TableChange::RowAbove(at),
+                    ))
+                })
+                .item(row(
+                    IconName::ArrowDownToLine,
+                    "Insert row below",
+                    "Sett inn rad under",
+                    TableChange::RowBelow(at),
                 ))
-            })
-            .item(row(
-                IconName::ArrowDownToLine,
-                "Insert row below",
-                "Sett inn rad under",
-                TableChange::RowBelow(at),
-            ))
-            .when(at >= 2, |menu| {
-                menu.item(row(
-                    IconName::ArrowUp,
-                    "Move row up",
-                    "Flytt raden opp",
-                    TableChange::RowUp(at),
+                .when(at >= 2, |menu| {
+                    menu.item(row(
+                        IconName::ArrowUp,
+                        "Move row up",
+                        "Flytt raden opp",
+                        TableChange::RowUp(at),
+                    ))
+                })
+                .when(at >= 1 && at + 1 < rows, |menu| {
+                    menu.item(row(
+                        IconName::ArrowDown,
+                        "Move row down",
+                        "Flytt raden ned",
+                        TableChange::RowDown(at),
+                    ))
+                })
+                .when(at >= 1, |menu| {
+                    menu.item(row(
+                        IconName::Trash,
+                        "Delete row",
+                        "Slett raden",
+                        TableChange::DeleteRow(at),
+                    ))
+                })
+                .separator()
+                .item(row(
+                    IconName::ArrowLeftToLine,
+                    "Insert column left",
+                    "Sett inn kolonne til venstre",
+                    TableChange::ColumnLeft(col),
                 ))
-            })
-            .when(at >= 1 && at + 1 < rows, |menu| {
-                menu.item(row(
-                    IconName::ArrowDown,
-                    "Move row down",
-                    "Flytt raden ned",
-                    TableChange::RowDown(at),
+                .item(row(
+                    IconName::ArrowRightToLine,
+                    "Insert column right",
+                    "Sett inn kolonne til høyre",
+                    TableChange::ColumnRight(col),
                 ))
-            })
-            .when(at >= 1, |menu| {
-                menu.item(row(
-                    IconName::Trash,
-                    "Delete row",
-                    "Slett raden",
-                    TableChange::DeleteRow(at),
-                ))
-            })
-            .separator()
-            .item(row(
-                IconName::ArrowLeftToLine,
-                "Insert column left",
-                "Sett inn kolonne til venstre",
-                TableChange::ColumnLeft(col),
-            ))
-            .item(row(
-                IconName::ArrowRightToLine,
-                "Insert column right",
-                "Sett inn kolonne til høyre",
-                TableChange::ColumnRight(col),
-            ))
-            .when(col >= 1, |menu| {
-                menu.item(row(
-                    IconName::ArrowLeft,
-                    "Move column left",
-                    "Flytt kolonnen til venstre",
-                    TableChange::ColumnToLeft(col),
-                ))
-            })
-            .when(col + 1 < cols, |menu| {
-                menu.item(row(
-                    IconName::ArrowRight,
-                    "Move column right",
-                    "Flytt kolonnen til høyre",
-                    TableChange::ColumnToRight(col),
-                ))
-            })
-            .when(cols > 1, |menu| {
-                menu.item(row(
-                    IconName::Trash,
-                    "Delete column",
-                    "Slett kolonnen",
-                    TableChange::DeleteColumn(col),
-                ))
-            })
+                .when(col >= 1, |menu| {
+                    menu.item(row(
+                        IconName::ArrowLeft,
+                        "Move column left",
+                        "Flytt kolonnen til venstre",
+                        TableChange::ColumnToLeft(col),
+                    ))
+                })
+                .when(col + 1 < cols, |menu| {
+                    menu.item(row(
+                        IconName::ArrowRight,
+                        "Move column right",
+                        "Flytt kolonnen til høyre",
+                        TableChange::ColumnToRight(col),
+                    ))
+                })
+                .when(cols > 1, |menu| {
+                    menu.item(row(
+                        IconName::Trash,
+                        "Delete column",
+                        "Slett kolonnen",
+                        TableChange::DeleteColumn(col),
+                    ))
+                })
         });
         self.present_workspace_menu(menu, position, window, cx);
     }

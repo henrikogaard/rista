@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::accessibility::IconButtonExt;
+use crate::accessibility::{IconButtonExt, Settled};
 use crate::canvas::{CanvasDocument, CanvasFragment, Geometry};
 use crate::dialogs::{DialogExt, DialogSize, Prompt};
 use crate::document::{Document, DocumentEvent};
@@ -1694,8 +1694,12 @@ impl CanvasView {
                 .overflow_y_scroll();
             for (index, ((_, en, nb), (_, input))) in fields.iter().zip(&inputs).enumerate() {
                 let options = &choices[index];
+                let name = language.text(en, nb);
                 let control = if options.is_empty() {
-                    Input::new(input).appearance(true).into_any_element()
+                    Input::new(input)
+                        .aria_label(name)
+                        .appearance(true)
+                        .into_any_element()
                 } else {
                     let selected = input.read(cx).value().to_string();
                     let label = options
@@ -1707,8 +1711,10 @@ impl CanvasView {
                     let options = options.clone();
                     Button::new(("canvas-inspector-choice", index))
                         .w_full()
+                        .accessibility_label(format!("{name} · {label}"))
                         .label(label)
-                        .dropdown_menu(move |mut menu, _, _| {
+                        .dropdown_menu(move |menu, _, _| {
+                            let mut menu = menu.accessibility_label(name);
                             for (value, label) in &options {
                                 let value = value.clone();
                                 let input = input.clone();
@@ -1728,11 +1734,7 @@ impl CanvasView {
                 body = body.child(
                     v_flex()
                         .gap_1()
-                        .child(
-                            div()
-                                .text_caption()
-                                .child(language.text(en, nb).to_string()),
-                        )
+                        .child(div().text_caption().child(name))
                         .child(control),
                 );
             }
@@ -2175,7 +2177,8 @@ impl CanvasView {
                 },
             )
         };
-        let menu = menu.item(row(
+        let name = language.text("Card", "Kort");
+        let menu = menu.accessibility_label(name).item(row(
             I::SquarePen,
             "Edit",
             "Rediger",
@@ -2248,6 +2251,7 @@ impl CanvasView {
                 .to_string(),
         );
         let _ = error;
+        crate::dialogs::count_refusal(cx);
         cx.notify();
     }
 
@@ -2266,6 +2270,15 @@ impl CanvasView {
         let key = event.keystroke.key.as_str();
         let modifiers = event.keystroke.modifiers;
         if key == "escape" {
+            // With nothing to leave, the key is for the rest of the window.
+            if self.focus_handle.is_focused(window)
+                && self.drag.is_none()
+                && !self.space_down
+                && self.editing.is_none()
+                && self.search_query.is_none()
+            {
+                return;
+            }
             self.drag = None;
             self.space_down = false;
             self.editing = None;
@@ -2624,6 +2637,7 @@ impl CanvasView {
         cx: &mut Context<Self>,
     ) {
         self.status = Some(self.language.text(english, norwegian).to_string());
+        crate::dialogs::count_refusal(cx);
         cx.notify();
     }
 
@@ -2673,8 +2687,12 @@ impl CanvasView {
         }
     }
 
-    fn frame(&self, cx: &mut Context<Self>) -> Div {
+    fn frame(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let name = self.document.upgrade().map(|doc| doc.read(cx).file_name());
         v_flex()
+            .id("canvas")
+            .role(Role::Group)
+            .aria_label(name.unwrap_or_default())
             .size_full()
             .track_focus(&self.focus_handle)
             .key_context("CanvasBoard")
@@ -2904,7 +2922,12 @@ impl CanvasView {
                 .as_ref()
                 .filter(|editing| editing.node_id == id)
             {
-                card = card.child(Editor::new(&editing.state).h_full().appearance(false));
+                card = card.child(
+                    Editor::new(&editing.state)
+                        .aria_label(self.language.text("Card text", "Korttekst"))
+                        .h_full()
+                        .appearance(false),
+                );
             } else if let Some(state) = self.text_views.get(id) {
                 card = card.child(
                     TextView::new(state)
@@ -3196,34 +3219,36 @@ impl Render for CanvasView {
                 let row = |icon, en, nb, run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
                     menu_row(&add_view, icon, language.text(en, nb), run)
                 };
-                menu.item(row(
-                    assets::IconName::SquarePen,
-                    "Text card",
-                    "Tekstkort",
-                    Self::add_text,
-                ))
-                .item(row(
-                    assets::IconName::FileText,
-                    "File card…",
-                    "Filkort…",
-                    Self::pick_canvas_file,
-                ))
-                .item(row(
-                    assets::IconName::Link2,
-                    "Link card…",
-                    "Lenkekort…",
-                    Self::add_link,
-                ))
-                .item(if has_selection {
-                    row(
-                        assets::IconName::Group,
-                        "Group selection",
-                        "Grupper utvalg",
-                        Self::add_group,
-                    )
-                } else {
-                    row(assets::IconName::Group, "Group", "Gruppe", Self::add_group)
-                })
+                let name = language.text("Add", "Legg til");
+                menu.accessibility_label(name)
+                    .item(row(
+                        assets::IconName::SquarePen,
+                        "Text card",
+                        "Tekstkort",
+                        Self::add_text,
+                    ))
+                    .item(row(
+                        assets::IconName::FileText,
+                        "File card…",
+                        "Filkort…",
+                        Self::pick_canvas_file,
+                    ))
+                    .item(row(
+                        assets::IconName::Link2,
+                        "Link card…",
+                        "Lenkekort…",
+                        Self::add_link,
+                    ))
+                    .item(if has_selection {
+                        row(
+                            assets::IconName::Group,
+                            "Group selection",
+                            "Grupper utvalg",
+                            Self::add_group,
+                        )
+                    } else {
+                        row(assets::IconName::Group, "Group", "Gruppe", Self::add_group)
+                    })
             });
         let overflow = Button::new("canvas-commands")
             .ghost()
@@ -3247,6 +3272,9 @@ impl Render for CanvasView {
                     .disabled(selection_count < cards)
                 };
                 let menu = menu
+                    .accessibility_label(
+                        language.text("Selection actions", "Handlinger for utvalg"),
+                    )
                     .item(row(
                         I::SlidersHorizontal,
                         "Edit selection…",
@@ -3436,7 +3464,11 @@ impl Render for CanvasView {
                             .overflow_hidden()
                             .text_caption()
                             .text_color(theme.warning)
-                            .child(status),
+                            .child(status.clone())
+                            .child(Settled::new(
+                                ("canvas-status", crate::dialogs::refusals(cx)),
+                                status,
+                            )),
                     )
                 });
 
@@ -4227,7 +4259,7 @@ impl Render for CanvasView {
                         |icon, en, nb, run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
                             menu_row(&view, icon, language.text(en, nb), run)
                         };
-                    menu.item(row(
+                    menu.accessibility_label("Canvas").item(row(
                         assets::IconName::SquarePen,
                         "Add text card",
                         "Legg til tekstkort",

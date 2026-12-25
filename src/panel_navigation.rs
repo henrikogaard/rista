@@ -218,6 +218,7 @@ impl Workspace {
         &self,
         group: Group,
         stretch_chat: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let panel = group.active;
@@ -233,12 +234,12 @@ impl Workspace {
                 .into_any_element(),
             Panel::Tasks => self.render_tasks(cx).into_any_element(),
             Panel::Tags => self.render_tags(cx).into_any_element(),
-            Panel::Graph => self.render_graph_dock_panel(cx).into_any_element(),
-            Panel::Agent => self
-                .agent_panel
-                .clone()
-                .cached(StyleRefinement::default().size_full())
-                .into_any_element(),
+            Panel::Graph => self.render_graph_dock_panel(window, cx).into_any_element(),
+            Panel::Agent => gpui_kit::base::cached_unless_a11y(
+                self.agent_panel.clone().into(),
+                StyleRefinement::default().size_full(),
+                window,
+            ),
         };
         let ui = Metrics::get(cx);
         v_flex()
@@ -473,7 +474,7 @@ impl Workspace {
                     .children(
                         groups
                             .into_iter()
-                            .map(|g| self.render_panel_group(g, stretch_chat, cx)),
+                            .map(|g| self.render_panel_group(g, stretch_chat, window, cx)),
                     )
                     .vertical_scrollbar(&self.sidebar_details_scroll),
             )

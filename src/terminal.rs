@@ -544,6 +544,8 @@ impl Render for Terminal {
             .child(
                 div()
                     .id("terminal-grid")
+                    .role(Role::Terminal)
+                    .aria_label("Terminal")
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()

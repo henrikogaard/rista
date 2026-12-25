@@ -307,6 +307,9 @@ impl Browser {
             MovePlan::prepare(&self.root, source, &dest, &filters, &[], None).map(Some)
         });
         self.review = result.transpose();
+        if let Some(Err(_)) = self.review {
+            crate::dialogs::count_refusal(cx);
+        }
         if moved {
             // Back to the list, which the vault's own change then refreshes.
             self.moving = None;
@@ -349,11 +352,11 @@ impl Browser {
         let mut action = lang.text("Review changes", "Se endringer");
         match &self.review {
             Some(Err(error)) => {
-                panel = panel.child(
-                    div()
-                        .text_color(cx.theme().danger)
-                        .child(error.message(lang == Language::Norwegian)),
-                )
+                panel = panel.child(crate::dialogs::refusal(
+                    "move-problem",
+                    error.message(lang == Language::Norwegian),
+                    cx,
+                ))
             }
             Some(Ok(plan)) => {
                 let paths = plan

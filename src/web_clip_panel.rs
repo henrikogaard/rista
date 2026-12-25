@@ -144,7 +144,7 @@ impl ClipForm {
         });
         match result {
             Err(error) => {
-                self.error = Some(error.message(self.language).to_owned());
+                self.error = crate::dialogs::refused(error.message(self.language).to_owned(), cx);
                 cx.notify();
             }
             Ok(path) => {
@@ -250,7 +250,7 @@ impl Render for ClipForm {
                     div()
                         .id(("clip-missing", index))
                         .role(gpui::Role::Label)
-                        .aria_label(notice.clone())
+                        .aria_value(notice.clone())
                         .child(notice),
                 )
             };
@@ -261,7 +261,7 @@ impl Render for ClipForm {
                         div()
                             .id(("clip-link", index))
                             .role(gpui::Role::Label)
-                            .aria_label(url.clone())
+                            .aria_value(url.clone())
                             .text_label()
                             .text_color(muted)
                             .truncate()
@@ -307,7 +307,7 @@ impl Render for ClipForm {
                 content.max_h(max_height),
             ))
             .when_some(self.error.clone(), |form, error| {
-                form.child(crate::dialogs::problem("clip-error", error, cx))
+                form.child(crate::dialogs::refusal("clip-error", error, cx))
             })
             .child(hint(
                 lang.text("⌘↩ saves the clip.", "⌘↩ lagrer utklippet.")

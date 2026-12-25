@@ -423,9 +423,8 @@ impl Metrics {
         let theme = cx.theme().colors;
         self.panel_heading(title, count, cx)
             .id(id)
-            .named_action(title, theme.ring)
+            .named_fold(title, open, cx)
             .min_h(self.row)
-            .aria_expanded(open)
             .rounded(cx.theme().radius)
             .cursor_pointer()
             .hover(move |style| style.bg(theme.muted))

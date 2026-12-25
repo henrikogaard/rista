@@ -1,3 +1,4 @@
+use crate::accessibility::Settled;
 use crate::workspace_design::{find_count, Metrics, TypeScale as _};
 use crate::{pdf_backend as backend, settings::Language};
 use gpui_kit::{
@@ -758,12 +759,10 @@ impl Render for PdfView {
                                     .text_color(muted)
                                     .child(found.clone()),
                             )
-                            .aria_label(format!(
-                                "{} · {found}",
-                                language.text("Find in PDF", "Finn i PDF")
-                            )),
+                            .aria_label(language.text("Find in PDF", "Finn i PDF")),
                     ),
                 )
+                .child(Settled::new("pdf-find-said", found))
                 .child(
                     ui.tool(
                         "pdf-search-prev",
@@ -832,7 +831,11 @@ impl Render for PdfView {
             })
             .unwrap_or(1.);
         let row_height = self.page_width() * max_ratio as f32 + 36.;
+        let name = self.path.file_name().unwrap_or_default();
         v_flex()
+            .id("pdf")
+            .role(Role::Group)
+            .aria_label(name.to_string_lossy().into_owned())
             .size_full()
             .min_w_0()
             .min_h_0()

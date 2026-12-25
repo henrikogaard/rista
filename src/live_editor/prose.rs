@@ -311,6 +311,7 @@ impl LiveView {
         source: Source<'_>,
         context: &preview::PreviewCtx,
         size: f32,
+        screen_reader: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let Source {
@@ -396,10 +397,20 @@ impl LiveView {
         ));
         let layout = text.layout().clone();
         let hover_layout = layout.clone();
-        let text = InteractiveText::new(("live-runs", block.range.start), text).on_click(
-            prose.links.iter().map(|(span, _)| span.clone()).collect(),
-            |_, _, _| {},
-        );
+        // The kit's text is a line of its own for a screen reader. In a heading
+        // it would be the heading once more.
+        let heading = matches!(block.kind, BlockKind::Heading(_));
+        let text = if heading && screen_reader {
+            text.into_any_element()
+        } else {
+            InteractiveText::new(("live-runs", block.range.start), text)
+                .on_click(
+                    prose.links.iter().map(|(span, _)| span.clone()).collect(),
+                    |_, _, _| {},
+                )
+                .into_any_element()
+        };
+        let name = prose.text.clone();
         let prose = Rc::new(prose);
         let hit = move |point| {
             let (offset, link) = prose.hit(&layout, point);
@@ -510,6 +521,10 @@ impl LiveView {
             let scale =
                 [1.8, 4. / 3., 17. / 15., 1., 14. / 15., 13. / 15.][level.clamp(1, 6) as usize - 1];
             el = el
+                .role(Role::Heading)
+                .aria_label(name)
+                // Counted from zero, as each platform adds its own one.
+                .aria_level(usize::from(level.clamp(1, 6)) - 1)
                 .text_size(px(size * scale))
                 .line_height(relative(if level == 1 { 1.25 } else { 1.35 }))
                 .font_weight(FontWeight::SEMIBOLD)

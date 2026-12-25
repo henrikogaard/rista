@@ -13,9 +13,11 @@ use catalog::{Scope, Setting};
 use navigation::{search_prompt, Navigation};
 use preview::{Preview, Refresh};
 
-use crate::accessibility::{KeyboardScroll, KeyboardStopExt as _, SwitchExt as _};
+use crate::accessibility::{
+    choice, select_name, KeyboardScroll, KeyboardStopExt as _, Settled, SwitchExt as _,
+};
 use crate::app::Workspace;
-use crate::dialogs::AlertExt;
+use crate::dialogs::{self, AlertExt};
 use crate::hotkeys::{self, CommandSpec, HotkeyNotice};
 use crate::scoped_preferences::{Bindings, Overrides};
 use crate::settings::{
@@ -30,10 +32,11 @@ use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::kbd::Kbd;
+use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::tab::TabBar;
 use gpui_kit::component::theme::ThemeMode;
 use gpui_kit::component::Disableable;
 use gpui_kit::component::Sizable;
@@ -625,6 +628,9 @@ impl SettingsView {
             hotkeys::activate(self.settings_cache.last_vault.as_deref(), cx);
         }
         self.hotkey_notice = result.err();
+        if self.hotkey_notice.is_some() {
+            dialogs::count_refusal(cx);
+        }
         self.sync_hotkey_warning(cx);
         cx.notify();
     }
@@ -800,14 +806,21 @@ impl SettingsView {
         });
         if let Some(notice) = self.hotkey_notice.clone().or_else(|| hotkeys::warning(cx)) {
             section = section.child(
-                div()
-                    .text_caption()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(notice.message(language)),
+                LiveRegion::new(
+                    ("hotkey-notice", dialogs::refusals(cx)),
+                    notice.message(language),
+                )
+                .text_caption()
+                .text_color(cx.theme().muted_foreground),
             );
         }
         div()
             .id("hotkeys-capture-root")
+            // Has the keyboard while a shortcut is recorded.
+            .when(self.recording.is_some(), |root| {
+                root.role(Role::Group)
+                    .aria_label(language.text("Press a shortcut…", "Trykk en snarvei…"))
+            })
             .track_focus(&self.capture_focus)
             .capture_key_down(
                 cx.listener(|this, event, window, cx| this.capture_hotkey(event, window, cx)),
@@ -918,12 +931,12 @@ impl SettingsView {
             dialog
                 .question(
                     language.text("Reset all shortcuts?", "Tilbakestille alle snarveier?"),
+                    description.clone(),
                     language.text("Reset all", "Tilbakestill alle"),
                     crate::theme::destructive_action(cx),
                     language,
                     cx,
                 )
-                .description(description.clone())
                 .on_ok(move |_, window, cx| {
                     view.update(cx, |this, cx| {
                         if this.shortcut_root() == root
@@ -1002,9 +1015,8 @@ impl SettingsView {
             let summary = div()
                 .id(SharedString::from(format!("binding-{id}")))
                 .debug_selector(|| format!("binding:{name}"))
-                .named_action(name, colors.ring)
+                .named_fold(&name, expanded, cx)
                 .ring_inside(colors.ring)
-                .aria_expanded(expanded)
                 .rounded_md()
                 // The line around it takes its room from the padding.
                 .border_1()
@@ -1243,11 +1255,7 @@ impl SettingsView {
                         .unwrap_or_default(),
                 )
                 .children(choices.map(|(density, text)| {
-                    Tab::new()
-                        .debug_selector(|| format!("choice:{label} · {text}"))
-                        .label(text)
-                        .aria_label(format!("{label} · {text}"))
-                        .when(density == settings.density, |tab| tab.font_semibold())
+                    choice(label, text).when(density == settings.density, |tab| tab.font_semibold())
                 }))
                 .on_click(cx.listener(move |this, &ix: &usize, window, cx| {
                     this.update_setting(cx, |s| s.density = choices[ix].0, window);
@@ -1280,7 +1288,7 @@ impl SettingsView {
                         div()
                             .id(("filename-example", id as usize))
                             .role(Role::Label)
-                            .aria_label(format!("{label} · {name}"))
+                            .aria_value(format!("{label} · {name}"))
                             .w(px(180.))
                             .text_caption()
                             .text_color(cx.theme().muted_foreground)
@@ -1314,11 +1322,8 @@ impl SettingsView {
         let choices = TabBar::new("spellcheck-languages")
             .segmented()
             .selected_index(usize::from(choosing))
-            .children(choices.into_iter().enumerate().map(|(ix, label)| {
-                Tab::new()
-                    .debug_selector(|| format!("choice:{label}"))
-                    .label(label)
-                    .when(ix == usize::from(choosing), |tab| tab.font_semibold())
+            .children(choices.into_iter().enumerate().map(|(ix, text)| {
+                choice(label, text).when(ix == usize::from(choosing), |tab| tab.font_semibold())
             }))
             .on_click(cx.listener(move |this, &index, window, cx| {
                 this.choosing_spell_languages = index == 1;
@@ -1722,7 +1727,7 @@ impl SettingsView {
                     .id(("filename-example", id as usize))
                     .debug_selector(|| format!("example:{name}"))
                     .role(Role::Label)
-                    .aria_label(format!("{} · {example}", format.0))
+                    .aria_value(format!("{} · {example}", format.0))
                     .w(px(128.))
                     .min_w(rems(9.))
                     .flex_none()
@@ -1797,11 +1802,6 @@ impl SettingsView {
             .language
             .text("Interface size", "Størrelse på grensesnitt");
 
-        let choice = |label: &'static str| {
-            Tab::new()
-                .debug_selector(|| format!("choice:{label}"))
-                .label(label)
-        };
         let defaults = Settings::default();
         let language = settings.language;
         let editing_vault = self.shortcut_root().is_some();
@@ -1842,10 +1842,9 @@ impl SettingsView {
                     TabBar::new("extensions-tabs")
                         .segmented()
                         .selected_index(ids.iter().position(|id| *id == tab).unwrap_or(0))
-                        .children(
-                            tabs.iter()
-                                .map(|&(_, en, nb)| choice(language.text(en, nb))),
-                        )
+                        .children(tabs.iter().map(|&(_, en, nb)| {
+                            choice(page.label(language), language.text(en, nb))
+                        }))
                         .on_click(cx.listener(move |this, &ix: &usize, _, cx| {
                             if let Some(&id) = ids.get(ix) {
                                 this.extensions_tab = id;
@@ -1897,27 +1896,28 @@ impl SettingsView {
                         "Enter a folder inside the vault. The previous folder is still in use.",
                         "Angi en mappe i hvelvet. Forrige mappe er fortsatt i bruk.",
                     );
+                    let said = format!("{label} · {message}");
                     div()
-                        .id(("folder-error", id as usize))
-                        .role(Role::Status)
-                        .aria_label(format!("{label} · {message}"))
                         .text_caption()
                         .text_color(cx.theme().danger)
                         .child(message)
+                        .child(Settled::new(("folder-error", id as usize), said).problem(true))
                 })
             };
+            let appearance = language.text("Appearance", "Utseende");
+            let tab_size = language.text("Tab size", "Tabulatorbredde");
             let control = match id {
                 Setting::Mode => v_flex().gap_2()
                     .child(Self::row(
                         cx,
-                        settings.language.text("Appearance", "Utseende"),
+                        appearance,
                         TabBar::new("appearance")
                             .segmented()
                             .selected_index(appearance_ix)
                             .children([
-                                choice(settings.language.text("Dark", "Mørk")),
-                                choice(settings.language.text("Light", "Lys")),
-                                choice("System"),
+                                choice(appearance, language.text("Dark", "Mørk")),
+                                choice(appearance, language.text("Light", "Lys")),
+                                choice(appearance, "System"),
                             ])
                             .on_click(cx.listener(|this, &ix, window, cx| {
                                 this.update_setting(
@@ -1978,6 +1978,7 @@ impl SettingsView {
                                             }
                                             Err(_) => {
                                                 this.theme_write_failed = true;
+                                                dialogs::count_refusal(cx);
                                                 cx.notify();
                                             }
                                         }
@@ -1997,15 +1998,14 @@ impl SettingsView {
                             ),
                     ))
                     .when(self.theme_write_failed, |view| {
-                        view.child(
-                            div()
-                                .text_caption()
-                                .text_color(cx.theme().danger)
-                                .child(settings.language.text(
-                                    "Could not create theme file. Check folder permissions.",
-                                    "Kunne ikke opprette temafilen. Sjekk mappetillatelser.",
-                                )),
-                        )
+                        view.child(dialogs::refusal(
+                            "theme-write-problem",
+                            settings.language.text(
+                                "Could not create theme file. Check folder permissions.",
+                                "Kunne ikke opprette temafilen. Sjekk mappetillatelser.",
+                            ),
+                            cx,
+                        ))
                     })
                     .when(
                         !cx.global::<theme::ThemeCatalog>().errors.is_empty(),
@@ -2077,8 +2077,9 @@ impl SettingsView {
                                             std::fs::create_dir_all(&directory).is_err()
                                                 || !directory.is_dir()
                                                 || std::fs::read_dir(&directory).is_err();
-                                        if !this.snippets_folder_failed {
-                                            cx.reveal_path(&directory);
+                                        match this.snippets_folder_failed {
+                                            true => dialogs::count_refusal(cx),
+                                            false => cx.reveal_path(&directory),
                                         }
                                         cx.notify();
                                     })),
@@ -2088,15 +2089,14 @@ impl SettingsView {
                     .when(
                         self.snippets_folder_failed,
                         |view| {
-                            view.child(
-                                div()
-                                    .text_caption()
-                                    .text_color(cx.theme().danger)
-                                    .child(settings.language.text(
-                                        "Could not open the snippets folder. Check folder permissions.",
-                                        "Kunne ikke åpne utdragsmappen. Sjekk mappetillatelser.",
-                                    )),
-                            )
+                            view.child(dialogs::refusal(
+                                "snippets-folder-problem",
+                                settings.language.text(
+                                    "Could not open the snippets folder. Check folder permissions.",
+                                    "Kunne ikke åpne utdragsmappen. Sjekk mappetillatelser.",
+                                ),
+                                cx,
+                            ))
                         },
                     )
                     .when(!snippets.entries().is_empty(), |view| view.child(
@@ -2208,7 +2208,7 @@ impl SettingsView {
                     .child(Self::row(
                         cx,
                         source_font,
-                        Select::new(&self.font_select).accessibility_label(source_font).w(px(180.)),
+                        Select::new(&self.font_select).accessibility_label(select_name(source_font, &self.font_select, cx)).w(px(180.)),
                     )),
                 Setting::WritingTypography => v_flex()
                     .gap_2()
@@ -2229,7 +2229,7 @@ impl SettingsView {
                         TabBar::new("navigation-language")
                             .segmented()
                             .selected_index(usize::from(settings.language == Language::Norwegian))
-                            .children([choice("English"), choice("Norsk")])
+                            .children([choice(label, "English"), choice(label, "Norsk")])
                             .on_click(cx.listener(|this, &ix, window, cx| {
                                 this.update_setting(
                                     cx,
@@ -2337,13 +2337,13 @@ impl SettingsView {
                     .child(Self::row(
                         cx,
                         note_size,
-                        Select::new(&self.font_size_select).accessibility_label(note_size).w(px(90.)),
+                        Select::new(&self.font_size_select).accessibility_label(select_name(note_size, &self.font_size_select, cx)).w(px(90.)),
                     )),
                 Setting::UiSize => v_flex().gap_2()
                     .child(Self::row(
                         cx,
                         interface_size,
-                        Select::new(&self.ui_size_select).accessibility_label(interface_size).w(px(90.)),
+                        Select::new(&self.ui_size_select).accessibility_label(select_name(interface_size, &self.ui_size_select, cx)).w(px(90.)),
                     )),
                 Setting::View => v_flex().gap_1()
                     .child(Self::row(
@@ -2353,10 +2353,10 @@ impl SettingsView {
                             .segmented()
                             .selected_index(mode_ix)
                             .children([
-                                choice(settings.language.text("Live", "Direkte")),
-                                choice(settings.language.text("Source", "Kilde")),
-                                choice(settings.language.text("Split", "Delt")),
-                                choice(settings.language.text("Preview", "Forhåndsvisning")),
+                                choice(label, language.text("Live", "Direkte")),
+                                choice(label, language.text("Source", "Kilde")),
+                                choice(label, language.text("Split", "Delt")),
+                                choice(label, language.text("Preview", "Forhåndsvisning")),
                             ])
                             .on_click(cx.listener(|this, &ix, window, cx| {
                                 this.update_setting(
@@ -2415,9 +2415,9 @@ impl SettingsView {
                             PropertiesVisibility::Hidden => 2,
                         })
                         .children([
-                            choice(settings.language.text("Expanded", "Utvidet")),
-                            choice(settings.language.text("Collapsed", "Sammenfoldet")),
-                            choice(settings.language.text("Hidden", "Skjult")),
+                            choice(label, language.text("Expanded", "Utvidet")),
+                            choice(label, language.text("Collapsed", "Sammenfoldet")),
+                            choice(label, language.text("Hidden", "Skjult")),
                         ])
                         .on_click(cx.listener(|this, &index, window, cx| this.update_setting(cx, |s| {
                             s.properties_visibility = match index {
@@ -2454,8 +2454,8 @@ impl SettingsView {
                 Setting::Tabs => v_flex().gap_2()
                     .child(Self::row(
                         cx,
-                        settings.language.text("Tab size", "Tabulatorbredde"),
-                        Select::new(&self.tab_size_select).accessibility_label(settings.language.text("Tab size", "Tabulatorbredde")).w(px(90.)),
+                        tab_size,
+                        Select::new(&self.tab_size_select).accessibility_label(select_name(tab_size, &self.tab_size_select, cx)).w(px(90.)),
                     )),
                 Setting::Extract => v_flex().gap_2()
                     .child(Self::row(
@@ -2469,9 +2469,9 @@ impl SettingsView {
                                 crate::note_composer::ExtractBehavior::Nothing => 2,
                             })
                             .children([
-                                choice(settings.language.text("Link", "Lenke")),
-                                choice(settings.language.text("Embed", "Bygg inn")),
-                                choice(settings.language.text("Nothing", "Ingenting")),
+                                choice(label, language.text("Link", "Lenke")),
+                                choice(label, language.text("Embed", "Bygg inn")),
+                                choice(label, language.text("Nothing", "Ingenting")),
                             ])
                             .on_click(cx.listener(|this, &index, window, cx| {
                                 this.update_setting(
@@ -2509,9 +2509,9 @@ impl SettingsView {
                             GraphColors::Tag => 2,
                         })
                         .children([
-                            choice(settings.language.text("Off", "Av")),
-                            choice(settings.language.text("Folder", "Mappe")),
-                            choice(settings.language.text("Tag", "Tagg")),
+                            choice(label, language.text("Off", "Av")),
+                            choice(label, language.text("Folder", "Mappe")),
+                            choice(label, language.text("Tag", "Tagg")),
                         ])
                         .on_click(cx.listener(|this, &index, window, cx| this.update_setting(cx, |s| {
                             s.graph_colors = match index {
@@ -2524,7 +2524,7 @@ impl SettingsView {
                 .child(Self::row(cx, label,
                     TabBar::new("local-graph-depth").segmented()
                         .selected_index(settings.local_graph_depth.saturating_sub(1))
-                        .children([choice("1"), choice("2"), choice("3")])
+                        .children(["1", "2", "3"].map(|depth| choice(label, depth)))
                         .on_click(cx.listener(|this, &index, window, cx| this.update_setting(cx, |s| {
                             s.local_graph_depth = index + 1;
                         }, window))))),
@@ -2721,14 +2721,15 @@ impl SettingsView {
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let path = if plugin { crate::extensions::user_dir() } else { crate::settings::config_dir() };
                                     this.folder_failed = std::fs::create_dir_all(&path).err().map(|_| id);
-                                    if this.folder_failed.is_none() {
-                                        cx.reveal_path(&path);
+                                    match this.folder_failed {
+                                        Some(_) => dialogs::count_refusal(cx),
+                                        None => cx.reveal_path(&path),
                                     }
                                     cx.notify();
                                 }))))
                         .when(self.folder_failed == Some(id), |view| {
-                            view.child(div().text_caption().text_color(cx.theme().danger)
-                                .child(language.text("Could not open the folder.", "Kunne ikke åpne mappen.")))
+                            view.child(dialogs::refusal("folder-problem",
+                                language.text("Could not open the folder.", "Kunne ikke åpne mappen."), cx))
                         })
                 }
             };

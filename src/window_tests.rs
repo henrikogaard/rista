@@ -1,7 +1,7 @@
 //! A real workspace beside a second window that reads it as it draws.
 use super::{PaneMode, TableCell, ToggleSidebar, ToggleTheme, Workspace};
 use crate::document::{Document, DocumentEvent};
-use crate::headless::{close, in_turn, open_note, open_reader, start};
+use crate::headless::{close, in_turn, open_note, open_reader, start, ScreenReader};
 use crate::settings::{Settings, WindowSession};
 use crate::vault::VaultEvent;
 use crate::windows::WindowRecord;
@@ -10,8 +10,8 @@ use gpui_kit::component::{ActiveTheme as _, WindowExt as _};
 use gpui_kit::{
     div, point, px, size, AnyWindowHandle, App, AppContext, AsyncApp, Bounds, Context, Decorations,
     Entity, IntoElement, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, PlatformInput, Point, Render, Styled, TestAppContext,
-    VisualTestContext, Window,
+    MouseUpEvent, ParentElement, Pixels, PlatformInput, Point, Render, Role, Styled,
+    TestAppContext, VisualTestContext, Window,
 };
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -29,12 +29,18 @@ mod lost_cells;
 mod notes;
 #[path = "window_tests/pictures.rs"]
 mod pictures;
+#[path = "window_tests/reach.rs"]
+mod reach;
+#[path = "window_tests/speech.rs"]
+mod speech;
 #[path = "window_tests/start.rs"]
 mod start;
 #[path = "window_tests/tables.rs"]
 mod tables;
 #[path = "window_tests/typing.rs"]
 mod typing;
+#[path = "window_tests/views.rs"]
+mod views;
 
 /// A folder with one note, at the path the app will report for it.
 fn vault(note: &str) -> (tempfile::TempDir, PathBuf) {
@@ -333,19 +339,19 @@ fn an_untouched_note_in_live_keeps_its_properties_on_top(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
-fn an_untouched_note_in_live_waits_for_a_click_after_an_outside_change(cx: &mut TestAppContext) {
+fn an_untouched_note_in_live_is_at_rest_after_an_outside_change(cx: &mut TestAppContext) {
     let (_folder, root) = vault("Text.\n");
     start(&in_view(crate::settings::ViewMode::Live), cx);
     let open = Open::new(&root, cx);
     save_outside(&open, &root, "New.\nText.\n", cx);
-    cx.simulate_input(open.record.window, "x");
-    assert_eq!(open.text(cx), "New.\nText.\n");
     let live = live(&open, cx);
     assert!(live.read_with(cx, |live, cx| live.is_untouched(cx)));
+    cx.simulate_input(open.record.window, "x");
+    assert_eq!(open.text(cx), "xNew.\nText.\n");
 }
 
 #[gpui_kit::test]
-fn an_untouched_note_in_live_waits_for_a_click_after_it_gets_properties(cx: &mut TestAppContext) {
+fn an_untouched_note_in_live_is_at_rest_after_it_gets_properties(cx: &mut TestAppContext) {
     for note in ["# First\n\nText.\n", "# First\r\n\r\nText.\r\n"] {
         let (_folder, root) = vault(note);
         start(&in_view(crate::settings::ViewMode::Live), cx);
@@ -374,8 +380,10 @@ fn an_untouched_note_in_live_waits_for_a_click_after_it_gets_properties(cx: &mut
         cx.simulate_keystrokes(window, "enter");
         let now = open.text(cx);
         assert!(now.starts_with("---") && now.ends_with(note), "{now}");
+        let live = live(&open, cx);
+        assert!(live.read_with(cx, |live, cx| live.is_untouched(cx)));
         cx.simulate_input(window, "x");
-        assert_eq!(open.text(cx), now);
+        assert_eq!(open.text(cx), now.replace("First", "xFirst"));
     }
 }
 

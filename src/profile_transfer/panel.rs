@@ -10,6 +10,7 @@ use crate::workspace_design::TypeScale as _;
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Disableable, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -66,7 +67,8 @@ struct Panel {
     rows: Vec<Row>,
     export: bool,
     undo: Option<Receipt>,
-    message: Option<String>,
+    /// What the last action did, or why it did nothing.
+    message: Option<std::result::Result<String, String>>,
     conflict: Option<String>,
     _settings: Subscription,
 }
@@ -141,17 +143,18 @@ impl Panel {
                 return;
             };
             let result = smol::unblock(move || files::import(&path)).await;
-            let _ = view.update(cx, |this, cx| match result {
-                Ok(profile) => this.preview(Some(profile), None, cx),
-                Err(_) => {
-                    this.preview(None, None, cx);
-                    this.message = Some(this.l.text(
+            let _ =
+                view.update(cx, |this, cx| match result {
+                    Ok(profile) => this.preview(Some(profile), None, cx),
+                    Err(_) => {
+                        this.preview(None, None, cx);
+                        this.message = Some(Err(this.l.text(
                         "Choose a valid Rísta v1 profile up to 2 MiB and 512 items.",
                         "Velg en gyldig Rísta-profil i versjon 1 med inntil 2 MiB og 512 valg.",
-                    ).into());
-                    cx.notify();
-                }
-            });
+                    ).into()));
+                        cx.notify();
+                    }
+                });
         })
         .detach();
     }
@@ -168,18 +171,18 @@ impl Panel {
             };
             let result = smol::unblock(move || files::export(&path, &profile)).await;
             let _ = view.update(cx, |this, cx| {
-                this.message = Some(
-                    if result.is_ok() {
-                        this.l
-                            .text("Preferences exported.", "Innstillingene er eksportert.")
-                    } else {
-                        this.l.text(
+                let l = this.l;
+                this.message = Some(match result {
+                    Ok(_) => Ok(l
+                        .text("Preferences exported.", "Innstillingene er eksportert.")
+                        .into()),
+                    Err(_) => Err(l
+                        .text(
                             "Use a new file and select up to 2 MiB of preferences.",
                             "Bruk en ny fil og velg inntil 2 MiB med innstillinger.",
                         )
-                    }
-                    .into(),
-                );
+                        .into()),
+                });
                 cx.notify();
             });
         })
@@ -231,13 +234,12 @@ impl Panel {
         let root = self.root.as_deref();
         if owner.read(cx).vault.read(cx).root.as_deref() != root || snapshot(root, cx) != self.local
         {
-            self.message = Some(
-                l.text(
+            self.message = Some(Err(l
+                .text(
                     "Preferences or vault changed. Review the file again.",
                     "Innstillingene eller hvelvet er endret. Se gjennom filen på nytt.",
                 )
-                .into(),
-            );
+                .into()));
         } else {
             let result = self.prepare(cx).and_then(|(receipt, settings, keys)| {
                 files::commit(&crate::settings::config_dir(), &receipt, self.undo.is_some(), &keys,
@@ -255,25 +257,22 @@ impl Panel {
                 hotkeys::activate(root,cx);
                 Ok(())
             });
-            self.message = Some(match result {
-                Err(e) => e,
-                Ok(()) => {
-                    let undo = self.undo.is_some();
-                    self.preview(None, None, cx);
-                    if undo {
-                        l.text(
-                            "Previous choices restored.",
-                            "Tidligere valg er gjenopprettet.",
-                        )
-                    } else {
-                        l.text(
-                            "Applied. Restore is available until the next import.",
-                            "Brukt. Du kan gjenopprette frem til neste import.",
-                        )
-                    }
-                    .into()
+            self.message = Some(result.map(|()| {
+                let undo = self.undo.is_some();
+                self.preview(None, None, cx);
+                if undo {
+                    l.text(
+                        "Previous choices restored.",
+                        "Tidligere valg er gjenopprettet.",
+                    )
+                } else {
+                    l.text(
+                        "Applied. Restore is available until the next import.",
+                        "Brukt. Du kan gjenopprette frem til neste import.",
+                    )
                 }
-            });
+                .into()
+            }));
         }
         cx.notify();
     }
@@ -417,10 +416,9 @@ impl Render for Panel {
                         Ok(receipt) => this.preview(None, Some(receipt), cx),
                         Err(_) => {
                             this.preview(None, None, cx);
-                            this.message = Some(
-                                l.text("No import to restore.", "Ingen import å gjenopprette.")
-                                    .into(),
-                            );
+                            this.message = Some(Err(l
+                                .text("No import to restore.", "Ingen import å gjenopprette.")
+                                .into()));
                             cx.notify();
                         }
                     }
@@ -548,15 +546,12 @@ impl Render for Panel {
             );
         }
         panel = panel.child(actions.keyboard_stop());
-        if let Some(message) = self.message.as_ref().or(self.conflict.as_ref()) {
-            panel = panel.child(
-                div()
-                    .id("profile-status")
-                    .role(Role::Status)
-                    .aria_label(message.clone())
-                    .text_color(cx.theme().foreground)
-                    .child(message.clone()),
-            );
+        let conflict = self.conflict.clone().map(Err);
+        if let Some(message) = self.message.clone().or(conflict) {
+            let problem = message.is_err();
+            let text = message.unwrap_or_else(|text| text);
+            let status = LiveRegion::new("profile-status", text).text_color(cx.theme().foreground);
+            panel = panel.child(if problem { status.assertive() } else { status });
         }
         panel.child(list)
     }

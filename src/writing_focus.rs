@@ -136,6 +136,7 @@ impl Workspace {
             .unwrap_or_else(|| self.focus_handle.clone());
         let menu = PopupMenu::build(window, cx, |menu, _, _| {
             let mut menu = menu
+                .accessibility_label(self.tr("Writing focus", "Skrivefokus"))
                 .action_context(context)
                 .menu_with_check(
                     self.tr("Zen mode", "Zen-modus"),

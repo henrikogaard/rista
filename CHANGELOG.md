@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- A screen reader is told much more on every system. It gets the text you write, the insertion point and the names of text fields, also in Preview the properties, callouts, formulas and pictures. A question has the keyboard when it opens and says its title and text, and a form says its title. Messages and the number of matches are said once, when they turn up, and why something was refused each time. A date form says which day it reads. A page that has the keyboard, such as the graph or a note in Preview, says its name, and what can be folded says whether it is. The choices in Settings say which setting they belong to, a table cell says its heading and row, menus and the file list have names, and headings in Live are headings. This has been tested, but not heard with VoiceOver, Orca or Narrator yet. [What is told and what is left](docs/accessibility.md#what-a-screen-reader-is-told).
+- Tables, boards, cards and lists in a `.base` file can be used with the keyboard and read by a screen reader. A view is one stop for Tab. The arrows go between headings, groups, cells, cards and **New**, and Return does what a click does. In a `.base` file they go on from what you click. The views have tabs that **←** and **→** go along.
+- Fixed: a table grouped by a list, such as tags, could show the same group in several places. The name of a group also stays in sight when a wide table is scrolled sideways.
+- In Live you can write in a note you just opened without clicking in it first. A letter goes in at the start of the first line. Return, **↓** and **↑** open the first or the last line. After Escape you go on where you were.
+- Fixed: in Live, **↑** and **↓** stopped at the edge of a paragraph. They go on to the next one, in the same column.
+- **←**, **→**, Home and End go between the tabs of open notes, and Return opens the one they are at.
+- Escape closes a message about a problem when nothing else is open. A message that holds text that was not saved stays.
+- Fixed: in Source, the numbers of a list were as pale as the marks on the lines you are not in. They have the colour of the text.
+- Fixed: the box behind inline code was a thin line in some fonts on Linux. It covers the letters.
+- Fixed: in larger text the hint in the search field of a database was cut off, and so was the button that lists the open notes. In a low window the foot of the lists for notes and commands was cut off.
+- A row of choices in Settings, the theme editor and the graph is one stop for Tab. **←** and **→** go between the choices, and Space chooses. Before, each choice was a stop.
+- Tab goes to links to the web in Preview and on the cards of a canvas, and Return opens them. Links to notes and tags still need the pointer.
+- The ring that shows what has the keyboard appears when you use the keyboard, and not after a click on a button.
+- The insertion point and Backspace take an emoji, or a letter with several accents, as one character.
+- After a double or triple click, dragging selects whole words or lines. A double click beside the text selects the last word.
+- On a Mac, **↑** on the first line of a text goes to its start, and **↓** on the last line to its end.
+- Several lines pasted into a field with one line get a space between them. Before, they ran together.
+- An accent or a sign that is still being composed is kept when you leave the field.
+- Linux and Windows: **Shift+Delete** cuts. Before, it deleted.
+- In Preview, highlighted text is black or white, whichever is easier to read on its colour. `<sup>`, `<sub>`, `<kbd>` and more HTML in a line are drawn, and several spaces in a row show as one.
+- A note that the Markdown parser stops at shows as plain text in Preview. Before, Preview said that it couldn't show it.
+- In Source, the lines that mark an indent go on through blank lines, and the one you are in stands out. A folded section also hides its last line.
+- Mac: scrolling bounces at the ends of a page or a list.
+- Linux: the window buttons follow the order and the side the desktop has chosen.
+- A long name in a menu ends with dots, a long menu opens at the chosen row, and long tooltips take more lines.
+- In a theme of your own, the colour in `selection.background` is used at full strength. Give it some transparency if selected text gets hard to read.
 - Fixed on Linux: in a low Settings window with large text, and in the smallest one also at the normal size, the buttons at the bottom of the theme editor were cut off or out of sight. Now the list of colours gets shorter.
 - When Rísta can't save before you quit, close the window, or switch or close the vault, the message names what is not saved. It stays until all of it is saved.
 - Fixed: when the vault's folder was missing at start, Rísta said that the file of a saved tab was missing. It names the folder and says what to do. The tabs come back when the folder does, however many starts that takes. Before, they were let go after ten. They also come along when you open the folder in its new place. If another vault is opened instead, Rísta says that the tabs are closed.

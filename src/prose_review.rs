@@ -334,6 +334,7 @@ impl Review {
             .dropdown_menu(move |menu, _, _| {
                 let system = view.clone();
                 let mut menu = menu
+                    .accessibility_label(ui.text("Languages", "Språk"))
                     .scrollable(true)
                     .max_h(px(260.))
                     .item(

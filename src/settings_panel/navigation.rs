@@ -1,13 +1,13 @@
 //! Search and navigation are local to the settings window. Entries only
 //! identify destinations, so finding a shortcut never dispatches its command.
 use super::*;
-use crate::accessibility::{ActionExt, KeyboardScroll, KeyboardStopExt as _};
+use crate::accessibility::{ActionExt, KeyboardScroll, KeyboardStopExt as _, Settled};
 use crate::actions::{CloseTab, OpenSettings};
 use crate::windows::leave_settings;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::actions::Cancel;
 use gpui_kit::component::input::{Enter, MoveDown, MoveUp};
-use gpui_kit::component::{Icon, TitleBar};
+use gpui_kit::component::{tab::Tab, Icon, TitleBar};
 
 /// Width of the category column at the ordinary interface size. It grows with
 /// the text, but leaves a small window two thirds for the page. A name that
@@ -402,16 +402,16 @@ impl SettingsView {
             .px_3()
             .py_3()
             .when(self.nav.results.is_empty(), |view| {
+                let none = language.text(
+                    "No matching settings or shortcuts. Try a different search.",
+                    "Ingen treff i innstillinger eller snarveier. Prøv et annet søk.",
+                );
                 view.child(
                     div()
-                        .id("settings-empty")
-                        .role(Role::Status)
                         .text_label()
                         .p_2()
-                        .child(language.text(
-                            "No matching settings or shortcuts. Try a different search.",
-                            "Ingen treff i innstillinger eller snarveier. Prøv et annet søk.",
-                        )),
+                        .child(none)
+                        .child(Settled::new("settings-empty", none)),
                 )
             })
             .children(
@@ -646,6 +646,8 @@ impl SettingsView {
             .child(
                 v_flex()
                     .id("settings-categories")
+                    .role(Role::TabList)
+                    .aria_label(language.text("Settings pages", "Innstillingssider"))
                     .debug_selector(|| "settings-categories".into())
                     .flex_1()
                     .min_h_0()
@@ -663,6 +665,8 @@ impl SettingsView {
                                 h_flex()
                                     .id(("settings-category", ix))
                                     .named_action(name, colors.ring)
+                                    // A button is not told as selected.
+                                    .role(Role::Tab)
                                     .aria_selected(selected)
                                     .w_full()
                                     .min_h(metrics.row)
@@ -962,11 +966,10 @@ impl Render for SettingsView {
                 view.child(self.preview_bar(language, cx))
             });
         // Behind this window the workspace may not be seen.
-        let problem = window
+        let message = window
             .is_window_active()
-            .then(|| self.workspace.update(cx, |ws, cx| ws.problem_card(cx)).ok())
-            .flatten()
-            .flatten();
+            .then(|| self.workspace.update(cx, |ws, cx| ws.settings_message(cx)))
+            .and_then(|message| message.ok()?);
         v_flex()
             .id("settings")
             .role(Role::Group)
@@ -994,6 +997,6 @@ impl Render for SettingsView {
                     .child(self.sidebar(language, window, cx))
                     .child(pane),
             )
-            .children(problem)
+            .children(message)
     }
 }

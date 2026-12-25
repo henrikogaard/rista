@@ -1,11 +1,12 @@
 //! Optional catalog browser. No catalog is consulted at launch or when opening a vault.
 use super::*;
-use crate::accessibility::{KeyboardScroll, KeyboardStopExt as _};
+use crate::accessibility::{KeyboardScroll, KeyboardStopExt as _, Settled};
 use crate::extensions::{
     self,
     directory::{self, Action, Entries, Entry, Problem},
     v2::{self, Capability},
 };
+use gpui_kit::component::live_region::LiveRegion;
 
 struct Directory {
     workspace: WeakEntity<Workspace>,
@@ -180,7 +181,7 @@ impl Directory {
                             this.entries = entries;
                             this.query.update(cx, |field, cx| field.focus(window, cx));
                         }
-                        Err(problem) => this.error = Some(problem),
+                        Err(problem) => this.error = crate::dialogs::refused(problem, cx),
                     }
                     cx.notify();
                 })
@@ -222,7 +223,7 @@ impl Directory {
                 self.load(catalog, window, cx);
             }
             Err(problem) => {
-                self.error = Some(problem);
+                self.error = crate::dialogs::refused(problem, cx);
                 cx.notify();
             }
         }
@@ -302,7 +303,7 @@ impl Directory {
                                 .flex_none()
                                 .id(("review-line", i))
                                 .role(Role::Label)
-                                .aria_label(text.clone())
+                                .aria_value(text.clone())
                                 .when(i == 0, |d| d.font_semibold())
                                 .child(text.clone())
                         }))
@@ -408,7 +409,7 @@ impl Directory {
                 div()
                     .id(("listing-detail", index * 5 + i))
                     .role(Role::Label)
-                    .aria_label(text.clone())
+                    .aria_value(text.clone())
                     .text_caption()
                     .child(text)
             }))
@@ -431,14 +432,7 @@ impl Render for Directory {
                 .keyboard_stop());
         if let Some(problem) = self.error {
             let text = problem.text(l);
-            content = content.child(
-                div()
-                    .id("catalog-error")
-                    .role(Role::Alert)
-                    .aria_label(text)
-                    .text_color(cx.theme().danger)
-                    .child(text),
-            );
+            content = content.child(crate::dialogs::refusal("catalog-error", text, cx));
         }
         let Some(source) = &self.source else {
             if self.error.is_some() || self.busy {
@@ -455,7 +449,10 @@ impl Render for Directory {
             ));
         };
         if self.busy {
-            return content.child(l.text("Reading local files…", "Leser lokale filer…"));
+            return content.child(LiveRegion::new(
+                "catalog-busy",
+                l.text("Reading local files…", "Leser lokale filer…"),
+            ));
         }
         if self.entries.is_empty() && self.error.is_some() {
             return content;
@@ -505,13 +502,8 @@ impl Render for Directory {
                     .w_full()
                     .text_caption()
                     .text_color(cx.theme().muted_foreground)
-                    .child(
-                        div()
-                            .id("directory-count")
-                            .role(Role::Status)
-                            .aria_label(status.clone())
-                            .child(status),
-                    )
+                    .child(status.clone())
+                    .child(Settled::new("directory-count", status))
                     .child(div().min_w_0().flex_1().truncate().child(source.clone())),
             )
             .child(results.follows_keyboard(&self.scroll))

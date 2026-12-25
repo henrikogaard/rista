@@ -83,6 +83,18 @@ fn affixes(node: &mdast::Node) -> Vec<Range<usize>> {
     gaps
 }
 
+/// How much of a list marker is a number: `12.` or `3)`, with the
+/// indentation before it. Nothing for a bullet.
+fn number_len(marker: &str) -> usize {
+    let number = marker.trim_start_matches([' ', '\t']);
+    let after = number.trim_start_matches(|c: char| c.is_ascii_digit());
+    if after.len() < number.len() && after.starts_with(['.', ')']) {
+        marker.len() - after.len() + 1
+    } else {
+        0
+    }
+}
+
 /// The complement of [`affixes`]: merged child ranges — where inline
 /// styling should land.
 fn content_spans(node: &mdast::Node) -> Vec<Range<usize>> {
@@ -293,8 +305,10 @@ fn walk(
         mdast::Node::ListItem(_) => {
             // `- ` bullets dim; a task item's affix also covers the
             // `[ ]`/`[x]` bracket — carve it out so the accent from
-            // `task_markers` never fights a same-property fade.
+            // `task_markers` never fights a same-property fade. The number
+            // of an ordered item says something, so it stays as it is.
             for affix in affixes(node) {
+                let affix = affix.start + number_len(&text[affix.clone()])..affix.end;
                 let seg = &text[affix.clone()];
                 if let Some(b) = seg.find('[') {
                     match seg.as_bytes().get(b + 1..b + 3) {
@@ -601,7 +615,31 @@ pub fn markdown_decorations_with_caret(
 
 #[cfg(test)]
 mod tests {
-    use super::{line_span_at, marker_fade_for};
+    use super::{line_span_at, markdown_decorations_with_caret, marker_fade_for};
+
+    #[test]
+    fn the_numbers_of_a_list_keep_their_contrast_and_bullets_fade() {
+        let text = "1. Pack\n2. Leave\n   10) Lock [the door](Door.md)\n\n- Bread\n\n3. [ ] Call\n";
+        let theme =
+            gpui_kit::component::Theme::from(gpui_kit::component::ThemeColor::light().as_ref());
+        for caret in [None, Some(0), Some(text.len())] {
+            let marks = markdown_decorations_with_caret(text, &theme, caret);
+            let faded = |part: &str| {
+                let at = text.find(part).unwrap();
+                marks.iter().any(|mark| {
+                    let range = &mark.range;
+                    mark.style.fade_out.is_some_and(|fade| fade > 0.)
+                        && range.start < at + part.len()
+                        && range.end > at
+                })
+            };
+            for number in ["1.", "2.", "10)", "3."] {
+                assert!(!faded(number), "{number} with the caret at {caret:?}");
+            }
+            assert!(faded("- "), "{caret:?}");
+            assert!(faded("]("), "{caret:?}");
+        }
+    }
 
     #[test]
     fn active_line_syntax_reveals_crisper_than_inactive_lines() {

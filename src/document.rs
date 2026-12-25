@@ -644,6 +644,17 @@ impl Document {
                 cx.stop_propagation();
                 return;
             }
+            // With nothing to leave, Escape goes on to the rest of the window.
+            if event.keystroke.key == "escape"
+                && weak_document
+                    .update(cx, |document, cx| {
+                        document.vim.is_idle()
+                            && document.editor.read(cx).selected_range().is_empty()
+                    })
+                    .unwrap_or(false)
+            {
+                return;
+            }
             let Ok(outcome) = weak_document.update(cx, |document, cx| {
                 document.handle_vim_key(key, clipboard.as_deref(), window, cx)
             }) else {

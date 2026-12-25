@@ -200,6 +200,7 @@ impl Workspace {
                 move |menu, _, cx| {
                     let workspace = view.read(cx);
                     let language = workspace.settings.language;
+                    let menu = menu.accessibility_label(label);
                     let menu = tools
                         .iter()
                         .fold(menu.check_side(Side::Right), |menu, &tool| {
@@ -494,7 +495,7 @@ impl Workspace {
                     })
                     .when(new_group, |button| button.ml(ui.gap - px(2.)))
                     .when(tool == Tool::Backlinks && mentions > 0, |button| {
-                        button.label(mentions.to_string())
+                        button.child(mentions.to_string())
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.activate_document_tool(group, tool, window, cx);
@@ -535,7 +536,7 @@ impl Workspace {
             div()
                 .id(("status-count", tool as usize))
                 .role(Role::Label)
-                .aria_label(format!("{} · {label}", tool.label(language)))
+                .aria_value(format!("{} · {label}", tool.label(language)))
                 .flex_shrink_0()
                 .child(label)
                 .into_any_element(),
@@ -627,7 +628,7 @@ impl Workspace {
                         assets::IconName::TriangleAlert,
                         warning.clone(),
                     )
-                    .label(if compact { count.to_string() } else { warning })
+                    .child(if compact { count.to_string() } else { warning })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.outgoing_open = true;
                         this.settings.panes.outgoing = true;
@@ -677,7 +678,7 @@ impl Workspace {
                                 .min_w(px(48.))
                                 .truncate()
                                 .role(Role::Label)
-                                .aria_label(path.clone())
+                                .aria_value(path.clone())
                                 .child(path),
                         );
                     }
@@ -699,7 +700,13 @@ impl Workspace {
                             self.tr("Col", "Kol."),
                             pos.character + 1
                         );
-                        row = row.child(div().child(value));
+                        row = row.child(
+                            div()
+                                .id("status-cursor")
+                                .role(Role::Label)
+                                .aria_value(value.clone())
+                                .child(value),
+                        );
                     }
                 }
                 Tool::Follow if text.is_none() || self.settings.view_mode != ViewMode::Split => {}

@@ -725,6 +725,9 @@ impl Render for Care {
             .child(tabs)
             .child(body);
         v_flex()
+            .id("care")
+            .role(Role::Group)
+            .aria_label(lang.text("Maintenance", "Vedlikehold"))
             .size_full()
             .tab_group()
             .track_focus(&self.focus)

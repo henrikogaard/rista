@@ -7,6 +7,7 @@ use crate::workspace_presets::preview::{changed_controls, collapsed, group_heigh
 use crate::workspace_presets::setup::{self, Setup, Themes};
 use crate::workspace_presets::{apply_preset_panels, Catalog, Kind, Preset};
 use gpui_kit::component::input::{Textarea, TextareaState};
+use gpui_kit::component::live_region::LiveRegion;
 
 struct Picker {
     workspace: WeakEntity<Workspace>,
@@ -221,7 +222,7 @@ impl Picker {
         if workspace.read(cx).vault.read(cx).root.as_ref() != Some(&self.root)
             || fresh != self.catalog
         {
-            self.error = Some(stale);
+            self.error = crate::dialogs::refused(stale, cx);
             cx.notify();
             return;
         }
@@ -242,10 +243,13 @@ impl Picker {
                 let name = if let Some(input) = input {
                     let settings = &cx.global::<crate::windows::WindowManager>().settings;
                     let Some(name) = catalog.copy_name(&input.read(cx).value(), settings) else {
-                        self.error = Some(l.text(
-                            "Choose an unused name of 1–80 characters.",
-                            "Velg et ledig navn på 1–80 tegn.",
-                        ));
+                        self.error = crate::dialogs::refused(
+                            l.text(
+                                "Choose an unused name of 1–80 characters.",
+                                "Velg et ledig navn på 1–80 tegn.",
+                            ),
+                            cx,
+                        );
                         input.update(cx, |input, cx| input.focus(window, cx));
                         cx.notify();
                         return;
@@ -587,10 +591,10 @@ impl Picker {
             .map(|t| missing_themes(t, self.language, cx))
             .unwrap_or_default();
         if !importing && !missing.is_empty() {
-            self.error = Some(self.language.text(
+            self.error = crate::dialogs::refused(self.language.text(
                 "A theme or font is unavailable. Turn off Include current theme names to export the layout.",
                 "Et tema eller en skrift mangler. Slå av Ta med gjeldende temanavn for å eksportere oppsettet.",
-            ));
+            ), cx);
             cx.notify();
             return;
         }
@@ -632,10 +636,10 @@ impl Picker {
         if let Some(setup) = Setup::export(name, &self.draft, themes) {
             self.review_setup(setup, false, window, cx);
         } else {
-            self.error = Some(self.language.text(
+            self.error = crate::dialogs::refused(self.language.text(
                 "Enter a public name or omit theme names. Use 1–80 letters, numbers, spaces, hyphens, underscores or parentheses.",
                 "Skriv et offentlig navn eller utelat temanavn. Bruk 1–80 bokstaver, tall, mellomrom, bindestreker, understreker eller parenteser.",
-            ));
+            ), cx);
             self.name.update(cx, |input, cx| input.focus(window, cx));
             cx.notify();
         }
@@ -661,10 +665,10 @@ impl Picker {
                     if let Some(setup) = setup {
                         this.review_setup(setup, true, window, cx);
                     } else {
-                        this.error = Some(this.language.text(
+                        this.error = crate::dialogs::refused(this.language.text(
                             "Cannot read this setup. Choose a Rísta workspace JSON file (version 1, up to 64 KiB).",
                             "Kan ikke lese oppsettet. Velg en JSON-fil for Rísta-arbeidsområder (versjon 1, opptil 64 KiB).",
-                        ));
+                        ), cx);
                         cx.notify();
                     }
                 })
@@ -687,28 +691,29 @@ impl Picker {
                 .background_executor()
                 .spawn(async move { setup::write_new(&path, &json) })
                 .await;
-            let _ = window.update(|_, cx| {
-                view.update(cx, |this, cx| {
-                    let l = this.language;
-                    if result.is_ok() {
-                        this.review = None;
-                        this.error = None;
-                        cx.notify();
-                        let _ = this.workspace.update(cx, |workspace, cx| {
-                            workspace.note_status(
-                                l.text("Workspace setup exported.", "Oppsettet er eksportert."),
-                                cx,
-                            )
-                        });
-                    } else {
-                        this.error = Some(l.text(
+            let _ =
+                window.update(|_, cx| {
+                    view.update(cx, |this, cx| {
+                        let l = this.language;
+                        if result.is_ok() {
+                            this.review = None;
+                            this.error = None;
+                            cx.notify();
+                            let _ = this.workspace.update(cx, |workspace, cx| {
+                                workspace.note_status(
+                                    l.text("Workspace setup exported.", "Oppsettet er eksportert."),
+                                    cx,
+                                )
+                            });
+                        } else {
+                            this.error = crate::dialogs::refused(l.text(
                             "Could not export. Choose a new .json file in a writable folder.",
                             "Kunne ikke eksportere. Velg en ny .json-fil i en skrivbar mappe.",
-                        ));
-                        cx.notify();
-                    }
-                })
-            });
+                        ), cx);
+                            cx.notify();
+                        }
+                    })
+                });
         })
         .detach();
     }
@@ -803,15 +808,10 @@ impl Picker {
                 }
             }
             if !warnings.is_empty() {
-                let status = warnings.join(" · ");
                 body = body.child(
-                    div()
-                        .id("setup-warnings")
-                        .role(Role::Status)
-                        .aria_label(status.clone())
+                    LiveRegion::new("setup-warnings", warnings.join(" · "))
                         .text_color(cx.theme().foreground)
-                        .text_caption()
-                        .child(status),
+                        .text_caption(),
                 );
             }
             let name = l.text(
@@ -864,15 +864,7 @@ impl Picker {
             .gap_2()
             .child(body)
             .when_some(self.error, |body, error| {
-                body.child(
-                    div()
-                        .id("setup-error")
-                        .role(Role::Status)
-                        .aria_label(error)
-                        .text_label()
-                        .text_color(cx.theme().danger)
-                        .child(error),
-                )
+                body.child(crate::dialogs::refusal("setup-error", error, cx))
             })
             .child(actions)
     }
@@ -1142,14 +1134,7 @@ impl Render for Picker {
                 content.child(self.management(cx).keyboard_stop())
             })
             .when_some(self.error, |el, error| {
-                el.child(
-                    div()
-                        .id("preset-error")
-                        .role(Role::Status)
-                        .text_label()
-                        .text_color(cx.theme().danger)
-                        .child(error),
-                )
+                el.child(crate::dialogs::refusal("preset-error", error, cx))
             });
         let name = self
             .root
@@ -1192,15 +1177,15 @@ impl Render for Picker {
                         self.applied && apply_label == l.text("Apply", "Bruk"),
                         |row| {
                             row.child(
-                                div()
-                                    .id("preset-applied")
-                                    .role(Role::Status)
-                                    .text_label()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(l.text(
+                                LiveRegion::new(
+                                    "preset-applied",
+                                    l.text(
                                         "Applied to the workspace window",
                                         "Brukt i arbeidsvinduet",
-                                    )),
+                                    ),
+                                )
+                                .text_label()
+                                .text_color(cx.theme().muted_foreground),
                             )
                         },
                     )

@@ -311,6 +311,22 @@ impl VimState {
         self.mode == Mode::Insert
     }
 
+    /// Nothing waits for another key, so Escape has nothing to leave here.
+    pub fn is_idle(&self) -> bool {
+        self.mode == Mode::Normal
+            && self.pending_operator.is_none()
+            && self.pending_text_object.is_none()
+            && self.pending_change_motion.is_none()
+            && self.pending_change_object.is_none()
+            && self.pending_change_line.is_none()
+            && self.pending_find.is_none()
+            && !self.pending_g
+            && !self.pending_register
+            && self.register == '"'
+            && self.count.is_empty()
+            && self.status.is_none()
+    }
+
     pub fn reset(&mut self, cursor: usize) {
         self.mode = Mode::Normal;
         self.pending_operator = None;

@@ -329,7 +329,6 @@ impl Workspace {
                     .ghost()
                     .small()
                     .w_full()
-                    .accessibility_label(name.clone())
                     .tooltip(name)
                     .child(
                         h_flex()
@@ -480,7 +479,6 @@ fn sections_editor(prefs: &Preferences, lang: Language, view: &Entity<Workspace>
                     .small()
                     .icon(icon)
                     .disabled(disabled)
-                    .accessibility_label(name.clone())
                     .tooltip(name)
                     .on_click(change(Rc::new(move |prefs| prefs.shift(section, offset)))),
             );

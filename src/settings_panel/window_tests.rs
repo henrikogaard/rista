@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 mod beside;
 mod fit;
 mod keyboard;
+mod speech;
 
 fn vault(name: &str) -> (tempfile::TempDir, PathBuf) {
     let folder = tempfile::tempdir().unwrap();

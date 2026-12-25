@@ -13,10 +13,11 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use super::Workspace;
-use crate::accessibility::IconButtonExt;
+use crate::accessibility::{unseen, IconButtonExt};
 use crate::workspace_design::{Metrics, TypeScale as _};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::component::{h_flex, ActiveTheme, Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -45,6 +46,14 @@ enum Weight {
     Unsaved,
 }
 
+/// The window a screen reader hears a message in. The other one that shows it
+/// keeps quiet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SaidIn {
+    Workspace,
+    Settings,
+}
+
 type Run = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
 
 #[derive(Clone)]
@@ -60,6 +69,7 @@ pub(crate) struct Toast {
     about: Option<PathBuf>,
     /// Shown in the workspace with its window in front.
     seen: bool,
+    said: Option<SaidIn>,
 }
 
 /// An action needs longer than its message takes to read: the hand has to
@@ -76,6 +86,7 @@ impl Toast {
             paused: Vec::new(),
             about: None,
             seen: false,
+            said: None,
         }
     }
 
@@ -147,6 +158,16 @@ fn without(
         shown => shown,
     };
     (shown, held)
+}
+
+/// The text of a message, which a screen reader says when it turns up. Each
+/// card has its own number, so the same words are said again on a new one.
+fn spoken(toast: &Toast, epoch: u64) -> LiveRegion {
+    let text = LiveRegion::new(("status-text", epoch as usize), toast.message.clone());
+    match toast.tone {
+        Tone::Problem => text.assertive(),
+        Tone::Note | Tone::Offer => text,
+    }
 }
 
 fn without_offer(
@@ -263,6 +284,10 @@ impl Workspace {
         let epoch = self.status_epoch;
         let shown = toast.shown_for();
         self.status_held = held(self.status_note.take(), take(&mut self.status_held), &toast);
+        // A card that comes back is said again.
+        for toast in &mut self.status_held {
+            toast.said = None;
+        }
         self.status_note = Some(toast);
         if let Some(shown) = shown {
             cx.spawn(async move |this: WeakEntity<Self>, cx| {
@@ -285,6 +310,20 @@ impl Workspace {
     pub(super) fn put_note_away(&mut self) {
         self.status_epoch += 1;
         self.status_note = self.status_held.pop();
+    }
+
+    /// Escape that nothing else had a use for puts a problem away. The words
+    /// that are only on the card stay: a key pressed once too often must not
+    /// be the end of them.
+    pub(super) fn escape_problem(&mut self) -> bool {
+        let closes = self.status_note.as_ref().is_some_and(|toast| {
+            let only_copy = toast.weight == Weight::Unsaved && toast.paused.is_empty();
+            toast.tone == Tone::Problem && !only_copy
+        });
+        if closes {
+            self.put_note_away();
+        }
+        closes
     }
 
     /// Writing on puts a note away. A problem waits to be read, and an
@@ -325,22 +364,34 @@ impl Workspace {
     pub(super) fn note_seen(&mut self) {
         if let Some(toast) = &mut self.status_note {
             toast.seen = true;
+            toast.said.get_or_insert(SaidIn::Workspace);
         }
     }
 
-    /// A problem as a card for the Settings window as well. What failed may
-    /// have been asked for there, with this window behind it. One that was
-    /// already shown here, such as about a link in a note, stays here.
-    pub(crate) fn problem_card(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let problem = self
-            .status_note
-            .clone()
-            .filter(|toast| toast.tone == Tone::Problem && !toast.seen)?;
-        Some(self.render_message(problem, cx).into_any_element())
+    /// The message for a Settings window in front of this one, unless it was
+    /// already shown here, such as about a link in a note. A problem is a card
+    /// there too: what failed may have been asked for there. Any other message
+    /// is only said, because the card is in sight behind it.
+    pub(crate) fn settings_message(&mut self, cx: &Context<Self>) -> Option<AnyElement> {
+        let toast = self.status_note.as_mut().filter(|toast| !toast.seen)?;
+        toast.said.get_or_insert(SaidIn::Settings);
+        let toast = toast.clone();
+        Some(if toast.tone == Tone::Problem {
+            self.render_message(toast, SaidIn::Settings, cx)
+                .into_any_element()
+        } else {
+            unseen(spoken(&toast, self.status_epoch)).into_any_element()
+        })
     }
 
-    /// The card. It never takes the keyboard; a click puts it away.
-    pub(super) fn render_message(&self, toast: Toast, cx: &Context<Self>) -> impl IntoElement {
+    /// The card in the workspace.
+    pub(super) fn message_card(&self, toast: Toast, cx: &Context<Self>) -> impl IntoElement {
+        self.render_message(toast, SaidIn::Workspace, cx)
+    }
+
+    /// The card. It never takes the keyboard; a click puts it away, and Escape
+    /// does the same for a problem.
+    fn render_message(&self, toast: Toast, window: SaidIn, cx: &Context<Self>) -> impl IntoElement {
         let ui = Metrics::get(cx);
         let theme = cx.theme();
         let language = self.settings.language;
@@ -362,8 +413,6 @@ impl Workspace {
                 h_flex()
                     .id("status-message")
                     .debug_selector(|| "status-message".into())
-                    .role(if problem { Role::Alert } else { Role::Status })
-                    .aria_label(toast.message.clone())
                     .occlude()
                     .max_w(px(520.))
                     .pl(ui.inset)
@@ -401,13 +450,18 @@ impl Workspace {
                             theme.muted_foreground
                         }),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .py(px(2.))
-                            .child(toast.message.clone()),
-                    )
+                    .child(div().flex_1().min_w_0().py(px(2.)).child(
+                        if toast.said == Some(window) {
+                            spoken(&toast, self.status_epoch).into_any_element()
+                        } else {
+                            div()
+                                .id("status-text")
+                                .role(Role::Label)
+                                .aria_value(toast.message.clone())
+                                .child(toast.message.clone())
+                                .into_any_element()
+                        },
+                    ))
                     .when_some(toast.action.clone(), |card, (label, run)| {
                         card.child(
                             Button::new("status-action")
@@ -440,7 +494,9 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{held, without_offer, Toast, Tone, Weight, ACTION_TIME};
+    use super::{held, spoken, without_offer, Toast, Tone, Weight, ACTION_TIME};
+    use gpui_kit::accesskit::{Live, Node};
+    use gpui_kit::{Element as _, Role};
     use std::path::Path;
     use std::rc::Rc;
 
@@ -535,6 +591,19 @@ mod tests {
         assert!(without_offer(shown, held, Some(Path::new("Note.md")))
             .0
             .is_none());
+    }
+
+    #[test]
+    fn a_problem_is_said_at_once_and_a_note_waits_its_turn() {
+        for (tone, live) in [
+            (Tone::Problem, Live::Assertive),
+            (Tone::Note, Live::Polite),
+            (Tone::Offer, Live::Polite),
+        ] {
+            let mut node = Node::new(Role::Status);
+            spoken(&Toast::new("Text", tone), 1).write_a11y_info(&mut node);
+            assert_eq!(node.live(), Some(live), "{tone:?}");
+        }
     }
 
     #[test]

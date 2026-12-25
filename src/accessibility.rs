@@ -1,11 +1,15 @@
 //! Shared semantics for compact controls that don't display their full name.
 use crate::workspace_design::TypeScale as _;
 use gpui_kit::base::FocusableExt as _;
-use gpui_kit::component::{button::Button, h_flex, switch::Switch, ActiveTheme as _};
+use gpui_kit::component::select::{SearchableVec, SelectState};
+use gpui_kit::component::{
+    button::Button, h_flex, live_region::LiveRegion, switch::Switch, tab::Tab, ActiveTheme as _,
+};
 use gpui_kit::*;
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
+use std::time::Duration;
 
 /// Pair editable paths with their basename. Read-only summaries also keep
 /// the parent directories, so two folders with the same name remain distinct.
@@ -29,7 +33,7 @@ pub(crate) fn folder_label(label: &'static str, path: &Path, editable: bool, cx:
         div()
             .id(format!("folder-label-{label}"))
             .role(Role::Label)
-            .aria_label(format!("{label} · {full}"))
+            .aria_value(format!("{label} · {full}"))
             .min_w_0()
             .text_caption()
             .text_color(cx.theme().muted_foreground)
@@ -50,17 +54,121 @@ pub(crate) fn folder_label(label: &'static str, path: &Path, editable: bool, cx:
     )
 }
 
+/// A live text that takes no room, for a message that is not drawn or that
+/// something else draws.
+pub(crate) fn unseen(text: LiveRegion) -> LiveRegion {
+    text.absolute().size_0().overflow_hidden()
+}
+
+/// How long a text stands still before it is said.
+const SETTLED: Duration = Duration::from_millis(800);
+
+/// Says a text once it has stood still, for a count or a result that changes
+/// while someone types. The text is drawn somewhere beside it.
+#[derive(IntoElement)]
+pub(crate) struct Settled {
+    id: ElementId,
+    text: SharedString,
+    problem: bool,
+}
+
+impl Settled {
+    pub(crate) fn new(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            text: text.into(),
+            problem: false,
+        }
+    }
+
+    pub(crate) fn problem(mut self, problem: bool) -> Self {
+        self.problem = problem;
+        self
+    }
+}
+
+#[derive(Default)]
+struct Settling {
+    text: SharedString,
+    settled: bool,
+    wait: Option<Task<()>>,
+}
+
+impl RenderOnce for Settled {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = window.use_keyed_state(self.id.clone(), cx, |_, _| Settling::default());
+        let settled = state.update(cx, |state, cx| {
+            if state.text != self.text {
+                state.text = self.text.clone();
+                state.settled = false;
+                state.wait = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(SETTLED).await;
+                    let _ = this.update(cx, |state, cx| {
+                        state.settled = true;
+                        cx.notify();
+                    });
+                }));
+            }
+            state.settled
+        });
+        let text = LiveRegion::new(self.id, if settled { self.text } else { "".into() });
+        unseen(if self.problem { text.assertive() } else { text })
+    }
+}
+
+/// One choice in a segmented control. A screen reader gets no name for the
+/// control itself, so each choice says which setting it belongs to.
+pub(crate) fn choice(setting: &str, choice: impl Into<SharedString>) -> Tab {
+    let choice = choice.into();
+    let name = format!("{setting} · {choice}");
+    Tab::new()
+        .debug_selector(|| format!("choice:{name}"))
+        .aria_label(name.clone())
+        .label(choice)
+}
+
+/// The name of a list of values. A screen reader on Linux is not told which
+/// value is chosen, so there the name says it.
+pub(crate) fn select_name(
+    name: &str,
+    list: &Entity<SelectState<SearchableVec<String>>>,
+    cx: &App,
+) -> SharedString {
+    let chosen = list.read(cx).selected_value();
+    name_with_value(name, chosen.filter(|_| cfg!(target_os = "linux")))
+}
+
+/// The name of what folds something. Only Windows is given the state itself, so
+/// elsewhere the name says it.
+pub(crate) fn fold_name(name: &str, open: bool, cx: &App) -> SharedString {
+    if cfg!(windows) {
+        return name.to_owned().into();
+    }
+    let windows = cx.try_global::<crate::windows::WindowManager>();
+    let language = windows.map_or_else(Default::default, |all| all.settings.language);
+    let state = match open {
+        true => language.text("expanded", "utvidet"),
+        false => language.text("collapsed", "sammenfoldet"),
+    };
+    format!("{name} · {state}").into()
+}
+
+fn name_with_value(name: &str, value: Option<&String>) -> SharedString {
+    match value {
+        Some(value) => format!("{name} · {value}").into(),
+        None => name.to_owned().into(),
+    }
+}
+
 pub trait IconButtonExt {
+    /// The tooltip is the name, and is given once. With a `label` that text
+    /// would be the name, so a count beside the icon is a `child`.
     fn named_icon(self, name: impl Into<SharedString>) -> Self;
 }
 
 impl IconButtonExt for Button {
     fn named_icon(self, name: impl Into<SharedString>) -> Self {
-        let name = name.into();
-        self.accessibility_label(name.clone())
-            .tooltip(name)
-            .min_w(px(24.))
-            .min_h(px(24.))
+        self.tooltip(name).min_w(px(24.)).min_h(px(24.))
     }
 }
 
@@ -73,6 +181,12 @@ pub trait ActionExt: StatefulInteractiveElement + Styled + Sized {
             .tab_index(0)
             .min_h(px(24.))
             .focus_visible(move |s| s.border_2().border_color(ring))
+    }
+
+    /// The same for what folds something.
+    fn named_fold(self, name: &str, open: bool, cx: &App) -> Self {
+        self.named_action(fold_name(name, open, cx), cx.theme().ring)
+            .aria_expanded(open)
     }
 
     /// The ring of [`Self::named_action`] where it must not move anything. A
@@ -237,5 +351,17 @@ impl Element for KeyboardStop {
             let ring = quad(bounds, radius, transparent_black(), px(2.), ring, line);
             window.paint_quad(ring);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::name_with_value;
+
+    #[test]
+    fn a_list_says_its_value_in_its_name() {
+        let value = "Fjord".to_owned();
+        assert_eq!(name_with_value("Palette", Some(&value)), "Palette · Fjord");
+        assert_eq!(name_with_value("Palette", None), "Palette");
     }
 }

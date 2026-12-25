@@ -1,7 +1,7 @@
 //! Project-wide text search — a small dialog: one input, results beneath.
 //! A single click previews a hit. Double-click or Return opens the matching line.
 
-use crate::accessibility::ActionExt;
+use crate::accessibility::{ActionExt, Settled};
 use crate::dialogs::{DialogExt, DialogSize};
 use crate::search_query::{Query, Term};
 use crate::search_service::{ReplacePlan, SearchOptions, SearchResult, SearchService, SearchSort};
@@ -15,6 +15,7 @@ use gpui_kit::assets;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::list::ListItem;
+use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Disableable, Icon, Sizable, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
@@ -544,6 +545,22 @@ impl Render for ProjectSearch {
             None
         };
         let status_is_error = self.error.is_some();
+        let count = (self.total > 0).then(|| {
+            if self.more {
+                if norwegian {
+                    format!("Viser {} av {} treff", results.len(), self.total)
+                } else {
+                    format!("Showing {} of {} results", results.len(), self.total)
+                }
+            } else if norwegian {
+                format!("{} treff", self.total)
+            } else if self.total == 1 {
+                "1 result".to_string()
+            } else {
+                format!("{} results", self.total)
+            }
+        });
+        let outcome = status.clone().filter(|_| !self.busy).or(count.clone());
         v_flex()
             .key_context("ProjectSearch")
             .on_action(cx.listener(Self::on_search_next))
@@ -552,11 +569,8 @@ impl Render for ProjectSearch {
             .gap_2()
             .child(
                 Input::new(&self.query_input)
-                    .aria_label(if norwegian {
-                        "Søk i hvelvets innhold"
-                    } else {
-                        "Search vault contents"
-                    })
+                    // The dialog has said what it searches.
+                    .aria_label(if norwegian { "Søk" } else { "Search" })
                     .prefix(
                         Icon::new(assets::IconName::Search)
                             .size_4()
@@ -655,6 +669,7 @@ impl Render for ProjectSearch {
                         english
                     }
                 };
+                let sorting = text("Order of the results", "Rekkefølgen på treffene");
                 // One shape for every option: a mark and a name. Those that
                 // are on carry the flat fill of a chosen control.
                 let option = |id: &'static str, icon: assets::IconName, label: &'static str| {
@@ -726,7 +741,7 @@ impl Render for ProjectSearch {
                     .child(
                         option("search-sort", assets::IconName::ArrowDownUp, order(sort))
                             .min_h(ui.target)
-                            .tooltip(text("Order of the results", "Rekkefølgen på treffene"))
+                            .tooltip(sorting)
                             .dropdown_menu_with_anchor(gpui_kit::Anchor::TopRight, {
                                 let view = this.clone();
                                 move |menu, _, _| {
@@ -738,7 +753,7 @@ impl Render for ProjectSearch {
                                     ]
                                     .into_iter()
                                     .fold(
-                                        menu,
+                                        menu.accessibility_label(sorting),
                                         |menu, choice| {
                                             let view = view.clone();
                                             menu.item(
@@ -799,15 +814,17 @@ impl Render for ProjectSearch {
                             .gap_2()
                             .items_center()
                             .child(
-                                div()
-                                    .flex_1()
-                                    .text_caption()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(if norwegian {
+                                LiveRegion::new(
+                                    "replace-question",
+                                    if norwegian {
                                         format!("Erstatt {total} forekomster i {files} notater?")
                                     } else {
                                         format!("Replace {total} occurrences across {files} notes?")
-                                    }),
+                                    },
+                                )
+                                .flex_1()
+                                .text_caption()
+                                .text_color(cx.theme().muted_foreground),
                             )
                             .child(
                                 Button::new("replace-cancel")
@@ -908,17 +925,17 @@ impl Render for ProjectSearch {
                 })
             })
             .when_some(replace_message, |this, (message, is_error)| {
-                this.child(
-                    div()
-                        .text_caption()
-                        .text_color(if is_error {
-                            cx.theme().danger
-                        } else {
-                            cx.theme().muted_foreground
-                        })
-                        .child(message),
-                )
+                let said = LiveRegion::new("replace-message", message).text_caption();
+                this.child(if is_error {
+                    said.assertive().text_color(cx.theme().danger)
+                } else {
+                    said.text_color(cx.theme().muted_foreground)
+                })
             })
+            .child(
+                Settled::new("search-outcome", outcome.unwrap_or_default())
+                    .problem(status_is_error),
+            )
             .when_some(status, |this, status| {
                 this.child(
                     div()
@@ -939,32 +956,12 @@ impl Render for ProjectSearch {
                         .flex_wrap()
                         .justify_between()
                         .gap_2()
-                        .when(self.total > 0, |row| {
+                        .when_some(count, |row, count| {
                             row.child(
                                 div()
                                     .text_caption()
                                     .text_color(cx.theme().muted_foreground)
-                                    .child(if self.more {
-                                        if norwegian {
-                                            format!(
-                                                "Viser {} av {} treff",
-                                                results.len(),
-                                                self.total
-                                            )
-                                        } else {
-                                            format!(
-                                                "Showing {} of {} results",
-                                                results.len(),
-                                                self.total
-                                            )
-                                        }
-                                    } else if norwegian {
-                                        format!("{} treff", self.total)
-                                    } else if self.total == 1 {
-                                        "1 result".to_string()
-                                    } else {
-                                        format!("{} results", self.total)
-                                    }),
+                                    .child(count),
                             )
                         })
                         .when(explanation.is_some(), |row| {

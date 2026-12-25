@@ -1,5 +1,6 @@
 use super::*;
 use crate::export::{ExportError, Format, Options, Output, Paper, Style};
+use gpui_kit::component::live_region::LiveRegion;
 use std::sync::Arc;
 
 /// Changes the file format in the export dialog that is already open.
@@ -241,13 +242,14 @@ impl Workspace {
                     ..chosen
                 };
                 if !opts.valid() {
-                    *error.borrow_mut() = Some(
+                    *error.borrow_mut() = crate::dialogs::refused(
                         language
                             .text(
                                 "Enter a margin between 5 and 50 mm.",
                                 "Skriv inn en marg mellom 5 og 50 mm.",
                             )
                             .into(),
+                        cx,
                     );
                     window.refresh();
                     return false;
@@ -398,20 +400,13 @@ impl Workspace {
                                 }),
                         )
                         .when(!summary.borrow().is_empty(), |col| {
-                            col.child(
-                                div()
-                                    .id("export-summary")
-                                    .role(Role::Status)
-                                    .aria_label(summary.borrow().clone())
-                                    .child(summary.borrow().clone()),
-                            )
+                            col.child(LiveRegion::new("export-summary", summary.borrow().clone()))
                         })
                         .child(
                             h_flex().child(
                                 h_flex()
                                     .id("export-details")
-                                    .named_action(details_label, colors.ring)
-                                    .aria_expanded(show_details)
+                                    .named_fold(details_label, show_details, cx)
                                     .min_h(ui.row)
                                     .gap_1()
                                     .rounded(cx.theme().radius)
@@ -453,7 +448,7 @@ impl Workspace {
                             )
                         })
                         .when_some(error.borrow().clone(), |col, error| {
-                            col.child(crate::dialogs::problem("export-error", error, cx))
+                            col.child(crate::dialogs::refusal("export-error", error, cx))
                         }),
                 )
                 .footer(dialog_footer(

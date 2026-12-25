@@ -1463,7 +1463,7 @@ impl PropertiesPanel {
                 "En egenskap du endret her, ble også endret i notatet. Lukk og åpne på nytt.",
             )
         };
-        self.problem = Some(problem);
+        self.problem = crate::dialogs::refused(problem, cx);
         cx.notify();
     }
 }
@@ -1559,15 +1559,11 @@ impl Render for PropertiesPanel {
                 }
                 PropertyControl::Date => {
                     if let Some(state) = &row.date_state {
-                        value_cell = value_cell.child(
-                            div()
-                                .id(("prop-date", ix))
-                                .role(Role::Group)
-                                .aria_label(property.clone())
-                                .aria_value(row.value.read(cx).value())
-                                .w_full()
-                                .child(DatePicker::new(state)),
-                        );
+                        let picker = DatePicker::new(state).accessibility_label(format!(
+                            "{} {property}",
+                            language.text("Value for", "Verdi for")
+                        ));
+                        value_cell = value_cell.child(div().w_full().child(picker));
                     }
                 }
                 PropertyControl::Select | PropertyControl::Plain => {
@@ -1707,7 +1703,7 @@ impl Render for PropertiesPanel {
             )
             .children(
                 self.problem
-                    .map(|problem| crate::dialogs::problem("properties-problem", problem, cx)),
+                    .map(|problem| crate::dialogs::refusal("properties-problem", problem, cx)),
             )
             .child(
                 h_flex()

@@ -228,6 +228,14 @@ pub fn styled_text_view(
     }
 }
 
+/// Where a custom block stands in its text. What is drawn inside it is named
+/// by its place in the block, and a second block of the same kind would share
+/// its state and be left out of what a screen reader is given.
+fn own_id(node: &MarkdownNode) -> ElementId {
+    let start = node.source_range().map_or(0, |range| range.start);
+    ElementId::NamedInteger(node.name().to_owned().into(), start as u64)
+}
+
 /// Markdown extensions Rísta renders with. `doc_anchored` is true only
 /// when the text being parsed is the document itself — nested fragment
 /// renderers (callout/task/transclude bodies) pass false so plugins that
@@ -299,8 +307,12 @@ pub fn extensions(
                 folds: folds.clone(),
                 block: false,
             })
-            // Ordinary lists use our renderer only while a custom gap is set.
-            .parser_revision(u64::from(ctx.style.typography.list_spacing.is_some()))
+            // Ordinary lists use our renderer only while a custom gap is set,
+            // and hidden properties have no text.
+            .parser_revision(
+                u64::from(ctx.style.typography.list_spacing.is_some())
+                    | u64::from(hides_properties(Some(ctx))) << 1,
+            )
             .plugin(TaskListPlugin {
                 ctx: Some(ctx.clone()),
                 folds: folds.clone(),
@@ -2040,6 +2052,21 @@ impl MarkdownPlugin for NoteIconPlugin {
     }
 }
 
+/// What a picture is called where it cannot be seen: its own words, without a
+/// size written after them, or the name of its file.
+fn picture_name(alt: &str, url: &str) -> String {
+    let words = match alt.rsplit_once('|') {
+        Some((words, size)) if parse_size_suffix(size).is_some() => words,
+        _ if parse_size_suffix(alt).is_some() => "",
+        _ => alt,
+    };
+    if words.trim().is_empty() {
+        let name = image_file(url).map(|path| crate::native_path::name(&path));
+        return name.unwrap_or_else(|| url.to_owned());
+    }
+    words.trim().to_owned()
+}
+
 impl MarkdownPlugin for LocalImagePlugin {
     fn name(&self) -> &str {
         "local-image"
@@ -2073,6 +2100,7 @@ impl MarkdownPlugin for LocalImagePlugin {
                     size,
                 },
             )
+            .text(picture_name(&image.alt, &image.url))
             .markdown(context.node_source(node).unwrap_or_default().to_string()),
         )
     }
@@ -2350,6 +2378,12 @@ struct PropertiesPlugin {
     ctx: Option<PreviewCtx>,
 }
 
+fn hides_properties(ctx: Option<&PreviewCtx>) -> bool {
+    ctx.is_some_and(|ctx| {
+        ctx.properties_visibility == crate::settings::PropertiesVisibility::Hidden
+    })
+}
+
 impl MarkdownPlugin for PropertiesPlugin {
     fn is_block(&self) -> bool {
         true
@@ -2364,9 +2398,16 @@ impl MarkdownPlugin for PropertiesPlugin {
             return None;
         };
         let entries = prop_entries(&yaml.value);
+        // What a screen reader reads, and a selection copies.
+        let text = if hides_properties(self.ctx.as_ref()) {
+            String::new()
+        } else {
+            let lines = entries.iter().map(|(k, _, v, ..)| format!("{k}: {v}"));
+            lines.collect::<Vec<_>>().join("\n")
+        };
         Some(
             MarkdownNode::new("properties", (entries, PROPERTIES_FOLD))
-                .text("properties")
+                .text(text)
                 .markdown(yaml.value.clone()),
         )
     }
@@ -2752,9 +2793,8 @@ impl MarkdownPlugin for PropertiesPlugin {
                 h_flex()
                     .id(("properties-header", key))
                     .debug_selector(|| "properties-header".into())
-                    .named_action(language.text("Properties", "Egenskaper"), theme.ring)
+                    .named_fold(language.text("Properties", "Egenskaper"), true, cx)
                     .ring_inside(theme.ring)
-                    .aria_expanded(true)
                     .aria_value(entries.len().to_string())
                     .w_full()
                     .min_h(ui.row)
@@ -3076,9 +3116,8 @@ impl PropertiesPlugin {
                         // The expanded card's header, so keyboard focus survives.
                         .id(("properties-header", key))
                         .debug_selector(|| "properties-header".into())
-                        .named_action(label, theme.ring)
+                        .named_fold(label, false, cx)
                         .ring_inside(theme.ring)
-                        .aria_expanded(false)
                         .aria_value(entries.len().to_string())
                         .min_w(px(24.))
                         .flex_none()
@@ -3272,8 +3311,8 @@ impl MarkdownPlugin for CalloutPlugin {
             .position()
             .map(|position| position.start.offset)
             .unwrap_or_default();
-        let text = if callout.title.is_empty() {
-            callout.kind.clone()
+        let text = if callout.title == titleize(&callout.kind) {
+            callout.title.clone()
         } else {
             format!("{} — {}", callout.kind, callout.title)
         };
@@ -3342,6 +3381,7 @@ impl MarkdownPlugin for CalloutPlugin {
             );
 
         v_flex()
+            .id(own_id(node))
             .w_full()
             .rounded(px(8.))
             .bg(callout_fill(accent, cx))
@@ -4451,7 +4491,12 @@ impl MarkdownPlugin for ColumnBlockPlugin {
 
     fn render(&self, node: &MarkdownNode, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let block = node.data::<ColumnBlock>().expect("column-block node data");
-        let mut row = h_flex().w_full().items_start().gap_4().my_2();
+        let mut row = h_flex()
+            .id(own_id(node))
+            .w_full()
+            .items_start()
+            .gap_4()
+            .my_2();
         for (ix, segment) in block.body.split(":::colsep:::").enumerate() {
             let nested = self.ctx.clone();
             let segment = segment.trim_matches('\n').to_string();
@@ -4503,9 +4548,27 @@ struct EditableTable {
     end: usize,
     /// Column count (header cells).
     cols: usize,
+    /// The header row as plain text, which names the cells under it.
+    headings: Vec<String>,
     /// GFM column alignment from the `---` separator row.
     align: Vec<mdast::AlignKind>,
     columns: Vec<TableColumn>,
+}
+
+impl EditableTable {
+    /// What a cell is called while it is a field. Rows count as their
+    /// handles do, with the headings as the first.
+    fn cell_name(&self, row: usize, col: usize, language: crate::settings::Language) -> String {
+        let heading = self.headings.get(col).map(|text| text.trim());
+        let heading = heading
+            .filter(|text| !text.is_empty())
+            .unwrap_or(language.text("Cell", "Celle"));
+        let row = row + 1;
+        language.pick(
+            format!("{heading}, row {row}"),
+            format!("{heading}, rad {row}"),
+        )
+    }
 }
 
 /// Sizes in characters. Short columns such as dates and counts give their
@@ -4616,6 +4679,7 @@ impl MarkdownPlugin for TablePlugin {
                 cols,
                 align: table.align.clone(),
                 columns: table_columns(&text),
+                headings: text.into_iter().next().unwrap_or_default(),
             },
         ))
     }
@@ -4904,7 +4968,7 @@ impl MarkdownPlugin for TablePlugin {
                                     .on_click(|_, _, cx| cx.stop_propagation())
                                     .child(
                                         Input::new(&field)
-                                            .aria_label(language.text("Cell", "Celle"))
+                                            .aria_label(table.cell_name(rix, cix, language))
                                             .xsmall()
                                             .text_size(px(em))
                                             // The field's own line is as high
@@ -4972,6 +5036,7 @@ impl MarkdownPlugin for TablePlugin {
                 })
         };
         div()
+            .id(own_id(node))
             .relative()
             .w_full()
             .group(TABLE_GROUP)
@@ -5225,6 +5290,7 @@ impl MarkdownPlugin for TranscludePlugin {
                     }
                 };
                 return div()
+                    .id(own_id(node))
                     .w_full()
                     .h(px(embed.height.unwrap_or(320.).clamp(80., 4000.)))
                     .my_2()
@@ -5285,6 +5351,7 @@ impl MarkdownPlugin for TranscludePlugin {
                 // transcluded file, not the page hosting it.
                 nested.doc_path = resolved.clone();
                 div()
+                    .id(own_id(node))
                     .w_full()
                     .my_2()
                     .border_l_2() // Markdown content rule for an embedded quotation.
@@ -5300,8 +5367,7 @@ impl MarkdownPlugin for TranscludePlugin {
             // note, it is the picture that was not found.
             _ if resolved.is_none() && self.names_a_lost_picture(&embed.target, cx) => {
                 let link = missing_link(&file_stem(&embed.target), false, &embed.target);
-                let id = SharedString::from(format!("missing-{}", embed.target));
-                styled_text_view(id, link, Some(&self.ctx), cx).into_any_element()
+                styled_text_view(own_id(node), link, Some(&self.ctx), cx).into_any_element()
             }
             _ => {
                 // Unresolved, empty, or too deep — fall back to the link form.
@@ -5713,12 +5779,15 @@ impl MarkdownPlugin for MathBlockPlugin {
         let mdast::Node::Math(math) = node else {
             return None;
         };
-        Some(MarkdownNode::new(
-            "math-block",
-            Math {
-                source: math.value.clone(),
-            },
-        ))
+        Some(
+            MarkdownNode::new(
+                "math-block",
+                Math {
+                    source: math.value.clone(),
+                },
+            )
+            .text(tex_to_unicode(&math.value)),
+        )
     }
 
     fn render(&self, node: &MarkdownNode, window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -6306,7 +6375,10 @@ impl MarkdownPlugin for TaskListPlugin {
             .map(|ctx| ctx.style.typography.clone())
             .unwrap_or_default();
         let metrics = note_metrics(self.ctx.as_ref(), cx);
-        let mut rows = v_flex().w_full().gap(px(typography.item_gap(metrics.size)));
+        let mut rows = v_flex()
+            .id(own_id(node))
+            .w_full()
+            .gap(px(typography.item_gap(metrics.size)));
         for (ix, item) in list.items.iter().enumerate() {
             let ordinal = list.start as usize + ix;
             let marker_el = match item.checked {

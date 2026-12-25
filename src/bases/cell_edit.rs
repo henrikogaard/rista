@@ -583,7 +583,11 @@ impl BaseView {
     /// A click on a cell: a yes-or-no value flips, anything else gets the
     /// field. A cell left open is written first.
     pub(super) fn begin_cell(&mut self, at: CellAt, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_cell(at, true, window, cx);
+        self.cell_by_keys = self.places.focus.is_focused(window);
+        self.places.go_to(Place::Cell(at.path.clone(), at.col));
+        if !self.open_cell(at, true, window, cx) && !self.caret_beside(cx) {
+            self.places.focus.focus(window, cx);
+        }
     }
 
     /// Gives a cell the field. `false` when it gets none: a yes-or-no value,
@@ -692,6 +696,8 @@ impl BaseView {
             // What the field holds is what "unchanged" is measured against.
             raw = self.cell_input.read(cx).value().to_string();
         }
+        // The arrows go on from here when the field closes.
+        self.places.go_to(Place::Cell(at.path.clone(), at.col));
         self.cell_edit = Some(CellEdit {
             at,
             kind,
@@ -837,8 +843,8 @@ impl BaseView {
         cx.notify();
     }
 
-    /// Writes the open cell and moves on, or hands the keys back to the
-    /// workspace when there is nowhere to go.
+    /// Writes the open cell and moves on, or gives the keys back when there is
+    /// nowhere to go.
     pub(super) fn leave_cell(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
         let from = self.cell_edit.as_ref().map(|edit| edit.at.clone());
         let grid = self.cell_grid.take();
@@ -853,7 +859,7 @@ impl BaseView {
             to = next(&at);
         }
         if written {
-            self.focus_workspace(window, cx);
+            self.give_back_keys(window, cx);
         } else if let Some(workspace) = self.workspace.upgrade() {
             // Not in the note: the next keys can still be meant for the cell.
             workspace.update(cx, |ws, cx| ws.rest_keyboard(window, cx));
@@ -864,15 +870,24 @@ impl BaseView {
     pub(super) fn cancel_cell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.cell_edit.take().is_some() {
             self.cell_grid = None;
-            self.focus_workspace(window, cx);
+            self.give_back_keys(window, cx);
             cx.notify();
         }
     }
 
-    fn focus_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(workspace) = self.workspace.upgrade() {
+    /// To the arrows in the table when the cell was opened there, else to the
+    /// caret in the note around it. A note without one would take the next
+    /// letter on its first line, so the arrows have it then too.
+    fn give_back_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cell_by_keys || !self.caret_beside(cx) {
+            self.places.focus.focus(window, cx);
+        } else if let Some(workspace) = self.workspace.upgrade() {
             workspace.update(cx, |ws, cx| ws.refocus(window, cx));
         }
+    }
+
+    fn caret_beside(&self, cx: &App) -> bool {
+        (self.workspace.upgrade()).is_some_and(|ws| ws.read(cx).has_caret(cx))
     }
 
     fn offered(&self, cx: &App) -> Vec<String> {
@@ -887,6 +902,9 @@ impl BaseView {
     /// goes a row down. Text that names no day keeps the date field open.
     fn cell_enter(&mut self, shift: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.cell_text(cx).is_none() {
+            if let Some(day) = self.cell_edit.as_ref().and_then(|edit| edit.day.clone()) {
+                day.update(cx, |day, cx| day.refuse(cx));
+            }
             return;
         }
         let chosen = self
@@ -1057,8 +1075,8 @@ impl BaseView {
                     .absolute()
                     .top(px(-4.))
                     .bottom(px(-4.))
-                    .left(px(-9.))
-                    .right(px(3.))
+                    .left(px(-5.))
+                    .right(px(-1.))
                     .items_center()
                     .px_1()
                     .rounded(px(4.))

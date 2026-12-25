@@ -1,9 +1,10 @@
 use super::{Choices, Session};
-use crate::accessibility::KeyboardStopExt as _;
+use crate::accessibility::{select_name, KeyboardStopExt as _};
 use crate::workspace_design::TypeScale as _;
 use crate::{app::Workspace, preview, settings::Settings};
 use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::component::select::{SearchableVec, Select, SelectEvent, SelectState};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme, Disableable, IndexPath, Sizable};
 use gpui_kit::*;
@@ -24,7 +25,7 @@ pub(crate) fn panel(
                 section: 0,
                 rows: Vec::new(),
                 shown: None,
-                notice: String::new(),
+                notice: None,
             };
             panel.controls(window, cx);
             panel
@@ -72,7 +73,8 @@ struct Panel {
     /// The choices the selectors were made from. Other controls on the
     /// same settings page change some of them too.
     shown: Option<Choices>,
-    notice: String,
+    /// How saving a snippet went.
+    notice: Option<Result<String, String>>,
 }
 
 impl Panel {
@@ -368,7 +370,7 @@ impl Panel {
                 ws.apply_preference_settings(settings, window, cx);
             }
         });
-        self.notice.clear();
+        self.notice = None;
         cx.notify();
     }
 
@@ -496,7 +498,7 @@ impl Render for Panel {
                 .child(div().text_label().min_w(px(94.)).child(*label));
             for (i, field) in fields.iter().enumerate() {
                 let select = Select::new(&field.state)
-                    .accessibility_label(field.label.clone())
+                    .accessibility_label(select_name(&field.label, &field.state, cx))
                     .menu_width(px(215.))
                     .menu_max_h(px(260.))
                     .search_placeholder(l.text("Search…", "Søk…"));
@@ -587,34 +589,35 @@ impl Render for Panel {
                         .label(l.text("Save as snippet", "Lagre som utdrag"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(ws) = this.workspace.upgrade() {
-                                this.notice = match super::save_snippet(
-                                    ws.read(cx).preference_settings(cx),
-                                    &crate::style_snippets::snippets_dir(),
-                                ) {
-                                    Ok(name) => {
-                                        ws.update(cx, |ws, cx| ws.reload_style_snippets(cx));
-                                        format!("{} {name}", l.text("Saved", "Lagret"))
-                                    }
-                                    Err(_) => l
-                                        .text(
-                                            "Could not save snippet.",
-                                            "Kunne ikke lagre utdraget.",
-                                        )
-                                        .to_string(),
-                                };
+                                this.notice = Some(
+                                    match super::save_snippet(
+                                        ws.read(cx).preference_settings(cx),
+                                        &crate::style_snippets::snippets_dir(),
+                                    ) {
+                                        Ok(name) => {
+                                            ws.update(cx, |ws, cx| ws.reload_style_snippets(cx));
+                                            Ok(format!("{} {name}", l.text("Saved", "Lagret")))
+                                        }
+                                        Err(_) => Err(l
+                                            .text(
+                                                "Could not save snippet.",
+                                                "Kunne ikke lagre utdraget.",
+                                            )
+                                            .to_string()),
+                                    },
+                                );
                                 cx.notify();
                             }
                         })),
                 )
                 .keyboard_stop(),
         );
-        if !self.notice.is_empty() {
-            sample = sample.child(
-                div()
-                    .text_label()
-                    .text_color(cx.theme().link)
-                    .child(self.notice.clone()),
-            );
+        if let Some(notice) = self.notice.clone() {
+            let problem = notice.is_err();
+            let text = LiveRegion::new("type-notice", notice.unwrap_or_else(|text| text))
+                .text_label()
+                .text_color(cx.theme().link);
+            sample = sample.child(if problem { text.assertive() } else { text });
         }
         let sample = sample
             .child(div().text_caption().text_color(muted).child(l.text(

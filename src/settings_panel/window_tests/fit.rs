@@ -115,7 +115,12 @@ impl Shown {
         if node["role"] != "Tab" {
             return None;
         }
-        let name = format!("choice:{}", node["label"].as_str()?);
+        let label = node["label"].as_str()?;
+        // The categories are tabs too, with a ring that a test can see.
+        if self.find(format!("category:{label}"), cx).is_some() {
+            return None;
+        }
+        let name = format!("choice:{label}");
         let bounds = self.find(name.clone(), cx).expect(&name);
         // What clips the control around it clips the choice. A quad is painted
         // in parts.
@@ -413,7 +418,12 @@ fn a_choice_stays_where_it_is_under_the_keyboard(cx: &mut TestAppContext) {
     let (_folder, shown) = open(Language::English, 13., cx);
     shown.page(Target::Category(Category::General), cx);
     let vault = "This vault · Et hvelv med et ganske langt navn på veien ned til notatene";
-    let choices = [vault, "App defaults", "English", "Norsk"].map(|name| format!("choice:{name}"));
+    let languages = [
+        "Navigation language · English",
+        "Navigation language · Norsk",
+    ];
+    let choices =
+        [vault, "App defaults", languages[0], languages[1]].map(|name| format!("choice:{name}"));
     let place = |cx: &mut TestAppContext| choices.clone().map(|name| shown.find(name, cx).unwrap());
     let before = place(cx);
     let mut reached = Vec::new();

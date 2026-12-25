@@ -25,7 +25,12 @@ impl BaseView {
             .map(|ws| ws.read(cx).language())
             .unwrap_or_default();
         let theme = cx.theme();
+        let called = result.view_names.get(self.view_ix).cloned();
         let frame = v_flex()
+            .id("base-page")
+            .role(Role::Group)
+            .aria_label(called.unwrap_or_else(|| "Database".into()))
+            .track_focus(&self.places.focus)
             .w_full()
             .p_2()
             .gap_1()
@@ -226,7 +231,6 @@ impl BaseView {
                                 .ghost()
                                 .small()
                                 .w_full()
-                                .accessibility_label(label.clone())
                                 .tooltip(label)
                                 .child(columns(row.cells.iter().map(|c| c.shown())))
                                 .on_click(move |_, window, cx| {

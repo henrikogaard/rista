@@ -25,7 +25,7 @@ pub(super) struct FolderPage {
     embeds: preview::EmbedViews,
     query_embeds: preview::QueryEmbedViews,
     pdf_embeds: preview::PdfEmbedViews,
-    metadata: folder::Metadata,
+    pub metadata: folder::Metadata,
     config: folder::Dashboard,
     cards: Vec<FolderCard>,
     pub pages: [usize; 7],
@@ -1278,6 +1278,7 @@ impl Workspace {
                             })
                     };
                         let mut menu = menu
+                            .accessibility_label(label)
                             .scrollable(true)
                             .max_h(px(380.))
                             .item(PopupMenuItem::label(lang.text("Sort by", "Sorter etter")));

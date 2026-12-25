@@ -691,7 +691,7 @@ impl Workspace {
             _ => None,
         };
         let paths = Rc::new(paths);
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, window, _| {
             let paths = paths.clone();
             let view = view.clone();
             let picker = picker.clone();
@@ -700,7 +700,7 @@ impl Workspace {
             let command = Command::new(&state)
                 .placeholder(title)
                 .group(CommandGroup::new().items(items.clone()))
-                .max_h(px(420.))
+                .max_h(discovery::list_height(px(420.), window))
                 .empty(move |_, _, cx| {
                     div()
                         .w_full()

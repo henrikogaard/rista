@@ -214,6 +214,13 @@ pub(super) fn picker_dialog(
     dialog.w(px(600.)).close_button(false).p_0().border_0()
 }
 
+/// How tall the list of a picker is at most. In a low window the field above
+/// it, the foot below it and the margins of the dialog come first.
+pub(super) fn list_height(most: Pixels, window: &Window) -> Pixels {
+    let others = window.rem_size() * 4.25 + px(38.);
+    most.min(window.viewport_size().height - others).max(px(0.))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Picker {
     Commands,
@@ -298,6 +305,7 @@ impl Picker {
         };
         let search_view = workspace.clone();
         h_flex()
+            .debug_selector(|| "picker-foot".into())
             .w_full()
             .items_center()
             .flex_wrap()
