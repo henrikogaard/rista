@@ -1204,8 +1204,8 @@ fn a_new_name_from_the_title_leaves_the_keyboard_there(cx: &mut TestAppContext) 
 fn a_form_begins_with_its_first_field_or_choice(cx: &mut TestAppContext) {
     let (_folder, root) = vault("---\nstatus: open\n---\nText.\n");
     std::fs::write(root.join("Plain.md"), "Text.\n").unwrap();
-    std::fs::create_dir(root.join("Templates")).unwrap();
-    std::fs::write(root.join("Templates/Boat.md"), "# Hull\n").unwrap();
+    std::fs::create_dir(root.join("templates")).unwrap();
+    std::fs::write(root.join("templates/Boat.md"), "# Hull\n").unwrap();
     start(&in_view(ViewMode::Source), cx);
     for (note, id, title, name) in [
         (
