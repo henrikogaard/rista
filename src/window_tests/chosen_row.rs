@@ -587,9 +587,7 @@ fn the_arrows_are_followed_in_menus_and_the_menus_in_them(cx: &mut TestAppContex
     entries.sort();
     assert_eq!(walked, entries);
     // Into the menu of an entry, and back to the entry.
-    while reader.focus(cx).name != "Summarise" {
-        press(window, "up", cx);
-    }
+    reader.press_until("up", "Summarise", cx);
     press(window, "right", cx);
     at_entry(&reader, "No summary", cx);
     press(window, "up", cx);

@@ -331,6 +331,22 @@ impl ScreenReader {
             .join("\n")
     }
 
+    /// Presses a key until the keyboard is at what has this name, or has it
+    /// before a value or a state.
+    pub(crate) fn press_until(&self, key: &str, name: &str, cx: &mut TestAppContext) -> Node {
+        let mut passed = vec![];
+        while passed.len() < 200 {
+            let place = self.focus(cx);
+            let rest = place.name.strip_prefix(name);
+            if rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(" · ")) {
+                return place;
+            }
+            passed.push(place.name);
+            cx.simulate_keystrokes(self.window, key);
+        }
+        panic!("“{name}” is not among {passed:#?}");
+    }
+
     /// What is told as having the keyboard: the row a list is at, before the
     /// list itself or the field above it.
     pub(crate) fn focus(&self, cx: &mut TestAppContext) -> Node {

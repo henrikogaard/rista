@@ -318,9 +318,7 @@ fn the_arrows_are_followed_in_the_theme_gallery(cx: &mut TestAppContext) {
         assert!(place.is(Role::TextInput), "{place:?}");
         assert_eq!(place.name, "Search themes");
     };
-    while reader.focus(cx).name != "Search themes" {
-        cx.simulate_keystrokes(window, "tab");
-    }
+    reader.press_until("tab", "Search themes", cx);
     let walk = |key: &str, steps: usize, cx: &mut TestAppContext| {
         let mut names = Vec::new();
         for _ in 0..steps {
@@ -354,13 +352,9 @@ fn the_arrows_are_followed_in_the_theme_gallery(cx: &mut TestAppContext) {
     at_field(cx);
     // A filter leaves other cards, and the arrows go on among them.
     walk("down", 5, cx);
-    while reader.focus(cx).name != "Appearance · Night" {
-        cx.simulate_keystrokes(window, "tab");
-    }
+    reader.press_until("tab", "Appearance · Night", cx);
     cx.simulate_keystrokes(window, "enter");
-    while reader.focus(cx).name != "Search themes" {
-        cx.simulate_keystrokes(window, "shift-tab");
-    }
+    reader.press_until("shift-tab", "Search themes", cx);
     at_field(cx);
     walk("down", 1, cx);
 }
@@ -388,10 +382,7 @@ fn the_arrows_are_followed_in_a_list_of_values(cx: &mut TestAppContext) {
     ] {
         shown.update(cx, |view, window, cx| view.navigate(Some(page), window, cx));
         frames(window, cx);
-        while reader.focus(cx).name != name {
-            cx.simulate_keystrokes(window, "tab");
-        }
-        let closed = reader.focus(cx);
+        let closed = reader.press_until("tab", name, cx);
         assert!(closed.is(Role::ComboBox), "{closed:?}");
         let chosen: u32 = closed.value.as_ref().unwrap().parse().unwrap();
         let at = |size: u32, cx: &mut TestAppContext| {
