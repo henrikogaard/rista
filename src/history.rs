@@ -580,10 +580,11 @@ fn read_trash(root: &Path) -> Trash {
         if kind.is_file() && is_index(&name) {
             indexes.push((name != INDEX_NAME, name));
         } else if kind.is_file() || kind.is_dir() {
-            files.insert(spelled(&name), (name, kind.is_dir()));
+            files.insert(name, kind.is_dir());
         }
     }
     indexes.sort();
+    let mut lines = Vec::new();
     let mut room = crate::note_composer::MAX_TOTAL_BYTES as u64;
     for (_, name) in indexes.into_iter().take(MAX_INDEXES) {
         let path = trash.join(name);
@@ -600,16 +601,10 @@ fn read_trash(root: &Path) -> Trash {
             found.unread.get_or_insert(State::Unavailable);
             continue;
         };
-        for entry in serde_json::from_slice::<Vec<TrashEntry>>(&index).unwrap_or_default() {
-            if !is_in_vault(&entry.original) {
-                continue;
-            }
-            if let Some((trashed, _)) = files.remove(&spelled(&entry.trashed)) {
-                found.named.push(TrashEntry { trashed, ..entry });
-            }
-        }
+        lines.extend(serde_json::from_slice::<Vec<TrashEntry>>(&index).unwrap_or_default());
     }
-    for (trashed, is_dir) in files.into_values() {
+    found.named = take_named(&mut files, lines);
+    for (trashed, is_dir) in files {
         let name = name_before(&trashed);
         // Rísta gives every folder in the trash its time.
         if is_dir && name.is_none() {
@@ -624,24 +619,63 @@ fn read_trash(root: &Path) -> Trash {
     found
 }
 
+/// Takes the files that the lines of an index name out of `files`.
+///
+/// Some disks keep two files whose names differ only in how the letters are
+/// spelled. So a line means the file with exactly its name, and one that is
+/// spelled another way only when no other file could be meant.
+fn take_named(files: &mut HashMap<String, bool>, lines: Vec<TrashEntry>) -> Vec<TrashEntry> {
+    let mut only = HashMap::new();
+    for name in files.keys() {
+        only.entry(spelled(name))
+            .and_modify(|only| *only = None)
+            .or_insert_with(|| Some(name.clone()));
+    }
+    let (exact, others): (Vec<_>, Vec<_>) = lines
+        .into_iter()
+        .filter(|line| is_in_vault(&line.original))
+        .partition(|line| files.contains_key(&line.trashed));
+    let mut named = Vec::new();
+    for line in exact.into_iter().chain(others) {
+        let trashed = if files.contains_key(&line.trashed) {
+            Some(line.trashed)
+        } else {
+            only.get(&spelled(&line.trashed)).cloned().flatten()
+        };
+        // The first line about a file decides.
+        if let Some(trashed) = trashed.filter(|name| files.remove(name).is_some()) {
+            named.push(TrashEntry {
+                trashed,
+                original: line.original,
+            });
+        }
+    }
+    named
+}
+
 /// Restore a trashed entry to its original vault-relative path.
 pub fn restore(root: &Path, trashed_name: &str) -> io::Result<()> {
-    let wanted = spelled(trashed_name);
-    let names = |entry: &TrashEntry| spelled(&entry.trashed) == wanted;
     let found = read_trash(root);
-    let entry = match found.named.into_iter().find(names) {
-        Some(entry) => entry,
-        None => {
-            let entry = found.unnamed.into_iter().find(names);
-            let entry =
-                entry.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not in the trash"))?;
-            // Its place may be known, and only not here yet.
-            if let Some(state) = found.unread {
-                return Err(state.error());
-            }
-            entry
-        }
-    };
+    let known = found.named.len();
+    let wanted = spelled(trashed_name);
+    let mut alike: Vec<(usize, TrashEntry)> = found
+        .named
+        .into_iter()
+        .chain(found.unnamed)
+        .enumerate()
+        .filter(|(_, entry)| spelled(&entry.trashed) == wanted)
+        .collect();
+    let alone = alike.len() == 1;
+    let (place, entry) = alike
+        .iter()
+        .position(|(_, entry)| entry.trashed == trashed_name)
+        .or(alone.then_some(0))
+        .map(|at| alike.swap_remove(at))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not in the trash"))?;
+    // Where it was may be known, and only not here yet.
+    if let Some(state) = found.unread.filter(|_| place >= known) {
+        return Err(state.error());
+    }
     let target = root.join(&entry.original);
     if let Some(parent) = target.parent() {
         checked_meta_dir(root, parent)?;
@@ -659,7 +693,9 @@ pub fn restore(root: &Path, trashed_name: &str) -> io::Result<()> {
     // the index Rísta writes is tidied, when it can be.
     if let Ok((mut index, previous)) = read_index(root) {
         let before = index.len();
-        index.retain(|entry| !names(entry));
+        index.retain(|line| {
+            line.trashed != entry.trashed && !(alone && spelled(&line.trashed) == wanted)
+        });
         if index.len() < before {
             let _ = write_index(root, previous, &index);
         }
@@ -877,6 +913,65 @@ mod tests {
         }
         assert!(trash_entries(&root).is_empty());
         assert!(read_index(&root).unwrap().0.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Linux and Windows keep both spellings of a name as two files.
+    #[test]
+    fn two_spellings_of_a_name_in_the_trash_stay_two_files() {
+        let (composed, decomposed) = ("100--Caf\u{e9}.md", "100--Cafe\u{301}.md");
+        let line = |trashed: &str, original: &str| TrashEntry {
+            trashed: trashed.into(),
+            original: original.into(),
+        };
+        let join = |files: &[&str], lines: &[TrashEntry]| {
+            let mut files = files.iter().map(|name| (name.to_string(), false)).collect();
+            let mut named: Vec<_> = take_named(&mut files, lines.to_vec())
+                .into_iter()
+                .map(|entry| (entry.trashed, entry.original))
+                .collect();
+            named.sort();
+            let mut left: Vec<_> = files.into_keys().collect();
+            left.sort();
+            (named, left)
+        };
+        let pair = |trashed: &str, original: &str| (trashed.to_owned(), original.to_owned());
+        let lines = [line(composed, "a/1.md"), line(decomposed, "b/2.md")];
+        let reversed = [lines[1].clone(), lines[0].clone()];
+        for lines in [&lines, &reversed] {
+            // Each line means its own file, whichever comes first.
+            let both = vec![pair(decomposed, "b/2.md"), pair(composed, "a/1.md")];
+            assert_eq!(join(&[composed, decomposed], lines), (both, vec![]));
+            // One of them is gone, and its line is still there.
+            let first = vec![pair(composed, "a/1.md")];
+            assert_eq!(join(&[composed], lines), (first, vec![]));
+        }
+        // A sync service changed the only file, so the line means that one.
+        let changed = vec![pair(decomposed, "a/1.md")];
+        assert_eq!(join(&[decomposed], &lines[..1]), (changed, vec![]));
+        // A line said twice does not take the other file.
+        let twice = [lines[0].clone(), lines[0].clone()];
+        let first = vec![pair(composed, "a/1.md")];
+        let left = vec![decomposed.to_owned()];
+        assert_eq!(join(&[composed, decomposed], &twice), (first, left));
+
+        let root = temp_vault();
+        std::fs::create_dir_all(trash_dir(&root)).unwrap();
+        std::fs::write(trash_dir(&root).join(composed), "first").unwrap();
+        std::fs::write(trash_dir(&root).join(decomposed), "second").unwrap();
+        // A Mac has one file for both names.
+        if std::fs::read_dir(trash_dir(&root)).unwrap().count() == 2 {
+            write_index(&root, None, &lines).unwrap();
+            assert_eq!(trash_entries(&root).len(), 2);
+            restore(&root, decomposed).unwrap();
+            assert_eq!(std::fs::read(root.join("b/2.md")).unwrap(), b"second");
+            let left = trash_entries(&root);
+            assert_eq!(left.len(), 1);
+            assert_eq!(left[0].original, "a/1.md");
+            restore(&root, &left[0].trashed).unwrap();
+            assert_eq!(std::fs::read(root.join("a/1.md")).unwrap(), b"first");
+            assert!(read_index(&root).unwrap().0.is_empty());
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 
