@@ -6679,7 +6679,7 @@ impl Workspace {
             && self.page_focus(cx).is_none();
         self.on_page && preview
             || doc.preview_focus.is_focused(window)
-            || doc.preview.read(cx).focus_handle().is_focused(window)
+            || doc.preview.read(cx).has_focus(window, cx)
     }
 
     fn page_name(&self, cx: &App) -> String {

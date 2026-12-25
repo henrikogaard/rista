@@ -357,13 +357,23 @@ fn what_is_read_follows_what_is_drawn(cx: &mut TestAppContext) {
 /// says and not how it is written.
 #[gpui_kit::test]
 fn a_task_in_preview_is_called_what_it_says(cx: &mut TestAppContext) {
-    let note = "- [ ] Buy [[Embedded|boat]] ![[Vega.png]]\n  - under\n- [x] **done**\n- plain\n";
+    let note = "- [ ] Buy [[Embedded|boat]] ![[Vega.png]]\n  - under\n- [x] **done**\n- plain\n\
+                - [ ] <!-- later -->\n  - [ ] first\n- [ ] <br>\n\n  ```\n  code\n  ```\n\
+                - [ ] one\n  line\n\n  More of it.\n";
     let names = opened(note, ViewMode::Preview, cx, |_, reader, cx| {
         let nodes = reader.nodes(cx).into_iter();
         let boxes = nodes.filter(|node| node.is(Role::CheckBox));
         boxes.map(|node| node.name).collect::<Vec<_>>()
     });
-    assert_eq!(names, ["Buy boat Vega", "done"]);
+    let expected = [
+        "Buy boat Vega",
+        "done",
+        "Task on line 5",
+        "first",
+        "Task on line 7",
+        "one line",
+    ];
+    assert_eq!(names, expected);
 }
 
 /// One with nothing in it is called the same in Live, also under properties.
@@ -494,6 +504,38 @@ fn a_note_in_preview_has_the_keyboard_at_its_text(cx: &mut TestAppContext) {
     let (role, _, around) = place(cx);
     assert_eq!(role, "MultilineTextInput");
     assert_eq!(around, ["Preview · Note.md", "Editor pane"]);
+}
+
+/// A callout, a task and an embedded note are read as a part of the page, so a
+/// click in one is a click in the page.
+#[gpui_kit::test]
+fn a_click_anywhere_in_the_text_of_preview_is_at_the_text(cx: &mut TestAppContext) {
+    let note = "Text of it.\n\n> [!note] Mind this\n> The tide.\n>\n> > [!tip] Deep\n\
+                > > Water.\n>\n> | A | B |\n> | --- | --- |\n> | c | d |\n\n\
+                - [ ] task\n  - under\n\n![[Embedded]]\n\n[web](https://a.no)\n";
+    let (_folder, root) = folder(note);
+    start(&in_view(ViewMode::Preview), cx);
+    let open = Open::new(&root, cx);
+    let window = open.record.window;
+    let reader = ScreenReader::start(window, cx);
+    let place = |cx: &mut TestAppContext| {
+        let _ = draw(&open, cx);
+        let here = reader.focus(cx);
+        (here.role, here.name)
+    };
+    let on_text = ("Document".to_owned(), "Preview · Note.md".to_owned());
+    let text = open.update(cx, |ws, _, cx| ws.docs[0].entity.read(cx).preview.clone());
+    let bounds = text.read_with(cx, |text, _| text.bounds());
+    let mut views = Vec::new();
+    for y in (0..f32::from(bounds.size.height) as usize).step_by(8) {
+        // Beside the checkboxes, and not on the link.
+        let at = bounds.origin + point(px(60.), px(y as f32));
+        draw(&open, cx).simulate_click(at, Default::default());
+        assert_eq!(place(cx), on_text, "{y}");
+        views.push(open.update(cx, |_, window, cx| window.focused(cx).unwrap()));
+    }
+    views.dedup();
+    assert!(views.len() > 8, "{}", views.len());
 }
 
 /// A reader is also on for programs that only look for a window or a field, so

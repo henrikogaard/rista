@@ -95,8 +95,12 @@ fn an_import_that_fails_leaves_the_keyboard_in_the_field(cx: &mut TestAppContext
         |cx: &mut TestAppContext| open.update(cx, |_, window, _| crate::app::in_text_field(window));
     assert!(in_field(cx));
     cx.simulate_keystrokes(open.record.window, "x enter");
-    let mut drawn = draw(&open, cx);
-    assert!(drawn.debug_bounds("import-problem").is_some());
+    // The folder is read on another thread.
+    let said = (0..200).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        draw(&open, cx).debug_bounds("import-problem").is_some()
+    });
+    assert!(said);
     assert!(in_field(cx));
 }
 

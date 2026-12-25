@@ -6398,6 +6398,9 @@ struct TaskItem {
     /// Item body markdown — list marker and `[ ]` stripped.
     body: String,
     text: NestedMarkdown,
+    /// How much of `body` is above the lists and other blocks under it.
+    own: usize,
+    name: NestedMarkdown,
 }
 
 struct TaskList {
@@ -6510,11 +6513,18 @@ impl MarkdownPlugin for TaskListPlugin {
             let start = &child.position()?.start;
             let line = start.line;
             let body = list_item_body(src, start.column - 1, item.checked.is_some())?;
+            let under = item.children.get(1).and_then(|under| under.position());
+            let own = under.map_or(body.len(), |under| {
+                let own = body.split_inclusive('\n').take(under.start.line - line);
+                own.map(str::len).sum()
+            });
             items.push(TaskItem {
                 checked: item.checked,
                 line,
                 body,
                 text: NestedMarkdown::default(),
+                own,
+                name: NestedMarkdown::default(),
             });
         }
         Some(
@@ -6577,7 +6587,7 @@ impl MarkdownPlugin for TaskListPlugin {
                     )
                     .when(window.is_a11y_active(), |cb| {
                         // What is under the task is not a part of its name.
-                        let text = item.text.read(&item.body, &extensions, cx);
+                        let text = item.name.read(&item.body[..item.own], &extensions, cx);
                         let text = text.lines().next().unwrap_or_default();
                         let language = self
                             .ctx

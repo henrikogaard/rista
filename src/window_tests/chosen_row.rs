@@ -416,6 +416,66 @@ fn the_arrows_are_followed_in_a_cell_of_a_database(cx: &mut TestAppContext) {
     assert!(boat.contains(&taken), "{taken} in {boat}");
 }
 
+/// A row is named by where it is drawn, and that changes with the view while
+/// the note keeps the keyboard and its list.
+#[gpui_kit::test]
+fn a_note_that_gets_another_view_lets_the_row_go(cx: &mut TestAppContext) {
+    let (_folder, root) = notes(20);
+    start(&in_view(ViewMode::Source), cx);
+    let open = Open::new(&root, cx);
+    let window = open.record.window;
+    let reader = ScreenReader::start(window, cx);
+    typing::put(&open, "", cx);
+    cx.simulate_input(window, "[[n");
+    for view in [ViewMode::Split, ViewMode::Source] {
+        press(window, "down", cx);
+        let row = at_chosen_row(&reader, cx);
+        open.update(cx, |ws, window, cx| ws.set_view_mode(view, window, cx));
+        let _ = draw(&open, cx);
+        assert_eq!(chosen_row(&reader, cx).unwrap().name, row.name, "{view:?}");
+        let note = reader.focus(cx);
+        assert!(note.is(Role::MultilineTextInput), "{view:?}: {note:?}");
+        press(window, "down", cx);
+        assert_ne!(at_chosen_row(&reader, cx).name, row.name);
+    }
+}
+
+/// So does a cell, when another note comes above the one it is in.
+#[gpui_kit::test]
+fn a_cell_that_moves_down_lets_the_value_go(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Text.\n");
+    let add = |name: &str| {
+        let text = format!("---\nstatus: is {name}\n---\nText.\n");
+        std::fs::write(root.join(format!("{name}.md")), text).unwrap();
+    };
+    for name in ["Bow", "Cog", "Dory"] {
+        add(name);
+    }
+    let fleet = "filters: file.name != \"Note.md\"\nviews:\n  - type: table\n    name: All\n    \
+                 order: [file.name, status]\n";
+    std::fs::write(root.join("Fleet.base"), fleet).unwrap();
+    start(&in_view(ViewMode::Live), cx);
+    let open = Open::with(&root, "Fleet.base", cx);
+    let window = open.record.window;
+    let reader = ScreenReader::start(window, cx);
+    frames(&open, cx);
+    for key in ["right", "enter", "down"] {
+        press(window, key, cx);
+        frames(&open, cx);
+    }
+    let row = at_chosen_row(&reader, cx);
+    add("Ark");
+    open.update(cx, |ws, _, cx| {
+        ws.vault.update(cx, |vault, cx| vault.refresh(cx))
+    });
+    let _ = draw(&open, cx);
+    frames(&open, cx);
+    assert_eq!(chosen_row(&reader, cx).unwrap().name, row.name);
+    assert_eq!(at_field(&reader, cx).name, "Edit status");
+    press(window, "down", cx);
+    assert_ne!(at_chosen_row(&reader, cx).name, row.name);
+}
+
 #[gpui_kit::test]
 fn the_arrows_are_followed_among_the_attachments(cx: &mut TestAppContext) {
     let (_folder, root) = vault("[[Sea 07.pdf]]\n");
