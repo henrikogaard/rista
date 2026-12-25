@@ -2551,7 +2551,7 @@ dependencies = [
 [[package]]
 name = "gpui-base"
 version = "1.1.0"
-source = "git+https://github.com/henrikogaard/gpui-kit?rev=ad29af02f7ab10401642ad01605994345f01f8e2#ad29af02f7ab10401642ad01605994345f01f8e2"
+source = "git+https://github.com/henrikogaard/gpui-kit?rev=2b65291e14f470e2c7e9a7c1b7b822dba737e724#2b65291e14f470e2c7e9a7c1b7b822dba737e724"
 dependencies = [
  "aho-corasick",
  "anyhow",

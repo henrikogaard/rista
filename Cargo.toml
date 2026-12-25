@@ -133,7 +133,7 @@ opt-level = 2
 # as one document in the order it is drawn. The place of the keyboard is that
 # document for a page, and the row that the arrows choose in a list or a menu.
 [patch.crates-io]
-gpui-base = { git = "https://github.com/henrikogaard/gpui-kit", rev = "ad29af02f7ab10401642ad01605994345f01f8e2" }
+gpui-base = { git = "https://github.com/henrikogaard/gpui-kit", rev = "2b65291e14f470e2c7e9a7c1b7b822dba737e724" }
 # `markdown` 1.0.0 with wooorm/markdown-rs#267. Without it the parser panics on
 # a list item with unclosed code above another kind of list.
 markdown = { git = "https://github.com/wooorm/markdown-rs", rev = "ccc6ed01ea1ca7b21a610cd6b6c92e3135ded15e" }
