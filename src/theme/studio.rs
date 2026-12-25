@@ -346,6 +346,21 @@ impl Render for Studio {
                 .assertive()
                 .into_any_element(),
         };
+        // The kit's own twelve take a second line. A row holds eleven.
+        let colors = cx.theme().colors;
+        let featured = vec![
+            colors.red,
+            colors.red_light,
+            colors.blue,
+            colors.blue_light,
+            colors.green,
+            colors.green_light,
+            colors.yellow,
+            colors.yellow_light,
+            colors.cyan,
+            colors.cyan_light,
+            colors.magenta,
+        ];
         let panel = v_flex()
             .w(rems(if compact { 16.4 } else { 18.85 }))
             .id("theme-fields")
@@ -380,9 +395,14 @@ impl Render for Studio {
                                 .gap_1()
                                 .text_caption()
                                 .child(label)
-                                .child(div().w(rems(8.7)).child(
-                                    ColorSelect::new(state).accessibility_label(label).small(),
-                                )),
+                                .child(
+                                    div().w(rems(8.7)).child(
+                                        ColorSelect::new(state)
+                                            .featured_colors(featured.clone())
+                                            .accessibility_label(label)
+                                            .small(),
+                                    ),
+                                ),
                         )
                         .keyboard_stop()
                 },

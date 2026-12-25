@@ -12,6 +12,8 @@ pub struct Terminal {
     font_family: String,
     font_size: f32,
     line_height: f32,
+    /// What is left of a row after the last scroll step.
+    scrolled: f32,
     session: Session,
     focus: FocusHandle,
     bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -78,6 +80,7 @@ impl Terminal {
             font_family: settings.terminal_font.clone(),
             font_size: settings.terminal_font_size.clamp(10., 24.),
             line_height: settings.terminal_font_size.clamp(10., 24.) * 1.45,
+            scrolled: 0.,
             session,
             focus: cx.focus_handle(),
             bounds: Rc::new(Cell::new(Bounds::default())),
@@ -337,10 +340,80 @@ fn terminal_color(color: vt100::Color, default: Hsla, palette: &[Hsla; 16]) -> H
     }
 }
 
+/// The rows a scroll step goes. A slow swipe comes in steps of less than a
+/// row, so what is `left` counts in the next step, until the swipe turns or
+/// another one starts.
+fn whole_rows(left: &mut f32, ev: &ScrollEvent, line_height: f32) -> i32 {
+    let step = match ev.delta {
+        ScrollDelta::Lines(lines) => lines.y,
+        ScrollDelta::Pixels(pixels) => f32::from(pixels.y) / line_height,
+    };
+    if ev.touch_phase == TouchPhase::Started || *left * step < 0. {
+        *left = 0.;
+    }
+    *left += step;
+    let rows = left.trunc();
+    *left -= rows;
+    rows as i32
+}
+
 #[cfg(test)]
 mod tests {
     use super::key_bytes;
     use gpui_kit::{Keystroke, TestAppContext};
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn a_slow_swipe_goes_as_far_as_a_quick_one(cx: &mut TestAppContext) {
+        use gpui_kit::{point, px, ScrollDelta, ScrollEvent, TouchPhase, VisualTestContext};
+        let settings = crate::settings::Settings::default();
+        crate::headless::start(&settings, cx);
+        let numbers = ["-c".to_owned(), "seq 1 400".to_owned()];
+        let session = super::Session::spawn("/bin/sh", &numbers, "/".as_ref()).unwrap();
+        let written = || session.snapshot().contents().contains("400");
+        for _ in 0..1000 {
+            if written() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(written());
+        let window = cx.add_window(|_, cx| super::Terminal::new(session, &settings, cx));
+        let row = window
+            .read_with(cx, |terminal, _| terminal.line_height)
+            .unwrap();
+        // How many rows up `count` steps of `by` rows go.
+        let swipe = |count: usize, by: f32, phase: TouchPhase| {
+            let rows = |cx: &TestAppContext| {
+                let read = |terminal: &super::Terminal, _: &_| terminal.session.snapshot();
+                window.read_with(cx, read).unwrap().scrollback() as isize
+            };
+            let before = rows(cx);
+            let mut drawn = VisualTestContext::from_window(window.into(), cx);
+            for step in 0..count {
+                drawn.simulate_event(ScrollEvent {
+                    position: point(px(60.), px(60.)),
+                    delta: ScrollDelta::Pixels(point(px(0.), px(by * row))),
+                    touch_phase: match step {
+                        0 => phase,
+                        _ => TouchPhase::Moved,
+                    },
+                    ..Default::default()
+                });
+            }
+            rows(cx) - before
+        };
+        assert_eq!(swipe(1, 8.4, TouchPhase::Started), 8);
+        assert_eq!(swipe(40, 0.21, TouchPhase::Started), 8);
+        // What is left is for the same swipe the same way.
+        assert_eq!(swipe(4, 0.2, TouchPhase::Started), 0);
+        assert_eq!(swipe(1, 0.3, TouchPhase::Moved), 1);
+        assert_eq!(swipe(4, 0.2, TouchPhase::Started), 0);
+        assert_eq!(swipe(1, 0.3, TouchPhase::Started), 0);
+        assert_eq!(swipe(1, -0.9, TouchPhase::Moved), 0);
+        assert_eq!(swipe(1, -0.2, TouchPhase::Moved), -1);
+    }
+
     #[gpui_kit::test]
     fn native_clipboard_shortcuts_leave_interrupt_to_the_terminal(cx: &mut TestAppContext) {
         let cx = &cx.app.borrow();
@@ -557,8 +630,8 @@ impl Render for Terminal {
                         cx.listener(|this, _, window, cx| this.focus.focus(window, cx)),
                     )
                     .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
-                        let y = f32::from(ev.delta.pixel_delta(px(this.line_height)).y);
-                        this.session.scroll((y / this.line_height).round() as i32);
+                        let rows = whole_rows(&mut this.scrolled, ev, this.line_height);
+                        this.session.scroll(rows);
                         cx.notify();
                         cx.stop_propagation();
                     }))

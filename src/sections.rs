@@ -21,7 +21,6 @@ struct HeadingIndex {
 pub(super) struct Sections {
     index: RefCell<Option<Rc<HeadingIndex>>>,
     source_line: Option<usize>,
-    preview_line: usize,
     rail: ScrollHandle,
     pub(super) outline: ScrollHandle,
     last_rail: Cell<Option<usize>>,
@@ -117,42 +116,9 @@ impl Sections {
                 cx.notify();
             }
         });
-        let view = cx.weak_entity();
-        doc.read(cx)
-            .preview
-            .read(cx)
-            .list_state()
-            .set_scroll_handler(move |_, window, cx| {
-                let view = view.clone();
-                // The list still holds its mutable layout borrow in the handler.
-                window.defer(cx, move |_, cx| {
-                    let _ = view.update(cx, |ws, cx| {
-                        let Some(tab) = ws.docs.iter_mut().find(|d| d.entity.entity_id() == id)
-                        else {
-                            return;
-                        };
-                        let d = tab.entity.read(cx);
-                        let list = d.preview.read(cx).list_state();
-                        let first = list.logical_scroll_top().item_ix;
-                        let rows = &d.preview_blocks.rows;
-                        let line = if list.is_scrolled_to_end() == Some(true) && first > 0 {
-                            rows.last()
-                        } else {
-                            rows.get(first)
-                        }
-                        .copied()
-                        .unwrap_or(1);
-                        if line != tab.sections.preview_line {
-                            tab.sections.preview_line = line;
-                            cx.notify();
-                        }
-                    });
-                });
-            });
         Self {
             index: Default::default(),
             source_line: None,
-            preview_line: 1,
             rail: ScrollHandle::new(),
             outline: ScrollHandle::new(),
             last_rail: Cell::new(None),
@@ -170,12 +136,6 @@ impl Sections {
                 self.outline.scroll_to_item(ix);
             }
         }
-    }
-
-    /// The list reports only the scrolling a person does. A command that
-    /// sends Preview to the top says so here, and the rail follows.
-    pub(super) fn preview_at_top(&mut self) {
-        self.preview_line = 1;
     }
 }
 
@@ -221,7 +181,7 @@ impl OpenDoc {
     fn line(&self, mode: ViewMode, cx: &App) -> usize {
         match mode {
             ViewMode::Live => self.live.as_ref().map_or(1, |v| v.read(cx).section_line()),
-            ViewMode::Preview => self.sections.preview_line,
+            ViewMode::Preview => self.entity.read(cx).preview_line(cx),
             ViewMode::Source | ViewMode::Split => self.sections.source_line.unwrap_or_else(|| {
                 self.entity.read(cx).editor.read(cx).cursor_position().line as usize + 1
             }),
@@ -486,14 +446,10 @@ impl Workspace {
                 }
             }
             ViewMode::Preview => {
-                tab.sections.preview_line = line;
-                if let Some(Origin::Preview(top)) = origin {
-                    doc.read(cx).preview.read(cx).list_state().scroll_to(top);
-                } else {
-                    doc.update(cx, |doc, cx| {
-                        doc.reveal_preview_line(line.saturating_sub(1), cx)
-                    });
-                }
+                doc.update(cx, |doc, cx| match origin {
+                    Some(Origin::Preview(top)) => doc.return_preview(line, top, cx),
+                    _ => doc.reveal_preview_line(line.saturating_sub(1), cx),
+                });
                 doc.read(cx).preview_focus.clone().focus(window, cx);
             }
             ViewMode::Source | ViewMode::Split => {
@@ -728,6 +684,7 @@ impl Workspace {
                 let focused = keyboard == Some(ix);
                 h_flex()
                     .id(("heading-tick", ix))
+                    .debug_selector(|| format!("mark-{ix}"))
                     .group("heading-tick")
                     .role(Role::ListBoxOption)
                     .aria_label(name)

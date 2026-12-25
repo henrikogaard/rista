@@ -537,7 +537,6 @@ fn main() {
             windows::open_new_window(vec![path], cx).detach();
         });
         cx.activate(true);
-        updater::start();
 
         cx.spawn(async move |cx| {
             answer_cli_requests(startup, cx).await;
@@ -559,34 +558,15 @@ fn main() {
                 }
             })
             .detach();
+            // A note that Rísta was started with is waiting already.
+            while let Ok(urls) = open_url_rx.try_recv() {
+                answer_urls(urls, cx).await;
+            }
+            // Sparkle asks its question once, in front of the windows there
+            // are then. Those that open after it would cover it.
+            updater::start();
             while let Ok(urls) = open_url_rx.recv().await {
-                for url in urls {
-                    let request = if url::Url::parse(&url)
-                        .ok()
-                        .filter(|url| url.scheme() == "file")
-                        .is_some()
-                    {
-                        cli::parse_file_url(&url).map(|path| cli::CliRequest {
-                            command: cli::Command::OpenPaths { paths: vec![path] },
-                            origin: cli::RequestOrigin::Legacy,
-                        })
-                    } else {
-                        cli::parse_url(&url)
-                    };
-                    match request {
-                        Ok(request) => {
-                            answer_cli_requests(vec![request], cx).await;
-                        }
-                        Err(error) => {
-                            cx.update(|cx| {
-                                windows::in_turn(cx, async move |cx| {
-                                    windows::show_cli_error(&error, cx).await
-                                })
-                            })
-                            .await;
-                        }
-                    }
-                }
+                answer_urls(urls, cx).await;
             }
         })
         .detach();
@@ -601,6 +581,37 @@ fn main() {
     #[cfg(any(target_os = "linux", windows))]
     if failed.get() {
         std::process::exit(1);
+    }
+}
+
+/// Open the files and do what the links ask for that macOS hands over.
+async fn answer_urls(urls: Vec<String>, cx: &mut AsyncApp) {
+    for url in urls {
+        let request = if url::Url::parse(&url)
+            .ok()
+            .filter(|url| url.scheme() == "file")
+            .is_some()
+        {
+            cli::parse_file_url(&url).map(|path| cli::CliRequest {
+                command: cli::Command::OpenPaths { paths: vec![path] },
+                origin: cli::RequestOrigin::Legacy,
+            })
+        } else {
+            cli::parse_url(&url)
+        };
+        match request {
+            Ok(request) => {
+                answer_cli_requests(vec![request], cx).await;
+            }
+            Err(error) => {
+                cx.update(|cx| {
+                    windows::in_turn(cx, async move |cx| {
+                        windows::show_cli_error(&error, cx).await
+                    })
+                })
+                .await;
+            }
+        }
     }
 }
 

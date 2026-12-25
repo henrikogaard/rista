@@ -287,6 +287,11 @@ fn walk(
         }
         mdast::Node::Yaml(_) | mdast::Node::Toml(_) => {
             if let Some(range) = node_range(node) {
+                // A fade on top of this one would leave nothing of the
+                // brackets of a link. They keep their colour.
+                out.retain(|mark| {
+                    mark.range.start >= range.end || mark.style.fade_out.is_none_or(|f| f == 0.)
+                });
                 mark(out, range, fade(BLOCK_FADE));
             }
         }
@@ -652,5 +657,30 @@ mod tests {
         assert!(
             marker_fade_for(&(18..20), Some(&line2)) < marker_fade_for(&(18..20), Some(&line0))
         );
+    }
+
+    #[test]
+    fn the_brackets_of_a_link_can_be_seen_in_the_properties_and_in_the_text() {
+        let text = "---\nup: \"[[Sound map]]\"\n---\nSee [[Sound map]] here.\n";
+        let theme =
+            gpui_kit::component::Theme::from(gpui_kit::component::ThemeColor::light().as_ref());
+        for caret in [None, Some(6), Some(text.len())] {
+            let marks = markdown_decorations_with_caret(text, &theme, caret);
+            for (at, bracket) in text.match_indices("[[").chain(text.match_indices("]]")) {
+                let over = || {
+                    let over = |r: &std::ops::Range<usize>| r.start <= at && at < r.end;
+                    marks.iter().filter(move |mark| over(&mark.range))
+                };
+                // As GPUI joins them, in whichever order they come.
+                let faded = over()
+                    .filter_map(|mark| mark.style.fade_out)
+                    .reduce(|a, b| (a * (1. + b)).max(b * (1. + a)));
+                assert!(
+                    faded.is_some_and(|faded| (0.3..0.9).contains(&faded)),
+                    "{bracket} at {at} with the caret at {caret:?}: {faded:?}"
+                );
+                assert!(over().any(|mark| mark.style.color == Some(theme.info)));
+            }
+        }
     }
 }

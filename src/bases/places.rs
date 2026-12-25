@@ -250,6 +250,7 @@ impl Places {
         let both = axis == ScrollbarAxis::Both;
         let area = div()
             .id("base-rows")
+            .debug_selector(|| "base-rows".into())
             .size_full()
             .flex()
             .track_scroll(&self.scroll)

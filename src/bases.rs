@@ -3190,15 +3190,7 @@ struct ViewDrag(usize);
 
 impl Render for KanbanDrag {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px_2()
-            .py_1()
-            .rounded(cx.theme().radius)
-            .bg(cx.theme().popover)
-            .border_1()
-            .border_color(cx.theme().border)
-            .text_label()
-            .child(self.label.clone())
+        crate::app::drag_label(&self.label, cx)
     }
 }
 
@@ -6091,10 +6083,14 @@ impl Render for BaseView {
         } else if calendar {
             rows = rows.child(self.render_calendar(&this, &computed, &visible, lang, cx));
         } else if kanban {
-            // Columns stretch to the board's full height (default
-            // `items` alignment, no items_start) so a card dropped
-            // anywhere under a column still lands on it.
-            let mut board = h_flex().gap_3().p_3().h_full();
+            // The board fills the page and its columns the board, so a card
+            // dropped anywhere under a column still lands on it.
+            let mut board = h_flex()
+                .items_stretch()
+                .flex_grow_1()
+                .flex_shrink_0()
+                .gap_3()
+                .p_3();
             for (gcol, (name, items)) in columns.into_iter().enumerate() {
                 let group = items.first().and_then(|row| row.cells.get(gix));
                 let held = computed
@@ -6111,10 +6107,10 @@ impl Render for BaseView {
                 let called = name.clone();
                 let mut col = v_flex()
                     .id(("kanban-col", gcol))
+                    .debug_selector(|| format!("column-{name}"))
                     .role(Role::Group)
                     .aria_label(format!("{name} · {}", items.len()))
                     .w(px(240.))
-                    .h_full()
                     .flex_none()
                     .gap_1()
                     .p_2()
@@ -6195,11 +6191,15 @@ impl Render for BaseView {
                         .rounded(theme.radius)
                         .cursor_pointer()
                         .on_drag(path.clone(), {
+                            let workspace = self.workspace.clone();
                             let label: SharedString = row_title(&computed, row).into();
                             move |_, _, _, cx| {
-                                cx.new(|_| KanbanDrag {
+                                let label = cx.new(|_| KanbanDrag {
                                     label: label.clone(),
-                                })
+                                });
+                                let drag = label.downgrade().into();
+                                let _ = workspace.update(cx, |ws, _| ws.drag_card(drag));
+                                label
                             }
                         })
                         .on_click(move |ev, window, cx| {

@@ -153,58 +153,52 @@ pub(super) fn path_item(path: &Path, root: Option<&Path>) -> CommandItem {
         .child(move |_, cx| {
             let snippet =
                 preview.get_or_init(|| (!is_dir).then(|| note_preview_snippet(&path)).flatten());
-            let theme = cx.theme();
-            v_flex()
-                .id("path-result")
-                .role(Role::Label)
-                .aria_value(match snippet {
-                    Some(text) => format!("{label} · {text}"),
-                    None => label.clone(),
-                })
-                .w_full()
-                .min_w_0()
-                .gap_0p5()
+            let muted = cx.theme().muted_foreground;
+            let said = match snippet {
+                Some(text) => format!("{label} · {text}"),
+                None => label.clone(),
+            };
+            let line = h_flex()
+                .child(Icon::new(icon).size_3p5().flex_shrink_0().text_color(muted))
+                .child(div().min_w_0().text_label().truncate().child(title.clone()))
                 .child(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            Icon::new(icon)
-                                .size_3p5()
-                                .flex_shrink_0()
-                                .text_color(theme.muted_foreground),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_label()
-                                .truncate()
-                                .child(title.clone()),
-                        )
-                        .when_some(folder.clone(), |row, folder| {
-                            row.child(
-                                div()
-                                    .max_w(relative(0.5))
-                                    .text_caption()
-                                    .truncate()
-                                    .text_color(theme.muted_foreground)
-                                    .child(folder),
-                            )
-                        }),
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_caption()
+                        .truncate()
+                        .text_color(muted)
+                        .children(snippet.clone()),
                 )
-                .when_some(snippet.clone(), |col, snippet| {
-                    col.child(
+                .when_some(folder.clone(), |row, folder| {
+                    row.child(
                         div()
-                            .pl(px(22.))
+                            .max_w(relative(0.5))
+                            .min_w_0()
                             .text_caption()
                             .truncate()
-                            .text_color(theme.muted_foreground)
-                            .child(snippet),
+                            .text_color(muted)
+                            .child(folder),
                     )
-                })
+                });
+            one_line("path-result", said, line)
         })
+}
+
+/// What a row of a picker shows. The list takes every row to be as high as
+/// one line of its text until the row is in sight, and one of another height
+/// moves the others and is measured again and again. So `line` lies over such
+/// a line and changes no height.
+pub(super) fn one_line(id: &'static str, said: String, line: Div) -> Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(|| format!("row:{said}"))
+        .role(Role::Label)
+        .aria_value(said)
+        .relative()
+        .w_full()
+        .child("\u{a0}")
+        .child(line.absolute().inset_0().items_center().gap_2())
 }
 
 /// A picker draws its own frame, so the dialog around it adds none.

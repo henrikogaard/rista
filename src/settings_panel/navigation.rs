@@ -865,18 +865,20 @@ impl SettingsView {
 /// Step from the edge of the page to its first control. A hosted page mounts
 /// a frame or two after it is asked for, and stepping past an empty page
 /// would wrap around to the categories. Hold the keyboard on the
-/// page until there is a control to give it to.
-fn enter_page(pane: FocusHandle, tries: u8, window: &mut Window, cx: &mut App) {
+/// page until there is a control to give it to. A row of choices is a stop
+/// from its second frame, so once something is `there`, step again after it.
+fn enter_page(pane: FocusHandle, tries: u8, there: bool, window: &mut Window, cx: &mut App) {
     pane.focus(window, cx);
     window.focus_next(cx);
-    if pane.contains_focused(window, cx) && !pane.is_focused(window) {
+    let found = pane.contains_focused(window, cx) && !pane.is_focused(window);
+    if found && (there || tries == 0) {
         return;
     }
     pane.focus(window, cx);
     if tries > 0 {
         window.on_next_frame(move |window, cx| {
             if pane.is_focused(window) {
-                enter_page(pane, tries - 1, window, cx);
+                enter_page(pane, tries - 1, found, window, cx);
             }
         });
         window.refresh();
@@ -910,7 +912,7 @@ impl Render for SettingsView {
                 if filter {
                     window.focus_next(cx);
                 } else {
-                    enter_page(pane, 3, window, cx);
+                    enter_page(pane, 4, false, window, cx);
                 }
             });
         }

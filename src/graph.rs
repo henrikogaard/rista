@@ -703,6 +703,7 @@ impl GraphView {
                     })
                     .trigger(
                         Button::new("graph-options-button")
+                            .debug_selector(|| "graph-options-button".into())
                             .ghost()
                             .xsmall()
                             .icon(assets::IconName::SlidersHorizontal)
@@ -776,8 +777,18 @@ impl GraphView {
                 .gap_3()
                 .items_center()
                 .justify_between()
-                .child(div().text_label().child(label))
-                .child(div().flex_none().child(control))
+                .child(
+                    div()
+                        .debug_selector(|| format!("text:{label}"))
+                        .text_label()
+                        .child(label.clone()),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| format!("control:{label}"))
+                        .flex_none()
+                        .child(control),
+                )
         };
         let heading = |label: String| {
             div()
@@ -841,7 +852,8 @@ impl GraphView {
             )
         };
         v_flex()
-            .w(px(232.))
+            .debug_selector(|| "graph-options".into())
+            .w(rems(232. / 13.))
             .gap_1()
             .child(line(colour_by, colors.into_any_element()))
             .when(self.local.is_some(), |options| {

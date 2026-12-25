@@ -1364,7 +1364,13 @@ impl CanvasView {
                 }
             });
         let focus = state.read(cx).focus_handle(cx);
-        let focus_subscription = cx.on_focus_out(&focus, window, |this, _, _, cx| {
+        let focus_subscription = cx.on_focus_out(&focus, window, |this, _, window, cx| {
+            // On Linux the menu of the text is drawn in the window, and has
+            // the keyboard while it is open.
+            let editing = this.editing.as_ref().map(|edit| edit.state.read(cx));
+            if editing.is_some_and(|text| text.has_selection_focus(window, cx)) {
+                return;
+            }
             this.editing = None;
             this.source_revision = None;
             this.sync_source(cx);
@@ -2922,12 +2928,20 @@ impl CanvasView {
                 .as_ref()
                 .filter(|editing| editing.node_id == id)
             {
-                card = card.child(
-                    Editor::new(&editing.state)
-                        .aria_label(self.language.text("Card text", "Korttekst"))
-                        .h_full()
-                        .appearance(false),
-                );
+                let (state, language) = (editing.state.clone(), self.language);
+                let editor = Editor::new(&editing.state)
+                    .aria_label(self.language.text("Card text", "Korttekst"))
+                    .context_menu(move |menu, _, cx| {
+                        crate::app::source_menu::text(menu, state.read(cx), language)
+                    })
+                    .h_full()
+                    .appearance(false);
+                // Its menu opens on the release, and the board's on the press.
+                let text = div()
+                    .size_full()
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .child(editor);
+                card = card.child(text);
             } else if let Some(state) = self.text_views.get(id) {
                 card = card.child(
                     TextView::new(state)
@@ -4121,7 +4135,7 @@ impl Render for CanvasView {
                                 - 90,
                         ));
                     }
-                    // A card being edited keeps the menu it had: its editor's.
+                    // Around the text of a card being edited is the board's menu.
                     let editing = this.editing.as_ref().map(|edit| &edit.node_id);
                     this.context_card = card.filter(|id| editing != Some(id));
                 }),

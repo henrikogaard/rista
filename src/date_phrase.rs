@@ -220,6 +220,13 @@ pub(crate) fn calendar_month(date: NaiveDate, language: Language) -> String {
     format!("{month} {}", date.year())
 }
 
+/// [`calendar_month`], and what to call it where there is less room.
+pub(crate) fn calendar_months(date: NaiveDate, language: Language) -> [String; 3] {
+    let whole = calendar_month(date, language);
+    let month: String = whole.chars().take(3).collect();
+    [whole, format!("{month} {}", date.year()), month]
+}
+
 fn month_name(date: NaiveDate, norwegian: bool) -> &'static str {
     const EN_MONTHS: [&str; 12] = [
         "January",
@@ -276,6 +283,14 @@ mod tests {
         assert_eq!(calendar_month(d(2026, 12, 1), Norwegian), "desember 2026");
         assert_eq!(calendar_month(d(2027, 1, 1), Norwegian), "januar 2027");
         assert_eq!(calendar_month(d(2026, 12, 1), English), "December 2026");
+        assert_eq!(
+            calendar_months(d(2026, 11, 1), Norwegian),
+            ["november 2026", "nov 2026", "nov"]
+        );
+        assert_eq!(
+            calendar_months(d(2026, 5, 1), English),
+            ["May 2026", "May 2026", "May"]
+        );
         assert_eq!(
             calendar_weekdays(Norwegian),
             ["Ma", "Ti", "On", "To", "Fr", "Lø", "Sø"]

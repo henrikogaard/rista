@@ -97,13 +97,12 @@ impl Workspace {
                             .label(label.clone())
                             .keywords([plugin.id.clone(), command.id.clone()])
                             .child(move |_, _| {
-                                div()
-                                    .id("plugin-command")
-                                    .role(Role::Label)
-                                    .aria_value(label.clone())
-                                    .flex_1()
-                                    .truncate()
-                                    .child(label.clone())
+                                let name = div().flex_1().min_w_0().truncate();
+                                discovery::one_line(
+                                    "plugin-command",
+                                    label.clone(),
+                                    h_flex().child(name.child(label.clone())),
+                                )
                             }),
                     );
                 }

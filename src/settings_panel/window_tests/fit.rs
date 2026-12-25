@@ -3,7 +3,7 @@ use super::keyboard::{focused, press};
 use super::*;
 use crate::settings::Language;
 use gpui_kit::component::ThemeMode;
-use gpui_kit::{point, Quad, ScaledPixels, ScrollDelta, ScrollEvent, SharedString, TextRun};
+use gpui_kit::{point, Quad, ScaledPixels, ScrollDelta, ScrollEvent, SharedString, Size, TextRun};
 
 const LANGUAGES: [Language; 2] = [Language::English, Language::Norwegian];
 const SMALLEST: (Pixels, Pixels) = (px(680.), px(440.));
@@ -922,5 +922,55 @@ fn the_theme_editor_shows_its_colours_and_its_hint(cx: &mut TestAppContext) {
                 }
             }
         }
+    }
+}
+
+#[gpui_kit::test]
+fn the_colours_to_choose_from_stand_in_whole_lines(cx: &mut TestAppContext) {
+    for font in [13., LARGEST] {
+        let (_folder, shown) = open(Language::English, font, cx);
+        let window = shown.0.window;
+        cx.simulate_window_resize(window, size(px(1200.), px(1000.)));
+        let page = Target::Setting(Setting::Themes);
+        shown.update(cx, |view, window, cx| view.navigate(Some(page), window, cx));
+        frames(window, cx);
+        press(window, "space", cx);
+        frames(window, cx);
+        // The colours are squares of one size. The one the pointer is at shows
+        // again below them, with a line around it.
+        let samples = |cx: &mut TestAppContext| {
+            let (scale, quads) = shown.quads(cx);
+            let side = font * 1.25 * scale;
+            let lined = |quad: &Quad| quad.border_widths.top.as_f32() > 0.;
+            let last = |at: &Quad| {
+                let same = |quad: &Quad| lined(quad) && quad.bounds == at.bounds;
+                quads.iter().any(same)
+            };
+            let mut lines = std::collections::BTreeMap::new();
+            for quad in &quads {
+                let Size { width, height } = quad.bounds.size;
+                let square = width == height && (width.as_f32() - side).abs() <= 1.;
+                if square && !last(quad) {
+                    let top = quad.bounds.origin.y.as_f32() as u32;
+                    let line: &mut std::collections::BTreeSet<_> = lines.entry(top).or_default();
+                    line.insert(quad.bounds.origin.x.as_f32() as u32);
+                }
+            }
+            lines
+                .into_values()
+                .map(|line| line.len())
+                .collect::<Vec<_>>()
+        };
+        assert!(samples(cx).is_empty());
+        let field = (shown.borders(cx).into_iter())
+            .map(|border| border.bounds)
+            .find(|field| (field.size.width - px(font * 8.7)).abs() < px(1.))
+            .expect("a colour has a field");
+        VisualTestContext::from_window(window, cx)
+            .simulate_click(field.center(), Default::default());
+        frames(window, cx);
+        let lines = samples(cx);
+        assert!(lines.len() > 9, "{lines:?}");
+        assert!(lines.iter().all(|&line| line == lines[1]), "{lines:?}");
     }
 }

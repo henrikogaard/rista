@@ -2,7 +2,7 @@
 use super::*;
 use crate::headless::press;
 use crate::settings::ViewMode;
-use gpui_kit::Focusable as _;
+use gpui_kit::{Focusable as _, ScrollDelta, ScrollEvent};
 
 /// A folder with `notes` and a database that shows them as `view` says.
 fn database(notes: &[(String, &str)], views: &str) -> (tempfile::TempDir, PathBuf) {
@@ -592,4 +592,172 @@ fn a_date_in_a_cell_is_refused_aloud_each_time(cx: &mut TestAppContext) {
     }
     let ark = std::fs::read_to_string(root.join("Ark.md")).unwrap();
     assert!(ark.contains("due: 2026-03-04\n"), "{ark}");
+}
+
+/// The first boat is in the first of `columns` with `more` others, and each
+/// other column has one.
+fn wide_board(columns: usize, more: usize, cx: &mut TestAppContext) -> (tempfile::TempDir, Open) {
+    let status: Vec<_> = (0..columns).map(|ix| format!("status: s{ix:02}")).collect();
+    let first = std::iter::repeat_n(&status[0], more);
+    let boats: Vec<_> = (status.iter().chain(first).enumerate())
+        .map(|(ix, status)| (format!("Boat {ix:03}"), status.as_str()))
+        .collect();
+    let (folder, root) = database(&boats, BOARD);
+    let open = open(&root, cx);
+    draw(&open, cx).simulate_resize(size(px(900.), px(600.)));
+    frames(&open, cx);
+    (folder, open)
+}
+
+#[gpui_kit::test]
+fn the_columns_of_a_board_fill_the_page(cx: &mut TestAppContext) {
+    let (_folder, root) = database(&boats(), BOARD);
+    let open = open(&root, cx);
+    for height in [420., 800.] {
+        draw(&open, cx).simulate_resize(size(px(900.), px(height)));
+        let mut drawn = draw(&open, cx);
+        let page = drawn.debug_bounds("base-rows").unwrap();
+        assert!(page.size.height > px(height / 2.), "{page:?}");
+        for column in ["column-active", "column-done"] {
+            let at = drawn.debug_bounds(column).unwrap();
+            let (above, below) = (at.top() - page.top(), page.bottom() - at.bottom());
+            assert!((above - below).abs() < px(1.), "{column}: {at:?} {page:?}");
+            assert!(px(0.) < above && above < px(20.), "{column}: {at:?}");
+        }
+    }
+    // One card is in this column, far above.
+    let mut drawn = draw(&open, cx);
+    let card = drawn.debug_bounds("card-Cog").unwrap().center();
+    let onto = drawn.debug_bounds("column-active").unwrap();
+    let foot = point(onto.center().x, onto.bottom() - px(20.));
+    drag(open.record.window, card, foot, cx);
+    let cog = std::fs::read_to_string(root.join("Cog.md")).unwrap();
+    assert!(cog.contains("status: active\n"), "{cog}");
+}
+
+#[gpui_kit::test]
+fn a_board_larger_than_the_page_scrolls_to_its_ends(cx: &mut TestAppContext) {
+    let (_folder, open) = wide_board(12, 40, cx);
+    let mut drawn = draw(&open, cx);
+    let page = drawn.debug_bounds("base-rows").unwrap();
+    let mut swipe = |by: Point<Pixels>| {
+        drawn.simulate_event(ScrollEvent {
+            position: page.center(),
+            delta: ScrollDelta::Pixels(by),
+            ..Default::default()
+        });
+        drawn.run_until_parked();
+        let names = ["column-s00", "column-s11", "card-Boat 051", "card-Boat 011"];
+        names.map(|name| drawn.debug_bounds(name).unwrap())
+    };
+    let [long, last, card, _] = swipe(point(px(0.), px(-9000.)));
+    assert!(long.top() < page.top(), "{long:?}");
+    assert!(last.left() > page.right(), "{last:?}");
+    for (what, at) in [("column", long), ("one card beside it", last)] {
+        let below = page.bottom() - at.bottom();
+        assert!(px(0.) < below && below < px(20.), "{what}: {at:?} {page:?}");
+    }
+    assert!(card.bottom() < page.bottom(), "{card:?}");
+    let [_, last, ..] = swipe(point(px(-9000.), px(0.)));
+    let beside = page.right() - last.right();
+    assert!(px(0.) < beside && beside < px(20.), "{last:?} {page:?}");
+    let [long, _, _, card] = swipe(point(px(0.), px(9000.)));
+    assert!(long.top() > page.top(), "{long:?}");
+    assert!(page.contains(&card.center()), "{card:?}");
+}
+
+/// The label of a drag that goes on, and then the drag ends where it is.
+fn label_in_hand(open: &Open, from: Point<Pixels>, cx: &mut TestAppContext) -> bool {
+    let mut drawn = VisualTestContext::from_window(open.record.window, cx);
+    drawn.simulate_mouse_down(from, MouseButton::Left, Default::default());
+    let to = from + point(px(12.), px(4.));
+    drawn.simulate_mouse_move(to, MouseButton::Left, Default::default());
+    drawn.run_until_parked();
+    let label = drawn.debug_bounds("drag-label");
+    drawn.simulate_mouse_up(from, MouseButton::Left, Default::default());
+    drawn.run_until_parked();
+    label.is_some()
+}
+
+#[gpui_kit::test]
+fn what_is_dragged_has_a_name_in_the_colour_of_its_ground(cx: &mut TestAppContext) {
+    let (_folder, root) = database(&boats(), BOARD);
+    let open = open(&root, cx);
+    for from in ["card-Cog", "tree-Cog", "base-view-0"] {
+        let from = draw(&open, cx).debug_bounds(from).expect(from).center();
+        assert!(label_in_hand(&open, from, cx), "{from:?}");
+    }
+    for dark in [true, false] {
+        cx.update(|cx| {
+            let mode = match dark {
+                true => gpui_kit::component::ThemeMode::Dark,
+                false => gpui_kit::component::ThemeMode::Light,
+            };
+            gpui_kit::component::Theme::change(mode, None, cx);
+            let text = crate::app::drag_label(&"Cog".into(), cx).text_style().color;
+            assert_eq!(text, Some(cx.theme().popover_foreground));
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn a_card_let_go_beside_the_columns_opens_nothing(cx: &mut TestAppContext) {
+    let (_folder, root) = database(&boats(), BOARD);
+    let open = open(&root, cx);
+    let shown = |cx: &mut TestAppContext| {
+        (open.workspace).read_with(cx, |ws, cx| (ws.docs.len(), ws.active_document_path(cx)))
+    };
+    let board = shown(cx);
+    let cog = root.join("Cog.md");
+    let before = std::fs::read_to_string(&cog).unwrap();
+    let mut at = |name: &'static str| draw(&open, cx).debug_bounds(name).expect(name);
+    let (card, tool, file) = (at("card-Cog"), at("base-search"), at("tree-Ark"));
+    let (first, second) = (at("column-active"), at("column-done"));
+    let beside = second.top_right() + point(px(60.), px(80.));
+    let between = point((first.right() + second.left()) / 2., first.center().y);
+    for to in [beside, between, tool.center()] {
+        drag(open.record.window, card.center(), to, cx);
+        frames(&open, cx);
+        assert_eq!(shown(cx), board, "{to:?}");
+        assert_eq!(std::fs::read_to_string(&cog).unwrap(), before, "{to:?}");
+    }
+    // A file from the list still opens there, and a card where it is clicked.
+    drag(open.record.window, file.center(), beside, cx);
+    assert_eq!(shown(cx).1, Some(root.join("Ark.md")));
+    open.update(cx, |ws, window, cx| {
+        ws.open_document(root.join("Fleet.base"), window, cx)
+    });
+    let card = draw(&open, cx).debug_bounds("card-Cog").unwrap().center();
+    drag(open.record.window, card, card, cx);
+    assert_eq!(shown(cx).1, Some(cog));
+}
+
+#[gpui_kit::test]
+fn a_card_opens_in_the_pane_beside_its_board(cx: &mut TestAppContext) {
+    let (_folder, root) = database(&boats(), BOARD);
+    start(&in_view(ViewMode::Preview), cx);
+    let open = Open::new(&root, cx);
+    let window = open.record.window;
+    open.update(cx, |ws, window, cx| {
+        ws.open_document_new_tab(root.join("Fleet.base"), window, cx)
+    });
+    cx.dispatch_action(window, crate::actions::SplitPaneRight);
+    frames(&open, cx);
+    let shown = |cx: &mut TestAppContext| {
+        (open.workspace).read_with(cx, |ws, cx| {
+            (ws.layout.focused(), ws.active_document_path(cx))
+        })
+    };
+    let (pane, board) = shown(cx);
+    let mut drawn = draw(&open, cx);
+    let page = drawn.debug_bounds("base-rows").unwrap();
+    let card = drawn.debug_bounds("card-Cog").unwrap().center();
+    let below = page.bottom_right() - point(px(20.), px(6.));
+    drag(window, card, below, cx);
+    assert_eq!(shown(cx), (pane, board));
+    let beside = point(page.left() - px(80.), page.center().y);
+    drag(window, card, beside, cx);
+    let (other, note) = shown(cx);
+    assert_eq!(note, Some(root.join("Cog.md")));
+    assert_ne!(other, pane);
 }

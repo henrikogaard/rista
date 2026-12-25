@@ -124,8 +124,8 @@ opt-level = 2
 # `gpui-kit` 1.1.0 with `set_line_break`, for Enter and paste in a note with
 # CRLF line endings, and with added cursors kept out of a CRLF pair. A language
 # can keep the next line's indentation out of Enter. Its text view leaves a
-# footnote where a plugin draws it, and reads properties only between two `---`
-# lines.
+# footnote where a plugin draws it, reads properties only between two `---`
+# lines, and covers inline code in every font.
 [patch.crates-io]
 gpui-base = { git = "https://github.com/henrikogaard/gpui-kit", rev = "01c75f3de4a1352786adf10d9cf5fb279d0e6b09" }
 # `markdown` 1.0.0 with wooorm/markdown-rs#267. Without it the parser panics on

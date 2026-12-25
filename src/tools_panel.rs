@@ -101,12 +101,12 @@ impl Workspace {
             })
             .collect();
         let place = context.as_deref().map(|path| {
-            root.as_deref()
-                .and_then(|root| path.strip_prefix(root).ok())
-                .filter(|rel| !rel.as_os_str().is_empty())
-                .unwrap_or(path)
-                .to_string_lossy()
-                .into_owned()
+            let place = crate::dialogs::shown_path(path, root.as_deref());
+            // The name of a group may not take a second line.
+            match place.char_indices().nth(48) {
+                Some((end, _)) => format!("{}…", &place[..end]),
+                None => place,
+            }
         });
         let tool_items: Vec<CommandItem> = tools
             .iter()
@@ -118,19 +118,13 @@ impl Workspace {
                     .label(name.clone())
                     .keywords([name.clone(), program.clone()])
                     .child(move |_, cx| {
-                        h_flex()
-                            .id("tool-result")
-                            .role(Role::Label)
-                            .aria_value(format!("{name} · {program}"))
-                            .w_full()
-                            .items_center()
-                            .gap_2()
+                        let line = h_flex()
                             .child(
                                 Icon::new(assets::IconName::Terminal)
                                     .size_4()
                                     .flex_shrink_0(),
                             )
-                            .child(div().flex_none().child(name.clone()))
+                            .child(div().min_w_0().truncate().child(name.clone()))
                             .child(
                                 div()
                                     .flex_1()
@@ -139,7 +133,8 @@ impl Workspace {
                                     .text_caption()
                                     .text_color(cx.theme().muted_foreground)
                                     .child(program.clone()),
-                            )
+                            );
+                        discovery::one_line("tool-result", format!("{name} · {program}"), line)
                     })
             })
             .collect();

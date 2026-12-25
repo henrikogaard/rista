@@ -315,3 +315,46 @@ fn a_shortcut_is_named_by_the_keys_it_shows(cx: &mut TestAppContext) {
     }
     assert!(bound > 20);
 }
+
+#[gpui_kit::test]
+fn a_page_that_is_chosen_has_the_keyboard_on_its_first_control(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Work");
+    for language in [Language::English, Language::Norwegian] {
+        for developer_tools in [false, true] {
+            let mut settings = Settings {
+                language,
+                ..Default::default()
+            };
+            settings.toolbar_layout.show_developer_tools = developer_tools;
+            start(&settings, cx);
+            let open = Open::new(&root, cx);
+            let shown = open.settings(None, cx);
+            let window = shown.0.window;
+            let on_page = |cx: &mut TestAppContext| {
+                shown.update(cx, |view, window, cx| {
+                    let pane = &view.nav.pane;
+                    pane.contains_focused(window, cx) && !pane.is_focused(window)
+                })
+            };
+            for page in shown.update(cx, |view, _, _| view.categories()) {
+                let name = format!("category:{}", page.label(language)).leak();
+                let mut drawn = VisualTestContext::from_window(window, cx);
+                let at = drawn.debug_bounds(name).unwrap().center();
+                drawn.simulate_click(at, Default::default());
+                frames(window, cx);
+                if page == Category::Shortcuts {
+                    // Its search is the first thing on it.
+                    assert!(shown.searching(cx) && on_page(cx), "{name}");
+                    continue;
+                }
+                assert!(on_page(cx), "{name}, developer tools {developer_tools}");
+                let first = focused(window, cx);
+                cx.simulate_keystrokes(window, "shift-tab");
+                assert!(!on_page(cx), "{name}, developer tools {developer_tools}");
+                cx.simulate_keystrokes(window, "tab");
+                assert_eq!(focused(window, cx), first, "{name}");
+            }
+            close(open.window, cx);
+        }
+    }
+}

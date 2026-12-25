@@ -23,12 +23,16 @@ mod caret;
 mod file_dialogs;
 #[path = "window_tests/line_ends.rs"]
 mod line_ends;
+#[path = "window_tests/lists.rs"]
+mod lists;
 #[path = "window_tests/lost_cells.rs"]
 mod lost_cells;
 #[path = "window_tests/notes.rs"]
 mod notes;
 #[path = "window_tests/pictures.rs"]
 mod pictures;
+#[path = "window_tests/rail.rs"]
+mod rail;
 #[path = "window_tests/reach.rs"]
 mod reach;
 #[path = "window_tests/speech.rs"]
@@ -499,6 +503,28 @@ impl Board {
         self.card(card, cx).origin + point(px(20.), px(18.))
     }
 
+    /// A double click opens the first card, with the keyboard in its text.
+    fn edit(&self, cx: &mut TestAppContext) {
+        let position = self.word(0, cx);
+        let mut drawn = VisualTestContext::from_window(self.record.window, cx);
+        // Only a window in front tells that the keyboard has left the card.
+        drawn.update(|window, _| window.activate_window());
+        drawn.run_until_parked();
+        for click_count in 1..=2 {
+            drawn.simulate_event(MouseDownEvent {
+                position,
+                click_count,
+                ..Default::default()
+            });
+            drawn.simulate_event(MouseUpEvent {
+                position,
+                click_count,
+                ..Default::default()
+            });
+        }
+        drawn.run_until_parked();
+    }
+
     fn saved(&self, cx: &TestAppContext) -> serde_json::Value {
         let text = self
             .doc
@@ -520,6 +546,71 @@ impl Board {
                 && gpui_kit::base::TextSelection::selected_text(window, cx).is_empty()
         })
         .unwrap()
+    }
+}
+
+#[gpui_kit::test]
+fn a_right_click_in_the_text_of_a_card_is_not_for_the_board(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Text.\n");
+    start(&Settings::default(), cx);
+    let board = Board::new(&root, "Board.canvas", &["Old", "Other"], cx);
+    let window = board.record.window;
+    board.edit(cx);
+    let (card, other) = (board.card(0, cx), board.card(1, cx));
+    let reader = ScreenReader::start(window, cx);
+    let shown = |role: Role, name: &str, cx: &mut TestAppContext| {
+        let mut nodes = reader.nodes(cx);
+        nodes.retain(|node| node.is(role) && node.name == name);
+        nodes.len()
+    };
+    let right_click = |at: Point<Pixels>, cx: &mut TestAppContext| {
+        let mut drawn = VisualTestContext::from_window(window, cx);
+        drawn.simulate_mouse_down(at, MouseButton::Right, Default::default());
+        drawn.run_until_parked();
+        drawn.simulate_mouse_up(at, MouseButton::Right, Default::default());
+        drawn.run_until_parked();
+    };
+    // On a word, below the text, and near the corner of the card.
+    for (x, y) in [(20., 18.), (150., 60.), (280., 100.)] {
+        right_click(card.origin + point(px(x), px(y)), cx);
+        reader.redraw(cx);
+        assert_eq!(shown(Role::Menu, "Canvas", cx), 0, "at {x}, {y}");
+        let text = shown(Role::MultilineTextInput, "Card text", cx);
+        assert_eq!(text, 1, "at {x}, {y}");
+    }
+    right_click(other.center(), cx);
+    assert_eq!(shown(Role::Menu, "Card", cx), 1);
+    right_click(card.bottom_left() + point(px(20.), px(80.)), cx);
+    assert_eq!(shown(Role::Menu, "Canvas", cx), 1);
+}
+
+/// On Linux the menu of a text is drawn in the window, and has the keyboard.
+#[gpui_kit::test]
+fn a_card_stays_open_under_the_menu_of_its_text(cx: &mut TestAppContext) {
+    use gpui_kit::component::input::AnyInputState;
+    let (_folder, root) = vault("Text.\n");
+    start(&Settings::default(), cx);
+    let board = Board::new(&root, "Board.canvas", &["Old"], cx);
+    let window = board.record.window;
+    let menu = board
+        .workspace
+        .read_with(cx, |ws, _| ws.focus_handle.clone());
+    let reader = ScreenReader::start(window, cx);
+    for of_the_text in [true, false] {
+        board.edit(cx);
+        cx.update_window(window, |_, window, cx| {
+            let Some(AnyInputState::Editor(text)) = window.focused_input(cx) else {
+                panic!("no card is open");
+            };
+            let popup = of_the_text.then(|| menu.clone());
+            text.update(cx, |text, cx| text.set_selection_focus(popup, cx));
+            menu.focus(window, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        reader.redraw(cx);
+        let texts = reader.all(Role::MultilineTextInput, "Card text", cx);
+        assert_eq!(texts.len(), usize::from(of_the_text));
     }
 }
 

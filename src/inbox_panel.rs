@@ -57,6 +57,7 @@ impl Workspace {
             "Lagres som et nytt notat i innboksen. Shift+Enter gir ny linje.",
         );
         let view = cx.entity();
+        let opener = window.focused(cx).map(|focus| focus.downgrade());
         let confirm: DialogConfirm = Rc::new({
             let input = input.clone();
             move |_, window, cx| {
@@ -64,7 +65,7 @@ impl Workspace {
                 let saved = !text.trim().is_empty()
                     && view.update(cx, |this, cx| this.capture_to_inbox(&text, cx));
                 if saved {
-                    view.update(cx, |this, cx| this.refocus(window, cx));
+                    view.update(cx, |this, cx| this.give_back(opener.as_ref(), window, cx));
                 } else {
                     input.update(cx, |input, cx| input.focus(window, cx));
                 }

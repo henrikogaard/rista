@@ -2518,8 +2518,12 @@ impl LiveView {
             cx.theme().mono_font_family.clone(),
             typography,
         );
+        let state = self.block_editor.clone();
         let editor = Editor::new(&self.block_editor)
             .aria_label(language.text("Live editor", "Direkteredigering"))
+            .context_menu(move |menu, _, cx| {
+                crate::app::source_menu::text(menu, state.read(cx), language)
+            })
             .appearance(false)
             .bordered(false)
             .h_full()

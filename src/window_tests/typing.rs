@@ -3,10 +3,7 @@ use super::{draw, frames, in_view, live, start, undo, vault, Board, Open, Worksp
 use crate::completion_menu::{key, Key};
 use crate::settings::{Settings, ViewMode};
 use gpui_kit::component::input::{EditorState, Redo};
-use gpui_kit::{
-    px, App, AppContext, Entity, EntityInputHandler, MouseDownEvent, MouseUpEvent, PlatformInput,
-    TestAppContext,
-};
+use gpui_kit::{px, App, Entity, EntityInputHandler, TestAppContext};
 
 /// Every way to type in a note, and whether Vim is on.
 const VIEWS: [(ViewMode, bool); 4] = [
@@ -343,25 +340,7 @@ fn a_card_on_a_canvas_gets_what_is_typed(cx: &mut TestAppContext) {
     start(&Settings::default(), cx);
     let board = Board::new(&root, "Board.canvas", &["Old"], cx);
     let window = board.record.window;
-    let at = board.word(0, cx);
-    cx.update_window(window, |_, window, cx| {
-        for click_count in 1..=2 {
-            let press = MouseDownEvent {
-                position: at,
-                click_count,
-                ..Default::default()
-            };
-            window.dispatch_event(PlatformInput::MouseDown(press), cx);
-            let release = MouseUpEvent {
-                position: at,
-                click_count,
-                ..Default::default()
-            };
-            window.dispatch_event(PlatformInput::MouseUp(release), cx);
-        }
-    })
-    .unwrap();
-    cx.run_until_parked();
+    board.edit(cx);
     let write = |text: &str, cx: &mut TestAppContext| {
         cx.simulate_keystrokes(window, "secondary-a backspace");
         cx.simulate_input(window, text);

@@ -688,7 +688,7 @@ impl Agenda {
 }
 
 impl Render for Agenda {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         const PAGE: usize = 50;
         if let Some(workspace) = self.workspace.upgrade() {
             self.language = workspace.read(cx).settings.language;
@@ -867,6 +867,14 @@ impl Render for Agenda {
             0 => String::new(),
             count => format!("{count} {}", lang.text("open", "åpne")),
         };
+        // Wider when larger text needs it for the hint, and no wider: it has the
+        // choices beside it.
+        let hint = search_label(lang);
+        let run = window.text_style().to_run(hint.len());
+        let rem = window.rem_size();
+        let line = (window.text_system()).shape_line(hint.into(), rem * 0.875, &[run], None);
+        // A border and 10 px at both ends, the icon and a gap.
+        let field = px(280.).max(line.width + rem * 1.375 + px(22.));
         let column = ui
             .list_column()
             .child(ui.page_title(
@@ -910,17 +918,21 @@ impl Render for Agenda {
                     ))
                     .child(div().flex_1())
                     .child(
-                        div().w(px(280.)).max_w_full().child(
-                            Input::new(&self.query)
-                                .small()
-                                .cleanable(true)
-                                .prefix(
-                                    Icon::new(assets::IconName::Search)
-                                        .size_3p5()
-                                        .text_color(muted),
-                                )
-                                .aria_label(search_label(lang)),
-                        ),
+                        div()
+                            .debug_selector(|| "agenda-search".into())
+                            .w(field)
+                            .max_w_full()
+                            .child(
+                                Input::new(&self.query)
+                                    .small()
+                                    .cleanable(true)
+                                    .prefix(
+                                        Icon::new(assets::IconName::Search)
+                                            .size_3p5()
+                                            .text_color(muted),
+                                    )
+                                    .aria_label(hint),
+                            ),
                     ),
             )
             .when(total > 0, |column| column.child(rows))

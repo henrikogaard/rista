@@ -79,6 +79,191 @@ fn the_hint_in_the_search_of_a_database_shows_whole_in_larger_text(cx: &mut Test
     }
 }
 
+const LANGUAGES: [Language; 2] = [Language::English, Language::Norwegian];
+
+/// The app with this language and size of text, in a window `width` wide.
+fn sized(
+    root: &Path,
+    language: Language,
+    ui_font_size: f32,
+    width: f32,
+    cx: &mut TestAppContext,
+) -> Open {
+    let settings = Settings {
+        language,
+        ui_font_size,
+        ..Default::default()
+    };
+    start(&settings, cx);
+    let open = Open::new(root, cx);
+    draw(&open, cx).simulate_resize(size(px(width), px(900.)));
+    draw(&open, cx);
+    open
+}
+
+#[gpui_kit::test]
+fn the_month_leaves_room_for_the_buttons_beside_it(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Text.\n");
+    let buttons = [
+        "cal-nav-0",
+        "cal-nav-2",
+        "cal-reset-month",
+        "cal-open-today",
+    ];
+    // The last number is how short the name may be: whole, `nov 2020` or `nov`.
+    // The sidebar is as narrow as it gets in a window of 900.
+    for (text, width, short) in [
+        (13., 1200., 0),
+        (13., 900., 1),
+        (16., 1200., 1),
+        (16., 900., 2),
+    ] {
+        for language in LANGUAGES {
+            let open = sized(&root, language, text, width, cx);
+            for month in 1..=12 {
+                open.update(cx, |ws, _, cx| {
+                    ws.cal_month = (2020, month);
+                    cx.notify();
+                });
+                let first = chrono::NaiveDate::from_ymd_opt(2020, month, 1).unwrap();
+                let names = crate::date_phrase::calendar_months(first, language);
+                let at = format!("{} at {text} in {width}", names[0]);
+                let mut drawn = draw(&open, cx);
+                let pane = drawn.debug_bounds("calendar").unwrap();
+                let mut left = drawn.debug_bounds("cal-toggle").unwrap().right();
+                for button in buttons {
+                    let bounds = drawn.debug_bounds(button).unwrap();
+                    assert!(bounds.left() >= left, "{button}, {at}: {bounds:?}");
+                    assert!(bounds.right() < pane.right(), "{button}, {at}: {bounds:?}");
+                    left = bounds.right();
+                }
+                let (name, bounds) = (names[..=short].iter())
+                    .find_map(|name| {
+                        let bounds = drawn.debug_bounds(format!("month-{name}").leak())?;
+                        Some((name, bounds))
+                    })
+                    .expect(&at);
+                let whole = drawn.update(|window, _| {
+                    let run = window.text_style().to_run(name.len());
+                    let line = window.text_system().shape_line(
+                        name.into(),
+                        window.rem_size() - px(1.),
+                        &[run],
+                        None,
+                    );
+                    line.width
+                });
+                assert!(bounds.size.width >= whole, "{at}: {bounds:?}, {whole}");
+            }
+            close(open.record.window, cx);
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn the_button_for_the_note_of_today_works_from_another_month(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Text.\n");
+    let open = sized(&root, Language::Norwegian, 13., 900., cx);
+    let window = open.record.window;
+    let click = |name: &'static str, cx: &mut TestAppContext| {
+        let mut drawn = draw(&open, cx);
+        let button = drawn.debug_bounds(name).expect(name).center();
+        drawn.simulate_click(button, Default::default());
+        draw(&open, cx);
+    };
+    click("cal-nav-0", cx);
+    // The ring of the keyboard takes no room from the name.
+    let toggle = draw(&open, cx).debug_bounds("cal-toggle");
+    let reader = ScreenReader::start(window, cx);
+    for _ in 0..80 {
+        press(window, "tab", cx);
+        if reader.focus(cx).name.starts_with("Kalender") {
+            break;
+        }
+    }
+    // Windows reads whether it is folded by itself.
+    let name = match cfg!(windows) {
+        true => "Kalender",
+        false => "Kalender · utvidet",
+    };
+    assert_eq!(reader.focus(cx).name, name);
+    assert_eq!(draw(&open, cx).debug_bounds("cal-toggle"), toggle);
+    click("cal-open-today", cx);
+    open.workspace.read_with(cx, |ws, cx| {
+        let today = chrono::Local::now().date_naive();
+        let note = ws.period_path(crate::settings::Period::Day, today, cx);
+        assert!(note.is_some());
+        assert_eq!(ws.active_document_path(cx), note);
+    });
+}
+
+#[gpui_kit::test]
+fn the_choices_of_the_graph_stay_in_their_panel(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Text.\n");
+    for text in [13., 16., 20.] {
+        for language in LANGUAGES {
+            let open = sized(&root, language, text, 1100., cx);
+            open.update(cx, |_, window, cx| {
+                window.dispatch_action(Box::new(crate::actions::OpenGraph), cx)
+            });
+            let mut drawn = draw(&open, cx);
+            let button = drawn.debug_bounds("graph-options-button").unwrap();
+            drawn.simulate_click(button.center(), Default::default());
+            let mut drawn = draw(&open, cx);
+            let panel = drawn.debug_bounds("graph-options").unwrap();
+            for (en, nb) in [
+                ("Colour by", "Farge etter"),
+                ("Notes without links", "Notater uten lenker"),
+                ("Notes not written yet", "Notater som ikke er skrevet"),
+                ("Images", "Bilder"),
+            ] {
+                let label = language.text(en, nb);
+                let at = format!("{label} at {text}");
+                let mut bounds = |part| drawn.debug_bounds(format!("{part}:{label}").leak());
+                let (name, control) = (bounds("text").unwrap(), bounds("control").unwrap());
+                assert!(name.right() <= control.left(), "{at}: {name:?} {control:?}");
+                // The letters of a test are wider than those of the app.
+                let end = panel.right() + px(2.);
+                assert!(control.right() <= end, "{at}: {control:?} {panel:?}");
+            }
+            close(open.record.window, cx);
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn the_filter_of_the_tasks_has_room_for_its_hint_in_larger_text(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("- [ ] Rope\n");
+    for (language, hint) in [
+        (Language::English, "Filter by task, note or priority…"),
+        (
+            Language::Norwegian,
+            "Filtrer etter oppgave, notat eller prioritet…",
+        ),
+    ] {
+        for text in [13., 16.] {
+            let open = sized(&root, language, text, 1200., cx);
+            open.update(cx, |ws, window, cx| ws.show_agenda(window, cx));
+            let mut drawn = draw(&open, cx);
+            let field = drawn.debug_bounds("agenda-search").unwrap().size.width;
+            let hint = drawn.update(|window, _| {
+                let run = window.text_style().to_run(hint.len());
+                let size = window.rem_size() * 0.875;
+                let line = (window.text_system()).shape_line(hint.into(), size, &[run], None);
+                line.width
+            });
+            // A border and 10 px at both ends, the icon and a gap.
+            let needs = hint + px(22. + 1.375 * text);
+            assert!(field > needs - px(1.), "{field} for {needs} at {text}");
+            // It keeps its place beside the choices when it has the room.
+            if needs <= px(280.) {
+                assert_eq!(field, px(280.), "{language:?} at {text}");
+            }
+            close(open.record.window, cx);
+        }
+    }
+}
+
 /// Another program gives the vault a card that stays.
 fn problem(open: &Open, cx: &mut TestAppContext) {
     open.update(cx, |ws, _, cx| ws.note_problem("Could not open it.", cx));
@@ -461,4 +646,77 @@ fn a_menu_of_suggestions_has_the_arrows_before_the_next_block(cx: &mut TestAppCo
         "{before:?} {:?}",
         open.text(cx)
     );
+}
+
+#[gpui_kit::test]
+fn the_keyboard_is_back_on_what_asked_once_it_is_answered(cx: &mut TestAppContext) {
+    for mode in [ViewMode::Live, ViewMode::Preview] {
+        let (_folder, root) = vault("---\nstatus: a\n---\nText.\n");
+        start(&in_view(mode), cx);
+        let open = Open::new(&root, cx);
+        let window = open.record.window;
+        open.update(cx, |ws, window, cx| ws.show_properties(window, cx));
+        let has_it = |cx: &mut TestAppContext| ScreenReader::start(window, cx).focus(cx).name;
+        for (name, answers) in [("status", &["b"][..]), ("Add property", &["size", "4"])] {
+            for _ in 0..90 {
+                if has_it(cx) == name {
+                    break;
+                }
+                keys(&open, "tab", cx);
+            }
+            press(window, "enter", cx);
+            frames(&open, cx);
+            for (ix, answer) in answers.iter().enumerate() {
+                if ix > 0 {
+                    keys(&open, "tab", cx);
+                }
+                cx.simulate_keystrokes(window, "secondary-a");
+                cx.simulate_input(window, answer);
+            }
+            press(window, "enter", cx);
+            draw(&open, cx);
+            frames(&open, cx);
+            assert_eq!(has_it(cx), name, "{mode:?}");
+        }
+        // The same from where one was as a thought came.
+        cx.dispatch_action(window, crate::actions::QuickCapture);
+        frames(&open, cx);
+        cx.simulate_input(window, "A thought");
+        press(window, "enter", cx);
+        draw(&open, cx);
+        frames(&open, cx);
+        assert_eq!(std::fs::read_dir(root.join("Inbox")).unwrap().count(), 1);
+        assert_eq!(has_it(cx), "Add property", "{mode:?}");
+        let written = "---\nstatus: b\nsize: 4\n---\nText.\n";
+        assert_eq!(open.text(cx), written, "{mode:?}");
+        close(window, cx);
+    }
+}
+
+#[gpui_kit::test]
+fn a_new_name_from_the_title_leaves_the_keyboard_there(cx: &mut TestAppContext) {
+    for mode in [ViewMode::Live, ViewMode::Source, ViewMode::Preview] {
+        let (_folder, root) = vault("Text.\n");
+        start(&in_view(mode), cx);
+        let open = Open::new(&root, cx);
+        let window = open.record.window;
+        for (old, new) in [("Note", "Boat"), ("Boat", "Trip/Ship")] {
+            let mut drawn = draw(&open, cx);
+            let title = drawn.debug_bounds("crumb-name").unwrap().center();
+            drawn.simulate_click(title, Default::default());
+            frames(&open, cx);
+            cx.simulate_keystrokes(window, "secondary-a");
+            cx.simulate_input(window, new);
+            press(window, "enter", cx);
+            draw(&open, cx);
+            frames(&open, cx);
+            assert!(!root.join(format!("{old}.md")).exists());
+            let focus = ScreenReader::start(window, cx).focus(cx);
+            let name = new.rsplit('/').next().unwrap();
+            assert_eq!(focus.name, format!("Rename {name}"), "{mode:?}");
+            press(window, "tab", cx);
+            assert_eq!(open.text(cx), "Text.\n", "{mode:?}");
+        }
+        close(window, cx);
+    }
 }

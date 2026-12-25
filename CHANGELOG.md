@@ -29,6 +29,14 @@
 - A long name in a menu ends with dots, a long menu opens at the chosen row, and long tooltips take more lines.
 - In a theme of your own, the colour in `selection.background` is used at full strength. Give it some transparency if selected text gets hard to read.
 - Fixed on Linux: in a low Settings window with large text, and in the smallest one also at the normal size, the buttons at the bottom of the theme editor were cut off or out of sight. Now the list of colours gets shorter.
+- Fixed on Mac: the question about checking for updates automatically opened behind Rísta's own window, so it was easy to miss. **Check for Updates…** in the menu always worked.
+- In the lists for notes and commands, the first line of a note stands beside its name, so more notes fit.
+- Fixed: a card let go beside the columns of a board opened its note. It opens only when you let it go in another pane.
+- Fixed: the label that follows the pointer while you drag had dark text on a dark ground.
+- Fixed: a right-click in the text of a canvas card opened the board's menu. It has **Cut**, **Copy**, **Paste** and **Select all**, and so has Live, where the menu had two rows for program code.
+- Fixed: in Source, the `]]` of a link in the properties was invisible on the lines you are not in.
+- Fixed: in a narrow sidebar, the calendar's button for today's note fell outside the panel. The name of the month is shortened instead.
+- Fixed: in larger text, the choices for the graph's colours stuck out of their panel, and the hint in the filter on the Tasks page was cut off in Norwegian.
 - When Rísta can't save before you quit, close the window, or switch or close the vault, the message names what is not saved. It stays until all of it is saved.
 - Fixed: when the vault's folder was missing at start, Rísta said that the file of a saved tab was missing. It names the folder and says what to do. The tabs come back when the folder does, however many starts that takes. Before, they were let go after ten. They also come along when you open the folder in its new place. If another vault is opened instead, Rísta says that the tabs are closed.
 - **Compare changes**, **Page history** and the agent's changes show only the lines that differ. Before, every line between two changes was shown as removed and added. With more than about 2,800 removed and added lines, everything from the first change to the last is still shown.
