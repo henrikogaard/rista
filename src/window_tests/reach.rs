@@ -1017,9 +1017,9 @@ fn the_keyboard_stays_on_what_folds(cx: &mut TestAppContext) {
     }
     // An open block closes, and the page has the keyboard.
     click("live-block-1", cx);
-    assert!(!reader.focus(cx).is(Role::Document));
+    assert!(!reader.focus(cx).is(Role::Group));
     click("fold-1", cx);
-    assert!(reader.focus(cx).is(Role::Document));
+    assert!(reader.focus(cx).is(Role::Group));
 }
 
 #[gpui_kit::test]
