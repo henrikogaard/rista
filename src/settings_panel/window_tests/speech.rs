@@ -1,6 +1,6 @@
 //! What a screen reader is given in Settings.
 use super::*;
-use crate::headless::ScreenReader;
+use crate::headless::{press, ScreenReader};
 use crate::settings::Language;
 use gpui_kit::Role;
 
@@ -190,6 +190,105 @@ fn the_arrows_are_followed_in_the_search_of_settings(cx: &mut TestAppContext) {
     at_field(cx);
     cx.simulate_keystrokes(window, "down");
     at_chosen(Role::Tab, &reader, cx);
+    // The results go before the page that is opened takes the keyboard.
+    cx.simulate_input(window, "s");
+    cx.simulate_keystrokes(window, "down enter");
+    at_field(cx);
+    frames(window, cx);
+    assert!(!shown.searching(cx));
+}
+
+/// Another window may take away what the results are about.
+#[gpui_kit::test]
+fn fewer_results_leave_the_field_the_place_of_the_keyboard(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Work");
+    let mut settings = Settings::default();
+    settings.toolbar_layout.show_developer_tools = true;
+    start(&settings, cx);
+    let shown = Open::new(&root, cx).settings(None, cx);
+    let window = shown.0.window;
+    let reader = ScreenReader::start(window, cx);
+    cx.simulate_input(window, "terminal");
+    let hits = |cx: &mut TestAppContext| shown.update(cx, |view, _, _| view.nav.results.len());
+    let before = hits(cx);
+    cx.simulate_keystrokes(window, "up");
+    at_chosen(Role::Button, &reader, cx);
+    shown.set(cx, |s| s.toolbar_layout.show_developer_tools = false);
+    assert!(hits(cx) < before);
+    assert!(shown.searching(cx));
+    let place = reader.focus(cx);
+    assert!(place.is(Role::TextInput), "{place:?}");
+}
+
+#[gpui_kit::test]
+fn the_arrows_are_followed_in_the_theme_gallery(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Work");
+    start(&Settings::default(), cx);
+    // More themes than there is room for.
+    let themes = crate::settings::config_dir().join("theme-gallery");
+    std::fs::create_dir_all(&themes).unwrap();
+    let theme = include_str!("../../../docs/fixtures/theme-gallery/tidepool-v2.json");
+    for ix in 10..30 {
+        let theme = theme
+            .replace("tidepool", &format!("zebra-{ix}"))
+            .replace("Tidepool", &format!("Zebra {ix}"));
+        std::fs::write(themes.join(format!("{ix}.json")), theme).unwrap();
+    }
+    let gallery = Some(Target::Setting(Setting::Gallery));
+    let shown = Open::new(&root, cx).settings(gallery, cx);
+    let window = shown.0.window;
+    frames(window, cx);
+    let reader = ScreenReader::start(window, cx);
+    let at_field = |cx: &mut TestAppContext| {
+        let place = reader.focus(cx);
+        assert!(place.is(Role::TextInput), "{place:?}");
+        assert_eq!(place.name, "Search themes");
+    };
+    while reader.focus(cx).name != "Search themes" {
+        cx.simulate_keystrokes(window, "tab");
+    }
+    let walk = |key: &str, steps: usize, cx: &mut TestAppContext| {
+        let mut names = Vec::new();
+        for _ in 0..steps {
+            cx.simulate_keystrokes(window, key);
+            names.push(at_chosen(Role::Button, &reader, cx));
+        }
+        names.dedup();
+        names
+    };
+    // It stops at both ends.
+    walk("up", 30, cx);
+    let down = walk("down", 30, cx);
+    assert!(down.last().unwrap().starts_with("Zebra 29"), "{down:?}");
+    assert_eq!(down.len(), 22);
+    let up = walk("up", 30, cx);
+    assert!(up.iter().rev().skip(1).eq(&down[..21]), "{up:?}");
+    // The palette is tried on, also the next one.
+    press(window, "enter", cx);
+    at_chosen(Role::Button, &reader, cx);
+    walk("down", 2, cx);
+    for (key, typed) in [("home", ""), ("", "zebra"), ("", "qxz")] {
+        walk("down", 1, cx);
+        cx.simulate_keystrokes(window, key);
+        cx.simulate_input(window, typed);
+        at_field(cx);
+    }
+    // Nothing is found.
+    cx.simulate_keystrokes(window, "down up");
+    at_field(cx);
+    cx.simulate_keystrokes(window, "secondary-a backspace");
+    at_field(cx);
+    // A filter leaves other cards, and the arrows go on among them.
+    walk("down", 5, cx);
+    while reader.focus(cx).name != "Appearance · Night" {
+        cx.simulate_keystrokes(window, "tab");
+    }
+    cx.simulate_keystrokes(window, "enter");
+    while reader.focus(cx).name != "Search themes" {
+        cx.simulate_keystrokes(window, "shift-tab");
+    }
+    at_field(cx);
+    walk("down", 1, cx);
 }
 
 #[gpui_kit::test]

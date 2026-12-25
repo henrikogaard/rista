@@ -51,6 +51,12 @@ impl Navigation {
             pane,
         }
     }
+
+    /// The row the arrows came to may go with what is listed.
+    fn leave_row(&self, cx: &mut App) {
+        self.search
+            .update(cx, |field, cx| field.clear_active_row(cx));
+    }
 }
 
 fn category_icon(category: Category) -> IconName {
@@ -280,6 +286,7 @@ impl SettingsView {
             self.hosted.clear();
         }
         self.nav.page = page;
+        self.nav.leave_row(cx);
         self.nav.focus_control = enter && page.is_some() && !self.filtering_shortcuts();
         self.nav.scroll.set_offset(Point::default());
         if page.is_none() {
@@ -312,6 +319,7 @@ impl SettingsView {
 
     pub(super) fn refresh_results(&mut self, cx: &mut Context<Self>) {
         self.nav.selected = 0;
+        self.nav.leave_row(cx);
         self.nav.results_scroll.set_offset(Point::default());
         self.update_results(cx);
     }

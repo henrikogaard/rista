@@ -3,7 +3,9 @@
 //! save cannot accidentally persist the preview.
 use super::store::{Failure, Gallery};
 use super::{browse, change, pair, theme, Change, Item, Language, Style, BASES, MODES};
-use crate::accessibility::{ActionExt, KeyboardScroll, KeyboardStopExt as _, Settled};
+use crate::accessibility::{
+    arrows_came_to, ActionExt, KeyboardScroll, KeyboardStopExt as _, Settled,
+};
 use crate::app::Workspace;
 use crate::settings::{config_dir, Appearance};
 use crate::workspace_design::Metrics;
@@ -595,7 +597,7 @@ impl Render for Browser {
                     div()
                         .flex_1()
                         .min_w(px(200.))
-                        .capture_key_down(cx.listener(|view, e: &KeyDownEvent, _, cx| {
+                        .capture_key_down(cx.listener(|view, e: &KeyDownEvent, window, cx| {
                             let next = match e.keystroke.key.as_str() {
                                 "up" => view.selected.saturating_sub(1),
                                 "down" => {
@@ -604,6 +606,11 @@ impl Render for Browser {
                                 _ => return,
                             };
                             view.select(next, cx);
+                            if view.current().is_some() {
+                                let card = ["gallery-list".into(), ("gallery-card", next).into()];
+                                let around = ElementId::View(cx.entity_id());
+                                arrows_came_to(around, card, window, cx);
+                            }
                             cx.stop_propagation();
                         }))
                         .child(search),
