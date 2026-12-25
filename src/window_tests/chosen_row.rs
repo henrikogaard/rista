@@ -384,7 +384,7 @@ fn the_arrows_are_followed_in_a_cell_of_a_database(cx: &mut TestAppContext) {
     let field = |cx: &mut TestAppContext| at_field(&reader, cx).name;
     frames(&open, cx);
     keys("right enter", cx);
-    assert_eq!(field(cx), "Edit status");
+    assert_eq!(field(cx), "Edit status · Ark");
     let row = |cx: &mut TestAppContext| at_chosen_row(&reader, cx).name;
     // Past either end of the list the field has the arrows again.
     keys("down", cx);
@@ -395,14 +395,14 @@ fn the_arrows_are_followed_in_a_cell_of_a_database(cx: &mut TestAppContext) {
     keys("up", cx);
     assert_eq!(row(cx), first);
     keys("up", cx);
-    assert_eq!(field(cx), "Edit status");
+    assert_eq!(field(cx), "Edit status · Ark");
     keys("up down", cx);
-    assert_eq!(field(cx), "Edit status");
+    assert_eq!(field(cx), "Edit status · Ark");
     for (what, act) in &OTHERS[..5] {
         keys("down", cx);
         row(cx);
         act(window, cx);
-        assert_eq!(field(cx), "Edit status", "{what}");
+        assert_eq!(field(cx), "Edit status · Ark", "{what}");
         // As it was, with all of its values again.
         keys("escape enter", cx);
     }
@@ -410,7 +410,7 @@ fn the_arrows_are_followed_in_a_cell_of_a_database(cx: &mut TestAppContext) {
     keys("escape right enter down", cx);
     let taken = row(cx);
     keys("enter", cx);
-    assert_eq!(field(cx), "Edit tags");
+    assert_eq!(field(cx), "Edit tags · Ark");
     keys("enter escape", cx);
     let boat = std::fs::read_to_string(root.join("Ark.md")).unwrap();
     assert!(boat.contains(&taken), "{taken} in {boat}");
@@ -471,7 +471,7 @@ fn a_cell_that_moves_down_lets_the_value_go(cx: &mut TestAppContext) {
     let _ = draw(&open, cx);
     frames(&open, cx);
     assert_eq!(chosen_row(&reader, cx).unwrap().name, row.name);
-    assert_eq!(at_field(&reader, cx).name, "Edit status");
+    assert_eq!(at_field(&reader, cx).name, "Edit status · Bow");
     press(window, "down", cx);
     assert_ne!(at_chosen_row(&reader, cx).name, row.name);
 }

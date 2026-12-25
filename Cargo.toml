@@ -130,10 +130,10 @@ opt-level = 2
 # can keep the next line's indentation out of Enter. Its text view leaves a
 # footnote where a plugin draws it, reads properties only between two `---`
 # lines, and covers inline code in every font. A screen reader gets a text view
-# as one document in the order it is drawn, and the row that the arrows choose
-# in a list or a menu as the place of the keyboard.
+# as one document in the order it is drawn. The place of the keyboard is that
+# document for a page, and the row that the arrows choose in a list or a menu.
 [patch.crates-io]
-gpui-base = { git = "https://github.com/henrikogaard/gpui-kit", rev = "fe32403eb1cc54f1fc6c937ef8844a59a6742901" }
+gpui-base = { git = "https://github.com/henrikogaard/gpui-kit", rev = "ad29af02f7ab10401642ad01605994345f01f8e2" }
 # `markdown` 1.0.0 with wooorm/markdown-rs#267. Without it the parser panics on
 # a list item with unclosed code above another kind of list.
 markdown = { git = "https://github.com/wooorm/markdown-rs", rev = "ccc6ed01ea1ca7b21a610cd6b6c92e3135ded15e" }
