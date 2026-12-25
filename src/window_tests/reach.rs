@@ -526,7 +526,7 @@ fn at_rest(note: &str, cx: &mut TestAppContext) -> (tempfile::TempDir, Open) {
     open.update(cx, |ws, window, cx| ws.refocus(window, cx));
     draw(&open, cx);
     let reader = ScreenReader::start(open.record.window, cx);
-    assert_eq!(reader.focus(cx).role, "Document");
+    assert_eq!(reader.focus(cx).name, "Note");
     (folder, open)
 }
 
@@ -597,7 +597,7 @@ fn shortcuts_and_a_picture_keep_a_note_at_rest(cx: &mut TestAppContext) {
     let (folder, open) = at_rest("Text.\n", cx);
     keys(&open, "secondary-down alt-up shift-down secondary-s", cx);
     let reader = ScreenReader::start(open.record.window, cx);
-    assert_eq!(reader.focus(cx).role, "Document");
+    assert_eq!(reader.focus(cx).name, "Note");
     assert_eq!(open.text(cx), "Text.\n");
     let root = folder.path().canonicalize().unwrap();
     image::RgbImage::new(4, 4).save(root.join("a.png")).unwrap();

@@ -77,6 +77,8 @@ resvg = { version = "0.45", default-features = false, features = ["text", "syste
 # Headless windows for tests. The normal build does not see this feature.
 [dev-dependencies]
 gpui-kit = { version = "1.1.0", features = ["test-support"] }
+# Reads the text of a page as Windows, macOS and Linux do.
+accesskit_consumer = "0.38.0"
 
 [features]
 # Opt-in native window regression run, driven by scripts/dev/performance.py.

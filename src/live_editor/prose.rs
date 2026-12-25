@@ -36,11 +36,13 @@ struct Prose {
 }
 
 /// What a block's prose is made from: its editable text, the same text
-/// prepared for rendering, and the footnotes the note defines.
+/// prepared for rendering, the footnotes the note defines, and the bullet or
+/// number beside it.
 pub(super) struct Source<'a> {
     pub body: &'a str,
     pub prepared: &'a str,
     pub footnotes: &'a [String],
+    pub mark: Option<String>,
 }
 
 impl Prose {
@@ -318,7 +320,9 @@ impl LiveView {
             body,
             prepared,
             footnotes,
+            mark,
         } = source;
+        let mark = mark.filter(|_| screen_reader);
         if !matches!(block.kind, BlockKind::Paragraph | BlockKind::Heading(_))
             && !block.kind.is_list_item()
         {
@@ -398,9 +402,9 @@ impl LiveView {
         let layout = text.layout().clone();
         let hover_layout = layout.clone();
         // The kit's text is a line of its own for a screen reader. In a heading
-        // it would be the heading once more.
+        // it would be the heading once more, and in a list the mark is part of it.
         let heading = matches!(block.kind, BlockKind::Heading(_));
-        let text = if heading && screen_reader {
+        let text = if heading && screen_reader || mark.is_some() {
             text.into_any_element()
         } else {
             InteractiveText::new(("live-runs", block.range.start), text)
@@ -530,6 +534,8 @@ impl LiveView {
                 .font_weight(FontWeight::SEMIBOLD)
                 .when(level >= 6, |el| el.text_color(style.muted_foreground()))
                 .refine_style(&style.heading(level));
+        } else if let Some(mark) = mark {
+            el = el.role(Role::Label).aria_value(format!("{mark} {name}"));
         }
         Some(el.child(text).into_any_element())
     }

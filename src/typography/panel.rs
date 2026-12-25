@@ -419,6 +419,7 @@ impl Panel {
                             Some(&ctx),
                             false,
                         ))
+                        .accessible(true)
                         .w_full()
                         .py_4(),
                 ),

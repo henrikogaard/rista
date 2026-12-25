@@ -33,6 +33,8 @@ fn every_page_says_which_it_is_and_what_is_on_it(cx: &mut TestAppContext) {
             assert!(!page || tab.selected == Some(tab.name == label), "{tab:?}");
         }
         assert_eq!(reader.ill_named(cx), [], "{label}");
+        let sample = reader.text(cx).contains("Nordkysten");
+        assert_eq!(sample, category == Category::Typography, "{label}");
     }
     shown.update(cx, |view, window, cx| {
         view.navigate(Some(Target::Category(Category::General)), window, cx)

@@ -35,6 +35,8 @@ mod pictures;
 mod rail;
 #[path = "window_tests/reach.rs"]
 mod reach;
+#[path = "window_tests/reading.rs"]
+mod reading;
 #[path = "window_tests/speech.rs"]
 mod speech;
 #[path = "window_tests/start.rs"]

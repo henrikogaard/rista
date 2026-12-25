@@ -14590,7 +14590,7 @@ impl Workspace {
             && self.settings.properties_visibility != crate::settings::PropertiesVisibility::Hidden;
         v_flex()
             .id("note-preview")
-            .role(Role::Document)
+            .role(Role::Group)
             .aria_label(format!(
                 "{} · {}",
                 self.tr("Preview", "Forhåndsvisning"),

@@ -464,6 +464,16 @@ fn strip_heading_syntax(source: &str) -> String {
     source.to_string()
 }
 
+/// The bullet or number beside a list item. A task has its checkbox there.
+fn list_mark(kind: &BlockKind, level: usize) -> Option<String> {
+    let number = match kind {
+        BlockKind::BulletItem { .. } => None,
+        BlockKind::OrderedItem { number, .. } => Some(*number),
+        _ => return None,
+    };
+    Some(Typography::list_marker(number, level))
+}
+
 /// Strip block-level Markdown syntax prefixes (`# `, Setext underlines, `- [ ] `, `- `, `1. `, `> `)
 /// so the user edits clean WYSIWYG text directly without seeing raw prefix syntax.
 pub fn block_editable_body(kind: &BlockKind, source: &str) -> String {
@@ -2494,23 +2504,11 @@ impl LiveView {
                 }
                 Some(Typography::item_check(metrics, cb).into_any_element())
             }
-            BlockKind::BulletItem { .. } => Some(
-                Typography::item_marker(
-                    metrics.size,
-                    Typography::list_marker(None, level),
-                    theme.muted_foreground,
-                )
-                .into_any_element(),
-            ),
-            BlockKind::OrderedItem { number, .. } => Some(
-                Typography::item_marker(
-                    metrics.size,
-                    Typography::list_marker(Some(*number), level),
-                    theme.muted_foreground,
-                )
-                .into_any_element(),
-            ),
-            _ => None,
+            _ => {
+                let mark = list_mark(kind, level)?;
+                let mark = Typography::item_marker(metrics.size, mark, theme.muted_foreground);
+                Some(mark.into_any_element())
+            }
         }
     }
 
@@ -3148,6 +3146,7 @@ impl Render for LiveView {
                         body: &body,
                         prepared: &prepared,
                         footnotes: &parsed.footnotes,
+                        mark: list_mark(&block.kind, nesting.marker),
                     },
                     &block_ctx,
                     body_font_size,
@@ -3537,7 +3536,7 @@ impl Render for LiveView {
             .relative()
             .overflow_hidden()
             .id("live-editor")
-            .role(Role::Document)
+            .role(Role::Group)
             .aria_label(doc_title)
             .track_focus(&self.focus_handle)
             .key_context("RistaLivePreview")

@@ -288,21 +288,20 @@ fn preview_reads_properties_callouts_formulas_and_pictures(cx: &mut TestAppConte
         ..in_view(ViewMode::Preview)
     };
     let text = page(note, &shown(PropertiesVisibility::Expanded), cx);
-    let mut read: Vec<_> = text.lines().filter(|line| !line.is_empty()).collect();
-    read.sort();
+    let read: Vec<_> = text.lines().filter(|line| !line.is_empty()).collect();
     assert_eq!(
         read,
         [
-            "Mind the tide.",
-            "Note",
-            "The harbour",
-            "Vega",
-            "Vega.png",
-            "Wait for noon.",
             "status: draft",
             "tags: sea, boat",
+            "Note",
+            "Mind the tide.",
             "warning — Low water",
+            "Wait for noon.",
             "x²",
+            "Vega",
+            "The harbour",
+            "Vega.png",
         ]
     );
     let text = page(note, &shown(PropertiesVisibility::Hidden), cx);
@@ -324,7 +323,8 @@ fn preview_reads_every_block_of_a_kind(cx: &mut TestAppContext) {
         let note = format!("{block}\nBetween.\n\n{other}");
         let text = page(&note, &in_view(ViewMode::Preview), cx);
         for word in ["first", "second"] {
-            let count = text.lines().filter(|line| *line == word).count();
+            let lines = text.lines().map(|line| line.trim_start_matches("☐ "));
+            let count = lines.filter(|line| *line == word).count();
             assert_eq!(count, 1, "{word} of {note} in {text}");
         }
     }

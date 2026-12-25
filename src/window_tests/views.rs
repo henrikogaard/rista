@@ -360,7 +360,7 @@ fn a_database_takes_the_keyboard_and_gives_it_on(cx: &mut TestAppContext) {
     assert_eq!(button(&open, "down", cx), "status: done · Cog");
     cx.simulate_keystrokes(window, "secondary-w");
     frames(&open, cx);
-    assert_eq!(after(&open, "", cx).0, "Document");
+    assert_eq!(after(&open, "", cx).1, "Note");
     cx.simulate_input(window, "x");
     assert_eq!(open.text(cx), "xText.\n");
 }

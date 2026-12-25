@@ -2,6 +2,7 @@
 //! Nothing opens on screen, and settings go to the test's own folder.
 use crate::settings::Settings;
 use crate::windows::{self, WindowManager, WindowRecord};
+use gpui_kit::accesskit::{self, NodeId, Tree, TreeId, TreeUpdate};
 use gpui_kit::{
     div, AnyWindowHandle, App, AppContext, AsyncApp, Context, IntoElement, KeyDownEvent,
     KeyUpEvent, Keystroke, Render, Role, Task, TestAppContext, VisualTestContext, Window,
@@ -9,6 +10,7 @@ use gpui_kit::{
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use unicode_segmentation::UnicodeSegmentation as _;
 
 /// The app before its first window, with `settings` as the saved ones.
 pub(crate) fn start(settings: &Settings, cx: &mut TestAppContext) {
@@ -160,6 +162,35 @@ impl Node {
     }
 }
 
+/// A node with its role, name and text, and what is worked out from the text.
+fn whole_node(node: &serde_json::Value) -> accesskit::Node {
+    let aria = &node["aria"];
+    let role = (0..=u8::MAX)
+        .filter_map(Role::n)
+        .find(|role| Some(&*format!("{role:?}")) == aria["role"].as_str())
+        .unwrap();
+    let mut whole = accesskit::Node::new(role);
+    if let Some(label) = aria["label"].as_str() {
+        whole.set_label(label);
+    }
+    let Some(text) = aria["value"].as_str() else {
+        return whole;
+    };
+    whole.set_value(text);
+    if role == Role::TextRun {
+        let characters: Vec<&str> = text.graphemes(true).collect();
+        let blank = |character: &str| character.trim().is_empty();
+        let words: Vec<u8> = (0..characters.len())
+            .filter(|ix| !blank(characters[*ix]) && (*ix == 0 || blank(characters[ix - 1])))
+            .map(|ix| ix as u8)
+            .collect();
+        whole.set_word_starts(words);
+        let lengths = characters.iter().map(|character| character.len() as u8);
+        whole.set_character_lengths(lengths.collect::<Vec<_>>());
+    }
+    whole
+}
+
 impl ScreenReader {
     pub(crate) fn start(window: AnyWindowHandle, cx: &mut TestAppContext) -> Self {
         VisualTestContext::from_window(window, cx).simulate_accessibility_activation();
@@ -178,10 +209,65 @@ impl ScreenReader {
         serde_json::from_str(&tree.expect("a screen reader is on")).unwrap()
     }
 
-    pub(crate) fn nodes(&self, cx: &mut TestAppContext) -> Vec<Node> {
+    /// The tree as the platforms get it. A test can only read it as JSON, which
+    /// leaves out how the text runs are divided.
+    pub(crate) fn update(&self, cx: &mut TestAppContext) -> TreeUpdate {
         let tree = self.tree(cx);
         let nodes = tree["nodes"].as_object().unwrap();
-        nodes.values().map(Node::read).collect()
+        let id = |key: &str| {
+            let id = nodes[key]["accesskit_id"].as_str().unwrap();
+            NodeId(id.parse().unwrap())
+        };
+        let mut read: HashMap<&str, accesskit::Node> = nodes
+            .iter()
+            .map(|(key, node)| (key.as_str(), whole_node(node)))
+            .collect();
+        for (key, node) in nodes {
+            let children: Vec<&str> = node["children"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|child| child.as_str())
+                .collect();
+            read.get_mut(key.as_str())
+                .unwrap()
+                .set_children(children.iter().map(|key| id(key)).collect::<Vec<_>>());
+            // A line that is too long for one run goes on in the next.
+            for pair in children.windows(2) {
+                let long = read[pair[0]].role() == Role::TextRun
+                    && read[pair[0]].character_lengths().len() == usize::from(u8::MAX)
+                    && !read[pair[0]].value().unwrap().ends_with('\n');
+                if long {
+                    read.get_mut(pair[0]).unwrap().set_next_on_line(id(pair[1]));
+                    read.get_mut(pair[1])
+                        .unwrap()
+                        .set_previous_on_line(id(pair[0]));
+                }
+            }
+        }
+        let root = id(tree["root"].as_str().unwrap());
+        TreeUpdate {
+            nodes: read
+                .into_iter()
+                .map(|(key, node)| (id(key), node))
+                .collect(),
+            tree: Some(Tree::new(root)),
+            tree_id: TreeId::ROOT,
+            focus: tree["gpui_focus"].as_str().map_or(root, id),
+        }
+    }
+
+    /// Every node, from the top of the window down.
+    pub(crate) fn nodes(&self, cx: &mut TestAppContext) -> Vec<Node> {
+        let tree = self.tree(cx);
+        let mut waiting = vec![&tree["root"]];
+        let mut found = vec![];
+        while let Some(key) = waiting.pop().and_then(|key| key.as_str()) {
+            let node = &tree["nodes"][key];
+            found.push(Node::read(node));
+            waiting.extend(node["children"].as_array().into_iter().flatten().rev());
+        }
+        found
     }
 
     /// Every node with this role and name.
