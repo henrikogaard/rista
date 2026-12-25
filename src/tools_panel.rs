@@ -162,7 +162,7 @@ impl Workspace {
         let state = cx.new(|cx| CommandState::new(window, cx));
         let focus = state.clone();
         let view = cx.entity();
-        window.open_dialog(cx, move |dialog, window, _| {
+        let picker = window.open_dialog(cx, move |dialog, window, _| {
             let picker = Command::new(&state)
                 .placeholder(placeholder)
                 .group(
@@ -237,6 +237,7 @@ impl Workspace {
             let picker = discovery::heard(&state, picker);
             discovery::picker_dialog(dialog, tools_label.clone(), picker).overlay_closable(true)
         });
+        self.picker = Some(picker);
         window.defer(cx, move |window, cx| {
             focus.update(cx, |state, cx| state.focus(window, cx));
         });

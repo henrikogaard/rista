@@ -38,7 +38,7 @@ use gpui_kit::base::StyledExt;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
 use gpui_kit::component::date_picker::{DatePicker, DatePickerEvent, DateTime};
-use gpui_kit::component::dialog::DialogFooter;
+use gpui_kit::component::dialog::{DialogFooter, DialogId};
 use gpui_kit::component::input::{self, Editor, Input, InputState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::list::ListItem;
@@ -369,6 +369,8 @@ pub struct Workspace {
     pub(crate) window_theme: theme::Snapshot,
     zen: bool,
     palette_sections: Vec<Vec<PaletteEntry>>,
+    /// The last list to choose from, such as quick open. It can have closed.
+    picker: Option<DialogId>,
     plugin_listing: Option<plugin_panel::Listing>,
     rename_input: Entity<InputState>,
     /// The file or folder being renamed in its row of the tree.
@@ -2259,6 +2261,7 @@ impl Workspace {
             terminal_visible: false,
             zen: false,
             palette_sections: Vec::new(),
+            picker: None,
             plugin_listing: None,
             rename_input,
             tree_rename: None,
@@ -2545,6 +2548,10 @@ impl Workspace {
                 return false;
             }
         };
+        if self.is_open_already(&root, cx) {
+            self.vault.update(cx, |vault, cx| vault.look_again(cx));
+            return true;
+        }
         if !self.write_open_cells(window, cx) {
             return false;
         }
@@ -2644,6 +2651,16 @@ impl Workspace {
         }
         cx.notify();
         true
+    }
+
+    /// Whether the vault at `root`, a real path, is the one that is open. One
+    /// that moved is not, also when its old path still leads there: its notes
+    /// have other paths now. One that was away at the start has tabs that come
+    /// back when it is opened again.
+    fn is_open_already(&self, root: &Path, cx: &Context<Self>) -> bool {
+        let away = self.waiting_tabs.as_ref();
+        self.vault.read(cx).root.as_deref() == Some(root)
+            && !away.is_some_and(|tabs| tabs.vault_away)
     }
 
     fn close_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -3039,15 +3056,20 @@ impl Workspace {
     /// Gives the names that are typed in an open field, in the file list and as
     /// titles, before the window is put away. A note with changes is not
     /// renamed, so they are saved first. `false` when one is refused, which is
-    /// said, and the keyboard is in its field to correct it.
+    /// said, and the keyboard is in its field to correct it. A file that is
+    /// gone takes no name, and is not waited for.
     pub(crate) fn give_typed_names(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let left = self.name_left(&self.tree_rename_input, window, cx);
-        self.commit_tree_rename(!left, window, cx);
-        let mut given = self.tree_rename.is_none();
+        let mut given = true;
+        if self.tree_rename.as_ref().is_some_and(|path| path.exists()) {
+            let left = self.name_left(&self.tree_rename_input, window, cx);
+            self.commit_tree_rename(!left, window, cx);
+            given = self.tree_rename.is_none();
+        }
         let titles = self.docs.iter().filter_map(|doc| doc.live.clone());
         for title in titles.collect::<Vec<_>>() {
             let title = title.read(cx);
-            if let Some((path, name)) = title.typed_name(cx) {
+            let typed = title.typed_name(cx);
+            if let Some((path, name)) = typed.filter(|(path, _)| path.exists()) {
                 let left = self.name_left(title.title_input(), window, cx);
                 given &= self.rename_note_inline(path, name, window, cx) || left;
             }
@@ -3095,7 +3117,9 @@ impl Workspace {
     }
 
     pub(crate) fn cli_focus_after_mount(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.focus_active_pane_after_mount(window, cx);
+        if !window.has_active_dialog(cx) {
+            self.focus_active_pane_after_mount(window, cx);
+        }
     }
 
     /// A canvas and a database on show take the keyboard themselves, for the
@@ -3784,6 +3808,27 @@ impl Workspace {
                 format!("Kunne ikke åpne '{}': {error}", path.display()),
             )
         })?;
+        // What is opened is the choice a list was up for. Any other dialog
+        // keeps the keyboard, and what is typed in it.
+        if !self.is_open_already(&path, cx) {
+            if let Some(picker) = self.picker.take() {
+                window.close_dialog_by_id(picker, cx);
+            }
+        }
+        let dialog = window.has_active_dialog(cx).then(|| window.focused(cx));
+        let opened = self.open_from_outside(path, window, cx);
+        if let Some(focus) = dialog.flatten() {
+            focus.focus(window, cx);
+        }
+        opened
+    }
+
+    fn open_from_outside(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), crate::cli::CliError> {
         if path.is_dir() {
             if !self.open_vault_at(path.clone(), window, cx) {
                 return Err(crate::cli::CliError::new(
@@ -6712,7 +6757,8 @@ impl Workspace {
         let pane = self.tr("Editor pane", "Redigeringsfelt");
         match self.active_doc() {
             Some(doc) => format!("{pane} · {}", doc.read(cx).file_name()),
-            None => pane.to_string(),
+            None if self.vault.read(cx).is_open() => pane.to_string(),
+            None => self.tr("Start page", "Startside").to_string(),
         }
     }
 
@@ -9279,7 +9325,7 @@ impl Workspace {
         let focus = state.clone();
         let view = cx.entity();
 
-        window.open_dialog(cx, move |dialog, window, _cx| {
+        let picker = window.open_dialog(cx, move |dialog, window, _cx| {
             let mut palette = Command::new(&state).placeholder(placeholder).group(
                 CommandGroup::new()
                     .label(commands_label)
@@ -9355,6 +9401,7 @@ impl Workspace {
             let name = language.text("Command palette", "Kommandopalett");
             discovery::picker_dialog(dialog, name, picker).overlay_closable(true)
         });
+        self.picker = Some(picker);
 
         window.defer(cx, move |window, cx| {
             focus.update(cx, |state, cx| {
@@ -10739,7 +10786,8 @@ impl Workspace {
                 .chars()
                 .any(|c| matches!(c, ':' | '<' | '>' | '"' | '|' | '?' | '*'));
         if bad_name {
-            self.note_problem(self.tr("Invalid note title", "Ugyldig notattittel"), cx);
+            let problem = self.tr("Invalid note title", "Ugyldig notattittel");
+            self.note_refused_name(path, problem, cx);
             return false;
         }
         let Some(dir) = path.parent().map(|p| p.to_path_buf()) else {
@@ -10758,9 +10806,9 @@ impl Workspace {
         if new_path == path {
             return true;
         }
-        let moved = self.move_with_links(path, new_path, window, cx);
+        let moved = self.move_with_links(path.clone(), new_path, window, cx);
         moved
-            .map_err(|problem| self.note_problem(problem, cx))
+            .map_err(|problem| self.note_refused_name(path, problem, cx))
             .is_ok()
     }
 
@@ -11112,7 +11160,9 @@ impl Workspace {
     /// The Properties strip's "+ Add property" footer — name + value
     /// on the active document. Same YAML-typed commit as cell edits.
     pub fn show_add_property_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(doc) = self.active_doc() else { return };
+        let Some(doc) = self.active_doc().cloned() else {
+            return;
+        };
         if let Some(problem) = self.no_properties(&doc.read(cx).path, cx) {
             self.note_problem(problem, cx);
             return;
@@ -11133,11 +11183,16 @@ impl Workspace {
             action: language.text("Add", "Legg til"),
             language,
         };
-        Self::ask(prompt, window, cx, Self::commit_add_property);
+        Self::ask(prompt, window, cx, move |this, window, cx| {
+            this.commit_add_property(&doc, window, cx)
+        });
     }
 
+    /// Another note can have been opened from outside since the dialog came up
+    /// for `doc`.
     fn commit_add_property(
         &mut self,
+        doc: &Entity<Document>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), SharedString> {
@@ -11162,10 +11217,18 @@ impl Workspace {
         } else {
             crate::bases::typed(crate::bases::CellKind::Open, text)
         };
-        if let Some(path) = self.active_doc().map(|d| d.read(cx).path.clone()) {
-            let value = crate::bases::as_typed(value, text, None);
-            self.set_note_property(path, &name, value, window, cx);
+        let value = crate::bases::as_typed(value, text, None);
+        let path = doc.read(cx).path.clone();
+        // Notes without a file share a path, which means the one in front.
+        if path.as_os_str().is_empty() {
+            let ix = self.docs.iter().position(|open| open.entity == *doc);
+            let token = ix.and_then(|ix| self.doc_tokens.get(ix).copied());
+            let pane = token.and_then(|token| Some((self.layout.group_for(token)?, token)));
+            if let Some((group, token)) = pane {
+                self.activate_pane(group, token, window, cx);
+            }
         }
+        self.set_note_property(path, &name, value, window, cx);
         Ok(())
     }
 
@@ -17034,6 +17097,8 @@ impl Render for Workspace {
             })
             .child(div().flex_1().min_h_0().px_1().child(if !has_workspace {
                 div()
+                    .id("start-page")
+                    .when(self.on_page, |page| self.name_page(page, cx))
                     .size_full()
                     .p(gutter)
                     .child(

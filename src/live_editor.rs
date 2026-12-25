@@ -2231,8 +2231,17 @@ impl LiveView {
         cx.notify();
     }
 
+    /// A title that was refused is not asked for any more.
+    fn title_settled(&self, cx: &mut Context<Self>) {
+        let path = self.doc.read(cx).path.clone();
+        let _ = self
+            .workspace
+            .update(cx, |ws, cx| ws.name_settled(&path, cx));
+    }
+
     /// Escape: the note keeps its title, and its file its name.
     fn cancel_inline_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.title_settled(cx);
         self.close_title(cx);
         self.focus_active_or_first(window, cx);
     }
@@ -2266,9 +2275,12 @@ impl LiveView {
     pub(crate) fn typed_name(&self, cx: &App) -> Option<(PathBuf, String)> {
         let was = self.editing_title.as_ref()?;
         let doc = self.doc.read(cx);
-        let typed = self.title_input.read(cx).value().trim().to_string();
-        let new = !typed.is_empty() && typed != *was && typed != doc.title();
-        new.then(|| (doc.path.clone(), typed))
+        let shown = self.title_input.read(cx).value();
+        let typed = shown.trim();
+        // The name of the file can itself end in a space.
+        let is = |name: &str| shown == name || typed == name;
+        let new = !typed.is_empty() && !is(was) && !is(&doc.title());
+        new.then(|| (doc.path.clone(), typed.to_string()))
     }
 
     /// False when the title is refused, and still open. The workspace has said
@@ -2282,6 +2294,7 @@ impl LiveView {
                 return false;
             }
         }
+        self.title_settled(cx);
         self.close_title(cx);
         true
     }

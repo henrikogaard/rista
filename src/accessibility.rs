@@ -161,9 +161,42 @@ pub(crate) fn fold_name(name: &str, open: bool, cx: &App) -> SharedString {
 /// once, before the first window opens.
 #[cfg(target_os = "macos")]
 pub(crate) fn forward_focus() {
-    // SAFETY: AccessKit is a part of the program, and GPUI registers this
-    // subclass of `NSWindow` for its windows before `main`.
-    unsafe { accesskit_macos::add_focus_forwarder_to_window_class("GPUIWindow") }
+    use objc2::ffi::class_addMethod;
+    use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
+    use objc2::sel;
+    type Answer = extern "C-unwind" fn(&AnyObject, Sel) -> *mut AnyObject;
+    let class = AnyClass::get(c"GPUIWindow").expect("GPUI has a class for its windows");
+    // SAFETY: GPUI registers this subclass of `NSWindow` before `main`. The
+    // method is a part of the program, and takes and gives what AppKit's does.
+    unsafe {
+        let answer = std::mem::transmute::<Answer, Imp>(focused_element);
+        class_addMethod(
+            std::ptr::from_ref(class).cast_mut(),
+            sel!(accessibilityFocusedUIElement),
+            answer,
+            c"@@:".as_ptr(),
+        );
+    }
+}
+
+/// Where the keyboard is in `window`: what its view answers, or the window
+/// itself. The view knows of nothing until the frame after the first question.
+#[cfg(target_os = "macos")]
+extern "C-unwind" fn focused_element(
+    window: &objc2::runtime::AnyObject,
+    _: objc2::runtime::Sel,
+) -> *mut objc2::runtime::AnyObject {
+    use objc2::{msg_send, rc::Retained, runtime::AnyObject};
+    // SAFETY: AppKit's windows have the first method, and its views the second.
+    unsafe {
+        let view: Option<Retained<AnyObject>> = msg_send![window, contentView];
+        let element: Option<Retained<AnyObject>> =
+            view.and_then(|view| msg_send![&*view, accessibilityFocusedUIElement]);
+        match element {
+            Some(element) => Retained::autorelease_ptr(element),
+            None => std::ptr::from_ref(window).cast_mut(),
+        }
+    }
 }
 
 /// The values of a list, where each row can tell which one the list is on.
@@ -513,5 +546,55 @@ mod tests {
         let of_appkit = answer();
         super::forward_focus();
         assert_ne!(answer(), of_appkit);
+    }
+
+    /// Stands for a window with its view, and for a view with its element.
+    #[cfg(target_os = "macos")]
+    mod asked {
+        use objc2::{define_class, msg_send, rc::Retained, runtime::NSObject};
+        use objc2::{AnyThread, DefinedClass};
+
+        define_class!(
+            #[unsafe(super(NSObject))]
+            #[ivars = Option<Retained<Asked>>]
+            pub(super) struct Asked;
+
+            impl Asked {
+                #[unsafe(method_id(contentView))]
+                fn view(&self) -> Option<Retained<Asked>> {
+                    self.ivars().clone()
+                }
+
+                #[unsafe(method_id(accessibilityFocusedUIElement))]
+                fn element(&self) -> Option<Retained<Asked>> {
+                    self.ivars().clone()
+                }
+            }
+        );
+
+        impl Asked {
+            pub(super) fn with(inside: Option<Retained<Asked>>) -> Retained<Self> {
+                let new = Self::alloc().set_ivars(inside);
+                unsafe { msg_send![super(new), init] }
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_window_has_the_keyboard_until_its_view_knows_better() {
+        use asked::Asked;
+        use objc2::{rc::autoreleasepool, runtime::AnyObject, sel};
+        let answer = |window: &AnyObject| {
+            let asked = sel!(accessibilityFocusedUIElement);
+            autoreleasepool(|_| super::focused_element(window, asked).cast_const())
+        };
+        let element = Asked::with(None);
+        let window = Asked::with(Some(Asked::with(Some(element.clone()))));
+        assert!(std::ptr::eq(answer(&window), &**element as &AnyObject));
+        for silent in [Some(Asked::with(None)), None] {
+            let window: &AnyObject = &Asked::with(silent);
+            assert!(std::ptr::eq(answer(window), window));
+        }
     }
 }

@@ -78,7 +78,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), SharedString> {
-        if let Some(plan) = self.try_move(&source, &destination, None, None, window, cx)? {
+        let moved = self.try_move(&source, &destination, None, None, window, cx)?;
+        self.name_settled(&source, cx);
+        if let Some(plan) = moved {
             let moved = plan.clone();
             self.move_undo.push(plan);
             let message = if source.file_name() == destination.file_name() {
@@ -359,8 +361,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.vault
-            .update(cx, |vault, cx| vault.refresh_after_move(changed, cx));
+        self.vault.update(cx, |vault, cx| {
+            vault.follow_move(source, destination, changed, cx)
+        });
         self.follow_moved_entry(source, destination, changed, window, cx);
     }
 
@@ -537,6 +540,10 @@ impl Workspace {
         }
         self.peek = None;
         self.reveal_file(&path, cx);
+        // F2 and the arrows go on from the row, also after the menu.
+        let row = path.to_string_lossy().into_owned().into();
+        self.vault
+            .update(cx, |vault, cx| vault.choose_row(Some(row), cx));
         let name = tree_name(&path);
         self.tree_rename_input.update(cx, |field, cx| {
             field.set_value(name, window, cx);
@@ -569,7 +576,9 @@ impl Workspace {
         };
         cx.notify();
         let typed = self.tree_rename_input.read(cx).value().to_string();
-        if typed.trim() != tree_name(&path) {
+        let name = tree_name(&path);
+        // The name of the file can itself end in a space.
+        if typed != name && typed.trim() != name {
             let moved = if typed.contains(['/', '\\']) {
                 Err(SharedString::from(self.tr(
                     "A name cannot hold a slash. Use Move… to put it in another folder.",
@@ -579,12 +588,14 @@ impl Workspace {
                 self.commit_rename(path.clone(), &typed, window, cx)
             };
             if let Err(problem) = moved {
-                self.note_problem(problem, cx);
+                self.note_refused_name(path.clone(), problem, cx);
                 if keys {
                     self.tree_rename = Some(path);
                     return;
                 }
             }
+        } else {
+            self.name_settled(&path, cx);
         }
         if keys {
             self.focus_tree(window, cx);
@@ -593,7 +604,8 @@ impl Workspace {
 
     /// Escape: the name stays as it was.
     pub(super) fn cancel_tree_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tree_rename.take().is_some() {
+        if let Some(path) = self.tree_rename.take() {
+            self.name_settled(&path, cx);
             self.focus_tree(window, cx);
             cx.notify();
         }
@@ -731,7 +743,7 @@ impl Workspace {
             _ => None,
         };
         let paths = Rc::new(paths);
-        window.open_dialog(cx, move |dialog, window, _| {
+        let picker = window.open_dialog(cx, move |dialog, window, _| {
             let paths = paths.clone();
             let view = view.clone();
             let picker = picker.clone();
@@ -770,6 +782,7 @@ impl Workspace {
             };
             discovery::picker_dialog(dialog, name, picker)
         });
+        self.picker = Some(picker);
         window.defer(cx, move |window, cx| {
             focus.update(cx, |state, cx| {
                 if let Some(query) = seed {

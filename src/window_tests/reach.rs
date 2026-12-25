@@ -103,46 +103,46 @@ fn the_commands_open_at_the_top_each_time(cx: &mut TestAppContext) {
     assert!(rows.iter().any(|row| row == "Toggle typewriter mode"));
 }
 
+type Opens = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
+
+/// Every list to choose from, with its name in both languages.
+const LISTS: [(Opens, &str, &str); 5] = [
+    (
+        |ws, window, cx| ws.open_quick_for(String::new(), window, cx),
+        "Files and folders",
+        "Filer og mapper",
+    ),
+    (
+        |ws, window, cx| ws.open_palette(window, cx),
+        "Command palette",
+        "Kommandopalett",
+    ),
+    (
+        |ws, window, cx| ws.open_tools_for(None, window, cx),
+        "Tools",
+        "Verktøy",
+    ),
+    (
+        |ws, window, cx| {
+            let folder = ws.vault.read(cx).root.clone().unwrap();
+            ws.open_siblings(folder, window, cx)
+        },
+        "Folder contents",
+        "Innhold i mappen",
+    ),
+    (
+        |ws, window, cx| {
+            let root = ws.vault.read(cx).root.clone().unwrap();
+            let to = PathPicker::InboxDestination(root.join("Note.md"));
+            ws.open_path_switcher(vec![root.clone()], root, to, window, cx)
+        },
+        "Move from Inbox",
+        "Flytt fra innboksen",
+    ),
+];
+
 #[gpui_kit::test]
 fn a_list_to_choose_from_has_a_name(cx: &mut TestAppContext) {
-    let opens: [(
-        fn(&mut Workspace, &mut Window, &mut Context<Workspace>),
-        _,
-        _,
-    ); 5] = [
-        (
-            |ws, window, cx| ws.open_quick_for(String::new(), window, cx),
-            "Files and folders",
-            "Filer og mapper",
-        ),
-        (
-            |ws, window, cx| ws.open_palette(window, cx),
-            "Command palette",
-            "Kommandopalett",
-        ),
-        (
-            |ws, window, cx| ws.open_tools_for(None, window, cx),
-            "Tools",
-            "Verktøy",
-        ),
-        (
-            |ws, window, cx| {
-                let folder = ws.vault.read(cx).root.clone().unwrap();
-                ws.open_siblings(folder, window, cx)
-            },
-            "Folder contents",
-            "Innhold i mappen",
-        ),
-        (
-            |ws, window, cx| {
-                let root = ws.vault.read(cx).root.clone().unwrap();
-                let to = PathPicker::InboxDestination(root.join("Note.md"));
-                ws.open_path_switcher(vec![root.clone()], root, to, window, cx)
-            },
-            "Move from Inbox",
-            "Flytt fra innboksen",
-        ),
-    ];
     for language in [Language::English, Language::Norwegian] {
         let (_folder, root) = vault("# Plan\n");
         let settings = Settings {
@@ -152,7 +152,7 @@ fn a_list_to_choose_from_has_a_name(cx: &mut TestAppContext) {
         start(&settings, cx);
         let open = Open::new(&root, cx);
         let window = open.record.window;
-        for (choose, english, norwegian) in opens {
+        for (choose, english, norwegian) in LISTS {
             open.update(cx, choose);
             frames(&open, cx);
             let reader = ScreenReader::start(window, cx);
@@ -162,6 +162,146 @@ fn a_list_to_choose_from_has_a_name(cx: &mut TestAppContext) {
         }
         close(window, cx);
     }
+}
+
+#[gpui_kit::test]
+fn the_start_page_has_a_name_where_the_keyboard_is(cx: &mut TestAppContext) {
+    for language in LANGUAGES {
+        let settings = Settings {
+            language,
+            ..Default::default()
+        };
+        start(&settings, cx);
+        let name = language.text("Start page", "Startside");
+        let window = crate::headless::open_window(Vec::new(), cx).window;
+        let reader = ScreenReader::start(window, cx);
+        let place = reader.focus(cx);
+        assert!(place.is(Role::Group) && place.name == name, "{place:?}");
+        close(window, cx);
+
+        // It is the same page when the vault is closed.
+        let (_folder, root) = vault("Text.\n");
+        let open = Open::new(&root, cx);
+        let reader = ScreenReader::start(open.record.window, cx);
+        assert!(reader.focus(cx).name != name);
+        assert!(open.update(cx, |ws, window, cx| ws.close_vault(window, cx)));
+        frames(&open, cx);
+        assert_eq!(reader.focus(cx).name, name);
+        close(open.record.window, cx);
+    }
+}
+
+/// As from the file manager, with a note to open.
+fn open_from_outside(open: &Open, note: &Path, cx: &mut TestAppContext) {
+    let notes = vec![note.to_path_buf()];
+    in_turn(cx, async |cx| {
+        crate::windows::open_paths_checked(notes, cx).await
+    })
+    .unwrap();
+    frames(open, cx);
+}
+
+/// Whether a dialog is up, and the note in front.
+fn in_front(open: &Open, cx: &mut TestAppContext) -> (bool, String) {
+    open.update(cx, |ws, window, cx| {
+        let note = ws.active_doc().unwrap().read(cx);
+        let text = note.editor.read(cx).value().to_string();
+        (window.has_active_dialog(cx), text)
+    })
+}
+
+#[gpui_kit::test]
+fn a_note_from_outside_takes_the_place_of_a_list_to_choose_from(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("One.\n");
+    std::fs::write(root.join("Next.md"), "Two.\n").unwrap();
+    start(&in_view(ViewMode::Live), cx);
+    for (choose, name, _) in LISTS {
+        let open = Open::new(&root, cx);
+        frames(&open, cx);
+        open.update(cx, choose);
+        frames(&open, cx);
+        // One that is not there is no choice.
+        let missing = vec![root.join("Missing.md")];
+        let opened = in_turn(cx, async |cx| {
+            crate::windows::open_paths_checked(missing, cx).await
+        });
+        assert!(opened.is_err());
+        assert_eq!(in_front(&open, cx), (true, "One.\n".into()), "{name}");
+        open_from_outside(&open, &root.join("Next.md"), cx);
+        assert_eq!(in_front(&open, cx), (false, "Two.\n".into()), "{name}");
+        let reader = ScreenReader::start(open.record.window, cx);
+        assert_eq!(reader.names(Role::Dialog, cx), [""; 0], "{name}");
+        keys(&open, "x", cx);
+        assert_eq!(in_front(&open, cx), (false, "xTwo.\n".into()), "{name}");
+        keys(&open, "secondary-z", cx);
+        close(open.record.window, cx);
+    }
+}
+
+#[gpui_kit::test]
+fn a_note_from_outside_leaves_a_dialog_the_keyboard(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("One.\n");
+    std::fs::write(root.join("Next.md"), "Two.\n").unwrap();
+    start(&in_view(ViewMode::Live), cx);
+    let next = root.join("Next.md");
+    for (ends, unsaved) in [("enter", false), ("enter", true), ("escape", false)] {
+        let mut open = Open::new(&root, cx);
+        if unsaved {
+            open.update(cx, |ws, window, cx| {
+                ws.attach_document(Default::default(), false, window, cx)
+            });
+            open = Open::of(open.record, cx);
+            open.type_text("One.\n", cx);
+        }
+        frames(&open, cx);
+        open.update(cx, |ws, window, cx| ws.show_add_property_dialog(window, cx));
+        frames(&open, cx);
+        cx.simulate_input(open.record.window, "sta");
+        open_from_outside(&open, &next, cx);
+        assert_eq!(in_front(&open, cx), (true, "Two.\n".into()));
+        cx.simulate_input(open.record.window, "tus");
+        keys(&open, "tab", cx);
+        cx.simulate_input(open.record.window, "done");
+        keys(&open, ends, cx);
+        // It goes where it was asked for.
+        let now = match ends {
+            "enter" => "---\nstatus: done\n---\n\nOne.\n",
+            _ => "One.\n",
+        };
+        assert_eq!(open.text(cx), now, "{ends}, {unsaved}");
+        let front = if unsaved { now } else { "Two.\n" };
+        assert_eq!(in_front(&open, cx), (false, front.into()));
+        if !unsaved {
+            keys(&open, "x", cx);
+            assert_eq!(in_front(&open, cx), (false, "xTwo.\n".into()));
+            keys(&open, "secondary-z", cx);
+        }
+        open.update(cx, |ws, _, cx| ws.save_all(cx).err());
+        close(open.record.window, cx);
+        std::fs::write(root.join("Note.md"), "One.\n").unwrap();
+        std::fs::write(&next, "Two.\n").unwrap();
+    }
+}
+
+/// The question a link raises comes in front of a list, and the list is still
+/// there when it has been answered.
+#[gpui_kit::test]
+fn a_link_that_writes_leaves_a_list_the_keyboard(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("One.\n");
+    start(&in_view(ViewMode::Live), cx);
+    let open = Open::new(&root, cx);
+    open.update(cx, |ws, window, cx| ws.open_palette(window, cx));
+    frames(&open, cx);
+    ask_to_append(&open, &root.join("Note.md"), "More.", cx);
+    let button = draw(&open, cx).debug_bounds("confirm-cli-write").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    draw(&open, cx).simulate_click(button.center(), Default::default());
+    frames(&open, cx);
+    assert_eq!(in_front(&open, cx), (true, "One.\nMore.".into()));
+    let reader = ScreenReader::start(open.record.window, cx);
+    assert!(reader.focus(cx).is(Role::TextInput));
+    keys(&open, "escape", cx);
+    assert!(!in_front(&open, cx).0);
 }
 
 #[gpui_kit::test]

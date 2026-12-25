@@ -8,14 +8,14 @@ use the top row for system controls, hold Fn when pressing F6.
 | Goal | Keys |
 | --- | --- |
 | Restore a section or panel | ⌘K → Arrange panels → Return opens **Settings → Panels**. Tab to **Show sidebar** or **Show inspector** and press Space. Tab to the switch of the hidden item and press Space to show it. The move and size buttons also work without dragging. |
-| Reach the files | F6 reveals the sidebar and goes to the open note in the tree, or to the folder it is in when that is folded. Up and Down move between entries. Right expands a folder and Left collapses it. Return opens the selected note or folder page. Escape goes back to the editor. |
+| Reach the files | F6 reveals the sidebar and goes to the open note in the tree, or to the folder it is in when that is folded. Up and Down move between entries. Right expands a folder and Left collapses it. Return opens the selected note or folder page. Escape goes back to the editor. The selected entry stays selected when it gets a new name with F2 and when other files come or go. |
 | Write and save | ⌘2 selects Source. Type Markdown and press ⌘S. ⌘1 switches to Live. |
 | Get to the text in Live | Type a letter, or press Return or ↓ for the first line and ↑ for the last. After Escape they go on where the insertion point was. ↑ and ↓ go from one paragraph to the next in the same column. After a cell in a table, only the arrows and a click go back to the text. |
 | Move between open notes | Tab to a tab in the bar. ← → Home and End go between the tabs, and Return opens the note. |
 | Use a table, a board, cards or a list | A `.base` file has the keyboard when it opens, and the arrows go on from what you click in it. In a note, press Tab until it is there. ↑ ↓ ← → go between headings, groups, cells, cards and **New**, and Home, End, Page Up and Page Down go further. Return opens a note, edits a cell, sorts by a heading and folds a group. Escape in a cell goes back to the arrows. |
 | Change the view of a `.base` file | Tab to the tabs of the views, go along them with ← and →, and press Return. |
 | Answer a question | Return does what the question asks about. Escape closes it and does nothing. Tab goes to its buttons. |
-| Correct a name that is refused | The title in Live, the name in the file list and **Rename or move** stay open with what you wrote, also when you have been in another app. Change it and press Return. Escape gives the new name up, and a click elsewhere in Rísta drops a title or a name in the list that can't be used. While one is open, ⌘Q and the close button say why again, and the window stays. |
+| Correct a name that is refused | The title in Live, the name in the file list and **Rename or move** stay open with what you wrote, also when you have been in another app. Change it and press Return. Escape gives the new name up. The message that says why leaves with either. A click elsewhere in Rísta drops a title or a name in the list that can't be used, and the message stays. While one is open, ⌘Q and the close button say why again, and the window stays, unless the file is gone. |
 | Close a message about a problem | Escape, when nothing else is open. A message that holds text that was not saved stays. |
 | Find a note | ⌘⇧F opens project search. Type a query, use the arrows and press Return to open a result. Escape dismisses the search and restores focus. |
 | Work in two panes | Press ⌘K and choose **Split pane right** or **Del felt til høyre**. Press ⌘⌥← or ⌘⌥→ to move between panes. |
@@ -88,9 +88,10 @@ What is told:
   matches. Word counts and the place of the insertion point are there to be
   read, and are never said by themselves.
 - **Pages.** What has the keyboard has a name also when it is a whole page, such
-  as a note in Preview, a picture, a board, a folder, the graph or the tasks. In
-  Preview it is the text itself that has it, also after a click anywhere in the
-  text, so a screen reader can start there.
+  as a note in Preview, a picture, a board, a folder, the graph or the tasks.
+  With no vault open it is **Start page**. In Preview it is the text itself that
+  has it, also after a click anywhere in the text, so a screen reader can start
+  there.
 - **Notes in Source and Live.** The text, the selection and the insertion point
   can be read in Source, and in Live in the paragraph you write in. The other
   lines there are named **Edit line** and their number, with their text in
@@ -133,9 +134,10 @@ What is told:
   the pointer. A row in quick open says its name, and beside that how the note
   begins.
 - **Where the keyboard is, on macOS.** A program that asks where the keyboard is
-  gets the field, the button or the text, also in a second window. 0.8.0 gave
-  only the window. The change is known from tests and has not been tried with
-  VoiceOver.
+  gets the field, the button or the text, also in a second window. The first
+  question to a window is answered with the window, since it is what makes Rísta
+  ready to tell more, and the next one with the right place. 0.8.0 gave only the
+  window. The change is known from tests and has not been tried with VoiceOver.
 
 The tests are in `src/window_tests/reading.rs`, `src/window_tests/speech.rs`,
 `src/window_tests/chosen_row.rs`, `src/window_tests/views.rs` and

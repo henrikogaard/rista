@@ -15,6 +15,11 @@
 - Fixed: a title or a file name that can't be used, such as one that is taken, was dropped. After Return the field stays open, so you can correct it.
 - Fixed: a title or a file name you had not finished was used as soon as you went to another app.
 - Fixed: a title or a file name you were still writing was lost when you quit or closed the window. The file gets the new name first. If the name can't be used, the window stays open and a message says why.
+- Fixed: a file whose name ends in a space, such as `Boat .md`, lost the space when you clicked its title, or renamed it in the file list, and then clicked elsewhere without typing.
+- Fixed: the message that a title or a file name was refused came back after the next name had been accepted.
+- Fixed: after you gave a file in the list a new name, no row was chosen, so F2 did nothing and the arrows started at the top. The same happened when a file came or went, and an open folder was folded when it got a new name.
+- Fixed: when you opened a note from the file manager, with `rista open` or with a link while quick open or the command palette was up, the list stayed without the keyboard and Escape did nothing. The list closes. Any other dialog keeps the keyboard and what you have written, and **Add property** adds to the note you opened it for.
+- Fixed: choosing the vault that is already open, under **Recent vaults**, with **Open vault…** or by opening its folder, closed every tab and stopped the terminals. Everything stays as it is.
 - Fixed: after you changed a shortcut in Settings, the keyboard went to the search field. It stays at that shortcut.
 - Fixed: the command palette opened where it was last scrolled. It starts at the top.
 - Fixed: in Live, the keyboard left the button that folds a heading or a list item, and the number that shows it again.

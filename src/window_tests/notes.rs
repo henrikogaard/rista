@@ -8,8 +8,8 @@ use crate::settings::{Language, Settings, ViewMode};
 use crate::vault::VaultEvent;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
-    point, px, size, AppContext as _, Bounds, MouseButton, MouseDownEvent, Pixels, PlatformInput,
-    Role, TestAppContext,
+    point, px, size, AppContext as _, Bounds, Focusable as _, MouseButton, MouseDownEvent, Pixels,
+    PlatformInput, Role, TestAppContext,
 };
 use std::path::{Path, PathBuf};
 
@@ -88,6 +88,7 @@ fn a_title_that_is_refused_can_be_corrected(cx: &mut TestAppContext) {
     cx.simulate_keystrokes(window, "backspace backspace s enter");
     assert!(root.join("Boats.md").exists());
     assert!(title(&open, cx).is_some());
+    assert_eq!(after_the_message(&open, cx), ("Renamed".into(), None));
     cx.simulate_input(window, "x");
     assert_eq!(open.text(cx), "xFirst.\n");
     // Escape gives up a name that was refused.
@@ -95,9 +96,22 @@ fn a_title_that_is_refused_can_be_corrected(cx: &mut TestAppContext) {
     let place = title(&open, cx).unwrap().center();
     draw(&open, cx).simulate_click(place, Default::default());
     cx.simulate_input(window, ":");
-    cx.simulate_keystrokes(window, "enter escape");
+    cx.simulate_keystrokes(window, "enter");
+    assert_eq!(message(&open, cx).as_deref(), Some("Invalid note title"));
+    cx.simulate_keystrokes(window, "escape");
+    assert_eq!(message(&open, cx), None);
     assert!(title(&open, cx).is_some());
     assert!(root.join("Boats.md").exists());
+}
+
+/// The message that shows, and the one that comes back when it has left.
+fn after_the_message(open: &Open, cx: &mut TestAppContext) -> (String, Option<String>) {
+    let shown = message(open, cx).unwrap();
+    open.update(cx, |ws, _, cx| {
+        ws.put_note_away();
+        cx.notify();
+    });
+    (shown, message(open, cx))
 }
 
 /// To another window, and back with the keyboard.
@@ -141,8 +155,11 @@ fn a_name_that_is_refused_can_be_corrected(cx: &mut TestAppContext) {
     assert!(note.exists());
     assert!(!open.update(cx, |_, window, cx| window.has_active_dialog(cx)));
 
-    // In its row in the file list.
+    // In its row in the file list. A card with words that are only there waits
+    // under what is said about the name.
+    let lost = "“Two” was not saved.";
     open.update(cx, |ws, window, cx| {
+        ws.note_lost_words(lost, cx);
         ws.begin_tree_rename(note.clone(), window, cx)
     });
     draw(&open, cx);
@@ -160,6 +177,186 @@ fn a_name_that_is_refused_can_be_corrected(cx: &mut TestAppContext) {
     cx.simulate_input(window, " two");
     cx.simulate_keystrokes(window, "enter");
     assert!(root.join("Boat two.md").exists());
+    reader.said(cx);
+    assert_eq!(
+        after_the_message(&open, cx),
+        ("Renamed".into(), Some(lost.into()))
+    );
+    assert_eq!(reader.said(cx), [lost]);
+
+    // The old name again, or Escape, gives up the new one.
+    for (typed, ends) in [("Boat two", "enter"), ("Boat", "escape")] {
+        open_name(&open, true, cx);
+        cx.simulate_keystrokes(window, "secondary-a");
+        cx.simulate_input(window, "Boat");
+        cx.simulate_keystrokes(window, "enter");
+        assert_eq!(message(&open, cx).as_deref(), Some(refusal), "{ends}");
+        cx.simulate_keystrokes(window, "secondary-a");
+        cx.simulate_input(window, typed);
+        cx.simulate_keystrokes(window, ends);
+        assert_eq!(message(&open, cx).as_deref(), Some(lost), "{ends}");
+    }
+    // One that is refused as the keyboard leaves was not given up.
+    open_name(&open, true, cx);
+    cx.simulate_keystrokes(window, "secondary-a");
+    cx.simulate_input(window, "Boat");
+    draw(&open, cx);
+    open.update(cx, |ws, window, cx| ws.refocus(window, cx));
+    draw(&open, cx);
+    assert_eq!(message(&open, cx).as_deref(), Some(refusal));
+    open.update(cx, |ws, _, cx| ws.note_status("Copied", cx));
+    let then = ("Copied".into(), Some(refusal.into()));
+    assert_eq!(after_the_message(&open, cx), then);
+}
+
+/// The chosen row of the file list, whether the list has the keyboard, and how
+/// far down it is.
+fn file_list(open: &Open, cx: &mut TestAppContext) -> (Option<String>, bool, Pixels) {
+    draw(open, cx);
+    open.update(cx, |ws, window, cx| {
+        let tree = ws.vault.read(cx).tree.clone();
+        let keyboard = tree.focus_handle(cx).is_focused(window);
+        let tree = tree.read(cx);
+        let row = tree.selected_item().map(|item| item.label.to_string());
+        let scroll = tree.scroll_handle().0.borrow().base_handle.offset().y;
+        (row, keyboard, scroll)
+    })
+}
+
+/// A click on a row of the file list, without what it opens.
+fn choose(open: &Open, path: &Path, cx: &mut TestAppContext) {
+    let row = path.to_string_lossy().into_owned().into();
+    open.update(cx, |ws, window, cx| {
+        let tree = ws.vault.read(cx).tree.clone();
+        tree.update(cx, |tree, cx| {
+            let ix = tree.index_of(&row).unwrap();
+            tree.set_selected_index(Some(ix), cx);
+            tree.focus(window, cx);
+        })
+    });
+    draw(open, cx);
+}
+
+fn filter(open: &Open, words: &str, cx: &mut TestAppContext) {
+    open.update(cx, |ws, _, cx| {
+        ws.vault.update(cx, |vault, cx| {
+            vault.explorer_query = words.into();
+            vault.filter_tree(cx);
+        })
+    });
+}
+
+/// A file made by something else, and the list read again.
+fn appears(open: &Open, path: &Path, cx: &mut TestAppContext) {
+    std::fs::write(path, "").unwrap();
+    open.update(cx, |ws, _, cx| {
+        ws.vault.update(cx, |vault, cx| vault.refresh(cx))
+    });
+}
+
+#[gpui_kit::test]
+fn a_chosen_file_stays_chosen_when_the_list_changes(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Text.\n");
+    for name in (0..80).map(|ix| format!("Boat {ix:02}.md")) {
+        std::fs::write(root.join(name), "").unwrap();
+    }
+    start(&in_view(ViewMode::Source), cx);
+    let open = Open::new(&root, cx);
+    open.update(cx, |ws, _, cx| ws.reveal_file(&root.join("Boat 50.md"), cx));
+    draw(&open, cx);
+    choose(&open, &root.join("Boat 40.md"), cx);
+    let before = file_list(&open, cx);
+    assert_eq!((before.0.as_deref(), before.1), (Some("Boat 40.md"), true));
+    assert!(before.2 < px(-100.), "{before:?}");
+    for keyboard in [true, false] {
+        if !keyboard {
+            open.update(cx, |ws, window, cx| ws.refocus(window, cx));
+        }
+        let now = (before.0.clone(), keyboard, before.2);
+        for words in ["", "boat"] {
+            filter(&open, words, cx);
+            // One that came above it in the list.
+            let name = format!("Boat 0{keyboard}{words}.md");
+            appears(&open, &root.join(name), cx);
+            assert_eq!(file_list(&open, cx), now, "{words}");
+        }
+        filter(&open, "", cx);
+        assert_eq!(file_list(&open, cx), now);
+    }
+    // Its new place can be out of sight.
+    choose(&open, &root.join("Boat 40.md"), cx);
+    cx.simulate_keystrokes(open.record.window, "f2");
+    let scroll = file_list(&open, cx).2;
+    assert!(scroll < px(-100.));
+    cx.simulate_input(open.record.window, "Yacht");
+    cx.simulate_keystrokes(open.record.window, "enter");
+    let now = (Some("Yacht.md".into()), true, scroll);
+    assert_eq!(file_list(&open, cx), now);
+    // It goes with its file.
+    std::fs::remove_file(root.join("Yacht.md")).unwrap();
+    appears(&open, &root.join("Last.md"), cx);
+    assert_eq!(file_list(&open, cx).0, None);
+}
+
+#[gpui_kit::test]
+fn a_new_name_in_the_file_list_keeps_the_row_and_the_open_folder(cx: &mut TestAppContext) {
+    for words in ["", "trips"] {
+        let (_folder, root) = vault("Text.\n");
+        // As the list has them, with the slashes of the system.
+        let at = |name: &str| name.split('/').fold(root.clone(), |at, part| at.join(part));
+        std::fs::create_dir_all(at("Trips/Trips north")).unwrap();
+        for name in ["Trips/South.md", "Trips/Trips north/Quay.md"] {
+            std::fs::write(at(name), "Text.\n").unwrap();
+        }
+        for name in (0..80).map(|ix| format!("Boat {ix:02}.md")) {
+            std::fs::write(root.join(name), "").unwrap();
+        }
+        start(&in_view(ViewMode::Source), cx);
+        let open = Open::new(&root, cx);
+        let window = open.record.window;
+        open.update(cx, |_, window, _| window.activate_window());
+        for folder in ["Trips", "Trips/Trips north"] {
+            choose(&open, &at(folder), cx);
+            cx.simulate_keystrokes(window, "right");
+        }
+        filter(&open, words, cx);
+        choose(&open, &root.join("Trips"), cx);
+        cx.simulate_keystrokes(window, "f2");
+        draw(&open, cx);
+        cx.simulate_input(window, "Old trips");
+        cx.simulate_keystrokes(window, "enter");
+        let list = file_list(&open, cx);
+        assert_eq!(list, (Some("Old trips".into()), true, px(0.)), "{words}");
+        let mut drawn = draw(&open, cx);
+        assert!(drawn.debug_bounds("tree-Trips north").is_some(), "{words}");
+
+        // F2 goes on from the same row, and Escape stays on it.
+        cx.simulate_keystrokes(window, "f2");
+        assert!(open.update(cx, |ws, _, _| ws.tree_rename.is_some()));
+        cx.simulate_keystrokes(window, "escape");
+        assert_eq!(file_list(&open, cx), list);
+        cx.simulate_keystrokes(window, "down");
+        assert_eq!(file_list(&open, cx).0.as_deref(), Some("Trips north"));
+
+        filter(&open, "", cx);
+        let folders = ["Old trips", "Old trips/Trips north"];
+        let folders = folders.map(|name| at(name).to_string_lossy().into_owned());
+        open.workspace.read_with(cx, |ws, cx| {
+            assert_eq!(ws.vault.read(cx).expanded_folders(), folders);
+            let kept = &ws.settings.expanded_folders[&*root.to_string_lossy()];
+            assert_eq!(*kept, folders);
+        });
+        assert!(draw(&open, cx).debug_bounds("tree-Quay").is_some());
+
+        // From the menu of another row than the chosen one.
+        let note = at("Old trips/South.md");
+        open.update(cx, |ws, window, cx| ws.begin_tree_rename(note, window, cx));
+        draw(&open, cx);
+        cx.simulate_input(window, "West");
+        cx.simulate_keystrokes(window, "enter");
+        assert_eq!(file_list(&open, cx).0.as_deref(), Some("West.md"));
+        close(window, cx);
+    }
 }
 
 /// Opens the name of the note for writing, in the file list or as its title.
@@ -264,6 +461,38 @@ fn a_title_nobody_changed_is_no_new_name(cx: &mut TestAppContext) {
             );
             for window in cx.windows() {
                 close(window, cx);
+            }
+        }
+    }
+}
+
+/// A space at an end of a file name is not one that was typed.
+#[gpui_kit::test]
+fn a_name_with_a_space_at_its_end_is_left_alone(cx: &mut TestAppContext) {
+    for in_tree in [false, true] {
+        for closing in [false, true] {
+            for (typed, then) in [
+                ("end", "Boat .md"),
+                ("x backspace", "Boat .md"),
+                // These are meant.
+                ("backspace", "Boat.md"),
+                ("x", "Boat x.md"),
+            ] {
+                let (_folder, root) = vault("First.\n");
+                std::fs::rename(root.join("Note.md"), root.join("Boat .md")).unwrap();
+                start(&in_view(ViewMode::Live), cx);
+                let open = Open::with(&root, "Boat .md", cx);
+                open.update(cx, |_, window, _| window.activate_window());
+                open_name(&open, in_tree, cx);
+                cx.simulate_keystrokes(open.record.window, typed);
+                match closing {
+                    true => assert!(closes(&open, cx)),
+                    false => open.update(cx, |ws, window, cx| ws.refocus(window, cx)),
+                }
+                draw(&open, cx);
+                let place = format!("in the tree: {in_tree}, closing: {closing}, {typed:?}");
+                assert_eq!(super::lost_cells::files(&root), [then], "{place}");
+                close(open.record.window, cx);
             }
         }
     }
@@ -397,6 +626,35 @@ fn a_refused_name_that_is_not_on_show_keeps_no_window_open(cx: &mut TestAppConte
         draw(&open, cx);
         assert!(closes(&open, cx), "in the tree: {in_tree}");
         close(window, cx);
+    }
+}
+
+/// Another program took the file, and there is nothing to give a name.
+#[gpui_kit::test]
+fn a_name_for_a_file_that_is_gone_keeps_no_window_open(cx: &mut TestAppContext) {
+    for in_tree in [false, true] {
+        for quits in [false, true] {
+            let (_folder, root) = vault("First.\n");
+            start(&in_view(ViewMode::Live), cx);
+            let open = Open::new(&root, cx);
+            open.update(cx, |_, window, _| window.activate_window());
+            open_name(&open, in_tree, cx);
+            cx.simulate_input(open.record.window, "s");
+            std::fs::remove_file(root.join("Note.md")).unwrap();
+            match quits {
+                false => assert!(closes(&open, cx), "in the tree: {in_tree}"),
+                true => {
+                    cx.update(|cx| cx.defer(crate::windows::quit));
+                    cx.run_until_parked();
+                    let quitting = |cx: &mut gpui_kit::App| {
+                        cx.global::<crate::windows::WindowManager>().quitting
+                    };
+                    assert!(cx.update(quitting), "in the tree: {in_tree}");
+                }
+            }
+            assert_eq!(message(&open, cx), None);
+            close(open.record.window, cx);
+        }
     }
 }
 

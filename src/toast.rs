@@ -65,7 +65,8 @@ pub(crate) struct Toast {
     action: Option<(SharedString, Run)>,
     /// The notes that wait to be saved. The card leaves once they all are.
     paused: Vec<EntityId>,
-    /// The note an offer is about. One without is about the vault.
+    /// The note an offer is about. One without is about the vault. For a
+    /// problem, the file that did not get the name typed for it.
     about: Option<PathBuf>,
     /// Shown in the workspace with its window in front.
     seen: bool,
@@ -191,6 +192,29 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.show_toast(Toast::new(message, Tone::Problem), cx);
+    }
+
+    /// Say why `path` did not get the name that was typed. The card leaves when
+    /// the name is taken or given up.
+    pub(crate) fn note_refused_name(
+        &mut self,
+        path: PathBuf,
+        problem: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut toast = Toast::new(problem, Tone::Problem);
+        toast.about = Some(path);
+        self.show_toast(toast, cx);
+    }
+
+    /// The name of `path` is no longer asked for, so a card that said why one
+    /// was refused leaves, also from under a note that covers it.
+    pub(crate) fn name_settled(&mut self, path: &Path, cx: &mut Context<Self>) {
+        (self.status_note, self.status_held) =
+            without(self.status_note.take(), take(&mut self.status_held), |t| {
+                t.tone == Tone::Problem && t.about.as_deref() == Some(path)
+            });
+        cx.notify();
     }
 
     /// Say what else did not happen, on the card of the problem that is shown.

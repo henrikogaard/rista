@@ -1,5 +1,6 @@
 //! What a start brings back, and what it keeps for the next one.
 use super::*;
+use crate::headless::press;
 use crate::windows::{open_paths_checked, quit};
 
 /// The tabs, the one in front, the folder page and the panes of a window.
@@ -620,7 +621,7 @@ fn a_vault_that_was_moved_brings_its_tabs_along(cx: &mut TestAppContext) {
     assert_eq!(a_run(switch, cx).1 .0, [""; 0]);
 }
 
-/// The vault was there all the time, so opening it starts afresh as before.
+/// The vault was there all the time, so nothing waited for it.
 #[gpui_kit::test]
 fn a_vault_that_is_open_already_brings_no_closed_tabs_back(cx: &mut TestAppContext) {
     let (_folder, root) = vault("Text.\n");
@@ -637,9 +638,126 @@ fn a_vault_that_is_open_already_brings_no_closed_tabs_back(cx: &mut TestAppConte
             cx.run_until_parked();
         }
         pick(&root, record, cx);
-        assert_eq!(notes(record, cx), [""; 0]);
+        assert_eq!(notes(record, cx), ["Fourth.md", "Fifth.md"]);
     };
-    assert_eq!(a_run(used, cx).1 .0, [""; 0]);
+    a_run(used, cx);
+    assert_eq!(untouched(cx).0, ["Fourth.md", "Fifth.md"]);
+}
+
+/// Chosen once more, by hand or from outside.
+#[gpui_kit::test]
+fn a_vault_that_is_open_stays_as_it_is(cx: &mut TestAppContext) {
+    let (_folder, root) = vault("Text.\n");
+    std::fs::write(root.join("Second.md"), "Text.\n").unwrap();
+    start(&Settings::default(), cx);
+    let open_vault = Open::new(&root, cx);
+    let record = &open_vault.record;
+    open_vault.update(cx, |ws, window, cx| {
+        ws.open_document_new_tab(root.join("Second.md"), window, cx);
+        #[cfg(unix)]
+        {
+            let args = ["-c".to_owned(), "sleep 60".to_owned()];
+            let session = crate::terminal_session::Session::spawn("/bin/sh", &args, &root).unwrap();
+            let settings = ws.settings.clone();
+            let terminal = cx.new(|cx| crate::terminal::Terminal::new(session, &settings, cx));
+            ws.terminals.push(crate::app::tools_panel::TerminalTab {
+                id: 1,
+                terminal,
+                name: "sh".into(),
+                cwd: root.clone(),
+            });
+        }
+        ws.terminal_visible = true;
+    });
+    let state = |cx: &mut TestAppContext| {
+        let tabs = notes(record, cx);
+        let terminals = open_vault.workspace.read_with(cx, |ws, _| {
+            (ws.terminals.len(), ws.terminal_visible, ws.folder.is_some())
+        });
+        (tabs, terminals)
+    };
+    let before = state(cx);
+    assert_eq!(before.0, ["Note.md", "Second.md"]);
+    let recent = |record: &WindowRecord, cx: &mut TestAppContext| {
+        open_vault.update(cx, |ws, window, cx| ws.show_recent_vaults(window, cx));
+        frames(&open_vault, cx);
+        press(record.window, "enter", cx);
+        assert!(!open_vault.update(cx, |_, window, cx| window.has_active_dialog(cx)));
+    };
+    let picked = |record: &WindowRecord, cx: &mut TestAppContext| pick(&root, record, cx);
+    let outside = |record: &WindowRecord, cx: &mut TestAppContext| open(&root)(record, cx);
+    #[cfg(unix)]
+    let (_links, link) = {
+        let links = tempfile::tempdir().unwrap();
+        let link = links.path().join("Vault");
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        (links, link)
+    };
+    #[cfg(unix)]
+    let linked = |record: &WindowRecord, cx: &mut TestAppContext| open(&link)(record, cx);
+    let ways: &[Act] = &[
+        &recent,
+        &picked,
+        &outside,
+        #[cfg(unix)]
+        &linked,
+    ];
+    for (way, choose) in ways.iter().enumerate() {
+        // Nobody told of this one while the folder was away.
+        let new = root.join(format!("New {way}.md"));
+        std::fs::write(&new, "Text.\n").unwrap();
+        choose(record, cx);
+        assert_eq!(state(cx), before, "{way}");
+        assert_eq!(card(record, cx), None, "{way}");
+        let listed = open_vault
+            .workspace
+            .read_with(cx, |ws, cx| ws.vault.read(cx).contains_file(&new));
+        assert!(listed, "{way}");
+    }
+    // Quick open is not in the way of the vault it is for.
+    open_vault.update(cx, |ws, window, cx| {
+        ws.open_quick_for(String::new(), window, cx)
+    });
+    open(&root)(record, cx);
+    assert!(open_vault.update(cx, |_, window, cx| window.has_active_dialog(cx)));
+}
+
+/// Its folder got a new place, or a name in other letters, while it was open.
+/// The old path can still lead there, and the vault is opened at the new one.
+#[gpui_kit::test]
+fn a_vault_that_moved_while_it_was_open_opens_at_its_new_place(cx: &mut TestAppContext) {
+    start(&Settings::default(), cx);
+    let picked = |path: &Path, record: &WindowRecord, cx: &mut TestAppContext| {
+        pick(path, record, cx);
+    };
+    let outside = |path: &Path, record: &WindowRecord, cx: &mut TestAppContext| {
+        open(path)(record, cx);
+    };
+    let ways: [&dyn Fn(&Path, &WindowRecord, &mut TestAppContext); 2] = [&picked, &outside];
+    for choose in ways {
+        for new in ["VAULT", "Moved"] {
+            let (_disk, disk) = vault("");
+            let (root, new) = (disk.join("Vault"), disk.join(new));
+            std::fs::create_dir(&root).unwrap();
+            std::fs::write(root.join("Note.md"), "Text.\n").unwrap();
+            let record = &Open::new(&root, cx).record;
+            moved(&root, &new);
+            #[cfg(unix)]
+            if new.ends_with("Moved") {
+                std::os::unix::fs::symlink(&new, &root).unwrap();
+            }
+            choose(&new, record, cx);
+            open(&new.join("Note.md"))(record, cx);
+            assert_eq!((card(record, cx), notes(record, cx).len()), (None, 1));
+            let workspace = record.workspace.upgrade().unwrap();
+            workspace.read_with(cx, |ws, cx| {
+                assert_eq!(ws.vault.read(cx).root.as_ref(), Some(&new));
+                let doc = ws.active_doc().unwrap().read(cx);
+                assert_eq!(doc.vault_root.as_ref(), Some(&new));
+            });
+            close(record.window, cx);
+        }
+    }
 }
 
 /// The page of a folder was in front of the tabs.

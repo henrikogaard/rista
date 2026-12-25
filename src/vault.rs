@@ -228,6 +228,13 @@ impl Vault {
         cx.notify();
     }
 
+    /// The folder can have been away since it was opened, and then nothing
+    /// tells of its changes any more.
+    pub(crate) fn look_again(&mut self, cx: &mut Context<Self>) {
+        self.start_watcher(cx);
+        self.refresh(cx);
+    }
+
     pub fn close(&mut self, cx: &mut Context<Self>) {
         self.stop_watching();
         self.root = None;
@@ -330,8 +337,8 @@ impl Vault {
             .chain(attachments.values().cloned())
             .collect();
         self.index_epoch = self.index_epoch.wrapping_add(1);
-        self.tree.update(cx, |tree, cx| {
-            tree.set_items(items, cx);
+        self.list(items, cx);
+        self.tree.update(cx, |tree, _| {
             // A scroll offset that outlives a shrunken entry list leaves the
             // tree rendering whitespace — snap back to the top in that case.
             let top = tree
@@ -402,8 +409,53 @@ impl Vault {
             &self.explorer_query,
             self.explorer_filter,
         );
-        self.tree.update(cx, |tree, cx| tree.set_items(items, cx));
+        self.list(items, cx);
         cx.notify();
+    }
+
+    /// The tree forgets the chosen row when it gets new ones.
+    fn list(&self, items: Vec<TreeItem>, cx: &mut Context<Self>) {
+        let chosen = self.chosen_row(cx);
+        self.tree.update(cx, |tree, cx| tree.set_items(items, cx));
+        self.choose_row(chosen, cx);
+    }
+
+    fn chosen_row(&self, cx: &App) -> Option<SharedString> {
+        let chosen = self.tree.read(cx).selected_item();
+        chosen.map(|item| item.id.clone())
+    }
+
+    /// Leaves the scroll position and the keyboard where they are.
+    pub(crate) fn choose_row(&self, id: Option<SharedString>, cx: &mut Context<Self>) {
+        self.tree.update(cx, |tree, cx| {
+            if let Some(ix) = id.and_then(|id| tree.index_of(&id)) {
+                tree.set_selected_index(Some(ix), cx);
+            }
+        });
+    }
+
+    /// The chosen row stays chosen where `source` is now, and the folders that
+    /// are open stay open.
+    pub(crate) fn follow_move(
+        &mut self,
+        source: &Path,
+        destination: &Path,
+        changed: &[&Path],
+        cx: &mut Context<Self>,
+    ) {
+        let repoint = |id: &str| {
+            let mut path = PathBuf::from(id);
+            crate::explorer::repoint_path(&mut path, source, destination);
+            path.to_string_lossy().into_owned()
+        };
+        let chosen = self.chosen_row(cx).map(|id| repoint(&id).into());
+        let open = self.expanded.iter().map(|id| repoint(id)).collect();
+        let was_open = std::mem::replace(&mut self.expanded, open);
+        self.refresh_after_move(changed, cx);
+        self.choose_row(chosen, cx);
+        if was_open != self.expanded {
+            cx.emit(VaultEvent::TreeExpansion);
+        }
     }
 
     pub(crate) fn refresh_after_move(&mut self, changed: &[&Path], cx: &mut Context<Self>) {
