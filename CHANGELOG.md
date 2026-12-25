@@ -2,16 +2,29 @@
 
 ## Unreleased
 
-- A screen reader is told much more on every system. It gets the text you write, the insertion point and the names of text fields, also in Preview the properties, callouts, formulas and pictures. A question has the keyboard when it opens and says its title and text, and a form says its title. Messages and the number of matches are said once, when they turn up, and why something was refused each time. A date form says which day it reads. A page that has the keyboard, such as the graph or a note in Preview, says its name, and what can be folded says whether it is. The choices in Settings say which setting they belong to, a table cell says its heading and row, menus and the file list have names, and headings in Live are headings. This has been tested, but not heard with VoiceOver, Orca or Narrator yet. [What is told and what is left](docs/accessibility.md#what-a-screen-reader-is-told).
+- A screen reader is told much more on every system. It gets the text you write, the insertion point and the names of text fields, and in Preview the whole note from the top down, with its properties, lists, tables, callouts, formulas and pictures. A question has the keyboard when it opens and says its title and text, and a form says its title. Most forms begin in their first field or on their first choice. Messages, the number of matches and that nothing matches are said once, when they turn up, and why something was refused each time. A date form says which day it reads. A page that has the keyboard, such as the graph, says its name. What can be folded says whether it is. The choices in Settings say which setting they belong to, a table cell says its heading and row, menus and the file list have names, and headings in Live are headings. It is told which row the arrows choose in menus, quick open, commands, search, the theme gallery, lists of values, the lists that come up while you write, the values of a database cell and the list of attachments. An earlier build was tried with Narrator on Windows 11, before the text of a question, the rows the arrows choose and Preview were put right. No one has heard those with a screen reader yet, and VoiceOver and Orca have not been tried with this version. [What is told and what is left](docs/accessibility.md#what-a-screen-reader-is-told).
 - Tables, boards, cards and lists in a `.base` file can be used with the keyboard and read by a screen reader. A view is one stop for Tab. The arrows go between headings, groups, cells, cards and **New**, and Return does what a click does. In a `.base` file they go on from what you click. The views have tabs that **←** and **→** go along.
 - Fixed: a table grouped by a list, such as tags, could show the same group in several places. The name of a group also stays in sight when a wide table is scrolled sideways.
 - In Live you can write in a note you just opened without clicking in it first. A letter goes in at the start of the first line. Return, **↓** and **↑** open the first or the last line. After Escape you go on where you were.
 - Fixed: in Live, **↑** and **↓** stopped at the edge of a paragraph. They go on to the next one, in the same column.
 - **←**, **→**, Home and End go between the tabs of open notes, and Return opens the one they are at.
 - Escape closes a message about a problem when nothing else is open. A message that holds text that was not saved stays.
+- F6 goes to the open note in the file list, or to the folder it is in when that is folded. Before, it went to the first or the last chosen row.
+- The form for a date property opens with the keyboard on the date, and its calendar starts the week on Monday.
+- Fixed: in lists such as **Recent vaults**, **Insert template** and **Page history**, Return on a row closed the list without choosing it.
+- Fixed: a title or a file name that can't be used, such as one that is taken, was dropped. After Return the field stays open, so you can correct it.
+- Fixed: a title or a file name you had not finished was used as soon as you went to another app.
+- Fixed: after you changed a shortcut in Settings, the keyboard went to the search field. It stays at that shortcut.
+- Fixed: the command palette opened where it was last scrolled. It starts at the top.
+- Fixed: in Live, the keyboard left the button that folds a heading or a list item, and the number that shows it again.
+- Fixed: in Live, the title, **+ Add property** and the first line of an empty note moved the text when Tab reached them, and so did a click on the title. A click on a title of more than one line still does.
+- Fixed: in Live, a click in a database in a note could also open the database as text. It does only what you clicked.
+- Fixed: with a screen reader, **Edit line** on a database or a link in Live could open another note. It opens the text of that line.
+- Fixed: a link with another text in a table, `[[Note\|text]]`, was shown as `[text](wiki:Note)` and could not be opened. It is a link with that text.
 - Fixed: in Source, the numbers of a list were as pale as the marks on the lines you are not in. They have the colour of the text.
 - Fixed: the box behind inline code was a thin line in some fonts on Linux. It covers the letters.
 - Fixed: in larger text the hint in the search field of a database was cut off, and so was the button that lists the open notes. In a low window the foot of the lists for notes and commands was cut off.
+- Fixed: the numbers and words beside the small icons in the toolbars and the status bar were larger than the rest of their row.
 - A row of choices in Settings, the theme editor and the graph is one stop for Tab. **←** and **→** go between the choices, and Space chooses. Before, each choice was a stop.
 - Tab goes to links to the web in Preview and on the cards of a canvas, and Return opens them. Links to notes and tags still need the pointer.
 - The ring that shows what has the keyboard appears when you use the keyboard, and not after a click on a button.
