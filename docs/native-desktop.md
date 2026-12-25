@@ -115,8 +115,9 @@ Narrator said was read from its log and not heard as sound.
   **Interface size** 16 the number of open tabs and the hint in the search field
   of a database fit.
 
-**Failed, and fixed after this check.** The fixes are known from tests, and have
-not been tried on a desktop or with Narrator:
+**Failed, and fixed after this check.** The first six were
+[tried again](#the-fixes-with-narrator) the same day. The rest is known from
+tests:
 
 - In Preview, Narrator's scan mode stopped Rísta for good in a note with a task,
   a table or a callout. Their text was also read before the rest of the page.
@@ -143,13 +144,42 @@ not been tried on a desktop or with Narrator:
 - In Live, **H** in scan mode found no headings. In Live and Source, Backspace
   said nothing, and Ctrl with an arrow said one character and not the word.
 - At the end of Preview, scan mode began at the top of the same page again. The
-  text is told in another way now, and whether this still happens is not known.
+  text is told in another way now, and with the later build the last line is said
+  again instead.
 - A wide picture in a callout or a table cell is cut at the right, and a database
   in a subfolder is not found by its file name. Write its path, as in
   `![[Boats/Fleet.base]]`. 0.8.0 does the same.
 
-**Not checked:** scan mode in Live in a note with callouts, tables, tasks or
-pictures, and Ubuntu with Orca.
+**Not checked:** Ubuntu with Orca.
+
+### The fixes with Narrator
+
+The package from [run 51840157608](https://github.com/henrikogaard/rista/actions/runs/51840157608),
+built from [`2f20d60`](https://github.com/henrikogaard/rista/commit/2f20d60),
+was used on the same desktop later that day. The SHA-256 of the installer is
+`011b627bc3e20f705b6db79690b33a5fb407f994ae67101fd96bd51144c00595`, and that of
+the installed executable is
+`9e4e88de1dad08b1fcd0e9e5be7701bd6e1516d3d11e3bb4fdb6eae4662c1afb`. What
+Narrator said was again read from its log.
+
+- Scan mode read notes with tasks, a table and a callout in Preview, and Rísta
+  answered all the time. A longer note with all of these was read once, from the
+  top down.
+- The row the arrows chose was said in quick open, commands, search, the lists of
+  attachments and of links to notes, menus, and the values of a setting and of a
+  database cell. Most were said with their place, as in "2 of 16".
+- A question said its whole text. Nothing was deleted when it was left with Esc.
+- Folding a heading in Live left the keyboard on the button, and it said
+  "collapsed" and "expanded".
+- An open database cell said its note, a folder without notes said its name, and
+  the search in Settings said the number of results.
+- After a shortcut that was in use, Narrator said why it was refused, and the
+  keyboard was on **Record**.
+
+**Seen, and left as it is:** in Live, scan mode went no further down than the last
+line of the first properties, callout or table, and said it again. Rísta answered
+all the time. The library that tells Windows about the text gives an empty line
+after the last one.
 
 The same commit was used on an Apple Silicon Mac with macOS 27.0, beside 0.8.0
 and without VoiceOver. On a board and in a list, the names of the columns stayed

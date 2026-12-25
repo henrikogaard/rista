@@ -60,13 +60,12 @@ This is how the app is now, known from the source and from tests that read the
 same tree as the system gets. This much has been tried with a screen reader
 since 0.8.0:
 
-- **Narrator** on Windows 11, on 25 December 2026, with a
-  [build before the last fixes](native-desktop.md#windows-check-on-25-december-2026).
-  What it said was read from its log and not heard as sound. It read Source,
-  Live, fields, forms, messages, Settings and `.base` files. It did not say the
-  text of a question or the row the arrows choose, and Rísta could stop
-  answering when it read Preview. That is fixed since, and **nobody has tried
-  Narrator with the fixes.**
+- **Narrator** on Windows 11, on 25 December 2026, with
+  [two builds](native-desktop.md#windows-check-on-25-december-2026). What it
+  said was read from its log and not heard as sound. With the first it read
+  Source, Live, fields, forms, messages, Settings and `.base` files. With the
+  second, which has the fixes made after that, it also read Preview from the top
+  down, the text of a question and the row the arrows choose.
 - **Orca and VoiceOver** have not been tried with this version. Orca was tried
   with [0.8.0, which told much less](native-desktop.md#screen-readers-wayland-and-150).
 
@@ -160,6 +159,10 @@ What is left:
 - Narrator could be silent when Rísta had just started, although the keys
   worked. Go to another window and back, or open and close the Start menu, and
   it speaks.
+- In Live, Narrator's scan mode goes no further down than the last line of the
+  first properties, callout or table, and says that line again. Turn it off, or
+  read the note in Preview, where it reads the whole text and then says the last
+  line again.
 - In Live, **H** in Narrator's scan mode finds no headings, although a heading
   says its level when you come to it there. Outside scan mode a heading is read
   as any other line, and each paragraph you come to begins with **Live editor**.
